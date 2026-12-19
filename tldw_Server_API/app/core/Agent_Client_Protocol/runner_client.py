@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -543,8 +543,8 @@ class ACPRuntimePolicySupportMixin:
                     payload=payload,
                     expires_at=expires_at,
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("ACP pending decision persistence failed: {}", type(exc).__name__)
 
     async def _resolve_persisted_decision(self, request_id: str, *, status: str) -> None:
         try:
@@ -552,8 +552,8 @@ class ACPRuntimePolicySupportMixin:
             db = getattr(store, "_db", None)
             if db is not None and hasattr(db, "resolve_pending_decision"):
                 db.resolve_pending_decision(request_id, status=status)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("ACP pending decision resolve failed for {}: {}", request_id, type(exc).__name__)
 
     async def _evaluate_tool_hooks(
         self,
@@ -1546,8 +1546,8 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                     )
                     await _publish_acp_bus_event(session_id, "plan_update", plan_snap)
                     await self._broadcast_to_session(session_id, plan_snap)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("ACP plan update publish failed: {}", type(exc).__name__)
 
         # Queue update for polling clients
         self._updates[str(session_id)].append(bounded_session_update_payload(params))
@@ -1856,3 +1856,13 @@ async def get_runner_client() -> ACPRunnerClient:
                 raise
             _runner_client = candidate
         return _runner_client
+
+
+def acp_runner_factory() -> Callable[[], Awaitable[ACPRunnerClient]]:
+    """FastAPI dependency: hand a route the lazy runner getter.
+
+    Resolving this starts nothing; the route awaits the returned callable only
+    after auth and body validation. It reads the module global at call time, so
+    a patch of ``get_runner_client`` reaches it.
+    """
+    return get_runner_client

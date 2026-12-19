@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -80,7 +81,13 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     SessionWebSocketSender,
     ACPGovernanceDeniedError,
+    ACPRunnerClient,
+    acp_runner_factory,
     get_runner_client,
+)
+from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+    ACPInteractiveControlHub,
+    get_acp_interactive_control_hub,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
 from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
@@ -1313,6 +1320,8 @@ async def acp_session_stream(
     websocket: WebSocket,
     session_id: str,
     last_sequence: int = Query(0),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> None:
     """
     WebSocket endpoint for real-time ACP session updates.
@@ -1348,7 +1357,7 @@ async def acp_session_stream(
         return
 
     try:
-        client = await get_runner_client()
+        client = await runner_factory()
         await _require_session_access(client, session_id=session_id, user_id=user_id)
     except HTTPException:
         with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
@@ -1440,11 +1449,8 @@ async def acp_session_stream(
             if callable(getattr(client, "list_pending_permissions_snapshot", None))
             else []
         )
-        from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-            get_acp_interactive_control_hub,
-        )
 
-        control_hub = get_acp_interactive_control_hub()
+        control_hub = hub
         pending_ask_user = control_hub.list_pending_ask_user(session_id)
         current_plan = control_hub.get_plan(session_id)
         dispatch_hold = control_hub.is_dispatch_held(session_id)
@@ -1555,6 +1561,7 @@ async def acp_session_stream(
 async def acp_session_ssh(
     websocket: WebSocket,
     session_id: str,
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> None:
     """WebSocket SSH proxy for an ACP sandbox session; authenticates like the stream route."""
     try:
@@ -1565,7 +1572,7 @@ async def acp_session_ssh(
         return
 
     try:
-        client = await get_runner_client()
+        client = await runner_factory()
         await _require_session_access(client, session_id=session_id, user_id=int(user_id))
         if not hasattr(client, "get_ssh_info"):
             await websocket.close(code=4404)
@@ -2333,6 +2340,7 @@ def _compatibility_setup_steps(compatibility: ACPAgentCompatibilityStatus) -> li
 )
 async def acp_health(
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """
     ACP dependency chain health check.
@@ -2372,7 +2380,7 @@ async def acp_health(
     runner_probe: dict[str, Any] = {"status": "skipped"}
     if runner_status.get("status") == "ok":
         try:
-            client = await get_runner_client()
+            client = await runner_factory()
             if hasattr(client, "is_running") and client.is_running:
                 runner_probe = {"status": "ok", "detail": "Runner process is alive"}
                 caps = getattr(client, "agent_capabilities", None)
@@ -2966,6 +2974,7 @@ def _assert_workspace_admission_open(user: User, workspace_id: str | None) -> No
 async def acp_session_new(
     payload: ACPSessionNewRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPSessionNewResponse:
     """
     Create a new ACP session.
@@ -2999,7 +3008,7 @@ async def acp_session_new(
         ]
 
     try:
-        client = await get_runner_client()
+        client = await runner_factory()
         create_session_params = set(inspect.signature(client.create_session).parameters.keys())
         create_session_kwargs: dict[str, Any] = {}
         if payload.agent_type is not None and "agent_type" in create_session_params:
@@ -3171,11 +3180,12 @@ async def acp_session_new(
 async def acp_session_prompt(
     payload: ACPSessionPromptRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPSessionPromptResponse:
     await _enforce_acp_prompt_guards(session_id=payload.session_id, user_id=int(user.id))
     resolved_attempt_id = payload.attempt_id or f"att_{uuid.uuid4().hex[:16]}"
     try:
-        client = await get_runner_client()
+        client = await runner_factory()
         result, turn_usage = await _execute_acp_prompt(
             client=client,
             session_id=payload.session_id,
@@ -3224,10 +3234,11 @@ async def acp_session_prompt(
 async def acp_session_cancel(
     payload: ACPSessionCancelRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="cancel")
     try:
-        client = await get_runner_client()
+        client = await runner_factory()
         await _require_session_access(client, session_id=payload.session_id, user_id=int(user.id))
         cancel_sig = inspect.signature(client.cancel)
         cancel_kwargs: dict[str, Any] = {}
@@ -3266,9 +3277,10 @@ async def acp_session_permission_decision(
     request_id: str,
     payload: ACPPermissionDecisionRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPPermissionDecisionResponse:
     """Resolve a parked ACP permission decision over REST (D5 parity with WS)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
     respond_sig = inspect.signature(client.respond_to_permission)
@@ -3330,9 +3342,10 @@ async def acp_session_permission_decision(
 async def acp_session_permission_revoke(
     session_id: str,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """Revoke in-session exact-input and batch-tier permission grants (A07)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
     revoker = getattr(client, "revoke_session_grants", None)
     counts = revoker(session_id) if callable(revoker) else {"revoked_tiers": 0, "revoked_exact_grants": 0}
@@ -3354,15 +3367,14 @@ async def acp_session_ask_user_answer(
     request_id: str,
     payload: ACPAskUserAnswerRequest,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """Answer or cancel a structured Ask-User card over REST (A06)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
-    ok, err_code = get_acp_interactive_control_hub().answer_ask_user(
+    ok, err_code = hub.answer_ask_user(
         session_id=session_id,
         request_id=request_id,
         selected_option_ids=payload.selected_option_ids,
@@ -3414,16 +3426,15 @@ async def acp_session_steer(
     session_id: str,
     payload: ACPSteerDirectiveRequest,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """Queue or live-forward a safe-boundary steering directive for the active run (A09; never satisfies approval)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
     try:
-        directive = get_acp_interactive_control_hub().record_directive(
+        directive = hub.record_directive(
             session_id=session_id,
             mode="steer",
             content=payload.content,
@@ -3445,16 +3456,15 @@ async def acp_session_redirect(
     session_id: str,
     payload: ACPSteerDirectiveRequest,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """Record and live-forward an interrupting redirect directive preserving completed tools (A09)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
     try:
-        directive = get_acp_interactive_control_hub().record_directive(
+        directive = hub.record_directive(
             session_id=session_id,
             mode="redirect",
             content=payload.content,
@@ -3476,15 +3486,14 @@ async def acp_session_dispatch_hold(
     session_id: str,
     payload: ACPDispatchHoldRequest,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """Toggle emergency dispatch hold without describing in-flight work as cancelled (A10)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
-    state = get_acp_interactive_control_hub().set_dispatch_hold(
+    state = hub.set_dispatch_hold(
         session_id,
         held=payload.held,
         reason=payload.reason,
@@ -3502,14 +3511,13 @@ async def acp_session_dispatch_hold(
 async def acp_session_get_plan(
     session_id: str,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
-    plan = get_acp_interactive_control_hub().get_plan(session_id)
+    plan = hub.get_plan(session_id)
     return plan or {"type": "plan_update", "session_id": session_id, "tasks": []}
 
 
@@ -3521,14 +3529,13 @@ async def acp_session_set_plan(
     session_id: str,
     payload: ACPPlanUpdateRequest,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
-    snap = get_acp_interactive_control_hub().update_plan(
+    snap = hub.update_plan(
         session_id,
         tasks=payload.tasks,
         attempt_id=payload.attempt_id,
@@ -3547,15 +3554,13 @@ async def acp_session_set_plan(
 async def acp_session_capabilities_preview(
     session_id: str,
     user: User = Depends(get_request_user),
+    hub: ACPInteractiveControlHub = Depends(get_acp_interactive_control_hub),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     """Return admitted capabilities, supported MCP transports (HTTP/SSE), and dispatch hold status (A11)."""
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
-    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
-        get_acp_interactive_control_hub,
-    )
 
-    hub = get_acp_interactive_control_hub()
     return {
         "session_id": session_id,
         "agent_capabilities": dict(getattr(client, "agent_capabilities", {}) or {}),
@@ -3577,6 +3582,7 @@ async def acp_session_capabilities_preview(
 async def acp_session_close(
     payload: ACPSessionCloseRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="close")
     _acp_mark_reconciliation(
@@ -3585,7 +3591,7 @@ async def acp_session_close(
         reason_code="teardown_requested",
     )
     try:
-        client = await get_runner_client()
+        client = await runner_factory()
         await _require_session_access(client, session_id=payload.session_id, user_id=int(user.id))
         await client.close_session(payload.session_id)
     except ACPResponseError as exc:
@@ -3640,9 +3646,10 @@ async def acp_session_close(
 async def acp_session_teardown(
     session_id: str,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="teardown")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
     _acp_mark_reconciliation(
         session_id=session_id,
@@ -3707,9 +3714,10 @@ async def acp_session_reconciliation(
 async def acp_session_reconcile(
     session_id: str,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> dict[str, Any]:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="reconcile")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
     current = _acp_get_reconciliation(session_id)
     if str(current.get("status")) in {"teardown_completed", "reconciled"}:
@@ -3761,9 +3769,10 @@ async def acp_session_updates(
     session_id: str,
     limit: int | None = Query(default=100, ge=1, le=1000),
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPSessionUpdatesResponse:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="updates")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
     updates = client.pop_updates(session_id, limit=limit or 100)
     _acp_record_audit_event(
@@ -3986,6 +3995,7 @@ async def acp_session_events_stream(
     session_id: str,
     last_event_id: int = Query(0, description="Replay events from this sequence number"),
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> StreamingResponse:
     """Stream ACP session events as Server-Sent Events.
 
@@ -3997,7 +4007,7 @@ async def acp_session_events_stream(
     a given sequence number (e.g. for reconnection catch-up).
     """
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="events_stream")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
     # Verify session exists in the store
@@ -4165,10 +4175,11 @@ async def acp_session_fork(
     session_id: str,
     payload: ACPSessionForkRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPSessionForkResponse:
     """Fork an ACP session from a specific message index."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="fork")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
     store = await get_acp_session_store()
@@ -4477,6 +4488,7 @@ async def acp_session_rollback(
     session_id: str,
     body: ACPRollbackRequest,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPRollbackResponse:
     """Rollback sandbox state to a checkpoint.
 
@@ -4485,7 +4497,7 @@ async def acp_session_rollback(
     for sandbox-backed sessions with an active CheckpointConsumer.
     """
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="rollback")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
     if body.to_sequence is None and body.to_snapshot_id is None:
@@ -4583,10 +4595,11 @@ async def acp_session_rollback(
 async def acp_session_checkpoints(
     session_id: str,
     user: User = Depends(get_request_user),
+    runner_factory: Callable[[], Awaitable[ACPRunnerClient]] = Depends(acp_runner_factory),
 ) -> ACPCheckpointListResponse:
     """List available checkpoints for a sandbox-backed session."""
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="list_checkpoints")
-    client = await get_runner_client()
+    client = await runner_factory()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
 
     consumer = _get_checkpoint_consumer(session_id)

@@ -153,7 +153,7 @@ def _new_runner_client_for_permissions() -> ACPRunnerClient:
 
 
 @pytest.fixture()
-def prompt_governance_denied_runner(monkeypatch):
+def prompt_governance_denied_runner(monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     runner = _PromptGovernanceDeniedRunner()
@@ -161,12 +161,12 @@ def prompt_governance_denied_runner(monkeypatch):
     async def _get_runner_client():
         return runner
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     return runner
 
 
 @pytest.fixture()
-def prompt_governance_shadow_denied_runner(monkeypatch):
+def prompt_governance_shadow_denied_runner(monkeypatch, override_acp_runner):
     import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
 
     runner = _PromptGovernanceShadowDeniedRunner()
@@ -174,7 +174,7 @@ def prompt_governance_shadow_denied_runner(monkeypatch):
     async def _get_runner_client():
         return runner
 
-    monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_runner_client)
+    override_acp_runner(_get_runner_client)
     return runner
 
 
