@@ -316,6 +316,10 @@ Custom frontends should prefer `scene_state.background`, `scene_state.depth`, an
 
 `GET /sessions/{session_id}/branch-navigation` returns a backend-derived read model for Story/CYOA navigation. Custom frontends should use this endpoint instead of reconstructing branch menus from raw events.
 
+`event_range` covers one branch and `subtree_event_range` includes its descendants. Each range starts at the first `choice_selected` event, or the first event if there is no selection. The latest event follows session sequence order.
+
+Explicit branch tags count throughout the session. For older histories with missing tags, the server infers branch intervals from the first 5,000 events. A `branch_interval_replay_limit_exceeded` warning means that reconstruction was capped. Later tagged events still contribute to the ranges.
+
 Example:
 
 ```bash

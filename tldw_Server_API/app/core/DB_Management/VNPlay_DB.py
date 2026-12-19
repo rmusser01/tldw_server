@@ -721,6 +721,57 @@ class VNPlayRepository:
         row = cursor.fetchone()
         return _decode_event(row) if row is not None else None
 
+    def branch_navigation_events(
+        self, session_id: int, *, replay_limit: int
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+        """Read direct tagged ranges and only the ordered prefix needed to infer missing tags."""
+        self._ensure_schema_initialized()
+        # The session sequence is unique. Resolve endpoint IDs by sequence, never by ID order.
+        rows = self.db.execute_query(
+            """
+            WITH bounds AS (
+                SELECT session_id, branch_node_id, COUNT(*) AS event_count,
+                       MIN(sequence_number) AS first_seq, MAX(sequence_number) AS last_seq,
+                       MIN(CASE WHEN event_type = 'choice_selected' THEN sequence_number END) AS choice_seq
+                FROM vn_play_events
+                WHERE session_id = ?
+                GROUP BY session_id, branch_node_id
+            )
+            SELECT bounds.branch_node_id, bounds.event_count, bounds.choice_seq IS NOT NULL AS starts_with_choice,
+                   first.id AS start_event_id, first.sequence_number AS start_sequence_number,
+                   last.id AS latest_event_id, last.sequence_number AS latest_sequence_number
+            FROM bounds
+            JOIN vn_play_events AS first ON first.session_id = bounds.session_id
+              AND first.sequence_number = COALESCE(bounds.choice_seq, bounds.first_seq)
+            JOIN vn_play_events AS last ON last.session_id = bounds.session_id
+              AND last.sequence_number = bounds.last_seq
+            """,
+            (session_id,),
+        ).fetchall()
+        tagged = [dict(row) for row in rows if row["branch_node_id"] is not None]
+        untagged = next((row for row in rows if row["branch_node_id"] is None), None)
+        if untagged is None:
+            return tagged, [], False
+
+        # The cap applies to the original stream, including tagged events. Only boundaries
+        # can change the active branch, and ordinary narrative payloads never need decoding.
+        limit = max(0, replay_limit)
+        capped = sum(row["event_count"] for row in rows) > limit
+        prefix = self.db.execute_query(
+            """
+            SELECT id, sequence_number, branch_node_id, event_type,
+                   CASE WHEN event_type = 'session_restored'
+                          OR (event_type = 'choice_selected' AND branch_node_id IS NULL)
+                        THEN event_payload_json END AS event_payload_json
+            FROM vn_play_events
+            WHERE session_id = ? AND sequence_number <= ?
+            ORDER BY sequence_number
+            LIMIT ?
+            """,
+            (session_id, untagged["latest_sequence_number"], limit),
+        ).fetchall()
+        return tagged, [dict(row) for row in prefix], capped
+
     def list_events(
         self,
         session_id: int,
