@@ -52,7 +52,7 @@ class _FakeRepo:
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_prefers_session_root() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 
@@ -77,7 +77,7 @@ async def test_workspace_root_resolver_prefers_session_root() -> None:
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_fails_closed_without_user_context() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 
@@ -101,7 +101,7 @@ async def test_workspace_root_resolver_fails_closed_without_user_context() -> No
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_ignores_session_root_owned_by_other_user() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 
@@ -126,7 +126,7 @@ async def test_workspace_root_resolver_ignores_session_root_owned_by_other_user(
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_resolves_direct_workspace_id_for_user() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 
@@ -149,7 +149,7 @@ async def test_workspace_root_resolver_resolves_direct_workspace_id_for_user() -
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_fails_closed_for_ambiguous_workspace_id() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 
@@ -176,7 +176,7 @@ async def test_workspace_root_resolver_fails_closed_for_ambiguous_workspace_id()
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_uses_shared_registry_same_scope_first() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 
@@ -218,7 +218,7 @@ async def test_workspace_root_resolver_uses_shared_registry_same_scope_first() -
 
 @pytest.mark.asyncio
 async def test_workspace_root_resolver_falls_back_to_global_shared_registry_entry() -> None:
-    from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+    from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
         McpHubWorkspaceRootResolver,
     )
 

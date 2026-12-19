@@ -139,6 +139,7 @@ def _reconciler(
 ) -> PendingIncidentEventReconciler:
     delivery_ids = iter(f"33000000-0000-4000-8000-{value:012d}" for value in range(1, 20))
     return PendingIncidentEventReconciler(
+        ops=system_ops,
         repository=fixture.repository,
         key_ring_result=_ring_result(ring),
         settings=_settings(),
@@ -550,6 +551,7 @@ async def test_unavailable_key_fails_closed_without_file_mutation(
         code=WebhookKeyLoadCode.KEY_UNAVAILABLE,
     )
     reconciler = PendingIncidentEventReconciler(
+        ops=system_ops,
         repository=sqlite_repo.repository,
         key_ring_result=unavailable,
         settings=_settings(),

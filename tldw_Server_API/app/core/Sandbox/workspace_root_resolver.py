@@ -167,6 +167,6 @@ class McpHubWorkspaceRootResolver:
             ws = db.get_workspace(wid)
             if ws and ws.root_path:
                 return ws.root_path
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - best-effort ACP workspace fallback; failure resolves to None
             logger.debug("ACP workspace fallback resolution failed for user={} ws={}: {}", user_key, workspace_key, exc)
         return None

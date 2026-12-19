@@ -34,7 +34,7 @@ from mcp_unified.lsp.backends import (
     LSP_WORKSPACE_SYMBOLS_TOOL,
 )
 
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 

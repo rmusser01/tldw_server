@@ -106,6 +106,7 @@ async def test_postgres_replay_after_commit_converges_to_one_event_and_delivery(
 
     def reconciler(*, crash_injector=None) -> PendingIncidentEventReconciler:
         return PendingIncidentEventReconciler(
+            ops=system_ops,
             repository=pg_repo.repository,
             key_ring_result=ring_result,
             settings=_settings(),
