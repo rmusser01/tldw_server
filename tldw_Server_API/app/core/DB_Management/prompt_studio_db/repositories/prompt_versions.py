@@ -205,6 +205,7 @@ class PromptVersionsRepository:
         modules_config: Any | None = None,
         client_id: str | None = None,
         allow_historical_parent: bool = False,
+        optimizer_label: str | None = None,
         frozen_signature: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not change_description:
@@ -214,6 +215,8 @@ class PromptVersionsRepository:
         def _create() -> dict[str, Any]:
             with db._write_lock, db.transaction() as conn:
                 current = self._load_live_prompt(conn, prompt_id, expected_version=expected_version)
+                if optimizer_label is not None and current.get("prompt_format") == "structured":
+                    raise InputError("Text optimizers cannot edit structured prompt definitions")
                 if frozen_signature is not None:
                     # The measured version must keep rendering the admitted contract
                     # even if the shared source signature changes during the run.
@@ -239,14 +242,19 @@ class PromptVersionsRepository:
                     user_prompt=user_prompt,
                     current_prompt=current,
                 )
-                version = (
-                    self._next_history_version(conn, current["project_id"], name or current["name"])
-                    if allow_historical_parent else int(current["version_number"]) + 1
-                )
+                target_name = name if name is not None else current["name"]
+                version = int(current["version_number"]) + 1
+                if optimizer_label is not None:
+                    # Siblings share a version sequence but always point to the
+                    # evaluated parent, never to the previous alternative.
+                    target_name = f"{current['name']} ({optimizer_label})"
+                    version = max(version, self._next_history_version(conn, current["project_id"], target_name))
+                elif allow_historical_parent:
+                    version = self._next_history_version(conn, current["project_id"], target_name)
                 return self._insert(
                     conn,
                     source=current,
-                    name=name,
+                    name=target_name,
                     version=version,
                     fields=fields,
                     few_shot_examples=(

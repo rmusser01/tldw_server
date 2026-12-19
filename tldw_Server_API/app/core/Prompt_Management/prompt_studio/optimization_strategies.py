@@ -443,15 +443,7 @@ Suggest specific refinements to fix these errors:"""
         base_system = prompt.get("system_prompt") or ""
         new_system = (base_system + ("\n\n" if base_system and refinement else "") + (refinement or "")).strip()
 
-        candidate = self.db.create_prompt(
-            prompt["project_id"],
-            f"{prompt['name']} (Refined)",
-            signature_id=prompt.get("signature_id"),
-            system_prompt=new_system,
-            user_prompt=prompt.get("user_prompt"),
-            version_number=(prompt.get("version_number") or 0) + 1,
-            parent_version_id=base_prompt_id,
-        )
+        candidate = self.db.create_optimizer_variant(base_prompt_id, "Refined", system_prompt=new_system)
         return candidate["id"]
 
     async def _evaluate_prompt(self, prompt_id: int, test_case_ids: list[int],
@@ -763,20 +755,18 @@ Mutated user prompt:"""
     async def _individual_to_prompt(self, individual: dict[str, Any],
                                    base_prompt_id: Optional[int]) -> int:
         """Convert individual to prompt in database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        # Get project ID if base prompt provided
-        project_id = 1  # Default
-        if base_prompt_id:
-            cursor.execute(
-                "SELECT project_id FROM prompt_studio_prompts WHERE id = ?",
-                (base_prompt_id,)
+        if base_prompt_id is not None:
+            candidate = self.db.create_optimizer_variant(
+                base_prompt_id,
+                "Genetic",
+                system_prompt=individual.get("system_prompt"),
+                user_prompt=individual.get("user_prompt"),
             )
-            row = cursor.fetchone()
-            if row:
-                project_id = row[0]
+            variant_id: int = candidate["id"]
+            return variant_id
 
+        # Preserve the legacy standalone path for individuals with no source.
+        project_id = 1
         # Build a unique name to avoid UNIQUE(project_id, name, version_number) collisions
         # when creating many temporary prompts during optimization/evaluation.
         # Keep a readable base name while guaranteeing uniqueness.
