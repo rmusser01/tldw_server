@@ -331,9 +331,8 @@ def _timestamp(value: Any) -> str:
     if not isinstance(value, datetime):
         raise CloneOperationUnavailable("clone operation timestamp is invalid")
     # SQLite Jobs timestamps are UTC without an offset; PostgreSQL returns datetimes.
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).isoformat()
+    timestamp = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return timestamp.astimezone(timezone.utc).isoformat()
 
 
 def _validate_job_scope(

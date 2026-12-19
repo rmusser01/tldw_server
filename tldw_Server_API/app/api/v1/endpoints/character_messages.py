@@ -9,7 +9,7 @@ import binascii
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, Protocol, TypedDict, TypeVar, cast
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response, status
@@ -127,6 +127,19 @@ _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS = (
 
 
 router = APIRouter(dependencies=[Depends(require_expected_user)])
+
+
+class _PostMessageOptions(TypedDict, total=False):
+    """Optional metadata forwarded only when supplied."""
+
+    metadata_extra: dict[str, Any]
+
+
+class _CharacterCardReader(Protocol):
+    """CharacterStore lookup dynamically delegated by CharactersRAGDB."""
+
+    def get_character_card_by_id(self, character_id: int) -> dict[str, Any] | None: ...
+
 
 _HistoryWrite = TypeVar("_HistoryWrite")
 
@@ -761,6 +774,8 @@ async def send_message(
                 response = None
                 try:
                     with db._keyword_publication() as conn:
+                        if scope.workspace_id is None:
+                            raise HTTPException(status_code=400, detail="Workspace ID is required")
                         db._lock_workspace_for_content_write(conn, scope.workspace_id)
                         # Match the history writer order so a blocked reply never holds the editor's message.
                         resume = db.conversation_resume_store.get_roleplay_resume_state(
@@ -781,30 +796,38 @@ async def send_message(
                             if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
                                 raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
                         get_character_rate_limiter().validate_message_limit(chat_id, resume["message_count"] + 1)
-                        conversation = db.get_conversation_by_id(chat_id)
-                        if not conversation:
+                        locked_conversation = db.get_conversation_by_id(chat_id)
+                        if not locked_conversation:
                             raise NotFoundError("Conversation not found.")
-                        character_id = conversation.get("character_id")
-                        character = db.get_character_card_by_id(character_id) if character_id else None
+                        character_id = locked_conversation.get("character_id")
+                        character = (
+                            cast(_CharacterCardReader, db).get_character_card_by_id(character_id)
+                            if character_id else None
+                        )
                         character_name = character.get("name", "Assistant") if character else "Assistant"
-                        user_name = conversation.get("user_name", "User")
-                        created_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                        user_name = locked_conversation.get("user_name", "User")
+                        published_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                             db=db, conversation_id=chat_id, character_name=character_name,
-                            message_content=message_data.content, is_user_message=is_user_message,
+                            message_content=message_data.content or "", is_user_message=is_user_message,
                             parent_message_id=message_data.parent_message_id, image_data=image_data,
                             image_mime_type=image_mime_type, sender_override=sender_override,
                             owner_user_id=current_user.id, conn=conn,
                             metadata_extra=message_data.metadata_extra, original_files=originals,
                         )
+                        if not published_id:
+                            raise CharactersRAGDBError("Message publication returned no message ID")
+                        created_id = published_id
                         if extra_decoded_images:
                             images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
                             for extra_bytes, extra_mime in images:
                                 db.append_message_image(created_id, extra_bytes, extra_mime, conn=conn, commit=False)
-                        created_msg = db.get_message_by_id(created_id, strict_images=True)
-                        if not created_msg:
+                        published_msg = db.get_message_by_id(created_id, strict_images=True)
+                        if not published_msg:
                             raise CharactersRAGDBError("Message publication could not read the created message")
-                        created_msg["content"] = replace_placeholders(created_msg.get("content") or "", character_name, user_name)
-                        response = _convert_db_message_to_response(created_msg)
+                        published_msg["content"] = replace_placeholders(
+                            published_msg.get("content") or "", character_name, user_name,
+                        )
+                        response = _convert_db_message_to_response(published_msg)
                 except KeywordPublicationCommittedCleanupError:
                     if response is None:
                         raise
@@ -836,6 +859,9 @@ async def send_message(
             created_id = await run_in_threadpool(save_originals)
         else:
             # Add to database via Character_Chat guardrails
+            options: _PostMessageOptions = {}
+            if message_data.metadata_extra is not None:
+                options["metadata_extra"] = message_data.metadata_extra
             posted_id = _Character_Chat_Lib_facade.post_message_to_conversation(
                 db=db,
                 conversation_id=chat_id,
@@ -847,7 +873,7 @@ async def send_message(
                 image_mime_type=image_mime_type,
                 sender_override=sender_override,
                 owner_user_id=current_user.id,
-                **({"metadata_extra": message_data.metadata_extra} if message_data.metadata_extra is not None else {}),
+                **options,
             )
 
             if not posted_id:
@@ -1499,6 +1525,8 @@ async def edit_message(
         with db.transaction() as conn:
             # Admit the parent before taking any child locks to match deletion ordering.
             if scope.scope_type == "workspace":
+                if scope.workspace_id is None:
+                    raise HTTPException(status_code=400, detail="Workspace ID is required")
                 db._lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 message["conversation_id"],

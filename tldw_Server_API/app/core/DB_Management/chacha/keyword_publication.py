@@ -7,16 +7,17 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from ..backends.base import BackendType, LockWaitTimeoutError
+from ..backends.base import BackendType, DatabaseBackend, LockWaitTimeoutError
 from ..backends.publication_control import PublicationControlError
-from ..backends.sqlite_backend import _PublicationSQLiteConnection
+from ..backends.sqlite_backend import SQLiteConnectionPool, _PublicationSQLiteConnection
 from .operation_scope import ConnectionState
 
 if TYPE_CHECKING:
+    from ..backends.postgresql_backend import PostgreSQLConnectionPool
     from ..ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -62,7 +63,18 @@ class _PublicationAdmission:
         self.commit_authorized = False
         self.native_outcome = "pending"
         self._callbacks = 0
-        self.pool = None
+        self.backend: DatabaseBackend
+        self.pool: SQLiteConnectionPool | PostgreSQLConnectionPool | None = None
+        self.owner_client_ids: tuple[str, ...] = ()
+        self.schema_name: str
+        self.lock_keys: tuple[tuple[int, int], ...]
+
+    @property
+    def _attached_pool(self) -> "SQLiteConnectionPool | PostgreSQLConnectionPool":
+        """Publication controls require an attached checkout."""
+        if self.pool is None:
+            raise PublicationControlError()
+        return self.pool
 
     @property
     def control_violation(self) -> bool:
@@ -137,7 +149,7 @@ class _PublicationAdmission:
 
     def refuse(self) -> None:
         """Late effect-free refusals cannot rewrite an authorized settlement."""
-        with self.pool._lock:
+        with self._attached_pool._lock:
             self._control_violation = True
             if not self.commit_authorized:
                 self.rollback_only = True
@@ -187,7 +199,7 @@ class _PublicationAdmission:
 
     def authorize_owner(self, connection: Any, operation: str, decision: int = sqlite3.SQLITE_OK) -> bool:
         """Authorize only the fixed native operation currently owned here."""
-        with self.pool._lock:
+        with self._attached_pool._lock:
             allowed = (
                 self._current(connection)
                 and self._owner_operation == (operation, self.generation, self.execution)
@@ -237,7 +249,7 @@ class _PublicationAdmission:
 
     def retire(self) -> None:
         """Retire only after verified settlement or checkout invalidation."""
-        with self.pool._lock:
+        with self._attached_pool._lock:
             self.phase = "retired"
             self._owner_operation = None
             self.connection._publication_control = None
@@ -259,6 +271,7 @@ def require_keyword_publication(db: "CharactersRAGDB", conn: Any, *, owner_clien
         or admission.execution != ConnectionState._execution_key()
         or admission.connection is not conn
         or getattr(state, "conn", None) is not conn
+        or conn is None
         or conn._publication_control is not admission
         or not conn.in_transaction
         or (
@@ -314,7 +327,7 @@ def keyword_publication(db: "CharactersRAGDB", *, owner_client_ids: tuple[str, .
 
     admission = _PublicationAdmission(conn, state)
     admission.backend = db.backend
-    pool = admission.backend.get_pool()
+    pool = cast(SQLiteConnectionPool, admission.backend.get_pool())
     manager = TransactionContextManager(db, publication_admission=admission)
     try:
         pool._attach_publication(admission)
@@ -439,6 +452,7 @@ def _admit_postgresql(db: "CharactersRAGDB", admission: _PublicationAdmission) -
 def _postgresql_publication(db: "CharactersRAGDB", *, owner_client_ids: tuple[str, ...] | None) -> Iterator[Any]:
     """Own native PG start/settlement; never adopt caller work or a native context."""
     from ..backends.postgresql_backend import (
+        PostgreSQLBackend,
         PostgreSQLConnectionPool,
         _PublicationPostgreSQLConnection,
         _PublicationPostgreSQLCursor,
@@ -479,7 +493,7 @@ def _postgresql_publication(db: "CharactersRAGDB", *, owner_client_ids: tuple[st
         or not conn._publication_lexical_mode()
         or getattr(state, "tx_depth", 0)
         or getattr(state, "borrowed", False)
-        or db.backend._tx_depth(conn)
+        or cast(PostgreSQLBackend, db.backend)._tx_depth(conn)
         or type(owners) is not tuple
         or not owners
         or any(type(owner) is not str or not owner or owner != db.client_id for owner in owners)

@@ -258,6 +258,69 @@ describe("shared clone operation lifecycle", () => {
     }
   )
 
+  it("uses secure random bytes when HTTP lacks randomUUID", async () => {
+    const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(171))
+    vi.stubGlobal("crypto", { getRandomValues })
+    await create().begin(42, "Research")
+    await flush()
+    expect(getRandomValues).toHaveBeenCalledOnce()
+    expect(api.clone.mock.calls[0][2]).toBe(
+      "abababab-abab-4bab-abab-abababababab"
+    )
+  })
+
+  it("keeps another tab's queued receipt after an initial 404", async () => {
+    let rejectFirst!: (error: unknown) => void
+    let acceptReplay!: (operation: ReturnType<typeof receipt>) => void
+    api.clone
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            acceptReplay = resolve
+          })
+      )
+    await create().begin(42, "Research")
+    await flush()
+    const other = new SharedCloneManager(
+      scope,
+      window.localStorage,
+      api,
+      vi.fn()
+    )
+    try {
+      await other.resume()
+      await flush()
+      expect(api.clone.mock.calls[1].slice(0, 3)).toEqual(
+        api.clone.mock.calls[0].slice(0, 3)
+      )
+      rejectFirst(new TldwApiError("Not found", 404, {}))
+      await flush()
+      expect(manager.rows()[0].issue).toBe("rejected")
+      await other.sync()
+      manager.dispose()
+      create()
+      await flush()
+      manager.refresh()
+      await flush()
+      expect(api.clone).toHaveBeenCalledTimes(2)
+      acceptReplay(receipt())
+      await flush()
+      expect(other.rows()[0]?.operation?.status).toBe("queued")
+      await manager.sync()
+      await flush()
+      expect(manager.rows()[0].entry.operation_id).toBe(operationId)
+      expect(api.clone).toHaveBeenCalledTimes(2)
+    } finally {
+      other.dispose()
+    }
+  })
+
   it.each([422])(
     "clears a definitely rejected %s admission without retrying",
     async (status) => {
@@ -823,7 +886,10 @@ describe("shared clone operation lifecycle", () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(
       manager.rows().find((row) => row.entry.share_id === 1)
-    ).toMatchObject({ pending: false, issue: "uncertain" })
+    ).toMatchObject({
+      pending: false,
+      issue: "uncertain"
+    })
     expect(signal.aborted).toBe(true)
     expect(api.clone.mock.calls.some(([id]) => id === 5)).toBe(true)
     await vi.advanceTimersByTimeAsync(5000)

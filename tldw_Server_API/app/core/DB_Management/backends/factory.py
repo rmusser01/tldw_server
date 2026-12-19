@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock, Thread
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from loguru import logger
 
@@ -196,14 +196,15 @@ def _retire_backend_instance(backend: DatabaseBackend) -> None:
 
     pool_lock = getattr(backend, "_pool_lock", None)
     if pool_lock is not None:
+        sqlite_backend = cast(SQLiteBackend, backend)
         with pool_lock:
             pool = getattr(backend, "_pool", None)
             if pool is not None and hasattr(pool, "_check_publication_lifecycle"):
                 with pool._lock:
                     pool._check_publication_lifecycle()
-                    backend._retired = True
+                    sqlite_backend._retired = True
             else:
-                backend._retired = True
+                sqlite_backend._retired = True
         return
 
     if hasattr(backend, "_retired"):

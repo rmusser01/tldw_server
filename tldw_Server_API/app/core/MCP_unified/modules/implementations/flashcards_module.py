@@ -699,7 +699,7 @@ class FlashcardsModule(BaseModule):
         db = self._open_db(context)
         result = None
         try:
-            card_uuid = args.get("card_uuid")
+            card_uuid = args["card_uuid"]
             updates = dict(args.get("updates", {}))
             expected_version = args.get("expected_version")
             tags = args.get("tags")
@@ -808,7 +808,7 @@ class FlashcardsModule(BaseModule):
     def _set_tags_sync(self, context: Any, args: dict[str, Any]) -> dict[str, Any]:
         db = self._open_db(context)
         try:
-            card_uuid = args.get("card_uuid")
+            card_uuid = args["card_uuid"]
             tags = args.get("tags", [])
             workspace_id = self._workspace_id_from_context(context)
 

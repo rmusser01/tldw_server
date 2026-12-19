@@ -2,6 +2,7 @@ import {
   cloneIdSchema,
   type SharedCloneOperation
 } from "@/types/shared-workspace-clone"
+import { newUuid } from "@/utils/uuid"
 import { getStructuredApiErrorDetail, TldwApiError } from "./tldw/api-error"
 import type { SharedWorkspaceCloneApi } from "./tldw/domains/shared-workspaces"
 import {
@@ -235,7 +236,7 @@ export class SharedCloneManager {
         )
           .slice(0, 248)
           .join("")} (Copy)`,
-        idempotency_key: crypto.randomUUID()
+        idempotency_key: newUuid()
       }
       const room =
         this.states.has(shareId) || this.states.size < CLONE_RECOVERY_LIMIT
@@ -470,7 +471,11 @@ export class SharedCloneManager {
         // A denial can race an admission that has not committed yet.
         const rejected =
           !entry.operation_id && (!admissionUncertain || cloneDenied)
-        const marker = cloneDenied && rejected ? deniedCommand(entry) : null
+        // A share can disappear while another tab admits the same command.
+        const marker =
+          rejected && (cloneDenied || status === 404)
+            ? deniedCommand(entry)
+            : null
         if (
           rejected &&
           (!(await this.updateRecovery(row, marker, controller.signal)) ||

@@ -43,7 +43,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
-import os
 import re
 import sqlite3
 import threading
@@ -976,37 +975,9 @@ class WatchlistsDatabase:
                 self._local.backend_pin = previous_backend
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, str | None, bool]:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-        if backend_mode_env in {"postgres", "postgresql"}:
-            parser = load_comprehensive_config()
-            resolved = get_content_backend(parser)
-            if resolved is None:
-                raise RuntimeError("PostgreSQL content backend requested but not initialized")
-            return (
-                resolved,
-                self._backend_target_key(resolved),
-                True,
-            )
-
-        try:
-            parser = load_comprehensive_config()
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            parser = None
-
-        if parser is not None:
-            try:
-                content_settings = load_content_db_settings(parser)
-                if content_settings.backend_type == BackendType.POSTGRESQL:
-                    resolved = get_content_backend(parser)
-                    if resolved is None:
-                        raise RuntimeError("PostgreSQL content backend requested but not initialized")
-                    return (
-                        resolved,
-                        self._backend_target_key(resolved),
-                        True,
-                    )
-            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-                pass
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
+            return resolved, self._backend_target_key(resolved), True
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
@@ -2678,6 +2649,73 @@ class WatchlistsDatabase:
             sid: SourceRow(tags=tags_map.get(sid, []), **row)  # type: ignore[arg-type]
             for sid, row in rows_by_id.items()
         }
+
+    def sources_for_run(
+        self,
+        source_ids: list[int],
+        tag_names: list[str],
+        group_ids: list[int],
+        *,
+        include_paused: bool = False,
+    ) -> list[SourceRow]:
+        """Select the ordered union once, then hydrate tags in bounded batches."""
+        tags = dedupe_keywords(tag_names)
+        if not (source_ids or tags or group_ids):
+            return []
+        # Bind each ID list once, independently of the driver's parameter limit.
+        values = (
+            "jsonb_array_elements_text(CAST(? AS jsonb)) AS ids(value)"
+            if self.backend.backend_type == BackendType.POSTGRESQL
+            else "json_each(?)"
+        )
+        branches = []
+        params: list[Any] = []
+        if source_ids:
+            branches.append(" ".join(("SELECT CAST(value AS BIGINT) AS id, 0 AS priority FROM", values)))
+            params.append(json.dumps(source_ids))
+        if tags:
+            where, tag_params = self._source_selection(None, tags, None)
+            branches.append(" ".join(("SELECT id, 1 AS priority FROM sources WHERE", where)))
+            params.extend(tag_params)
+        if group_ids:
+            branches.append(
+                " ".join(
+                    (
+                        "SELECT sg.source_id AS id, 2 AS priority FROM source_groups sg",
+                        "JOIN groups g ON g.id = sg.group_id WHERE g.user_id = ?",
+                        "AND g.id IN (SELECT CAST(value AS BIGINT) FROM",
+                        values,
+                        ")",
+                    )
+                )
+            )
+            params.extend((self.user_id, json.dumps(group_ids)))
+        # ADR-116 requires paused sources in run statistics, never in fetches.
+        active = (
+            "(s.active = 1 OR (s.active = 0 AND substr(s.status, 1, 6) = 'paused'))"
+            if include_paused
+            else "s.active = 1"
+        )
+        query = " ".join(
+            (
+                "WITH matches AS (",
+                " UNION ALL ".join(branches),
+                "),",
+                "selected AS (SELECT id, MIN(priority) AS priority FROM matches GROUP BY id)",
+                "SELECT s.id, s.user_id, s.name, s.url, s.source_type, s.active, s.settings_json,",
+                "s.last_scraped_at, s.etag, s.last_modified, s.defer_until, s.status,",
+                "s.consec_not_modified, s.consec_errors, s.last_success_at, s.created_at, s.updated_at",
+                "FROM selected JOIN sources s ON s.id = selected.id WHERE s.user_id = ? AND",
+                active,
+                "ORDER BY selected.priority, s.created_at DESC, s.id DESC",
+            )
+        )
+        rows = self.backend.execute(query, (*params, self.user_id)).rows
+        tags_by_id = self._fetch_tags_for_source_ids(row["id"] for row in rows)
+        selected = {row["id"]: SourceRow(tags=tags_by_id.get(row["id"], []), **row) for row in rows}
+        # Explicit sources follow caller order, then tags and groups are newest first.
+        ordered = dict.fromkeys([*source_ids, *selected])
+        return [selected[sid] for sid in ordered if sid in selected]
 
     def iter_opml_sources(
         self, tag_names: list[str] | None, group_ids: list[int] | None,
@@ -5838,6 +5876,42 @@ class WatchlistsDatabase:
             base_output_prefs=base_output_prefs,
             preset_output_prefs=preset_output_prefs if isinstance(preset_output_prefs, dict) else {},
         )
+
+    def report_exclusions(
+        self, *, run_id: int, included_ids: list[int], explicit: bool, limit: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count exclusions and preview them from one snapshot, even for a zero-size preview."""
+        backend = self.backend
+        # Bind the whole selection once, including runs larger than SQLite's variable limit.
+        selected = (
+            "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text(CAST(? AS JSONB))"
+            if backend.backend_type == BackendType.POSTGRESQL
+            else "SELECT value FROM json_each(?)"
+        )
+        # The default report never treats older ingested rows beyond its own cap as exclusions.
+        status_filter = "" if explicit else "AND si.status <> 'ingested'"
+        rows = backend.execute(
+            f"""
+            WITH excluded AS (
+                SELECT si.id, si.created_at
+                FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE sj.user_id = ? AND si.run_id = ?
+                  AND si.id NOT IN ({selected}) {status_filter}
+            ), preview AS (
+                SELECT id, created_at FROM excluded ORDER BY created_at DESC, id DESC LIMIT ?
+            )
+            SELECT totals.total, si.id, si.title, si.url, si.status, si.queued_for_briefing
+            FROM (SELECT COUNT(*) AS total FROM excluded) totals
+            LEFT JOIN preview p ON TRUE
+            LEFT JOIN scraped_items si ON si.id = p.id
+            ORDER BY p.created_at DESC, p.id DESC
+            """,  # nosec B608 - fixed backend and selection clauses
+            (self.user_id, run_id, json.dumps(included_ids), max(0, limit)),
+        ).rows
+        total = int(rows[0]["total"])
+        return [
+            {key: value for key, value in row.items() if key != "total"} for row in rows if row["id"] is not None
+        ], total
 
     def list_items(
         self,

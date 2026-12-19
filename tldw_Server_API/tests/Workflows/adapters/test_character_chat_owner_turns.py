@@ -83,13 +83,33 @@ def test_two_workflow_owners_reopen_selected_chats_through_http(workflow_account
             )
             assert cancelled == {"__status__": "cancelled"}
         assert db.get_conversation_by_id(conversation_id)["client_id"] == runtime["user_id"]
+        # SQLite caches one handle per executor thread. A growing executor is
+        # not a leak: check transaction settlement and same-thread reuse.
+        from tldw_Server_API.app.core.Character_Chat.modules import character_chat
+
+        load = character_chat.load_owned_global_chat_and_character
+        observations = []
+
+        def observe_load(*args, **kwargs):
+            result = load(*args, **kwargs)
+            connection = db.get_connection()
+            assert not connection.in_transaction
+            observations.append((threading.get_ident(), connection))
+            return result
+
         pool = db.backend.get_pool()
         initial = pool.get_stats()["active_connections"]
-        for _ in range(6):
-            fixture.client.portal.call(
-                messaging.run_character_chat_adapter, {"action": "load", "conversation_id": conversation_id}, runtime
-            )
-        assert pool.get_stats()["active_connections"] == initial
+        handles_by_thread = {}
+        with monkeypatch.context() as patch:
+            patch.setattr(character_chat, "load_owned_global_chat_and_character", observe_load)
+            for _ in range(6):
+                loaded = fixture.client.portal.call(
+                    messaging.run_character_chat_adapter, {"action": "load", "conversation_id": conversation_id}, runtime
+                )
+                assert loaded["history"] == [{"role": "character", "content": "Welcome."}]
+                thread, connection = observations.pop()
+                assert handles_by_thread.setdefault(thread, connection) is connection
+        assert pool.get_stats()["active_connections"] <= initial + len(handles_by_thread)
 
     for i, account in enumerate(users):
         own, other = conversations[i], conversations[1 - i]

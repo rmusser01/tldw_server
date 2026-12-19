@@ -91,6 +91,9 @@ def capture_workspace_tags(
         idempotency_key=token,
     )
     if manifest is not None:
+        keyword_ids = manifest[0].payload["keyword_sync_ids"]
+        if not isinstance(keyword_ids, list) or not all(isinstance(sid, str) for sid in keyword_ids):
+            raise SyncStoreError("workspace_tag_capture_not_ready")
         resume_server_origin_mutation_group(
             service=service,
             dataset_id=key,
@@ -100,7 +103,7 @@ def capture_workspace_tags(
                 idempotency_key=token,
             ),
         )
-        return set(manifest[0].payload["keyword_sync_ids"])
+        return set(keyword_ids)
 
     steps, desired = _plan(db, service, dataset, chat, keywords)
     if steps:

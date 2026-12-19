@@ -8373,6 +8373,8 @@ async def update_chat_session(
                     # Admit the parent before locking the conversation, as deletion
                     # claims the parent before walking scoped children.
                     if scope.scope_type == "workspace":
+                        if scope.workspace_id is None:
+                            raise HTTPException(status_code=400, detail="Workspace ID is required")
                         db._lock_workspace_for_content_write(conn, scope.workspace_id)
                     resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                         chat_id, conn=conn, lock_for_update=True,
@@ -8384,6 +8386,8 @@ async def update_chat_session(
                     # Metadata updates advance the version even for an empty payload.
                     db.update_conversation(chat_id, allowed_update, expected_version)
                     updated_conv = db.get_conversation_by_id(chat_id)
+                    if updated_conv is None:
+                        raise CharactersRAGDBError("Conversation missing after session update")
                     messages = db.get_messages_for_conversation(chat_id, limit=1000)
                     updated_conv['message_count'] = len(messages) if messages else 0
                     response = _convert_db_conversation_to_response(
@@ -8568,6 +8572,8 @@ def _update_chat_settings_sync(
 
         with db.transaction() as conn:
             if scope.scope_type == "workspace":
+                if scope.workspace_id is None:
+                    raise HTTPException(status_code=400, detail="Workspace ID is required")
                 db._lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 chat_id,

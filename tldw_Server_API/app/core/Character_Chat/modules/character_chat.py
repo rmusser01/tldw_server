@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any, Optional, Union
+from typing import Any, Optional, Protocol, Union, cast
 
 from loguru import logger
 from PIL import Image
@@ -1267,6 +1267,14 @@ def post_character_turn(
         raise CharacterTurnWriteError(role) from exc
 
 
+class _MessageMetadataWriter(Protocol):
+    """MessageStore method dynamically delegated by CharactersRAGDB."""
+
+    def set_message_metadata_extra(
+        self, message_id: str, extra: dict[str, Any], *, conn: Any, _advance_history: bool,
+    ) -> bool: ...
+
+
 def post_message_to_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -1336,7 +1344,7 @@ def post_message_to_conversation(
         if isinstance(raw, (bytes, bytearray)) and len(raw) > max_bytes:
             raise InputError(f"Image attachment exceeds maximum size of {max_bytes} bytes")
 
-    msg_payload = {
+    msg_payload: dict[str, str | int | bytes | list[dict[str, Any]] | None] = {
         "id": message_id,
         "conversation_id": conversation_id,
         "sender": sender_name,
@@ -1355,7 +1363,7 @@ def post_message_to_conversation(
         created_id = db.add_message(msg_payload, conn=conn)
         if not created_id:
             raise CharactersRAGDBError("Message publication returned no message ID")
-        if metadata_extra is not None and not db.set_message_metadata_extra(
+        if metadata_extra is not None and not cast(_MessageMetadataWriter, db).set_message_metadata_extra(
             created_id, metadata_extra, conn=conn, _advance_history=False,
         ):
             raise InputError("Failed to retain message references")
@@ -1389,7 +1397,7 @@ def post_message_to_conversation(
                 # A citation failure must not acknowledge an uncited saved answer.
                 with db.transaction() as conn:
                     message_id = db.add_message(msg_payload, conn=conn)
-                    if not message_id or not db.set_message_metadata_extra(
+                    if not message_id or not cast(_MessageMetadataWriter, db).set_message_metadata_extra(
                         message_id, metadata_extra, conn=conn, _advance_history=False
                     ):
                         raise InputError("Failed to retain message references")

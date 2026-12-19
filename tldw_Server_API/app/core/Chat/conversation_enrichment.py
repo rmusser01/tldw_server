@@ -225,8 +225,6 @@ def _publish_local_tags(
     if keywords is None:
         return skipped("manual_override")
     return AutoTagResult(cid, True, "updated", update.get("topic_label"), keywords)
-
-
 def auto_tag_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -283,7 +281,7 @@ def _auto_tag_snapshot(
         return AutoTagResult(conversation_id, False, "insufficient_new_messages", None, [])
     if not messages:
         return AutoTagResult(conversation_id, False, "no_messages", None, [])
-    update = {
+    update: dict[str, str | None] = {
         "topic_last_tagged_at": datetime.now(timezone.utc).isoformat(),
         "topic_last_tagged_message_id": messages[0]["id"],
     }
@@ -338,10 +336,9 @@ def cluster_conversations_for_user(
         client_id=client_id,
         projection=["id", "topic_label", "cluster_id"],
     )
-    clusters: dict[str, dict[str, object]] = {}
+    cluster_titles: dict[str, str] = {}
     changed_by_cluster: dict[str, list[str]] = {}
     updated = 0
-    skipped_opt_out = 0
 
     for conversation in conversations:
         conv_id = conversation.get("id")
@@ -349,7 +346,6 @@ def cluster_conversations_for_user(
             continue
         current_cluster_id = conversation.get("cluster_id")
         if allow_opt_out and current_cluster_id == CLUSTER_ID_OPT_OUT:
-            skipped_opt_out += 1
             continue
 
         label = conversation.get("topic_label")
@@ -361,10 +357,10 @@ def cluster_conversations_for_user(
             cluster_id = CLUSTER_ID_UNCLUSTERED
             cluster_title = "Unclustered"
 
-        bucket = clusters.setdefault(cluster_id, {"title": cluster_title, "members": []})
-        bucket["members"].append(conv_id)
+        cluster_titles.setdefault(cluster_id, cluster_title)
 
-        if current_cluster_id != cluster_id:
+        # A forced pass must also catch a late opt-out from the target cluster.
+        if not allow_opt_out or current_cluster_id != cluster_id:
             changed_by_cluster.setdefault(cluster_id, []).append(conv_id)
 
     # Batched writes: one chunked transactional UPDATE per cluster inside a
@@ -380,12 +376,22 @@ def cluster_conversations_for_user(
                     conn=conn,
                 )
 
-    for cluster_id, data in clusters.items():
-        title = data.get("title") if isinstance(data.get("title"), str) else None
-        members = data.get("members") if isinstance(data.get("members"), list) else []
-        db.upsert_conversation_cluster(cluster_id, title=title, centroid=None, size=len(members))
+    # The batched UPDATE respects opt-outs committed since discovery. Count actual
+    # membership once, including opt-outs from rows that needed no assignment.
+    sizes = db.conversation_store.global_cluster_sizes(client_id=client_id)
+    # The last member can leave before discovery, so its old topic has no title here.
+    empty = [
+        key for key, size in sizes.items()
+        if size == 0 and (key == CLUSTER_ID_UNCLUSTERED or key.startswith("topic-"))
+    ]
+    written = db.conversation_store.clear_empty_cluster_sizes(empty)
+    for cluster_id, title in cluster_titles.items():
+        if sizes.get(cluster_id, 0) > 0 and db.upsert_conversation_cluster(
+            cluster_id, title=title, centroid=None, size=sizes[cluster_id]
+        ):
+            written += 1
 
-    return ClusterResult(updated, skipped_opt_out, len(clusters))
+    return ClusterResult(updated, sizes.get(CLUSTER_ID_OPT_OUT, 0) if allow_opt_out else 0, written)
 
 
 @dataclass

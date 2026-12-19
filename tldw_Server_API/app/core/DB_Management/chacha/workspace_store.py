@@ -968,18 +968,27 @@ class WorkspaceStore:
         Same visibility as ``get_workspace``: a soft-deleted Workspace or one
         under a system operation is not returned.
         """
+        return self._workspace_batch_rows(workspace_ids, inbox_only=False)
+
+    def get_workspace_inbox_entries(self, workspace_ids: list[str]) -> list[dict[str, Any]]:
+        """Read just the name and archive state needed for recipient inbox visibility."""
+        return self._workspace_batch_rows(workspace_ids, inbox_only=True)
+
+    def _workspace_batch_rows(self, workspace_ids: list[str], *, inbox_only: bool) -> list[dict[str, Any]]:
+        """Keep visibility predicates and bind limits identical for both projections."""
         unique_ids = list(dict.fromkeys(workspace_ids))
-        if not unique_ids:
-            return []
+        columns = "id, name, archived" if inbox_only else "*"
+        decode = dict if inbox_only else self._workspace_row_to_dict
         items: list[dict[str, Any]] = []
         for chunk_start in range(0, len(unique_ids), 500):
-            chunk = unique_ids[chunk_start:chunk_start + 500]
+            chunk = unique_ids[chunk_start : chunk_start + 500]
+            placeholders = ",".join("?" * len(chunk))
             query = (
-                "SELECT * FROM workspaces WHERE id IN (" + ",".join("?" * len(chunk)) + ")"  # nosec B608 - placeholders only; values bound
-                " AND system_operation_state IS NULL AND deleted = 0"
+                f"SELECT {columns} FROM workspaces WHERE id IN ({placeholders})"  # nosec B608 - fixed projections and bind markers
+                " AND system_operation_state IS NULL AND deleted = FALSE"
             )
             cursor = self._ctx.execute_query(query, tuple(chunk), read_only=True)
-            items.extend(self._workspace_row_to_dict(row) for row in cursor.fetchall())
+            items.extend(decode(row) for row in cursor.fetchall())
         return items
 
     def preview_storage_ready(self, *, owner_id: str) -> bool:
@@ -4187,6 +4196,17 @@ class WorkspaceStore:
     ) -> dict[str, Any] | None:
         """Fetch a workspace source by id."""
         return self._get_workspace_source(workspace_id, source_id, include_deleted=include_deleted)
+
+    def get_workspace_source_for_preview(self, workspace_id: str, source_id: str) -> dict[str, Any] | None:
+        """Resolve one link by its workspace-scoped key without materializing the source directory."""
+        cursor = self._ctx.execute_query(
+            """SELECT workspace_id, id, media_id, title, source_type, url
+               FROM workspace_sources WHERE workspace_id = ? AND id = ?""",
+            (workspace_id, source_id),
+            read_only=True,
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def list_workspace_sources(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all sources for a workspace ordered by position."""

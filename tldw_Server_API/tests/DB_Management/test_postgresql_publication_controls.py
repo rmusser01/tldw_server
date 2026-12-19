@@ -868,6 +868,44 @@ def test_pg_confirmed_commit_then_cleanup_failure_reports_committed(publication_
         db.workspace_store.upsert_workspace("fresh", "Fresh")
 
 
+def test_pg_publication_pins_schema_before_dispatch(publication_db):
+    """A retained cursor cannot redirect unqualified writes away from the locked schema."""
+    db = publication_db
+    raw = db.get_connection()._connection
+    raw.execute("CREATE SCHEMA shadow")
+    raw.execute("CREATE TABLE shadow.workspaces (LIKE public.workspaces)")
+    raw.execute("SET search_path TO public, shadow")
+    raw.commit()
+    before = _baseline(db)
+    for command in (
+        "SET LOCAL search_path TO shadow, public",
+        'SET SESSION /* path */ "search_path" = shadow',
+        "RESET search_path",
+        "SET SCHEMA 'shadow'",
+        "SET LOCAL SCHEMA 'shadow'",
+        "SET search_path FROM CURRENT",
+        r'SET U&"search\005fpath" TO shadow',
+        "SELECT pg_catalog.set_config('search_path', 'shadow', true)",
+        r"""SELECT U&"set\005fconfig"('search_path', 'shadow', true)""",
+        "SET LOCAL ROLE NONE",
+        "RESET ROLE",
+        "SET LOCAL SESSION AUTHORIZATION DEFAULT",
+        "RESET SESSION AUTHORIZATION",
+    ):
+        with raw.cursor() as cursor, pytest.raises(CharactersRAGDBError):
+            with db._keyword_publication():
+                assert db._connection_state().publication_admission.schema_name == "public"
+                db.workspace_store.upsert_workspace("pending", "Pending")
+                with pytest.raises(PublicationControlError):
+                    cursor.execute(command)
+                with Cursor(raw) as probe:
+                    assert probe.execute("SHOW search_path").fetchone()["search_path"] == "public, shadow"
+                _observe(db, before, guarded=True)
+        _observe(db, before)
+    assert raw.execute("SELECT * FROM shadow.workspaces").fetchall() == []
+    raw.rollback()
+
+
 def test_pg_catalog_aliases_resolve_same_real_schema_and_keys(publication_db):
     db = publication_db
     raw = db.get_connection()._connection

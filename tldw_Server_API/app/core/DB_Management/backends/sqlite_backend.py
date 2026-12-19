@@ -14,11 +14,12 @@ import threading
 import time
 import urllib.parse as _url
 import weakref
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from types import GetSetDescriptorType
+from typing import Any, Optional, Union, cast
 
 from loguru import logger as _loguru_logger
 from sqlglot.dialects import Dialect
@@ -267,6 +268,7 @@ class _PublicationSQLiteConnection(sqlite3.Connection):
                     self._check_publication_control("binding")
 
         def snapshot(parameters: Any) -> tuple[Any, ...] | dict[str, Any]:
+            values: Iterable[object]
             if type(parameters) is dict:
                 items = tuple(parameters.items())
                 if any(type(key) is not str for key, _ in items):
@@ -522,21 +524,21 @@ class _PublicationSQLiteConnection(sqlite3.Connection):
 
     @property
     def isolation_level(self):
-        return sqlite3.Connection.isolation_level.__get__(self)
+        return super().isolation_level
 
     @isolation_level.setter
     def isolation_level(self, value):
         self._check_publication_control("mode")
-        sqlite3.Connection.isolation_level.__set__(self, value)
+        cast(GetSetDescriptorType, vars(sqlite3.Connection)["isolation_level"]).__set__(self, value)
 
     @property
     def autocommit(self):
-        return sqlite3.Connection.autocommit.__get__(self)
+        return super().autocommit
 
     @autocommit.setter
     def autocommit(self, value):
         self._check_publication_control("mode")
-        sqlite3.Connection.autocommit.__set__(self, value)
+        cast(GetSetDescriptorType, vars(sqlite3.Connection)["autocommit"]).__set__(self, value)
 
 
 class SQLiteConnectionPool(ConnectionPool):
@@ -622,7 +624,7 @@ class SQLiteConnectionPool(ConnectionPool):
             conn = getattr(self._local, "connection", None) or self._connections.get(thread_id)
             control = getattr(conn, "_publication_control", None)
             if control is not None:
-                return control.acquire(conn)
+                return cast(sqlite3.Connection, control.acquire(conn))
             if self._closed:
                 raise DatabaseError("Connection pool is closed")
         self._prune_dead_threads()
@@ -630,7 +632,7 @@ class SQLiteConnectionPool(ConnectionPool):
             conn = getattr(self._local, "connection", None) or self._connections.get(thread_id)
             control = getattr(conn, "_publication_control", None)
             if control is not None:
-                return control.acquire(conn)
+                return cast(sqlite3.Connection, control.acquire(conn))
             if self._closed:
                 raise DatabaseError("Connection pool is closed")
             if not hasattr(self._local, "connection") or self._local.connection is None:
@@ -664,7 +666,8 @@ class SQLiteConnectionPool(ConnectionPool):
             check_same_thread=False,
             isolation_level=None,  # Autocommit mode
             uri=self._use_uri,
-            autocommit=sqlite3.LEGACY_TRANSACTION_CONTROL,
+            # Typeshed only models bool; pass the native sentinel unchanged.
+            autocommit=cast(bool, sqlite3.LEGACY_TRANSACTION_CONTROL),
         )
 
         try:
@@ -903,7 +906,7 @@ class SQLiteBackend(DatabaseBackend):
             check_same_thread=False,
             isolation_level=None,
             uri=use_uri,
-            autocommit=sqlite3.LEGACY_TRANSACTION_CONTROL,
+            autocommit=cast(bool, sqlite3.LEGACY_TRANSACTION_CONTROL),
         )
 
         try:

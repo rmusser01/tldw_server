@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.Embeddings.provider_runtime import (
     get_or_create_gauge,
     get_or_create_histogram,
 )
+from tldw_Server_API.app.core.Embeddings.redis_pipeline import load_queues
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingDomainError,
     EmbeddingInputError,
@@ -172,11 +173,11 @@ def _tenant_rps_runtime() -> int:
 
 async def _orchestrator_depth_and_age(client: aioredis.Redis) -> tuple[int, float]:
     """Return (max_queue_depth, max_queue_age_seconds) for core embeddings queues."""
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+    queues = load_queues()
     depths = []
     ages = []
     now = time.time()
-    for q in queues:
+    for q in queues.streams.values():
         try:
             d = await client.xlen(q)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
@@ -792,21 +793,20 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
         now_ts = _now()
 
     # Build the same structure as get_dlq_stats and add queue ages and stage flags
-    queues = ["embeddings:chunking", "embeddings:embedding", "embeddings:storage", "embeddings:content"]
+    queues = load_queues()
     depths: dict[str, int] = {}
     dlq_depths: dict[str, int] = {}
     ages: dict[str, float] = {}
     # Optional per-priority depths when priority routing is enabled
     priority_enabled = str(os.getenv("EMBEDDINGS_PRIORITY_ENABLED", "false")).lower() in ("1", "true", "yes")
     priority_depths: dict[str, dict[str, int]] = {"chunking": {}, "embedding": {}, "storage": {}, "content": {}}
-    for q in queues:
+    for stage, q in queues.streams.items():
         try:
             depths[q] = await client.xlen(q)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             depths[q] = 0
         # Expose per-priority sub-queue depths (high/normal/low)
         if priority_enabled:
-            stage = q.split(":", 1)[1]
             for pr in ("high", "normal", "low"):
                 sub = f"{q}:{pr}"
                 try:
@@ -826,7 +826,7 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
                 ages[q] = 0.0
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             ages[q] = 0.0
-        dq = f"{q}:dlq"
+        dq = queues.dlq_stream(stage)
         try:
             dlq_depths[dq] = await client.xlen(dq)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:

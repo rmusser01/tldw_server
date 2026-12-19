@@ -542,6 +542,20 @@ async def _resolve_recipient_clone_access(
         raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
 
 
+async def _load_recipient_workspace_source(context: Any, source_id: str) -> dict[str, Any] | None:
+    """Look up the canonical source link only in the authorized owner's workspace."""
+    from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
+
+    try:
+        owner_db = await get_chacha_db_for_owner(context.owner_user_id)
+        source: dict[str, Any] | None = await run_in_threadpool(
+            owner_db.workspace_store.get_workspace_source_for_preview, context.workspace_id, source_id
+        )
+        return source
+    except Exception as exc:
+        raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
+
+
 async def _load_recipient_workspace_sources(context: Any) -> list[dict[str, Any]]:
     """Open the authorized owner's workspace DB only after access resolution."""
     from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
@@ -1420,7 +1434,7 @@ def _recipient_preview_text_projection(
     }
 
 
-async def _build_recipient_source_preview(
+def _build_recipient_source_preview(
     context: Any,
     source: dict[str, Any],
     *,
@@ -1786,7 +1800,9 @@ async def shared_with_me(
                 if store is None:
                     continue
                 try:
-                    batch_reader = getattr(store, "get_workspaces_by_ids", None)
+                    batch_reader = getattr(store, "get_workspace_inbox_entries", None)
+                    if not callable(batch_reader):
+                        batch_reader = getattr(store, "get_workspaces_by_ids", None)
                     if callable(batch_reader):
                         rows = await run_in_threadpool(batch_reader, ids)
                     else:
@@ -2317,14 +2333,11 @@ async def preview_shared_workspace_source(
         share_id=share_id,
         recipient_user_id=user.id,
     )
-    sources = await _load_recipient_workspace_sources(context)
-    source = next(
-        (candidate for candidate in sources if str(candidate.get("id") or "") == source_id),
-        None,
-    )
+    source = await _load_recipient_workspace_source(context, source_id)
     if source is None:
         raise _recipient_http_error(404, "shared_workspace_not_found")
-    payload = await _build_recipient_source_preview(
+    payload = await run_in_threadpool(
+        _build_recipient_source_preview,
         context,
         source,
         max_chars=max_chars,

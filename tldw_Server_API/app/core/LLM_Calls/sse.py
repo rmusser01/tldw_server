@@ -131,11 +131,11 @@ def normalize_provider_line(
                 # Preserve control line without dispatching a blank line
                 return ensure_sse_control_line(f"{name}: {value}")
             with contextlib.suppress(Exception):
-                logger.debug(f"Dropping provider control line: {stripped}")
+                logger.debug("Dropping provider control line ({} characters)", len(stripped))
             return None
     if stripped.startswith(":"):
         with contextlib.suppress(Exception):
-            logger.debug(f"Dropping provider comment line: {stripped}")
+            logger.debug("Dropping provider comment line ({} characters)", len(stripped))
         return None
 
     if stripped.startswith("data:"):

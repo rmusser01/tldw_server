@@ -260,10 +260,9 @@ class VNAssetPackService:
         return response
 
     def list_packs(self) -> list[VNAssetPackResponse]:
-        return [
-            self._pack_response(pack)
-            for pack in self.repo.list_packs(owner_user_id=self.owner_user_id)
-        ]
+        packs = self.repo.list_packs(owner_user_id=self.owner_user_id)
+        counts = self.repo.planned_output_counts(owner_user_id=self.owner_user_id)
+        return [self._pack_response(pack, planned_output_count=counts.get(pack["id"], 0)) for pack in packs]
 
     def list_packs_for_setup(
         self,
@@ -279,7 +278,7 @@ class VNAssetPackService:
             offset=offset,
         )
         return [
-            self._pack_response(pack, include_planned_output_count=False)
+            self._pack_response(pack, planned_output_count=0)
             for pack in rows
         ], has_more
 
@@ -320,10 +319,8 @@ class VNAssetPackService:
             variant_count=variant_count,
             max_items=self.item_limit,
         )
-        existing_total = self._planned_output_count(pack_id)
-        matrix_total = sum(slot.variant_count for slot in matrix_slots)
-        self._enforce_item_limit(existing_total + matrix_total)
         created_rows = self.repo.create_slots_for_matrix(
+            item_limit=self.item_limit,
             pack_id=pack_id,
             slot_specs=[_slot_create_spec(slot) for slot in matrix_slots],
         )
@@ -337,9 +334,9 @@ class VNAssetPackService:
         self._require_pack(pack_id)
         if request.depends_on_slot_id is not None:
             self._require_slot_in_pack(pack_id, request.depends_on_slot_id)
-        self._enforce_item_limit(self._planned_output_count(pack_id) + request.variant_count)
         try:
             created = self.repo.create_slot(
+                item_limit=self.item_limit,
                 pack_id=pack_id,
                 asset_type=request.asset_type,
                 slot_key=request.slot_key,
@@ -388,12 +385,8 @@ class VNAssetPackService:
             for row in self.repo.list_slots(pack_id)
         ):
             raise ValueError("slot_already_exists")
-        if "variant_count" in fields:
-            current_total = self._planned_output_count(pack_id)
-            new_total = current_total - int(slot["variant_count"]) + int(fields["variant_count"])
-            self._enforce_item_limit(new_total)
         try:
-            updated = self.repo.update_slot(slot_id, fields)
+            updated = self.repo.update_slot(slot_id, fields, item_limit=self.item_limit)
         except sqlite3.IntegrityError as exc:
             raise ValueError("slot_already_exists") from exc
         if updated is None:
@@ -1421,7 +1414,7 @@ class VNAssetPackService:
         self,
         row: Mapping[str, Any],
         *,
-        include_planned_output_count: bool = True,
+        planned_output_count: int | None = None,
     ) -> VNAssetPackResponse:
         pack_id = int(row["id"])
         return VNAssetPackResponse(
@@ -1442,9 +1435,7 @@ class VNAssetPackService:
             style_lock=_loads_optional_json(row["style_lock_json"]),
             generation_budget=_loads_optional_json(row["generation_budget_json"]),
             planned_output_count=(
-                self._planned_output_count(pack_id)
-                if include_planned_output_count
-                else 0
+                self._planned_output_count(pack_id) if planned_output_count is None else planned_output_count
             ),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -1606,7 +1597,8 @@ class VNAssetPackService:
         )
 
     def _planned_output_count(self, pack_id: int) -> int:
-        return sum(int(slot["variant_count"]) for slot in self.repo.list_slots(pack_id))
+        counts = self.repo.planned_output_counts(owner_user_id=self.owner_user_id, pack_id=pack_id)
+        return counts.get(pack_id, 0)
 
     def _enforce_pack_item_limit(self, pack_id: int) -> None:
         self._enforce_item_limit(self._planned_output_count(pack_id))

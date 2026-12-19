@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from tldw_Server_API.app.core.VN_Play.constants import ERROR_INVALID_CHOICE_ID
@@ -44,6 +44,7 @@ def _execute_script_program(
     choice_id: str | None,
     seed: str | None,
     max_steps: int = MAX_SCRIPT_EXECUTION_STEPS,
+    on_label_enter: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run a deterministic script segment until the next visible boundary."""
     if not isinstance(program, Mapping):
@@ -79,6 +80,8 @@ def _execute_script_program(
         ops = labels.get(label)
         if not isinstance(ops, list):
             raise VNPlayTurnError("script_label_missing")
+        if index == 0 and on_label_enter is not None:
+            on_label_enter(label)
         if index >= len(ops):
             ended = True
             break

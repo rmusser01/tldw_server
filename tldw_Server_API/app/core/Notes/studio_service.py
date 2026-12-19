@@ -402,6 +402,8 @@ class NotesStudioService:
                     )
                     note_version = int(captured["version"])
                 with self.db.transaction() if coordinator is not None else nullcontext(conn) as sidecar_conn:
+                    if sidecar_conn is None:
+                        raise RuntimeError("Studio regeneration requires a database connection")
                     updated_studio_document = self._persist_regenerated_sections(
                         conn=sidecar_conn,
                         note_id=note_id,

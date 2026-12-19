@@ -444,8 +444,12 @@ the existing `manifest` shape:
 manifest feature tokens into supported and unsupported sets. `integrity`
 summarizes file inventory verification. `lossiness` counts content-envelope
 lossiness modes, and `source_refs` counts source reference resolution statuses.
-`warnings` and `errors` are report-level messages; integrity errors in preview
-become blocking validation errors during v1.1 import.
+For v1.1, preview reports the same pre-import blockers in `errors` as the
+importer. These include missing required payloads, images and bundled media,
+checksum problems and unsupported features subject to `reject_import`.
+Warning-only feature policies still allow import. Each verified file counts
+once even if the inventory lists it multiple times. Conflicting digests for
+the same extracted path block import and exclude that file from the count.
 
 ### 3A. List OpenWebUI Import Scopes
 

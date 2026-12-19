@@ -3164,7 +3164,7 @@ class FlashcardStore:
                     height,
                     now,
                     now,
-                    False,
+                    self._flashcard_flag(False),
                     self._ctx.client_id,
                     1,
                 )
@@ -3701,6 +3701,7 @@ class FlashcardStore:
     ) -> _FlashcardKeywordSnapshot:
         """Read the pre-mutation ordering of cards linked to the affected identities."""
         require_keyword_publication(self._ctx.db, conn)
+        params: tuple[str | int, ...]
         owner, params = self._flashcard_owner_filter("f")
         if replacing_flashcard_id is not None:
             owner += " AND f.id <> ?"

@@ -85,7 +85,7 @@ class KeywordStore:
                     raise ConflictError(  # noqa: TRY003
                         f"keywords '{text}' already exists and is active.", entity="keywords", entity_id=text,
                     )
-                return self._create_or_restore_keyword(conn, text, current)["id"]
+                return int(self._create_or_restore_keyword(conn, text, current)["id"])
         except (sqlite3.Error, BackendDatabaseError) as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError("Keyword already exists", entity="keywords") from None  # noqa: TRY003
@@ -150,8 +150,8 @@ class KeywordStore:
         if row is None or (row["deleted"] and row["merged_into_sync_id"] is None):
             return None
         if row["deleted"]:
-            return self._resolve_merged_keyword(conn, row)["id"]
-        return row["id"]
+            return int(self._resolve_merged_keyword(conn, row)["id"])
+        return int(row["id"])
 
 
     def resolve_keyword_link_id(self, conn: Any, keyword_id: int, *, operation: str) -> int:
@@ -159,7 +159,7 @@ class KeywordStore:
         require_keyword_publication(self._ctx.db, conn)
         row = self._keyword_row(conn, keyword_id)
         if row is not None and row["deleted"] and row["merged_into_sync_id"] is not None:
-            return self._resolve_merged_keyword(conn, row)["id"]
+            return int(self._resolve_merged_keyword(conn, row)["id"])
         if operation == "unlink" and self._ctx.backend_type == BackendType.SQLITE:
             return keyword_id
         self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id)
@@ -206,17 +206,17 @@ class KeywordStore:
 
         created_by_identity: dict[str, dict[str, Any]] = {}
         resolved_by_text: dict[str, dict[str, Any]] = {}
-        for text, row in matches.items():
-            if row is None:
+        for text, match in matches.items():
+            if match is None:
                 identity = normalize_keyword_identity(text)
                 if identity not in created_by_identity:
                     created_by_identity[identity] = self._create_or_restore_keyword(conn, text, None)
                 resolved_by_text[text] = created_by_identity[identity]
             else:
-                keyword_id = row["id"]
+                keyword_id = match["id"]
                 if keyword_id not in resolved_by_id:
                     resolved_by_id[keyword_id] = self._create_or_restore_keyword(
-                        conn, text, row, replacing_flashcard_id=replacing_flashcard_id,
+                        conn, text, match, replacing_flashcard_id=replacing_flashcard_id,
                     )
                 resolved_by_text[text] = resolved_by_id[keyword_id]
 
@@ -313,6 +313,7 @@ class KeywordStore:
     ) -> dict[str, dict[str, Any] | None]:
         """Match each spelling by index, then scan the owner once for unresolved identities."""
         table = self._ctx.map_table("keywords")
+        owner_params: tuple[str | int, ...]
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         where = "1 = 1" if include_deleted else f"deleted = {self._deleted_literal(False)}"
         if exclude_id is not None:
@@ -573,7 +574,7 @@ class KeywordStore:
             )
         if deleted.rowcount != expected["source_count"]:
             raise CharactersRAGDBError("Keyword merge relationship deletion was incomplete")  # noqa: TRY003
-        return insert_cursor.rowcount
+        return int(insert_cursor.rowcount)
 
     def synchronized_merge_snapshot(
         self,

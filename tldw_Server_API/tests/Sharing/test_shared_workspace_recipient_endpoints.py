@@ -787,11 +787,11 @@ def test_preview_resolves_canonical_source_membership_and_focus(api_factory, mon
     events: list[str] = []
     service = _AccessService(events=events)
 
-    async def _sources(context):
-        events.append("sources")
-        return [_source(1)]
+    async def _lookup(context, source_id):
+        events.append(f"lookup:{source_id}")
+        return _source(1) if source_id == "source-001" else None
 
-    async def _preview(context, source, *, max_chars, chunk_limit, chunk_index):
+    def _preview(context, source, *, max_chars, chunk_limit, chunk_index):
         events.append(f"preview:{source['id']}:{chunk_index}:{max_chars}:{chunk_limit}")
         return {
             "source_id": source["id"],
@@ -817,7 +817,7 @@ def test_preview_resolves_canonical_source_membership_and_focus(api_factory, mon
             "generated_at": "2026-08-21T20:00:00+00:00",
         }
 
-    monkeypatch.setattr(sharing, "_load_recipient_workspace_sources", _sources)
+    monkeypatch.setattr(sharing, "_load_recipient_workspace_source", _lookup)
     monkeypatch.setattr(sharing, "_build_recipient_source_preview", _preview)
     client, _service = api_factory(service=service)
 
@@ -827,7 +827,7 @@ def test_preview_resolves_canonical_source_membership_and_focus(api_factory, mon
     )
 
     assert response.status_code == 200
-    assert events == ["access:42:9", "sources", "preview:source-001:7:3000:3"]
+    assert events == ["access:42:9", "lookup:source-001", "preview:source-001:7:3000:3"]
     serialized = response.text.lower()
     assert "media_id" not in serialized
     assert "chunk_uuid" not in serialized
@@ -922,15 +922,15 @@ def test_preview_overlap_does_not_mark_fully_emitted_primary_text_truncated() ->
 def test_preview_missing_source_is_neutral_and_does_not_open_media(api_factory, monkeypatch) -> None:
     preview_called = False
 
-    async def _sources(context):
-        return [_source(1)]
+    async def _lookup(context, source_id):
+        return _source(1) if source_id == "source-001" else None
 
-    async def _preview(*args, **kwargs):
+    def _preview(*args, **kwargs):
         nonlocal preview_called
         preview_called = True
         raise AssertionError("preview must not open media")
 
-    monkeypatch.setattr(sharing, "_load_recipient_workspace_sources", _sources)
+    monkeypatch.setattr(sharing, "_load_recipient_workspace_source", _lookup)
     monkeypatch.setattr(sharing, "_build_recipient_source_preview", _preview)
     client, _service = api_factory()
 

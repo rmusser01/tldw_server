@@ -16,6 +16,14 @@ PocketTTS note:
 - This page documents public request inputs only. Provider-internal `extra_params` keys are intentionally omitted.
 - Audio Studio Narration, Podcast, and Briefing speech generation use server-managed Audio Studio jobs over the configured TTS providers. See [Audio Studio](https://github.com/rmusser01/tldw_server/blob/main/Docs/Audio_Studio.md) for project, revision, artifact, render, and migration behavior.
 
+## Uploading custom voices
+
+Send a multipart request to `POST /api/v1/audio/voices/upload` with `file`, `name` and a target `provider` (default `vibevoice`). Optionally include `description` and `reference_text`. Use the returned `voice_id` as `custom:<voice_id>` in speech requests.
+
+The upload limit is 10 MiB for Higgs and ElevenLabs, 20 MiB for Chatterbox, NeuTTS and both PocketTTS runtimes, and 50 MiB for other supported providers. Empty or oversized recordings return HTTP 400. Invalid form fields return HTTP 422.
+
+ElevenLabs receives mono MP3 at 44.1 kHz. Other providers receive mono WAV at the target sample rate. The server checks the recording itself before registration. If conversion is required, FFmpeg must be available. A conversion or decoding failure returns HTTP 400 and leaves the recording unregistered.
+
 OmniVoice note:
 
 - `omnivoice` is a first-class local provider backed by a managed loopback sidecar runtime.
@@ -101,7 +109,7 @@ OpenRouter's official speech catalog, and is a published top-provider rate,
 not a guarantee of the final bill or the rate on other routes. A live quote
 is ranked only when the row has a valid prompt rate, explicit zero completion,
 and no extra pricing fields. See the
-[setup guide](../STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
+[setup guide](https://github.com/rmusser01/tldw_server/blob/dev/Docs/STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
 administrator overrides.
 
 For explicit gateway synthesis, successful responses include:
@@ -332,6 +340,10 @@ Streaming variant (Python):
     - `disable_phoneme_overrides`: boolean kill-switch for this request
     - `phoneme_overrides_enabled`: explicit on/off flag (overrides provider default)
   - Runtime precedence for Kokoro overrides: `request > provider > global`.
+  - Kokoro matches terms against the original input, ignoring case and requiring word boundaries unless `boundary` is false.
+    Longer terms win overlaps. Equal-length ties follow merged rule order.
+    A pronunciation is emitted once as a literal. For example, mapping `Kokoro` to `ko` and `ko` to `kə` turns
+    `Kokoro ko` into `[[ko]] [[kə]]`.
 
   ———
 

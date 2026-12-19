@@ -127,14 +127,13 @@ def sync_profile(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """
     profile = SimpleNamespace(service=_profile_service(), error=None, lookups=[])
 
-    def storage_exists(user_id: str) -> bool:
+    def existing_service(user_id: str) -> Any:
         profile.lookups.append(user_id)
         if profile.error is not None:
             raise profile.error
-        return profile.service is not None
+        return profile.service
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user", storage_exists)
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user", lambda _user: profile.service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user", existing_service)
     return profile
 
 

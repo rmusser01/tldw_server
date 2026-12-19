@@ -1495,13 +1495,13 @@ def _get_active_server_origin_sync_service(
     from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_unconfigured_default
 
     from .chat_first_link import CHAT_DOMAINS
-    from .factory import sync_v2_service_for_user, sync_v2_storage_exists_for_user
+    from .factory import existing_sync_v2_service_for_user
 
-    if not sync_v2_storage_exists_for_user(user_id):
+    service = existing_sync_v2_service_for_user(user_id)
+    if service is None:
         if not chat_only:
             require_unconfigured_default(user_id)
         return None
-    service = sync_v2_service_for_user(user_id)
     default = service._profile_manager()._default_personal_dataset(user_id, check_notes=False)
     if not chat_only and service.notes_deletion_home is not None:
         service.notes_deletion_home.require_default_selection(user_id, default.dataset_id if default else None)

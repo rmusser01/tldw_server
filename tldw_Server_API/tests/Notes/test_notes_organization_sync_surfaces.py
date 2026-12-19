@@ -46,6 +46,7 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import capture_server_origin
 from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     SyncServerOriginBatchAppendError,
 )
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.WebClipper.schemas import WebClipperSaveRequest
 from tldw_Server_API.app.core.WebClipper.service import WebClipperService
 from tldw_Server_API.tests.Sync.notes_organization_test_support import build_ready_notes_sync_stack
@@ -472,8 +473,7 @@ def tag_stack(request, tmp_path, monkeypatch):
     request.addfinalizer(db.close_all_connections)
     from tldw_Server_API.app.core.Sync.v2 import factory
 
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _: True)
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _: service)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _: service)
     service.workspace_access_checker = lambda owner, wid, permission: (
         owner == "user-1" and wid in {"billing", "other"} and permission == "sync"
     )
@@ -1017,8 +1017,7 @@ def test_active_service_lookup_propagates_store_failure(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(store, "list_datasets_for_user", fail_lookup)
 
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _user_id: True)
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _user_id: failing_service)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _user_id: failing_service)
 
     with pytest.raises(SyncStoreError, match="lookup failed"):
         server_origin.get_active_server_origin_sync_service_for_user("user-1")
@@ -1032,10 +1031,9 @@ def test_active_service_lookup_returns_none_only_for_authoritative_inactive_stat
 ) -> None:
     from tldw_Server_API.app.core.Sync.v2 import factory
 
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _user_id: storage_exists)
     _, store, service = build_ready_notes_sync_stack(tmp_path)
     monkeypatch.setattr(store, "list_datasets_for_user", lambda _owner: [])
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _user_id: service)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _user_id: service if storage_exists else None)
 
     assert server_origin.get_active_server_origin_sync_service_for_user("user-1") is None
 

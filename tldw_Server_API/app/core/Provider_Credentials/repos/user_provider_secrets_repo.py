@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeStatus,
     _validate_positive_id,
 )
+from tldw_Server_API.app.core.AuthNZ.repository_readiness import ensure_repository_ready
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
     provider_lookup_names,
@@ -32,6 +33,10 @@ class AuthnzUserProviderSecretsRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
+        """Verify storage once per pool generation."""
+        await ensure_repository_ready(self.db_pool, "user_provider_secrets", self._check_schema)
+
+    async def _check_schema(self) -> None:
         """Ensure user_provider_secrets schema exists."""
         try:
             if getattr(self.db_pool, "pool", None) is not None:
@@ -54,6 +59,8 @@ class AuthnzUserProviderSecretsRepo:
                 ok = await ensure_user_provider_secrets_pg(self.db_pool)
                 if not ok:
                     raise RuntimeError("PostgreSQL user_provider_secrets schema ensure failed")
+                async with self.db_pool.transaction() as conn:
+                    await validate_postgres_user_provider_secrets_runtime(conn)
                 return
 
             row = await self.db_pool.fetchone(
@@ -647,33 +654,40 @@ class AuthnzUserProviderSecretsRepo:
             )
             raise
 
-    async def touch_last_used(self, user_id: int, provider: str, used_at: datetime) -> None:
+    async def touch_last_used(
+        self, user_id: int, provider: str, used_at: datetime,
+        expected_blob: str | None = None,
+    ) -> None:
+        """Stamp usage only while the selected stored provider and envelope are active."""
         try:
-            row = await self.fetch_secret_for_user(user_id, provider)
-            if row is None:
-                return
-            stored_provider = str(row.get("provider") or "")
+            if expected_blob is None:
+                # Older callers supply a canonical name without a selected row.
+                row = await self.fetch_secret_for_user(user_id, provider)
+                if row is None:
+                    return
+                provider = str(row["provider"])
+                expected_blob = row["encrypted_blob"]
             if getattr(self.db_pool, "pool", None) is not None:
-                ts = self._normalize_datetime_for_postgres(used_at)
                 await self.db_pool.execute(
                     """
-                    UPDATE user_provider_secrets
-                    SET last_used_at = $1, updated_at = $1
-                    WHERE user_id = $2 AND provider = $3 AND revoked_at IS NULL
+                    UPDATE public.user_provider_secrets
+                    SET last_used_at = $1
+                    WHERE user_id = $2 AND provider = $3 AND encrypted_blob = $4
+                      AND revoked_at IS NULL
                     """,
-                    ts,
-                    user_id,
-                    stored_provider,
+                    used_at,
+                    user_id, provider, expected_blob,
                 )
                 return
 
             await self.db_pool.execute(
                 """
                 UPDATE user_provider_secrets
-                SET last_used_at = ?, updated_at = ?
-                WHERE user_id = ? AND provider = ? AND revoked_at IS NULL
+                SET last_used_at = ?
+                WHERE user_id = ? AND provider = ? AND encrypted_blob = ?
+                  AND revoked_at IS NULL
                 """,
-                (used_at.isoformat(), used_at.isoformat(), user_id, stored_provider),
+                (used_at.isoformat(), user_id, provider, expected_blob),
             )
         except Exception as exc:
             logger.bind(error_type=type(exc).__name__).error(

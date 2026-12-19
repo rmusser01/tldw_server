@@ -298,6 +298,14 @@ class NotesOrganizationMaterializer:
                 )
             return conflict
 
+        object_id = envelope.object_id
+        if object_id is None:
+            return self._mark_projection_failed(
+                envelope,
+                store=store,
+                exc=ValueError("Stored Sync envelope is missing an object ID"),
+                record_status=not already_applied,
+            )
         try:
             if envelope.schema_version != 1:
                 raise ValueError("Notes organization schema version must be 1")
@@ -306,7 +314,7 @@ class NotesOrganizationMaterializer:
                 envelope.operation,
                 envelope.payload,
             )
-            validate_organization_object_id(envelope.domain, envelope.object_id, payload)
+            validate_organization_object_id(envelope.domain, object_id, payload)
 
             if envelope.device_id == "server-origin" and envelope.routing_metadata.get("source") == "workspace-auto-tag":
                 dataset = store.get_dataset(envelope.dataset_id)
@@ -328,11 +336,11 @@ class NotesOrganizationMaterializer:
                     guard_before(conn)
                     # Recheck under the same product locks without repairing newer local state.
                     if envelope.domain == "notes.keyword":
-                        resource = projection.get_resource(envelope.domain, envelope.object_id, conn=conn)
+                        resource = projection.get_resource(envelope.domain, object_id, conn=conn)
                         matches = resource is not None and not resource.deleted and resource.name == payload["keyword"]
                     else:
                         matches = projection.relationship_present(
-                            domain=envelope.domain, object_id=envelope.object_id, payload=payload,
+                            domain=envelope.domain, object_id=object_id, payload=payload,
                         )
                     if not matches:
                         raise ConflictError("Applied Notes organization projection no longer matches")
@@ -341,7 +349,7 @@ class NotesOrganizationMaterializer:
             if envelope.domain in _RESOURCE_DOMAINS:
                 projection.apply_resource(
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     operation=envelope.operation,
                     payload=payload,
                     merge_relationship_set_hash=(
@@ -358,7 +366,7 @@ class NotesOrganizationMaterializer:
             else:
                 projection.apply_relationship(
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     operation=envelope.operation,
                     payload=payload,
                     routing_metadata=envelope.routing_metadata,
@@ -409,7 +417,7 @@ class NotesOrganizationMaterializer:
                 SyncObjectState(
                     dataset_id=envelope.dataset_id,
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     object_revision=object_revision,
                     object_hash=envelope.payload_hash or "",
                     latest_server_cursor=envelope.server_cursor,
@@ -437,7 +445,7 @@ class NotesOrganizationMaterializer:
             envelope.object_id,
             type(exc).__name__,
         )
-        if record_status:
+        if record_status and envelope.server_cursor is not None:
             store.mark_envelope_apply_status(
                 envelope.server_cursor,
                 apply_status="failed",

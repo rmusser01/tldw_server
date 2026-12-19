@@ -139,7 +139,7 @@ def save_chat_history_to_db_wrapper(
         current_conversation_id = conversation_id
         is_new_conversation = not current_conversation_id
 
-        if is_new_conversation:
+        if not current_conversation_id:
             conv_title_base = f"Chat with {final_character_name_for_title}"
             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
             conversation_title = f"{conv_title_base} ({timestamp_str})"
@@ -172,6 +172,7 @@ def save_chat_history_to_db_wrapper(
 
         try:
             with db.transaction() if is_new_conversation else db._keyword_publication():
+                existing_conv_details = None
                 if not is_new_conversation:
                     existing_conv_details = db.get_conversation_by_id(current_conversation_id)
                     if not existing_conv_details:
@@ -299,7 +300,7 @@ def save_chat_history_to_db_wrapper(
 
                 # Read the version after replacement writes. A nested conflict
                 # marks this publication rollback-only, so let it unwind.
-                if not is_new_conversation and existing_conv_details.get("version") is not None:
+                if existing_conv_details is not None and existing_conv_details.get("version") is not None:
                     current = db.get_conversation_by_id(current_conversation_id)
                     if not current:
                         raise ConflictError("Conversation disappeared during history replacement.")

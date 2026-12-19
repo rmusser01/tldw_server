@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import date
 from functools import partial
@@ -3093,6 +3093,7 @@ class NotesTaskService:
         actor: TaskActor,
     ) -> list[dict[str, Any]]:
         """Commit local status changes together; let Sync own each durable mutation."""
+        transaction: AbstractContextManager[TaskConnection | None]
         scope = resolve_task_compatibility_scope(db, authenticated_owner_user_id=owner_user_id)
         if self._active_task_coordinator(scope=scope) is not None or active_coordinator(
             db, user_id=scope.owner_user_id
@@ -3206,10 +3207,10 @@ class NotesTaskService:
         metadata: dict[str, Any] | None = None,
         record_only: bool = False,
     ) -> dict[str, Any]:
-        if coordinator is not None:
-            transaction = nullcontext(None)
-        else:
-            transaction = db.transaction() if record_only else _local_checklist_publication(db)
+        transaction = (
+            nullcontext(None) if coordinator is not None
+            else db.transaction() if record_only else _local_checklist_publication(db)
+        )
         with transaction as conn:
             if conn is not None:
                 db.task_store.lock_authorized_write_scope(
@@ -3399,10 +3400,10 @@ class NotesTaskService:
                 actor=actor,
             )
         coordinator = active_coordinator(db, user_id=scope.owner_user_id)
-        if coordinator is not None:
-            transaction = nullcontext(None)
-        else:
-            transaction = db.transaction() if record_only else _local_checklist_publication(db)
+        transaction = (
+            nullcontext(None) if coordinator is not None
+            else db.transaction() if record_only else _local_checklist_publication(db)
+        )
         with transaction as conn:
             if conn is not None:
                 db.task_store.lock_authorized_write_scope(
@@ -3561,7 +3562,7 @@ class NotesTaskService:
         scope: TaskStoreScope,
         conn: TaskConnection | None,
     ) -> dict[str, Any]:
-        task = db.get_task(
+        task = db.task_store.get_task(
             task_id=task_id,
             owner_user_id=scope.owner_user_id,
             dataset_id=scope.dataset_id,

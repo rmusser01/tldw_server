@@ -167,7 +167,7 @@ class NotesOrganizationSyncStore:
             params.append(self._owner_id)
         if for_update and self._db.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        row = conn.execute(query, tuple(params)).fetchone()
+        row: Mapping[str, object] | None = conn.execute(query, tuple(params)).fetchone()
         # Only a persisted redirect identifies a merge source. Canonical merge
         # can project a plain tombstone; its receipt does not identify a redirect.
         if (
@@ -1333,7 +1333,7 @@ class NotesOrganizationSyncStore:
             SELECT source_incarnation_id, history_version, version FROM conversations
             WHERE id = ? AND scope_type = 'workspace' AND workspace_id = ? AND deleted = FALSE
         """
-        params = (conversation_id, wid)
+        params: tuple[str, ...] = (conversation_id, wid)
         if self._db.backend_type == BackendType.POSTGRESQL:
             query += " AND client_id = ? FOR UPDATE"
             params += (self._db.owner_user_id,)
@@ -1378,7 +1378,7 @@ class NotesOrganizationSyncStore:
                     f"SELECT id, deleted FROM {subject_table} "  # nosec B608
                     "WHERE id = ?"
                 )
-                subject_params = (subject_id,)
+                subject_params: tuple[str, ...] = (subject_id,)
                 if not self._sqlite_workspace_tag:
                     subject_query += " AND client_id = ?"
                     subject_params += (self._owner_id,)

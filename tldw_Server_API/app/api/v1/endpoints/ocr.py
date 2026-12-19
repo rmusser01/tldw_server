@@ -4,8 +4,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    RequireRole,
+    check_rate_limit,
+    get_request_user,
+)
 from tldw_Server_API.app.api.v1.schemas.ocr_schemas import OCRBackendsResponse
+from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 import tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry as _registry
 import tldw_Server_API.app.core.Utils.Utils as _Utils
 
@@ -77,6 +83,7 @@ def list_ocr_backends() -> dict[str, Any]:
     try:
         out["mineru"] = _describe_mineru_backend()
     except _OCR_NONCRITICAL_EXCEPTIONS as exc:
+        _Utils.logging.error("OCR backend discovery failed for {}", "mineru")
         out["mineru"] = _describe_mineru_backend_error(exc)
 
     # Enrich with backend-specific details without heavy loading
@@ -266,7 +273,10 @@ def list_ocr_backends() -> dict[str, Any]:
     return out
 
 
-@router.post("/points/preload")
+@router.post(
+    "/points/preload",
+    dependencies=[Depends(RequireRole("admin")), Depends(RequirePermission(SYSTEM_CONFIGURE))],
+)
 def preload_points_transformers() -> dict[str, Any]:
     """Preload POINTS transformers model to surface errors early."""
     try:

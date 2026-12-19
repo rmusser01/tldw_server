@@ -15,7 +15,7 @@ import os
 import re
 import time
 import weakref
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from threading import Lock, RLock
 from types import ModuleType
@@ -271,7 +271,7 @@ if PSYCOPG2_AVAILABLE:
             self._publication_native_contexts = 0
             self._publication_pipelines = 0
             self._publication_advanced = 0
-            self._publication_callbacks = {"notice": [], "notify": []}
+            self._publication_callbacks: dict[str, list[Callable[..., object]]] = {"notice": [], "notify": []}
             super().__init__(*args, **kwargs)
             self.cursor_factory = _PublicationPostgreSQLCursor
 
@@ -357,6 +357,8 @@ if PSYCOPG2_AVAILABLE:
                 self._check_publication_statement(query)
 
             def snapshot(row):
+                owned: dict[str, object] | tuple[object, ...]
+                values: Iterable[object]
                 if type(row) is dict and all(type(key) is str for key in row):
                     owned = dict(row)
                     values = owned.values()
@@ -406,7 +408,7 @@ if PSYCOPG2_AVAILABLE:
             except (TokenError, UnicodeError, ValueError):
                 self._check_publication_control()
             commands = []
-            current = []
+            current: list[str] = []
             for token in tokens:
                 if token.token_type.name == "SEMICOLON":
                     if current:
@@ -419,6 +421,17 @@ if PSYCOPG2_AVAILABLE:
             if len(commands) != 1:
                 self._check_publication_control()
             words = commands[0]
+            # PostgreSQL decodes U&"..." identifiers (including function names)
+            # after tokenization. Their spelling cannot be classified here.
+            if any(
+                first.text.upper() == "U"
+                and amp.text == "&"
+                and name.token_type.name == "IDENTIFIER"
+                and first.end + 1 == amp.start
+                and amp.end + 1 == name.start
+                for first, amp, name in zip(tokens, tokens[1:], tokens[2:])
+            ):
+                self._check_publication_control()
             # Only the reviewed dataset selector may change settings through set_config.
             if any(t.text.upper() == "SET_CONFIG" and t.token_type.name != "STRING" for t in tokens) and not re.fullmatch(
                 r"\s*SELECT\s+(?:pg_catalog\.)?set_config\(\s*'app\.current_dataset_id'\s*,\s*%s\s*,\s*true\s*\)\s*;?\s*",
@@ -443,6 +456,13 @@ if PSYCOPG2_AVAILABLE:
                 if len(words) > target and words[target] in {
                     "APP",
                     "APP.CURRENT_USER_ID",
+                    "SEARCH_PATH",
+                    "SCHEMA",
+                    # A $user entry in search_path follows the effective role.
+                    "ROLE",
+                    "SESSION",
+                    "AUTHORIZATION",
+                    "SESSION_AUTHORIZATION",
                     "TRANSACTION",
                     "CHARACTERISTICS",
                     "STANDARD_CONFORMING_STRINGS",

@@ -23,13 +23,13 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from html import escape
+from itertools import chain
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Body,
     Depends,
     File,
@@ -156,8 +156,7 @@ from tldw_Server_API.app.services.outputs_service import (
     _resolve_output_path_for_user,
     _strip_html_for_tts,
     _write_tts_audio_file,
-    build_source_name_map,
-    group_items as _group_items,
+    group_watchlist_items,
     render_output_template,
 )
 
@@ -1885,32 +1884,6 @@ def _build_output_context(
 
 def _render_template_with_context(template_str: str, context: dict[str, Any]) -> str:
     return render_output_template(template_str, context)
-
-
-def _next_output_version_for_run(collections_db, run_id: int) -> int:
-    try:
-        max_version = 0
-        limit = 200
-        offset = 0
-        while True:
-            rows, _ = collections_db.list_output_artifacts(run_id=run_id, limit=limit, offset=offset)
-            if not rows:
-                break
-            for row in rows:
-                metadata = _parse_output_metadata(row)
-                version = metadata.get("version")
-                try:
-                    version_val = int(version)
-                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                    continue
-                if version_val > max_version:
-                    max_version = version_val
-            if len(rows) < limit:
-                break
-            offset += limit
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return 1
-    return max_version + 1 if max_version > 0 else 1
 
 
 # --------------------
@@ -5888,9 +5861,13 @@ async def retry_run_delivery(
         selected_metadata["delivery_retry_results"].extend(delivery_results)
     selected_metadata["delivery_retry_at"] = _utcnow_iso()
     await run_in_threadpool(
-        target_collections_db.update_output_artifact_metadata,
+        target_collections_db.patch_output_artifact_metadata,
         output.id,
-        metadata_json=json.dumps({k: v for k, v in selected_metadata.items() if v is not None}),
+        updates={
+            key: selected_metadata[key]
+            for key in ("deliveries", "delivery_retry_results", "delivery_retry_at", "chatbook_document_id")
+            if key in selected_metadata
+        },
         chatbook_path=chatbook_path_update,
     )
 
@@ -6929,13 +6906,16 @@ def _select_output_items(
 ) -> list[ScrapedItemRow]:
     """Resolve explicit items in scope or use the primary run's ingested items."""
     if payload.item_ids is not None:
-        items = db.get_items_by_ids(payload.item_ids) if payload.item_ids else []
-        if not items or {item.id for item in items} != set(payload.item_ids):
+        selected_ids = list(dict.fromkeys(payload.item_ids))
+        by_id: dict[int, ScrapedItemRow] = {}
+        for start in range(0, len(selected_ids), 500):
+            page = db.get_items_by_ids(selected_ids[start:start + 500])
+            by_id.update((row.id, row) for row in page)
+        if not selected_ids or by_id.keys() != set(selected_ids):
             raise HTTPException(status_code=400, detail="items_not_found")
+        items = [by_id[item_id] for item_id in selected_ids]
         if payload.selection_watchlist_id is not None:
             _validate_report_runs(db, items, payload.run_id, payload.selection_watchlist_id)
-            by_id = {item.id: item for item in items}
-            items = [by_id[item_id] for item_id in payload.item_ids]
         elif any(it.run_id != payload.run_id for it in items):
             raise HTTPException(status_code=400, detail="items_must_belong_to_run")
     else:
@@ -6949,7 +6929,6 @@ def _select_output_items(
 @router.post("/outputs", response_model=WatchlistOutput, summary="Generate an output from scraped items")
 async def create_output(
     payload: WatchlistOutputCreateRequest,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
     collections_db=Depends(get_collections_db_for_user),
@@ -7012,21 +6991,16 @@ async def create_output(
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
-    included_item_id_set = set(included_item_ids)
-    all_run_items = []
+    excluded_items = []
+    excluded_total_count = 0
     if not combined and payload.include_excluded_items:
-        all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
-    excluded_candidates = [
-        item
-        for item in all_run_items
-        if int(getattr(item, "id", 0) or 0) not in included_item_id_set
-        and (payload.item_ids or str(getattr(item, "status", "")) != "ingested")
-    ]
-    excluded_total_count = len(excluded_candidates)
-    excluded_limit = max(0, REPORT_EXCLUDED_ITEMS_MAX)
-    excluded_items = excluded_candidates[:excluded_limit] if excluded_limit else []
-    excluded_items_truncated = excluded_total_count > len(excluded_items)
-    source_rows = _source_rows_for_report(db, [*items, *excluded_items])
+        excluded_items, excluded_total_count = db.report_exclusions(
+            run_id=payload.run_id,
+            included_ids=included_item_ids,
+            explicit=payload.item_ids is not None,
+            limit=REPORT_EXCLUDED_ITEMS_MAX,
+        )
+    source_rows = _source_rows_for_report(db, items)
     alerts_by_item: dict[int, list[Any]] = {}
     if watchlist_id is not None:
         alerts_by_item = db.list_content_alerts_for_items(
@@ -7039,14 +7013,14 @@ async def create_output(
         job=job,
         run=run,
         included_items=items,
-        excluded_items=excluded_items if payload.include_excluded_items else [],
+        excluded_items=excluded_items,
         sources=source_rows,
         alerts=alerts_by_item,
         preset=effective_report_preset,
         generated_at=_utcnow_iso(),
     )
-    report_snapshot["excluded_total_count"] = excluded_total_count if payload.include_excluded_items else 0
-    report_snapshot["excluded_items_truncated"] = bool(excluded_items_truncated and payload.include_excluded_items)
+    report_snapshot["excluded_total_count"] = excluded_total_count
+    report_snapshot["excluded_items_truncated"] = excluded_total_count > len(excluded_items)
     if not payload.allow_weak_evidence and report_snapshot.get("readiness", {}).get("state") == "warning":
         raise HTTPException(status_code=422, detail="report_readiness_warning")
     tts_generate_explicit = "generate_tts" in payload.model_fields_set
@@ -7203,11 +7177,6 @@ async def create_output(
     if effective_audio_cast is None and isinstance(audio_defaults.get("cast"), dict):
         effective_audio_cast = audio_defaults.get("cast")
 
-    version = _next_output_version_for_run(collections_db, payload.run_id)
-    job_name = getattr(job, "name", None) or f"Job-{job.id}"
-    default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
-    title = payload.title or default_title
-
     template_name = payload.template_name or template_defaults.get("template_name")
     template_version = payload.template_version
     if template_version is None:
@@ -7301,13 +7270,7 @@ async def create_output(
     # Backend grouping (sync, fast — tag/source/custom modes only; topic is async)
     output_groups: list[dict[str, Any]] = []
     if payload.grouping and payload.grouping.group_by != "topic":
-        source_name_map: dict[int, str] = {}
-        if payload.grouping.group_by == "source":
-            all_source_ids = list({getattr(it, "source_id", None) for it in items if getattr(it, "source_id", None)})
-            source_name_map = build_source_name_map(db, all_source_ids)
-        custom_rules = None
-        if payload.grouping.custom_rules:
-            custom_rules = [r.model_dump() for r in payload.grouping.custom_rules]
+        source_name_map = {sid: row.name or f"Source {sid}" for sid, row in source_rows.items()}
         items_as_dicts = []
         for itm in item_models:
             if hasattr(itm, "model_dump"):
@@ -7316,16 +7279,12 @@ async def create_output(
                 items_as_dicts.append(
                     {"id": itm.id, "title": itm.title, "tags": itm.tags, "source_id": itm.source_id, "url": itm.url}
                 )
-        output_groups = _group_items(
-            items_as_dicts,
-            group_by=payload.grouping.group_by,
-            multi_tag_mode=payload.grouping.multi_tag_mode,
-            custom_rules=custom_rules,
-            ungrouped_label=payload.grouping.ungrouped_label,
-            sort_groups_by=payload.grouping.sort_groups_by,
-            source_name_map=source_name_map,
-        )
+        output_groups = group_watchlist_items(items_as_dicts, payload.grouping.model_dump(), source_name_map=source_name_map)
 
+    version = await run_in_threadpool(collections_db.allocate_watchlist_output_version, payload.run_id)
+    job_name = getattr(job, "name", None) or f"Job-{job.id}"
+    default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
+    title = payload.title or default_title
     context = _build_output_context(title, job, run, item_models, groups=output_groups)
     context["report"] = {
         "preset": effective_report_preset,
@@ -7338,9 +7297,10 @@ async def create_output(
         "alert_count": report_snapshot.get("alert_count", 0),
     }
 
-    # Inject LLM summaries into context
+    # Grouped items are separate mappings from the flat template context.
     if llm_summaries:
-        for item_ctx in context.get("items", []):
+        grouped_items = (item for group in output_groups for item in group["items"])
+        for item_ctx in chain(context["items"], grouped_items):
             item_id = item_ctx.get("id")
             if item_id is not None and int(item_id) in llm_summaries:
                 item_ctx["llm_summary"] = llm_summaries[int(item_id)]
@@ -7352,8 +7312,7 @@ async def create_output(
         try:
             content = _render_template_with_context(output_template.body, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Watchlists template render failed: {exc}")
-            raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail="template_render_failed") from exc
     elif template_record:
         context["template_name"] = template_record.name
         if template_record.description:
@@ -7361,8 +7320,7 @@ async def create_output(
         try:
             content = _render_template_with_context(template_record.content, context)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Watchlists template render failed: {exc}")
-            raise HTTPException(status_code=400, detail=f"template_render_failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail="template_render_failed") from exc
     else:
         if output_format == "html":
             content = _render_default_html(title, item_models)
@@ -7373,6 +7331,13 @@ async def create_output(
     if payload.metadata:
         with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
             metadata.update(payload.metadata)
+    # Only validated options on this request may enroll its primary output.
+    enrichment_fields = (
+        "enrichment_status", "_enrichment_grouping_config", "_enrichment_summary_config",
+        "summary_status", "grouping_status", "group_summary_status",
+    )
+    for key in (*enrichment_fields, "variant_of", "variant_kind"):
+        metadata.pop(key, None)
     metadata.update(
         {
             "item_count": len(item_models),
@@ -7472,7 +7437,7 @@ async def create_output(
         variant_kind: str,
         variant_of: int,
     ) -> dict[str, Any]:
-        meta = dict(base_metadata)
+        meta = {key: value for key, value in base_metadata.items() if key not in enrichment_fields}
         meta["type"] = output_type
         meta["format"] = output_format
         meta["variant_of"] = variant_of
@@ -7594,16 +7559,12 @@ async def create_output(
             report_snapshot_filename = report_snapshot_path.name
             await _write_report_snapshot_for_user(user_id, report_snapshot_filename, report_snapshot)
         created_snapshot_paths.append(report_snapshot_path)
-        metadata.update(
-            _report_metadata_from_snapshot(
-                snapshot=report_snapshot,
-                snapshot_path=report_snapshot_filename,
-                preset=effective_report_preset,
-            )
+        report_metadata = _report_metadata_from_snapshot(
+            snapshot=report_snapshot, snapshot_path=report_snapshot_filename, preset=effective_report_preset,
         )
-        row = collections_db.update_output_artifact_metadata(
-            row.id,
-            metadata_json=json.dumps({k: v for k, v in metadata.items() if v is not None}),
+        metadata.update(report_metadata)
+        row = collections_db.patch_output_artifact_metadata(
+            row.id, updates={k: v for k, v in report_metadata.items() if v is not None},
         )
 
         if payload.generate_mece and payload.type != "mece_markdown":
@@ -7705,6 +7666,7 @@ async def create_output(
     delivery_results: list[dict[str, Any]] = []
     chatbook_path_update: str | None = None
     metadata_update_needed = False
+    before_delivery = dict(metadata)
 
     if effective_generate_audio:
         try:
@@ -7831,15 +7793,12 @@ async def create_output(
         metadata.pop("delivery_plan", None)
         metadata_update_needed = True
 
-    metadata_for_update: dict[str, Any] | None = None
-    if metadata_update_needed:
-        metadata_for_update = {k: v for k, v in metadata.items() if v is not None}
-
-    if metadata_for_update is not None or chatbook_path_update:
-        updated_row = collections_db.update_output_artifact_metadata(
-            output.id,
-            metadata_json=json.dumps(metadata_for_update) if metadata_for_update is not None else None,
-            chatbook_path=chatbook_path_update,
+    if metadata_update_needed or chatbook_path_update:
+        # Only merge fields that delivery changed; a recovery worker may already have enriched this output.
+        delta = {key: value for key, value in metadata.items() if value != before_delivery.get(key)}
+        removed = tuple(key for key in before_delivery if key not in metadata)
+        updated_row = collections_db.patch_output_artifact_metadata(
+            output.id, updates=delta, remove=removed, chatbook_path=chatbook_path_update,
         )
         output = await _row_to_output(updated_row, user_id=user_id)
 
@@ -7847,9 +7806,6 @@ async def create_output(
         await _output_enrichment_handler.schedule_output_enrichment(
             output_id=int(output.id),
             user_id=int(user_id),
-            grouping_config=payload.grouping,
-            summary_config=payload.briefing_summary,
-            fallback_submitter=background_tasks.add_task,
         )
 
     return output
@@ -8203,10 +8159,9 @@ async def preview_template(
     warnings: list[str] = []
     try:
         rendered = _render_template_with_context(payload.content, context)
-    except Exception as exc:
-        logger.warning(f"Template preview render error: {exc}")
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         warnings.append("Template rendering failed")
-        rendered = payload.content
+        rendered = ""
 
     return TemplatePreviewResponse(
         rendered=rendered,

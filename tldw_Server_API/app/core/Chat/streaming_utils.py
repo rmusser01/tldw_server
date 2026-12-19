@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.Chat.retained_thinking import (
     sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
+from tldw_Server_API.app.core.Chat.visual_state_tool import MODE_FIELD, STATE_FIELD, VisualCalls, stream_tool_index
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
@@ -943,10 +944,6 @@ async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
             return
 
 
-# The provider gateway uses the same reserved cleanup path when its sync bridge has not started.
-close_unstarted_sync_stream_bounded = _close_unstarted_sync_stream_bounded
-
-
 # Settlement writes that may outlive the stream which started them. The set holds
 # strong references so the event loop cannot garbage-collect a pending write.
 _DETACHED_SETTLEMENTS: set[asyncio.Future[Any]] = set()
@@ -1162,6 +1159,7 @@ class StreamingResponseHandler:
         self.tool_call_accumulator: dict[int, dict[str, Any]] = {}
         self.tool_call_order: list[int] = []
         self.function_call_accumulator: Optional[dict[str, Any]] = None
+        self.visual_calls = VisualCalls(None)
         self.saved_message_id: Optional[str] = None
         self.history_persistence_ack = False
         self.selected_text_event_is_supported: Callable[[Any], bool] | None = None
@@ -1193,6 +1191,8 @@ class StreamingResponseHandler:
     def _attach_stream_metadata(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
             return payload
+        payload.pop(MODE_FIELD, None)
+        payload.pop(STATE_FIELD, None)
         if self.history_persistence_ack:
             # These fields are owned by admission/settlement, never by the provider.
             payload.pop("tldw_history_admission_v1", None)
@@ -1704,13 +1704,7 @@ class StreamingResponseHandler:
         for idx, entry in enumerate(tool_calls):
             if not isinstance(entry, dict):
                 continue
-            call_index = entry.get("index")
-            if call_index is None:
-                call_index = idx
-            try:
-                call_index = int(call_index)
-            except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                call_index = idx
+            call_index = stream_tool_index(entry, idx)
 
             # Bounds check to prevent memory exhaustion
             if call_index < 0 or call_index > MAX_TOOL_CALL_INDEX:
@@ -2116,6 +2110,9 @@ class StreamingResponseHandler:
                         additional = data.get("additional_kwargs")
                         extra_reasoning = additional.get("reasoning_content") if isinstance(additional, dict) else None
                         if isinstance(choices, list) and choices:
+                            if self.visual_calls.turn and self.visual_calls.turn.scope and self.valid_finish_received:
+                                # A later choice cannot reopen the attempt. Usage was recorded above.
+                                return outputs, False
                             complete_choices = (
                                 not self.openai_sse_seen and not self.semantic_output_seen
                                 and _complete_indexed_text_choices(choices)
@@ -2149,17 +2146,28 @@ class StreamingResponseHandler:
                                 if not isinstance(delta, dict):
                                     delta = {}
 
+                                has_thinking = self._has_thinking_or_signature_delta(
+                                    delta, extra_reasoning=extra_reasoning
+                                )
+                                if delta.get("tool_calls") or delta.get("function_call"):
+                                    self.semantic_output_seen = True
+                                    first_output_pending = True
+                                    index = choice.get("index", 0)
+                                    self.visual_calls.filter_delta(
+                                        delta, assistant=(
+                                            len(choices) == 1 and type(index) is int and index == 0
+                                            and "event" not in data and not extra_reasoning and not has_thinking
+                                        ),
+                                    )
                                 tool_calls_delta = delta.get("tool_calls")
                                 if tool_calls_delta:
-                                    self.semantic_output_seen = True
-                                    first_output_pending = True
                                     self._accumulate_tool_calls(tool_calls_delta)
+                                elif finish_reason == "tool_calls" and self.visual_calls.calls and not self.tool_call_accumulator:
+                                    self.finish_reason = choice["finish_reason"] = "stop"
                                 function_call_delta = delta.get("function_call")
                                 if function_call_delta:
-                                    self.semantic_output_seen = True
-                                    first_output_pending = True
                                     self._accumulate_function_call(function_call_delta)
-                                if self._has_thinking_or_signature_delta(delta, extra_reasoning=extra_reasoning):
+                                if has_thinking:
                                     self.semantic_output_seen = True
                                     first_output_pending = True
                                     self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)
@@ -2588,6 +2596,10 @@ class StreamingResponseHandler:
                 if not self.is_cancelled and not self.error_occurred:
                     if self.defer_provider_finish and flush_frame is not None:
                         yield flush_frame
+                    if (self.visual_calls.settled and self.saved_message_id and self.finish_reason in ("stop", "tool_calls")
+                            and self.upstream_done_received):
+                        for event in self.visual_calls.events():
+                            yield sse_data(event)
                     for frame in deferred_frames:
                         yield frame
 
@@ -2674,6 +2686,7 @@ async def create_streaming_response_with_timeout(
     capture_provider_reasoning: bool = False,
     selected_text_event_is_supported: Callable[[Any], bool] | None = None,
     defer_provider_finish: bool = False,
+    visual_calls: VisualCalls | None = None,
 ) -> AsyncIterator[str]:
     """
     Create a streaming response with timeout and error handling.
@@ -2717,6 +2730,8 @@ async def create_streaming_response_with_timeout(
     handler.retain_reasoning = retain_reasoning
     handler.selected_text_event_is_supported = selected_text_event_is_supported
     handler.defer_provider_finish = defer_provider_finish
+    if visual_calls is not None:
+        handler.visual_calls = visual_calls
     if capture_provider_reasoning:
         handler.provider_reasoning = []
     if isinstance(continuation_metadata, dict) and continuation_metadata:
