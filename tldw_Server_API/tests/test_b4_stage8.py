@@ -91,8 +91,7 @@ def test_reconcile_single_aggregate(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def _recording_jm(indexed: list[dict[str, Any]], legacy_pages: list[list[dict[str, Any]]]):
-    """A JobManager stand-in: the indexed query answers ``indexed``; each scan for jobs
-    without a batch group answers the next page of ``legacy_pages``."""
+    """Return the ordered candidate page including historical rows only when requested."""
     from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
 
     calls: list[dict[str, Any]] = []
@@ -100,9 +99,10 @@ def _recording_jm(indexed: list[dict[str, Any]], legacy_pages: list[list[dict[st
     class _FakeJM:
         def list_jobs(self, **kwargs: Any) -> list[dict[str, Any]]:
             calls.append(kwargs)
-            if kwargs.get("missing_batch_group"):
-                return legacy_pages.pop(0) if legacy_pages else []
-            return indexed
+            rows = [dict(row, batch_group=kwargs["batch_group"]) for row in indexed]
+            if kwargs.get("include_ungrouped") and legacy_pages:
+                rows.extend(legacy_pages.pop(0))
+            return rows[:kwargs["limit"]]
 
     return ingest_jobs, _FakeJM(), calls
 
@@ -118,20 +118,16 @@ def test_ingest_batch_is_served_by_the_index() -> None:
 
 
 def test_ingest_batch_scan_reads_only_jobs_without_a_batch_group() -> None:
-    """Below the limit, one further query looks for jobs the index cannot reach.
-
-    It must be restricted to rows with no batch group: an unfiltered page would
-    walk the whole ingest table for every small batch.
-    """
+    """A small batch needs one scoped query including only its group and ungrouped jobs."""
     ingest_jobs, jm, calls = _recording_jm(indexed=[{"id": 1}], legacy_pages=[])
 
     jobs = ingest_jobs._collect_jobs_for_batch(jm=jm, batch_id="b-1", owner_filter=None, limit=500)
 
-    assert jobs == [{"id": 1}]
-    assert len(calls) == 2, calls
-    assert calls[1]["missing_batch_group"] is True
-    assert not calls[1].get("batch_group"), calls[1]
-    assert calls[1]["limit"] <= 500
+    assert jobs == [{"id": 1, "batch_group": "b-1"}]
+    assert len(calls) == 1
+    assert calls[0]["batch_group"] == "b-1"
+    assert calls[0]["include_ungrouped"] is True
+    assert calls[0]["limit"] <= 500
 
 
 def test_ingest_batch_finds_jobs_that_carry_their_batch_only_in_the_payload() -> None:
