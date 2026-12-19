@@ -199,6 +199,18 @@ def _email_like_clause(self, column_sql: str) -> str:
     )
 
 
+def _email_visibility_clause(backend_type: BackendType, *, include_deleted: bool) -> str:
+    """Scope email reads to one tenant and, by default, active Media rows."""
+    tenant = "em.tenant_id = ?"
+    if include_deleted:
+        return tenant
+    false_sql = "FALSE" if backend_type == BackendType.POSTGRESQL else "0"
+    return (
+        f"{tenant} AND COALESCE(m.deleted, {false_sql}) = {false_sql} "
+        f"AND COALESCE(m.is_trash, {false_sql}) = {false_sql}"
+    )
+
+
 def _media_search_predicates(
     db: Any,
     tenant: str,
@@ -208,13 +220,8 @@ def _media_search_predicates(
     excluded: list[str] | None,
 ) -> tuple[list[str], list[Any]]:
     """Apply media filters independently of the email query's OR groups."""
-    clauses = ["em.tenant_id = ?"]
+    clauses = [_email_visibility_clause(db.backend_type, include_deleted=include_deleted)]
     params: list[Any] = [tenant]
-    if not include_deleted:
-        if db.backend_type == BackendType.POSTGRESQL:
-            clauses.extend(("COALESCE(m.deleted, FALSE) = FALSE", "COALESCE(m.is_trash, FALSE) = FALSE"))
-        else:
-            clauses.extend(("COALESCE(m.deleted, 0) = 0", "COALESCE(m.is_trash, 0) = 0"))
     if date_range:
         for key, predicate in (("start_date", "m.ingestion_date >= ?"), ("end_date", "m.ingestion_date <= ?")):
             if key in date_range:
@@ -640,7 +647,7 @@ def get_email_message_detail(
 
     resolved_tenant = self._resolve_email_tenant_id(tenant_id)
 
-    deleted_clause = "" if include_deleted else "AND m.deleted = 0 "
+    visibility = _email_visibility_clause(self.backend_type, include_deleted=include_deleted)
     with self.read_transaction() as conn:
         message_row = self._fetchone_with_connection(
             conn,
@@ -670,9 +677,7 @@ def get_email_message_detail(
                 "FROM email_messages em "
                 "JOIN Media m ON m.id = em.media_id "
                 "JOIN email_sources es ON es.id = em.source_id "
-                "WHERE em.id = ? AND em.tenant_id = ? "
-                + deleted_clause +
-                "LIMIT 1"
+                f"WHERE em.id = ? AND {visibility} LIMIT 1"
             ),
             (message_id_int, resolved_tenant),
         )
