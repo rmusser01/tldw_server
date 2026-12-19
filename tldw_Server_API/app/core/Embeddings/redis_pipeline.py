@@ -209,29 +209,14 @@ def recover_dispatch_root(manager: Any, root: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-_ADMIN_REQUEUE = """
-local receipt = redis.call('GET', KEYS[2])
-if receipt then return string.match(receipt, '^(%S+) ') end
-if redis.acl_check_cmd then
-    if not redis.acl_check_cmd('SET', KEYS[2], ARGV[1]) then
-        return redis.error_reply('Embedding admin receipt write denied')
-    end
-else
-    redis.call('SET', KEYS[2], ARGV[1], 'XX')
-end
-local id = redis.call('XADD', KEYS[1], '*', unpack(ARGV, 2))
-redis.call('SET', KEYS[2], id .. ' ' .. ARGV[1])
-return id
-"""
-
-
 def admin_receipt_key(live_stream: str, reference: str) -> str:
     return f"{live_stream}:embedding-admin-requeue:{reference}"
 
 
-async def admin_requeue(client: Any, live: str, dlq: str, entry_id: str,
-                        failed: dict, recovered: dict) -> str:
-    """Bind authenticated DLQ recovery to its new Redis entry and failed Jobs attempt."""
+def prepare_admin_requeue(
+    dlq: str, entry_id: str, failed: dict, recovered: dict
+) -> tuple[dict[str, Any], str]:
+    """Prepare the worker proof for the atomic Redis publication, if this is a Jobs failure."""
     wire = encode_stream_payload(recovered)
     wire.pop("_embedding_admin_retry", None)
     wire.pop("_embedding_recovery_token", None)
@@ -239,14 +224,13 @@ async def admin_requeue(client: Any, live: str, dlq: str, entry_id: str,
     root, owner = failed.get("root_job_uuid"), failed.get("user_id")
     token, error = failed.get("embedding_failure_token"), failed.get("error")
     if not (root and owner and error and failed.get("failed_stage")):
-        return await client.xadd(live, wire)
+        return wire, ""
     if wire.get("root_job_uuid") != root or wire.get("user_id") != owner:
         raise ValueError("Admin recovery must preserve the failed root and owner")
     ref = hashlib.sha256(f"{dlq} {entry_id}".encode()).hexdigest()
     wire["_embedding_admin_retry"] = ref
     proof = json.dumps({"root": root, "owner": owner, "token": token, "error": error})
-    args = [v for field in wire.items() for v in field]
-    return await client.eval(_ADMIN_REQUEUE, 2, live, admin_receipt_key(live, ref), proof, *args)
+    return wire, proof
 
 
 def enqueue_stage(

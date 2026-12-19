@@ -591,6 +591,11 @@ def _run_pdf_vlm_analysis(
                 by_page = []
                 if isinstance(getattr(res, "extra", None), dict):
                     by_page = res.extra.get("by_page") or []
+                    scanned = res.extra.get("pages_scanned")
+                    if scanned is None:
+                        # Older document backends only identify pages with evidence.
+                        scanned = len({group["page"] for group in by_page if group.get("page") is not None})
+                    vlm_summary["pages_scanned"] = scanned
                     if res.extra.get("complete") is False:
                         vlm_summary["complete"] = False
                 if res is None:
@@ -600,7 +605,6 @@ def _run_pdf_vlm_analysis(
                 for entry in by_page:
                     page_no = entry.get("page")
                     dets = entry.get("detections") or []
-                    vlm_summary["pages_scanned"] += 1
                     page_dets = []
                     for d in dets:
                         label = str(d.get("label"))
@@ -610,7 +614,8 @@ def _run_pdf_vlm_analysis(
                             continue
                         page_dets.append({"label": label, "score": score, "bbox": bbox})
                         # Extra chunk
-                        chunk_text = f"Detected {label} ({score:.2f}) on page {page_no} at {bbox}"
+                        location = f" on page {page_no}" if page_no is not None else ""
+                        chunk_text = f"Detected {label} ({score:.2f}){location} at {bbox}"
                         extra_chunks.append({
                             "text": chunk_text,
                             "start_char": None,
@@ -629,7 +634,7 @@ def _run_pdf_vlm_analysis(
                         if vlm_detect_tables_only and str(det.label).lower() != "table":
                             continue
                         page_dets.append({"label": det.label, "score": det.score, "bbox": det.bbox})
-                        chunk_text = f"Detected {det.label} ({det.score:.2f}) on page {page_no} at {det.bbox}"
+                        chunk_text = f"Detected {det.label} ({det.score:.2f}) at {det.bbox}"
                         extra_chunks.append({
                             "text": chunk_text,
                             "start_char": None,
@@ -1075,9 +1080,20 @@ def process_pdf(
                                         OCRResult,
                                         normalize_ocr_format,
                                     )
-                                    fmt = normalize_ocr_format(ocr_output_format)
-                                    if fmt == "unknown":
+                                    page_formats = {
+                                        normalize_ocr_format(p.get("format"))
+                                        for p in structured_pages
+                                        if isinstance(p, dict) and p.get("format") is not None
+                                    }
+                                    page_formats.discard("unknown")
+                                    if len(page_formats) == 1:
+                                        fmt = next(iter(page_formats))
+                                    elif "text" in page_formats:
                                         fmt = "text"
+                                    else:
+                                        fmt = normalize_ocr_format(ocr_output_format)
+                                        if fmt == "unknown":
+                                            fmt = "text"
                                     details["structured"] = OCRResult(
                                         text=ocr_text or "",
                                         format=fmt,

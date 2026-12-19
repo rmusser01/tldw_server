@@ -1886,32 +1886,6 @@ def _render_template_with_context(template_str: str, context: dict[str, Any]) ->
     return render_output_template(template_str, context)
 
 
-def _next_output_version_for_run(collections_db, run_id: int) -> int:
-    try:
-        max_version = 0
-        limit = 200
-        offset = 0
-        while True:
-            rows, _ = collections_db.list_output_artifacts(run_id=run_id, limit=limit, offset=offset)
-            if not rows:
-                break
-            for row in rows:
-                metadata = _parse_output_metadata(row)
-                version = metadata.get("version")
-                try:
-                    version_val = int(version)
-                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                    continue
-                if version_val > max_version:
-                    max_version = version_val
-            if len(rows) < limit:
-                break
-            offset += limit
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return 1
-    return max_version + 1 if max_version > 0 else 1
-
-
 # --------------------
 # Sources
 # --------------------
@@ -7017,21 +6991,16 @@ async def create_output(
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
-    included_item_id_set = set(included_item_ids)
-    all_run_items = []
+    excluded_items = []
+    excluded_total_count = 0
     if not combined and payload.include_excluded_items:
-        all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
-    excluded_candidates = [
-        item
-        for item in all_run_items
-        if int(getattr(item, "id", 0) or 0) not in included_item_id_set
-        and (payload.item_ids or str(getattr(item, "status", "")) != "ingested")
-    ]
-    excluded_total_count = len(excluded_candidates)
-    excluded_limit = max(0, REPORT_EXCLUDED_ITEMS_MAX)
-    excluded_items = excluded_candidates[:excluded_limit] if excluded_limit else []
-    excluded_items_truncated = excluded_total_count > len(excluded_items)
-    source_rows = _source_rows_for_report(db, [*items, *excluded_items])
+        excluded_items, excluded_total_count = db.report_exclusions(
+            run_id=payload.run_id,
+            included_ids=included_item_ids,
+            explicit=payload.item_ids is not None,
+            limit=REPORT_EXCLUDED_ITEMS_MAX,
+        )
+    source_rows = _source_rows_for_report(db, items)
     alerts_by_item: dict[int, list[Any]] = {}
     if watchlist_id is not None:
         alerts_by_item = db.list_content_alerts_for_items(
@@ -7044,14 +7013,14 @@ async def create_output(
         job=job,
         run=run,
         included_items=items,
-        excluded_items=excluded_items if payload.include_excluded_items else [],
+        excluded_items=excluded_items,
         sources=source_rows,
         alerts=alerts_by_item,
         preset=effective_report_preset,
         generated_at=_utcnow_iso(),
     )
-    report_snapshot["excluded_total_count"] = excluded_total_count if payload.include_excluded_items else 0
-    report_snapshot["excluded_items_truncated"] = bool(excluded_items_truncated and payload.include_excluded_items)
+    report_snapshot["excluded_total_count"] = excluded_total_count
+    report_snapshot["excluded_items_truncated"] = excluded_total_count > len(excluded_items)
     if not payload.allow_weak_evidence and report_snapshot.get("readiness", {}).get("state") == "warning":
         raise HTTPException(status_code=422, detail="report_readiness_warning")
     tts_generate_explicit = "generate_tts" in payload.model_fields_set
@@ -7208,11 +7177,6 @@ async def create_output(
     if effective_audio_cast is None and isinstance(audio_defaults.get("cast"), dict):
         effective_audio_cast = audio_defaults.get("cast")
 
-    version = _next_output_version_for_run(collections_db, payload.run_id)
-    job_name = getattr(job, "name", None) or f"Job-{job.id}"
-    default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
-    title = payload.title or default_title
-
     template_name = payload.template_name or template_defaults.get("template_name")
     template_version = payload.template_version
     if template_version is None:
@@ -7317,6 +7281,10 @@ async def create_output(
                 )
         output_groups = group_watchlist_items(items_as_dicts, payload.grouping.model_dump(), source_name_map=source_name_map)
 
+    version = await run_in_threadpool(collections_db.allocate_watchlist_output_version, payload.run_id)
+    job_name = getattr(job, "name", None) or f"Job-{job.id}"
+    default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
+    title = payload.title or default_title
     context = _build_output_context(title, job, run, item_models, groups=output_groups)
     context["report"] = {
         "preset": effective_report_preset,
