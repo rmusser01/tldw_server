@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from collections.abc import Callable
@@ -28,7 +29,9 @@ class ACPStdioClient(ACPProtocolClient):
         env: dict[str, str] | None = None,
         cwd: str | None = None,
         rpc_timeout_sec: float | None = None,
+        max_buffer_bytes: int = ACPProtocolClient.max_buffer_bytes,
     ) -> None:
+        self.max_buffer_bytes = max_buffer_bytes
         self.command = command
         self.args = args
         self.env = env or {}
@@ -138,21 +141,17 @@ class ACPStdioClient(ACPProtocolClient):
             return
         reader = proc.stdout
         try:
-            while True:
-                line = await reader.readline()
-                if not line:
-                    break
-                raw = line.strip()
-                if not raw:
-                    continue
-                try:
-                    payload = json.loads(raw)
-                except json.JSONDecodeError:
-                    logger.warning("ACP client received invalid JSON")
-                    continue
-                self._receive(payload)
-                if payload.get("method"):
-                    await asyncio.sleep(0)
+            while chunk := await reader.read(64 * 1024):
+                await self._receive_bytes(chunk)
+            await self._receive_bytes(b"", eof=True)
+        except ACPResponseError as exc:
+            await self._end_connection(f"ACP connection closed ({exc})")
+            # A paused stdout pipe can otherwise keep process.wait() pending on close.
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.terminate()
+            while await reader.read(64 * 1024):
+                pass
         finally:
             if not self._closed:
                 await self._end_connection("ACP connection closed")
