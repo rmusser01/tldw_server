@@ -78,7 +78,7 @@ def _resolve_visual_cue(
         selected = resolve_visual_directive(manifest, directive, seed=seed).item
         if selected is not None:
             current = live_items.get(selected["item_id"])
-            identity = ("slot_key", "asset_type", "generated_file_id", "file_artifact_id")
+            identity = ("slot_key", "asset_type", "generated_file_id", "file_artifact_id", "member_key")
             if current and all(current.get(key) == selected.get(key) for key in identity):
                 item = dict(selected)
                 if item.get("depth_companion_item_id") != current.get("depth_companion_item_id"):

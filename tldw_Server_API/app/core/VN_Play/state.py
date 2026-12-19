@@ -139,7 +139,11 @@ def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any
             state.current_background_item_id = None
             state.current_depth_item_id = None
             state.active_sprite_items = []
-        elif op in {"hide_sprite", "show_sprite"}:
+        elif op == "hide_sprite" or (
+            op == "show_sprite" and not (
+                isinstance(payload.get("item"), Mapping) and payload["item"].get("member_key") in ("lead", "guest")
+            )
+        ):
             slot = directive.get("slot_key")
             state.active_sprite_items = [
                 sprite for sprite in state.active_sprite_items if slot is not None and sprite.get("slot_key") != slot
@@ -159,7 +163,16 @@ def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any
     elif asset_type == "depth_companion" and isinstance(item_id, int):
         state.current_depth_item_id = item_id
     elif asset_type == "sprite":
-        state.active_sprite_items.append(item_payload)
+        member = item_payload.get("member_key")
+        if member in ("lead", "guest"):
+            for index, current in enumerate(state.active_sprite_items):
+                if current.get("member_key") == member:
+                    state.active_sprite_items[index] = item_payload
+                    break
+            else:
+                state.active_sprite_items.append(item_payload)
+        else:
+            state.active_sprite_items.append(item_payload)
 
     _apply_scene_version(state, payload)
 

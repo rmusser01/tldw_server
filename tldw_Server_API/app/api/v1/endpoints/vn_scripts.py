@@ -606,6 +606,7 @@ async def publish_script(
         row = await run_in_threadpool(
             service.publish_script,
             script_id,
+            load_file_records=lambda ids: files_repo.get_files_by_ids(ids),
             draft_revision=request.draft_revision,
             label=request.label,
             idempotency_key=request.idempotency_key,

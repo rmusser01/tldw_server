@@ -949,8 +949,7 @@ class VNPlayService:
                 for sprite in _list_of_dicts(enriched.get("active_sprite_items"))
                 if _is_embedded_scene_asset(sprite)
             ]
-            if active_sprites:
-                enriched["active_sprites"] = active_sprites
+            enriched["active_sprites"] = active_sprites
             return enriched
 
         items_by_id = _manifest_items_by_id(manifest)
@@ -978,6 +977,11 @@ class VNPlayService:
             item_id = sprite.get("item_id")
             if isinstance(item_id, int) and item_id in items_by_id:
                 active_sprites.append(items_by_id[item_id])
+            else:
+                enriched["warnings"] = [
+                    *(enriched.get("warnings") or []),
+                    {"code": "scene_asset_enrichment_failed", "reason": "sprite_unavailable"},
+                ]
         enriched["active_sprites"] = active_sprites
         return enriched
 
@@ -4414,7 +4418,9 @@ class VNPlayService:
                 )
             )
 
-        if sprite_items:
+        # Cast events replace one member during replay. A partial snapshot here
+        # would clear every actor that did not change on this turn.
+        if sprite_items and not any(item.get("member_key") for item in sprite_items):
             scene_updates["active_sprite_items"] = sprite_items
         return events, scene_updates, warnings
 
