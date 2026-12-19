@@ -426,8 +426,10 @@ async def test_runner_and_api_import_without_fcntl(tmp_path):
     # A fresh interpreter catches the transitive import regression even when
     # this pytest process has already imported the POSIX snapshot store.
     script = """
+import os
 import sys
 sys.modules['fcntl'] = None
+os.environ.pop('TLDW_RECOVERY_DIR', None)
 from pathlib import Path
 from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import LlamaCppProcessRunner
 from tldw_Server_API.app.api.v1.endpoints.llamacpp import router
@@ -438,6 +440,21 @@ except SnapshotStorageUnavailableError:
     assert not Path(sys.argv[1]).exists()
 else:
     raise AssertionError('snapshot storage must reject missing platform confinement')
+
+from tldw_Server_API.app.core import recovery_fence
+
+assert recovery_fence.start_worker() is None
+root = Path(sys.argv[1]).with_name("recovery")
+os.environ["TLDW_RECOVERY_DIR"] = str(root)
+controller = recovery_fence.Controller(root)
+for operation in (lambda: controller.initialize(1), recovery_fence.start_worker, controller.state):
+    try:
+        operation()
+    except recovery_fence.Refused:
+        pass
+    else:
+        raise AssertionError("offline recovery requires a working file lock")
+assert not root.exists()
 """
     process = await asyncio.create_subprocess_exec(
         sys.executable,
