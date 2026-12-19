@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.Persona.visual_portability.models import (
 )
 from tldw_Server_API.app.core.Persona.visual_portability.preview import (
     PersonaVisualPackImportPreviewer,
+    iter_target_packs,
 )
 from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
 
@@ -385,19 +386,17 @@ class PersonaVisualPortabilityWorker:
             "target_persona_id",
             default=str(preview.get("target_persona_id") or ""),
         ) or None
-        target_packs = []
-        if target_persona_id:
-            target_packs = self._db.list_persona_visual_packs(
-                persona_id=target_persona_id,
-                user_id=user_id,
-            )
         try:
             result = await asyncio.to_thread(
                 lambda: PersonaVisualPackImportPreviewer().create_preview(
                     archive_path=archive_path,
                     owner_user_id=user_id,
                     target_persona_id=target_persona_id,
-                    target_packs=target_packs,
+                    target_packs=(
+                        iter_target_packs(self._db, persona_id=target_persona_id, user_id=user_id)
+                        if target_persona_id
+                        else ()
+                    ),
                     progress=_progress,
                 )
             )
