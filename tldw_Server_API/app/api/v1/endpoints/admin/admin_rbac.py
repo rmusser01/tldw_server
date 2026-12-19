@@ -145,8 +145,8 @@ async def admin_kanban_fts_maintenance(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> KanbanFtsMaintenanceResponse:
     db: KanbanDB | None = None
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         db = _get_kanban_db_for_user_id(user_id)
         try:
             if action == "rebuild":
@@ -599,8 +599,8 @@ async def get_user_roles_admin(
     user_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> UserRoleListResponse:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
         repo = _get_rbac_repo()
         loop = asyncio.get_event_loop()
         rows = await loop.run_in_executor(None, repo.get_user_roles, int(user_id))
@@ -626,8 +626,8 @@ async def add_role_to_user(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> dict:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         is_postgres = await _get_is_postgres_backend_fn()()
         if await rbac_admin_repo.get_role(db, is_postgres=is_postgres, role_id=role_id) is None:
             raise HTTPException(status_code=404, detail="Role not found")
@@ -649,8 +649,8 @@ async def remove_role_from_user(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
 ) -> dict:
+    await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
     try:
-        await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
         await rbac_admin_repo.remove_user_role(
             db, is_postgres=await _get_is_postgres_backend_fn()(), user_id=user_id, role_id=role_id
         )
