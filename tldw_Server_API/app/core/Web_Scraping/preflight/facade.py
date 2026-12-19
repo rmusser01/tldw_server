@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import random
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any
@@ -23,6 +24,7 @@ from ..contracts.conversion import preflight_result_to_public_dict
 from ..runtime.controls import ParentControls, observe_physical
 from ..runtime.policy import OutboundPolicyChecker, ProbeEgressGuard
 from ..runtime.requests import RuntimeRequestContext
+from .asyncio_compat import timeout
 from .context import (
     PreflightDeadlineExceeded,
     PreflightExecutionContext,
@@ -32,6 +34,26 @@ from .context import (
 from .options import PreflightOptions
 from .probes import BrowserProbe, ExternalToolProbe, HttpProbe
 from .target import PreflightTarget
+
+
+@asynccontextmanager
+async def policy_deadline(options: PreflightOptions | None) -> AsyncIterator[float | None]:
+    """Bound primary admission and yield the same monotonic deadline to the probes."""
+    budget = options.timeout_s if options is not None and options.enabled else None
+    if budget is None or budget <= 0:
+        yield None
+        expired = False
+    else:
+        deadline = monotonic() + budget
+        async with timeout(budget) as timer:
+            yield deadline
+        # A checker may finish synchronously or catch cancellation while retiring.
+        expired = timer.expired() or monotonic() >= deadline
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+    if expired:
+        raise TimeoutError("Preflight admission timed out.")
 
 
 async def evaluate_target(
@@ -98,6 +120,7 @@ def build_execution_context(
     identity_selector: Callable[[], Mapping[str, str]] | None = None,
     injected_adapters: PreflightAdapterOverrides | None = None,
     parent: ParentControls | None = None,
+    deadline: float | None = None,
 ) -> PreflightExecutionContext:
     """Build one governed dependency graph for a preflight execution."""
     overrides = injected_adapters or PreflightAdapterOverrides()
@@ -107,8 +130,7 @@ def build_execution_context(
     selected_checker = policy_checker if policy_checker is not None else _default_policy_checker()
     selected_guard = overrides.egress_guard if overrides.egress_guard is not None else _default_egress_guard()
 
-    deadline = None
-    if options.timeout_s is not None and options.timeout_s > 0:
+    if deadline is None and options.timeout_s is not None and options.timeout_s > 0:
         deadline = selected_clock() + options.timeout_s
     controls = PreflightRuntimeControls(
         request_context=target.request_context,
