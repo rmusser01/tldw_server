@@ -21,22 +21,16 @@ SSE_CONTROL_FIELD_PREFIXES = ("event:", "id:", "retry:")
 
 
 def finalize_stream(response: Optional[Any], done_already: bool = False) -> Iterable[str]:
-    """Yield a final DONE (if not already sent) and always close the response safely.
-
-    This is a tiny DRY helper to unify end-of-stream handling across providers.
-    """
-    try:
-        if not done_already:
-            yield sse_done()
-    finally:
+    """Release the response before handing the last frame to a consumer that may stop there."""
+    if response is not None:
         try:
-            if response is not None:
-                response.close()
+            response.close()
         except Exception as response_close_error:
             logger.debug(
-                "SSE finalize_stream failed to close response; error_type={}",
-                type(response_close_error).__name__,
+                "SSE finalize_stream failed to close response; error_type={}", type(response_close_error).__name__
             )
+    if not done_already:
+        yield sse_done()
 
 
 def sse_data(payload: dict[str, Any]) -> str:
