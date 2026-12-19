@@ -40,12 +40,14 @@ from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     bound_upload_source,
     cleanup_cancelled_upload,
     upload_staging_directory,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import PDF_SAVE_PROGRESS_PERCENT
+from tldw_Server_API.app.core.Jobs import queue_stats
 from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager, MediaUploadConflict
 from tldw_Server_API.app.core.Utils.jobs_operation_contracts import IdempotentOperationUnavailableError
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent
@@ -1078,6 +1080,63 @@ async def list_media_ingest_jobs(
     )
 
 
+async def _send_ingest_events(
+    stream: SSEStream,
+    jm: JobManager,
+    tracked_jobs: list[dict[str, Any]],
+    *,
+    batch_id: str | None,
+    owner_filter: str | None,
+    after_id: int,
+    poll_interval: float,
+) -> None:
+    """Send the snapshot followed by cursor-ordered events until terminal jobs drain."""
+    snapshot = [_job_to_status(job).model_dump(mode="json") for job in tracked_jobs]
+    tracked_job_ids = {job["id"] for job in snapshot}
+    await stream.send_event("snapshot", {"domain": "media_ingest", "batch_id": batch_id, "jobs": snapshot})
+    if batch_id is not None and not tracked_job_ids:
+        return
+
+    page_size = 500
+    while True:
+        # Check status first. A job finishing between reads cannot make an earlier
+        # empty outbox page appear to include its final committed event.
+        terminal = bool(tracked_job_ids) and await asyncio.to_thread(
+            queue_stats.all_jobs_in_statuses,
+            jm,
+            job_ids=tracked_job_ids,
+            statuses=_TERMINAL_MEDIA_INGEST_JOB_STATUSES,
+            domain="media_ingest",
+            owner_user_id=owner_filter,
+        )
+        rows = await asyncio.to_thread(
+            jm.list_job_events_after,
+            after_id=after_id,
+            limit=page_size,
+            domain="media_ingest",
+            owner_user_id=owner_filter,
+        )
+        for row in rows:
+            after_id = int(row["id"])
+            job_id = int(row["job_id"])
+            if tracked_job_ids and job_id not in tracked_job_ids:
+                continue
+            attrs_raw = row.get("attrs_json")
+            try:
+                attrs = json.loads(attrs_raw) if isinstance(attrs_raw, str) else (attrs_raw or {})
+            except (TypeError, ValueError):
+                attrs = {}
+            await stream.send_event(
+                "job",
+                {"event_id": after_id, "job_id": job_id, "event_type": str(row["event_type"]), "attrs": attrs},
+                event_id=str(after_id),
+            )
+        if len(rows) < page_size:
+            if terminal:
+                return
+            await asyncio.sleep(poll_interval)
+
+
 @router.get(
     "/ingest/jobs/events/stream",
     summary="Stream media ingest job events (SSE)",
@@ -1107,25 +1166,23 @@ async def stream_media_ingest_job_events(
     is_admin = _principal_has_admin_claims(principal)
     owner_filter = None if is_admin else str(current_user.id)
 
-    tracked_jobs: list[dict[str, Any]]
-    if batch_id:
-        tracked_jobs = _collect_jobs_for_batch(
-            jm=jm,
-            batch_id=batch_id,
-            owner_filter=owner_filter,
+    if batch_id is not None:
+        tracked_jobs = await asyncio.to_thread(
+            _collect_jobs_for_batch, jm=jm, batch_id=batch_id, owner_filter=owner_filter,
         )
-        if not tracked_jobs and not is_admin and _batch_exists_for_any_owner(jm=jm, batch_id=batch_id):
+        if not tracked_jobs and not is_admin and await asyncio.to_thread(
+            _batch_exists_for_any_owner, jm=jm, batch_id=batch_id,
+        ):
             raise HTTPException(status_code=403, detail="Not authorized for this batch")
     else:
-        tracked_jobs = jm.list_jobs(
+        tracked_jobs = await asyncio.to_thread(
+            jm.list_jobs,
             domain="media_ingest",
             owner_user_id=owner_filter,
             limit=200,
             sort_by="created_at",
             sort_order="desc",
         )
-
-    tracked_job_ids = {int(job.get("id")) for job in tracked_jobs if job.get("id") is not None}
 
     poll_interval = float(os.getenv("JOBS_EVENTS_POLL_INTERVAL", "1.0") or "1.0")
     max_duration_s: float | None = None
@@ -1143,83 +1200,32 @@ async def stream_media_ingest_job_events(
     )
 
     async def _producer() -> None:
-        nonlocal after_id
-        snapshot_jobs = [_job_to_status(job).model_dump(mode="json") for job in tracked_jobs]
-        await stream.send_event(
-            "snapshot",
-            {
-                "domain": "media_ingest",
-                "batch_id": batch_id,
-                "jobs": snapshot_jobs,
-            },
-        )
+        """Pair successful delivery or a sanitized failure with exactly one end marker."""
+        try:
+            await _send_ingest_events(
+                stream,
+                jm,
+                tracked_jobs,
+                batch_id=batch_id,
+                owner_filter=owner_filter,
+                after_id=after_id,
+                poll_interval=poll_interval,
+            )
+        except Exception as exc:
+            logger.warning("Media ingestion stream failed (error_type={})", exception_type_for_log(exc))
+            await stream.error("media_ingest_stream_failed", "Unable to stream ingestion events", close=True)
+        else:
+            await stream.done()
 
-        while True:
-            try:
-                if getattr(stream, "_closed", False):
-                    break
-            except (AttributeError, RuntimeError):
-                pass
-
-            try:
-                rows = jm.list_job_events_after(
-                    after_id=int(after_id),
-                    limit=500,
-                    domain="media_ingest",
-                    owner_user_id=owner_filter,
-                )
-            except (OSError, RuntimeError, TypeError, ValueError):
-                rows = []
-
-            if rows:
-                for row in rows:
-                    event_id = int(row.get("id"))
-                    job_id = int(row.get("job_id"))
-                    event_type = str(row.get("event_type"))
-                    attrs_raw = row.get("attrs_json")
-                    if tracked_job_ids and job_id not in tracked_job_ids:
-                        after_id = event_id
-                        continue
-                    try:
-                        attrs = json.loads(attrs_raw) if isinstance(attrs_raw, str) else (attrs_raw or {})
-                    except (TypeError, ValueError):
-                        attrs = {}
-                    await stream.send_event(
-                        "job",
-                        {
-                            "event_id": event_id,
-                            "job_id": job_id,
-                            "event_type": event_type,
-                            "attrs": attrs,
-                        },
-                        event_id=str(event_id),
-                    )
-                    after_id = event_id
-
-            if tracked_job_ids:
-                refreshed = [jm.get_job(job_id) for job_id in tracked_job_ids]
-                if (
-                    all(
-                        (job or {}).get("status") in {"completed", "failed", "cancelled", "quarantined"}
-                        for job in refreshed
-                    )
-                    and not rows
-                ):
-                    break
-
-            await asyncio.sleep(poll_interval)
-
-    async def _gen():
+    async def _gen() -> AsyncIterator[str]:
         producer = asyncio.create_task(_producer())
         try:
-            async for line in stream.iter_sse():
-                yield line
+            async with contextlib.aclosing(stream.iter_sse()) as lines:
+                async for line in lines:
+                    yield line
         finally:
-            if not producer.done():
-                with contextlib.suppress(asyncio.CancelledError, RuntimeError, OSError):
-                    producer.cancel()
-                with contextlib.suppress(asyncio.CancelledError, RuntimeError, OSError):
-                    await producer
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
 
     return StreamingResponse(
         _gen(),

@@ -43,6 +43,23 @@ def _to_float(value: Any, metric: str) -> float:
         raise ValueError(f"non-numeric jobs queue stat: {metric}") from exc  # noqa: TRY003
 
 
+def all_jobs_in_statuses(
+    jm: JobManager,
+    *,
+    job_ids: set[int],
+    statuses: frozenset[str],
+    domain: str,
+    owner_user_id: str | None,
+) -> bool:
+    """Require a nonempty snapshot with every ID still visible and in an allowed state."""
+    if not job_ids:
+        return False
+    count = JobsQueueStatsRepository(jm).count_matching_statuses(
+        job_ids=job_ids, statuses=statuses, domain=domain, owner_user_id=owner_user_id,
+    )
+    return _to_int(count, "matching_statuses") == len(job_ids)
+
+
 def get_by_status(
     jm: JobManager,
     *,
