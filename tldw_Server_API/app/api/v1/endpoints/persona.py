@@ -1454,14 +1454,7 @@ def _persona_profile_to_response(
 ) -> PersonaProfileResponse:
     raw_voice_defaults = profile.get("voice_defaults")
     raw_setup = profile.get("setup")
-    try:
-        voice_defaults = (
-            PersonaVoiceDefaults.model_validate(raw_voice_defaults)
-            if isinstance(raw_voice_defaults, dict)
-            else PersonaVoiceDefaults()
-        )
-    except Exception:
-        voice_defaults = PersonaVoiceDefaults()
+    voice_defaults = PersonaVoiceDefaults.from_stored(raw_voice_defaults)
     try:
         setup = (
             PersonaSetupState.model_validate(raw_setup)
@@ -2657,23 +2650,40 @@ def _get_persona_wake_no_command_timeout_s() -> float:
         return 30.0
 
 
-async def _prepare_persona_live_tts(voice_runtime: dict[str, Any], *, user_id: int | None = None, auth_request: Any = None) -> None:
-    """Validate the authenticated Live speech selection before recording begins."""
+async def _prepare_persona_live_tts(
+    voice_runtime: dict[str, Any], *, user_id: int | None = None, auth_request: Any = None
+) -> bool:
+    """Validate the selected voice and report its streaming capability."""
     from tldw_Server_API.app.core.Persona.live_tts import prepare_persona_speech
 
-    await prepare_persona_speech(voice_runtime, user_id=user_id, auth_request=auth_request)
+    return await prepare_persona_speech(voice_runtime, user_id=user_id, auth_request=auth_request)
 
 
 async def _generate_persona_live_tts_audio(
-    text: str, *, provider: str | None, voice: str | None, model: str | None = None,
-    response_format: str = "mp3", user_id: int | None = None, auth_request: Any = None,
+    text: str,
+    *,
+    provider: str | None,
+    voice: str | None,
+    model: str | None = None,
+    response_format: str = "mp3",
+    user_id: int | None = None,
+    auth_request: Any = None,
+    stream: bool = False,
+    max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     """Return Live audio bytes and format through the selected authenticated provider."""
     from tldw_Server_API.app.core.Persona.live_tts import generate_persona_speech
 
     return await generate_persona_speech(
-        text, provider=provider, model=model, voice=voice,
-        response_format=response_format, user_id=user_id, auth_request=auth_request,
+        text,
+        provider=provider,
+        model=model,
+        voice=voice,
+        response_format=response_format,
+        user_id=user_id,
+        auth_request=auth_request,
+        stream=stream,
+        max_bytes=max_bytes,
     )
 
 
@@ -7579,11 +7589,26 @@ async def persona_stream(
         while True:
             raw = await st.stream.receive_text()
             try:
-                st.msg = json.loads(raw)
-            except Exception:
-                st.msg = {"type": "unknown", "raw": raw}
+                frame = json.loads(raw)
+            except (ValueError, RecursionError):
+                frame = None
 
-            st.mtype = st.msg.get("type") or st.msg.get("event") or "unknown"
+            event_name = None
+            if isinstance(frame, dict):
+                event_name = frame.get("type")
+                if event_name is None or event_name == "":
+                    event_name = frame.get("event")
+            if not isinstance(event_name, str) or not event_name.strip():
+                await _emit_notice(
+                    session_id=st.default_session_id,
+                    level="error",
+                    reason_code="INVALID_FRAME",
+                    message="Expected a JSON object with a string event name.",
+                )
+                continue
+
+            st.msg = frame
+            st.mtype = event_name
             admission_session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
             try:
                 admitted = await run_quiescent_operation(

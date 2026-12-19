@@ -154,11 +154,12 @@ async def test_gateway_uses_configured_defaults_and_owned_credentials(selected_s
     selected_service.gateway_config_manager = SimpleNamespace(get_gateway_specs=lambda: specs)
     selected_service.gateway_executor = object()
     selected_service.gateway_credential_resolver = credential
-    await persona_ep._prepare_persona_live_tts({"tts_provider": "gateway:company"}, user_id=42)
+    streaming = await persona_ep._prepare_persona_live_tts({"tts_provider": "gateway:company"}, user_id=42)
     assert selected_service.requests == []
     await persona_ep._generate_persona_live_tts_audio(
         "Gateway choice",
         provider="gateway:company",
+        stream=streaming,
         voice=None,
         user_id=42,
     )
@@ -168,6 +169,7 @@ async def test_gateway_uses_configured_defaults_and_owned_credentials(selected_s
         "Vendor/Expressive-TTS",
         "narrator",
     )
+    assert sent["request"].stream is True  # nosec B101
     assert sent["request"].allow_fallback is False
     assert owners == [("gateway:company", 42), ("gateway:company", 42)]
     assert selected_service.selected == []
@@ -196,12 +198,13 @@ def test_tts_model_persists_in_persona_voice_defaults():
 from tldw_Server_API.tests.Persona.test_persona_live_voice_runtime import voice_socket  # noqa: E402,F401
 
 
-@pytest.mark.parametrize("failure", [False, True])
+@pytest.mark.parametrize("failure,streaming", [(False, True), (False, False), (True, True)])
 def test_non_kokoro_voice_socket_prepares_delivers_or_fails_and_stops(
     voice_socket,  # noqa: F811 - pytest injects the imported session fixture.
     selected_service,
     monkeypatch,
     failure,
+    streaming,
 ):
     from tldw_Server_API.app.core.Persona import live_conversation
     from tldw_Server_API.app.core.Persona.live_voice_runtime import persona_live_voice_registry
@@ -223,6 +226,7 @@ def test_non_kokoro_voice_socket_prepares_delivers_or_fails_and_stops(
     monkeypatch.setattr(live_conversation, "require_persona_voice_conversation_credentials", lambda: object())
     monkeypatch.setattr(persona_ep, "_create_persona_live_stt_transcriber", lambda **kwargs: Transcriber())
     monkeypatch.setattr(persona_ep, "_create_persona_live_turn_detector", lambda **kwargs: None)
+    selected_service.adapter.capabilities = SimpleNamespace(supports_streaming=streaming)
     if failure:
 
         async def fail_generation(**kwargs):
@@ -263,6 +267,7 @@ def test_non_kokoro_voice_socket_prepares_delivers_or_fails_and_stops(
         assert event["client_message_id"] == "provider-turn"
         assert voice_socket.receive_bytes() == b"provider-audio"
         sent = selected_service.requests[-1]
+        assert sent["request"].stream is streaming  # nosec B101
         assert (sent["provider"], sent["request"].model, sent["request"].voice, sent["user_id"]) == (
             "openai",
             "gpt-4o-mini-tts",
