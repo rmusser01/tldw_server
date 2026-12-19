@@ -21,6 +21,7 @@ import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_ima
 import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
 import tldw_Server_API.app.core.Character_Chat.character_conversation_factory as _character_conversation_factory
 import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Character_Chat.modules.character_chat as _character_chat
 import tldw_Server_API.app.core.DB_Management.chacha.message_store as _message_store
 import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -65,7 +66,6 @@ from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
-    find_messages_in_conversation,
     map_sender_to_role,
     replace_placeholders,
     retrieve_message_details,
@@ -1795,7 +1795,7 @@ async def search_messages(
         character_name = character.get('name', 'Assistant') if character else 'Assistant'
         user_name = conversation.get('user_name', 'User')
         # Search messages with placeholder replacement
-        results = find_messages_in_conversation(
+        results = _character_chat.search_messages_in_conversation_or_raise(
             db,
             chat_id,
             query,
@@ -1826,6 +1826,8 @@ async def search_messages(
 
     except HTTPException:
         raise
+    except CharactersRAGDBError as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to search messages") from exc
     except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error searching messages in chat {chat_id}: {e}", exc_info=True)
         raise HTTPException(
