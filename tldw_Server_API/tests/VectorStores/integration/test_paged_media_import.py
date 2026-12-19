@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import uuid
 import weakref
 from types import SimpleNamespace
 
@@ -18,7 +19,8 @@ def media_db(request, tmp_path):
     backend = None
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-    db = MediaDatabase(str(tmp_path / "media.db"), client_id="1", backend=backend)
+    # The shared backend registry can outlive a recycled pytest directory.
+    db = MediaDatabase(str(tmp_path / f"media-{uuid.uuid4().hex}.db"), client_id="1", backend=backend)
     try:
         yield db
     finally:
