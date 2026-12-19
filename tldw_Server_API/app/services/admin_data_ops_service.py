@@ -2,6 +2,7 @@
 # Description: Admin data operations helpers (backups, retention policies, exports)
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
 import hashlib
@@ -14,7 +15,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
+from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
@@ -712,6 +714,10 @@ def _retention_preview_ttl_seconds() -> int:
         return 900
 
 
+_preview_key_cache: MutableMapping[bytes, bytes] = LRUCache(maxsize=1)
+_preview_key_lock = threading.Lock()
+
+
 def _retention_preview_secret() -> bytes:
     settings = get_settings()
     secret_seed = (
@@ -723,13 +729,15 @@ def _retention_preview_secret() -> bytes:
         raise RuntimeError("preview_signature_secret_unavailable")
     pepper = getattr(settings, "API_KEY_PEPPER", None) or ""
     salt = f"{pepper}|retention-preview|{_RETENTION_PREVIEW_SCHEMA_VERSION}".encode()
-    return hashlib.pbkdf2_hmac(
-        "sha256",
-        str(secret_seed).encode("utf-8"),
-        salt,
-        200_000,
-        dklen=32,
-    )
+    seed = str(secret_seed).encode("utf-8")
+    # A fingerprint allows rotation checks without retaining the seed or pepper.
+    fingerprint = hmac.digest(seed, salt, "sha256")
+    with _preview_key_lock:
+        key = _preview_key_cache.get(fingerprint)
+        if key is None:
+            key = hashlib.pbkdf2_hmac("sha256", seed, salt, 200_000, dklen=32)
+            _preview_key_cache[fingerprint] = key
+        return key
 
 
 def build_retention_preview_signature(
@@ -785,7 +793,7 @@ async def verify_retention_preview_signature(
 ) -> None:
     if not preview_signature:
         raise InvalidRetentionRangeError("preview_signature_required")
-    payload = _decode_retention_preview_signature(preview_signature)
+    payload = await asyncio.to_thread(_decode_retention_preview_signature, preview_signature)
     if payload.get("v") != _RETENTION_PREVIEW_SCHEMA_VERSION:
         raise InvalidRetentionRangeError("invalid_preview_signature")
     expires_at = int(payload.get("e") or 0)
