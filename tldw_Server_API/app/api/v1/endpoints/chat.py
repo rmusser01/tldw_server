@@ -174,6 +174,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
 from tldw_Server_API.app.core.exceptions import (
@@ -1888,6 +1889,8 @@ def _persist_knowledge_qa_share_links(
                 conn=conn,
                 expected_settings_version=expected_settings_version,
             )
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc) from exc
     except ChatSettingsSizeError as exc:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
