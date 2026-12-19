@@ -117,6 +117,31 @@ def _classify_extraction_failure(article: Mapping[str, Any]) -> str:
     return "extraction_failed"
 
 
+def _attach_extracted_content(stored: dict[str, Any], result: dict[str, Any]) -> None:
+    """Add the extracted articles (and any extraction failures) of ``result`` to an ephemeral ``stored`` payload."""
+    articles = []
+    errors: list[str] = []
+    failures: list[dict[str, str]] = []
+    for article in result.get("articles", []):
+        if not isinstance(article, dict):
+            continue
+        if article.get("extraction_successful") is False or article.get("error"):
+            _record_extraction_failure(
+                errors, failures, _classify_extraction_failure(article), article.get("url")
+            )
+        else:
+            articles.append({
+                key: article[key] for key in ("title", "url", "content") if key in article
+            })
+    stored["articles"] = articles
+    if failures:
+        stored["extraction_failures"] = failures
+        if articles:
+            stored["warnings"] = errors
+        else:
+            stored.update(status="error", errors=errors)
+
+
 _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     ConnectionError,
@@ -641,27 +666,7 @@ class WebScrapingService:
             if mode == "ephemeral":
                 stored = await self._store_ephemeral(result, task_id, user_id)
                 if include_extracted_content:
-                    articles = []
-                    errors: list[str] = []
-                    failures: list[dict[str, str]] = []
-                    for article in result.get("articles", []):
-                        if not isinstance(article, dict):
-                            continue
-                        if article.get("extraction_successful") is False or article.get("error"):
-                            _record_extraction_failure(
-                                errors, failures, _classify_extraction_failure(article), article.get("url")
-                            )
-                        else:
-                            articles.append({
-                                key: article[key] for key in ("title", "url", "content") if key in article
-                            })
-                    stored["articles"] = articles
-                    if failures:
-                        stored["extraction_failures"] = failures
-                        if articles:
-                            stored["warnings"] = errors
-                        else:
-                            stored.update(status="error", errors=errors)
+                    _attach_extracted_content(stored, result)
             else:
                 media_save_started = True
                 stored = await self._store_persistent(

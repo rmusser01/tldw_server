@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -691,6 +692,115 @@ def test_watchlists_config_bounds_and_clamping() -> None:
     assert inf_mod._max_settings_bytes() == 16384
 
 
+async def _assert_source_create_rejections(mod: WatchlistsModule, ctx1: Any, foreign_group: dict[str, Any]) -> None:
+    """Unsafe scheme, bad scrape rule, oversized settings, foreign group and missing watchlist are refused."""
+    with pytest.raises(ValueError, match="scheme"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {"name": "Evil", "url": "file:///etc/passwd"},
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="scrape_rules.list_url"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "BadRule",
+                "url": "https://ok.example.com",
+                "source_type": "site",
+                "settings": {"scrape_rules": {"list_url": "javascript:alert(1)"}},
+            },
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="settings_too_large"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "HugeSettings",
+                "url": "https://huge.example.com/rss.xml",
+                "settings": {"blob": "x" * 20000},
+            },
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="group_not_found"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "ForeignGroupSrc",
+                "url": "https://fg.example.com/rss.xml",
+                "group_ids": [foreign_group["id"]],
+            },
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="watchlist_not_found"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "MissingWL",
+                "url": "https://missingwl.example.com/rss.xml",
+                "watchlist_id": 999999,
+            },
+            ctx1,
+        )
+
+
+async def _assert_bulk_create_mixed_results(
+    mod: WatchlistsModule,
+    ctx1: Any,
+    wl: dict[str, Any],
+    wl2: dict[str, Any],
+    g1: dict[str, Any],
+    g2: dict[str, Any],
+    sid: int,
+) -> int:
+    """Mixed valid, invalid and existing bulk create; returns the id of the newly created source."""
+    bulk = await mod.execute_tool(
+        "watchlists.sources.create_bulk",
+        {
+            "watchlist_id": wl["id"],
+            "tags": ["batch", "shared"],
+            "group_ids": [g1["id"]],
+            "source_type": "rss",
+            "active": True,
+            "sources": [
+                {
+                    "name": "Good",
+                    "url": "https://good.example.com/rss.xml",
+                    "tags": ["batch", "extra"],
+                    "group_ids": [g2["id"]],
+                    "source_type": "site",
+                    "active": False,
+                    "watchlist_id": wl2["id"],
+                },
+                {"name": "Bad", "url": "file:///etc/passwd"},
+                {"name": "Existing", "url": "https://example.com/rss.xml"},
+            ],
+        },
+        ctx1,
+    )
+    assert bulk["created_count"] == 1
+    assert bulk["existing_count"] == 1
+    assert bulk["failed_count"] == 1
+    assert len(bulk["results"]) == 3
+    good_entry, bad_entry, existing_entry = bulk["results"]
+    assert good_entry["created"] is True
+    assert good_entry["error"] is None
+    assert bad_entry["created"] is False
+    assert bad_entry["source_id"] is None
+    assert "scheme" in (bad_entry["error"] or "")
+    assert existing_entry["created"] is False
+    assert existing_entry["source_id"] == sid
+    assert existing_entry["error"] is None
+
+    good_id = good_entry["source_id"]
+    good_fetched = await mod.execute_tool("watchlists.sources.get", {"source_id": good_id}, ctx1)
+    assert good_fetched["source_type"] == "site"
+    assert good_fetched["active"] is False
+    assert good_fetched["tags"] == ["batch", "shared", "extra"]
+    assert set(good_fetched["group_ids"]) == {g1["id"], g2["id"]}
+    assert good_fetched["watchlist_ids"] == [wl2["id"]]
+    return good_id
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_sources_create_list_get_merge_bulk_update_delete_restore_and_isolation(
@@ -798,53 +908,7 @@ async def test_sources_create_list_get_merge_bulk_update_delete_restore_and_isol
     assert len(unscoped_src["source"]["watchlist_ids"]) == 1
 
     # Rejects unsafe schemes, oversized settings, foreign group, foreign watchlist
-    with pytest.raises(ValueError, match="scheme"):
-        await mod.execute_tool(
-            "watchlists.sources.create",
-            {"name": "Evil", "url": "file:///etc/passwd"},
-            ctx1,
-        )
-    with pytest.raises(ValueError, match="scrape_rules.list_url"):
-        await mod.execute_tool(
-            "watchlists.sources.create",
-            {
-                "name": "BadRule",
-                "url": "https://ok.example.com",
-                "source_type": "site",
-                "settings": {"scrape_rules": {"list_url": "javascript:alert(1)"}},
-            },
-            ctx1,
-        )
-    with pytest.raises(ValueError, match="settings_too_large"):
-        await mod.execute_tool(
-            "watchlists.sources.create",
-            {
-                "name": "HugeSettings",
-                "url": "https://huge.example.com/rss.xml",
-                "settings": {"blob": "x" * 20000},
-            },
-            ctx1,
-        )
-    with pytest.raises(ValueError, match="group_not_found"):
-        await mod.execute_tool(
-            "watchlists.sources.create",
-            {
-                "name": "ForeignGroupSrc",
-                "url": "https://fg.example.com/rss.xml",
-                "group_ids": [foreign_group["id"]],
-            },
-            ctx1,
-        )
-    with pytest.raises(ValueError, match="watchlist_not_found"):
-        await mod.execute_tool(
-            "watchlists.sources.create",
-            {
-                "name": "MissingWL",
-                "url": "https://missingwl.example.com/rss.xml",
-                "watchlist_id": 999999,
-            },
-            ctx1,
-        )
+    await _assert_source_create_rejections(mod, ctx1, foreign_group)
 
     # sources.list & sources.get + cross-user isolation
     listed = await mod.execute_tool(
@@ -865,51 +929,7 @@ async def test_sources_create_list_get_merge_bulk_update_delete_restore_and_isol
         await mod.execute_tool("watchlists.sources.get", {"source_id": sid}, ctx2)
 
     # Bulk create: mixed valid, invalid, existing + shared defaults & tag/group union
-    bulk = await mod.execute_tool(
-        "watchlists.sources.create_bulk",
-        {
-            "watchlist_id": wl["id"],
-            "tags": ["batch", "shared"],
-            "group_ids": [g1["id"]],
-            "source_type": "rss",
-            "active": True,
-            "sources": [
-                {
-                    "name": "Good",
-                    "url": "https://good.example.com/rss.xml",
-                    "tags": ["batch", "extra"],
-                    "group_ids": [g2["id"]],
-                    "source_type": "site",
-                    "active": False,
-                    "watchlist_id": wl2["id"],
-                },
-                {"name": "Bad", "url": "file:///etc/passwd"},
-                {"name": "Existing", "url": "https://example.com/rss.xml"},
-            ],
-        },
-        ctx1,
-    )
-    assert bulk["created_count"] == 1
-    assert bulk["existing_count"] == 1
-    assert bulk["failed_count"] == 1
-    assert len(bulk["results"]) == 3
-    good_entry, bad_entry, existing_entry = bulk["results"]
-    assert good_entry["created"] is True
-    assert good_entry["error"] is None
-    assert bad_entry["created"] is False
-    assert bad_entry["source_id"] is None
-    assert "scheme" in (bad_entry["error"] or "")
-    assert existing_entry["created"] is False
-    assert existing_entry["source_id"] == sid
-    assert existing_entry["error"] is None
-
-    good_id = good_entry["source_id"]
-    good_fetched = await mod.execute_tool("watchlists.sources.get", {"source_id": good_id}, ctx1)
-    assert good_fetched["source_type"] == "site"
-    assert good_fetched["active"] is False
-    assert good_fetched["tags"] == ["batch", "shared", "extra"]
-    assert set(good_fetched["group_ids"]) == {g1["id"], g2["id"]}
-    assert good_fetched["watchlist_ids"] == [wl2["id"]]
+    good_id = await _assert_bulk_create_mixed_results(mod, ctx1, wl, wl2, g1, g2, sid)
 
     # 25-item cap enforcement on create_bulk
     with pytest.raises(ValueError, match="1..25"):

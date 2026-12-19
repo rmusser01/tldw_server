@@ -25,7 +25,7 @@
     "reason": "TASK-15477 / PR3437: keep dev's extracted provider dispatch and terminate both WebSocket owners on moderation execution failure before handing off the transcript."
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_streaming:websocket_transcribe": {
-    "lines": 685,
+    "lines": 643,
     "params": 2,
     "reason": null
   },
@@ -35,8 +35,8 @@
     "reason": null
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_transcriptions:create_transcription": {
-    "lines": 946,
-    "params": 21,
+    "lines": 926,
+    "params": 20,
     "reason": "TASK-15477 / PR3437: atomically await independent transcript/segment moderation and return a sanitized 503 on execution failure before response/persistence. Exact security integration size."
   },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts:create_speech": {
@@ -85,7 +85,7 @@
     "reason": null
   },
   "tldw_Server_API.app.api.v1.endpoints.llm_providers:get_configured_providers": {
-    "lines": 664,
+    "lines": 654,
     "params": 3,
     "reason": "passes the requesting user's own-key handles through to the commercial listing (TASK-15583)"
   },
@@ -215,7 +215,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.AuthNZ.migrations:get_authnz_migrations": {
-    "lines": 444,
+    "lines": 441,
     "params": 0,
     "reason": "Registers additive migration 111 for recipient share library links (one line, TASK-15801); the registry gains one line per migration."
   },
@@ -245,7 +245,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Chat.history_context:build_context_and_messages": {
-    "lines": 724,
+    "lines": 716,
     "params": 8,
     "reason": "moved from tldw_Server_API.app.core.Chat.chat_service:build_context_and_messages (TASK-13950.25 PR J)"
   },
@@ -264,11 +264,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.core.Claims_Extraction.claims_engine:HybridClaimVerifier.verify": {
-    "lines": 361,
-    "params": 12,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Claims_Extraction.ingestion_claims:extract_claims_for_chunks": {
     "lines": 370,
     "params": 6,
@@ -280,7 +275,7 @@
     "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
   "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase._create_schema_tables": {
-    "lines": 1231,
+    "lines": 904,
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema (TASK-15721.1345)"
   },
@@ -288,16 +283,6 @@
     "lines": 328,
     "params": 2,
     "reason": "moved from tldw_Server_API.app.core.DB_Management.Connectors_DB:ensure_connectors_tables (#5030)"
-  },
-  "tldw_Server_API.app.core.DB_Management.Guardian_DB:GuardianDB._ensure_schema": {
-    "lines": 330,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.DB_Management.Kanban_DB:KanbanDB._get_schema_sql": {
-    "lines": 318,
-    "params": 1,
-    "reason": null
   },
   "tldw_Server_API.app.core.DB_Management.VisualIdentity_DB:VisualIdentityRepository.activate_draft_as_version": {
     "lines": 390,
@@ -435,7 +420,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
-    "lines": 460,
+    "lines": 448,
     "params": 6,
     "reason": null
   },
@@ -650,8 +635,8 @@
     "reason": "moved from tldw_Server_API.app.core.AuthNZ.byok_runtime:resolve_byok_credentials (TASK-13950.17); TASK-2294.3.2 adds explicit authoritative_scope and fail-closed validation without changing the 12 legacy parameters; retain the security checks rather than hiding typed authority in kwargs."
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
-    "lines": 857,
-    "params": 40,
+    "lines": 779,
+    "params": 39,
     "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
@@ -660,7 +645,7 @@
     "reason": null
   },
   "tldw_Server_API.app.core.RAG.rag_service.post_generation_verifier:PostGenerationVerifier.verify_and_maybe_fix": {
-    "lines": 417,
+    "lines": 367,
     "params": 15,
     "reason": "TASK-13950.27 PR J: a moderation refusal makes the answer unverified, and a refused regeneration propagates (+15 lines)"
   },
@@ -800,7 +785,7 @@
     "reason": "TASK-15477 / PR3437: typed moderation execution failures are terminal and sanitized on start, without retry, on_failure routing or affected failure webhook. Exact security integration size."
   },
   "tldw_Server_API.app.core.config:_build_and_log_configs": {
-    "lines": 1981,
+    "lines": 1921,
     "params": 1,
     "reason": "moved from tldw_Server_API.app.core.config:load_and_log_configs (TASK-15185)"
   },
@@ -810,22 +795,22 @@
     "reason": null
   },
   "tldw_Server_API.app.core.http_client:_afetch_aiohttp": {
-    "lines": 357,
+    "lines": 343,
     "params": 20,
     "reason": "TASK-15430 controller-approved measured security-observer growth: 354/19 -> 357/20; forwards parent transfer accounting into aiohttp response chunks without changing transport ownership. Retains TASK-13950.11 content= forwarding."
   },
   "tldw_Server_API.app.core.http_client:_afetch_httpx": {
-    "lines": 428,
+    "lines": 409,
     "params": 20,
     "reason": "TASK-15430 controller-approved measured security-observer growth: 421/19 -> 428/20; forwards parent transfer accounting into httpx response chunks and blocks observer-stopped retry. Retains TASK-13950.11 content= forwarding."
   },
   "tldw_Server_API.app.core.http_client:_fetch_httpx_response": {
-    "lines": 376,
-    "params": 20,
+    "lines": 349,
+    "params": 18,
     "reason": "request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
   },
   "tldw_Server_API.app.core.http_client:fetch": {
-    "lines": 435,
+    "lines": 407,
     "params": 2,
     "reason": "TASK-15430 controller-approved measured security-observer growth: 428/2 -> 435/2; threads chunk observer through existing sync transport selection and prevents retry after parent stop."
   },
@@ -839,20 +824,10 @@
     "params": 1,
     "reason": "TASK-13950.27 PR J: a moderation refusal of the analysis is recorded without a retry (+3 lines)"
   },
-  "tldw_Server_API.app.services.audiobook_jobs_worker:process_audiobook_job": {
-    "lines": 899,
-    "params": 3,
-    "reason": null
-  },
   "tldw_Server_API.app.services.connectors_worker:_import_connector_source": {
     "lines": 1179,
     "params": 8,
     "reason": "Moved from tldw_Server_API.app.services.connectors_worker:_process_import_job (TASK-15721.1260). The new argument is the owned resource scope for cancellation and failure cleanup."
-  },
-  "tldw_Server_API.app.services.core_jobs_worker:run_chatbooks_core_jobs_worker": {
-    "lines": 447,
-    "params": 1,
-    "reason": null
   },
   "tldw_Server_API.app.services.document_processing_service:process_documents": {
     "lines": 386,
