@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Iterator
 from typing import Any
 
 from tldw_Server_API.app.core.config import load_and_log_configs
@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     merge_extra_headers,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import (
-    finalize_stream,
+    is_done_line,
     openai_delta_chunk,
     sse_data,
     sse_done,
@@ -253,91 +253,11 @@ def _cohere_request(
     logging.debug(f"Cohere request metadata: {cohere_payload_metadata}")
     logging.debug("Cohere request endpoint resolved")
 
-    from tldw_Server_API.app.core.LLM_Calls import chat_calls as _chat_calls
-    session = _chat_calls.create_session_with_retries(
-        total=_safe_cast(cohere_config.get("api_retries"), int, 1)
-    )
+    retries = _safe_cast(cohere_config.get("api_retries"), int, 1)
+    if streaming:
+        return _cohere_stream(COHERE_CHAT_URL, headers, payload, timeout_seconds, retries)
 
-    try:
-        if streaming:
-            response = session.post(COHERE_CHAT_URL, headers=headers, json=payload, stream=True, timeout=timeout_seconds)
-            try:
-                response.raise_for_status()
-            except Exception:
-                with contextlib.suppress(Exception):
-                    response.close()
-                raise
-            logging.debug("Cohere: Streaming response connection established.")
-            session_handle = session
-            response_handle = response
-
-            def stream_generator_cohere_text_chunks(response_iterator):
-                stream_properly_closed = False
-                try:
-                    # Own loop (TASK-13373): translates Cohere events into OpenAI deltas;
-                    # the shared SSE helpers only pass lines through.
-                    for line_bytes in response_iterator:
-                        if not line_bytes:
-                            continue
-                        decoded_line = (
-                            line_bytes.decode("utf-8", errors="replace")
-                            if isinstance(line_bytes, (bytes, bytearray))
-                            else str(line_bytes)
-                        )
-                        decoded_line = decoded_line.strip()
-                        if not decoded_line:
-                            continue
-                        raise_if_in_band_provider_error(
-                            "cohere",
-                            decoded_line,
-                            phase="stream_response",
-                        )
-
-                        if decoded_line.startswith("data:"):
-                            json_data_str = decoded_line[len("data:") :].strip()
-                            if not json_data_str:
-                                continue
-                            try:
-                                cohere_event = json.loads(json_data_str)
-                            except json.JSONDecodeError:
-                                logging.warning(
-                                    "Cohere stream returned malformed JSON chars={}",
-                                    len(json_data_str),
-                                )
-                                continue
-
-                            event_type = cohere_event.get("event_type")
-                            if event_type == "text-generation":
-                                text_chunk = cohere_event.get("text")
-                                if text_chunk:
-                                    yield sse_data({
-                                        "choices": [{"delta": {"content": str(text_chunk)}}],
-                                        "provider_response": cohere_event,
-                                    })
-                            elif event_type == "stream-end":
-                                stream_properly_closed = True
-                                yield sse_done()
-                                return
-                            else:
-                                continue
-                        else:
-                            yield openai_delta_chunk(decoded_line)
-
-                except Exception as e_stream:
-                    log_provider_failure(
-                        "cohere",
-                        e_stream,
-                        phase="stream_iteration",
-                    )
-                    yield provider_stream_error_frame("cohere")
-                finally:
-                    yield from finalize_stream(response_handle, done_already=stream_properly_closed)
-                    with contextlib.suppress(Exception):
-                        session_handle.close()
-
-            session = None
-            return stream_generator_cohere_text_chunks(response_handle.iter_lines())
-
+    with _cohere_session(retries) as session:
         response = session.post(COHERE_CHAT_URL, headers=headers, json=payload, stream=False, timeout=timeout_seconds)
         response.raise_for_status()
         response_data = response.json()
@@ -414,6 +334,15 @@ def _cohere_request(
             openai_compatible_response["usage"] = usage_data
         return openai_compatible_response
 
+
+@contextlib.contextmanager
+def _cohere_session(retries: int) -> Iterator[Any]:
+    """Map request failures consistently and retain ownership through stream iteration."""
+    from tldw_Server_API.app.core.LLM_Calls import chat_calls
+
+    session = chat_calls.create_session_with_retries(total=retries)
+    try:
+        yield session
     except KeyError as exc:
         log_provider_failure(
             "cohere",
@@ -440,15 +369,88 @@ def _cohere_request(
             build_sanitized_chat_error("cohere", status_code=status_code)
         )
     finally:
-        if session:
-            try:
-                session.close()
-            except Exception as close_error:
-                log_provider_failure(
-                    "cohere",
-                    close_error,
-                    phase="client_close",
-                )
+        try:
+            session.close()
+        except Exception as close_error:
+            log_provider_failure("cohere", close_error, phase="client_close")
+
+
+def _cohere_stream(
+    url: str, headers: dict[str, Any], payload: dict[str, Any], timeout: float, retries: int
+) -> Iterator[str]:
+    """Acquire HTTP resources on first read and close them without yielding on exit."""
+    with _cohere_session(retries) as session:
+        response = session.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
+        try:
+            response.raise_for_status()
+            yield from _cohere_text_chunks(response.iter_lines())
+        finally:
+            with contextlib.suppress(Exception):
+                response.close()
+    yield sse_done()
+
+
+def _cohere_text_chunks(response_iterator: Iterable[Any]) -> Iterator[str]:
+    """Translate Cohere events, leaving the single terminator to the stream owner."""
+    try:
+        # Own loop (TASK-13373): translates Cohere events into OpenAI deltas;
+        # the shared SSE helpers only pass lines through.
+        for line_bytes in response_iterator:
+            if not line_bytes:
+                continue
+            decoded_line = (
+                line_bytes.decode("utf-8", errors="replace")
+                if isinstance(line_bytes, (bytes, bytearray))
+                else str(line_bytes)
+            )
+            decoded_line = decoded_line.strip()
+            if not decoded_line:
+                continue
+            if is_done_line(decoded_line):
+                return
+            raise_if_in_band_provider_error(
+                "cohere",
+                decoded_line,
+                phase="stream_response",
+            )
+
+            if decoded_line.startswith("data:"):
+                json_data_str = decoded_line[len("data:") :].strip()
+                if not json_data_str:
+                    continue
+                try:
+                    cohere_event = json.loads(json_data_str)
+                except json.JSONDecodeError:
+                    logging.warning(
+                        "Cohere stream returned malformed JSON chars={}",
+                        len(json_data_str),
+                    )
+                    continue
+
+                event_type = cohere_event.get("event_type")
+                if event_type == "text-generation":
+                    text_chunk = cohere_event.get("text")
+                    if text_chunk:
+                        yield sse_data(
+                            {
+                                "choices": [{"delta": {"content": str(text_chunk)}}],
+                                "provider_response": cohere_event,
+                            }
+                        )
+                elif event_type == "stream-end":
+                    return
+                else:
+                    continue
+            else:
+                yield openai_delta_chunk(decoded_line)
+
+    except Exception as e_stream:
+        log_provider_failure(
+            "cohere",
+            e_stream,
+            phase="stream_iteration",
+        )
+        yield provider_stream_error_frame("cohere")
 
 
 class CohereAdapter(ChatProvider):
@@ -513,5 +515,11 @@ class CohereAdapter(ChatProvider):
         return await asyncio.to_thread(self.chat, request, timeout=timeout)
 
     async def astream(self, request: dict[str, Any], *, timeout: float | None = None) -> AsyncIterator[str]:
-        async for item in wrap_sync_stream(self.stream(request, timeout=timeout)):
-            yield item
+
+        def open_stream() -> Iterator[str]:
+            # Defer credentials, configuration and the POST to the admitted worker.
+            yield from self.stream(request, timeout=timeout)
+
+        async with contextlib.aclosing(wrap_sync_stream(open_stream())) as stream:
+            async for item in stream:
+                yield item
