@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Mapping
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Optional
 
@@ -284,22 +285,24 @@ def _activate_scope_context(
         )
 
 
-async def get_login_db_connection() -> AsyncGenerator[Any, None]:
-    """Yield a statement-autocommit connection for sign-in and token refresh.
+def login_statements(db_pool: DatabasePool) -> AbstractAsyncContextManager[Any]:
+    """Keep the checkout free between calls to independent session and audit services.
 
-    Lockout and session services use separate database connections. A
-    SQLite ``BEGIN IMMEDIATE`` around the whole request would block those
-    security checks against the same database, while a normal deferred
-    connection could retain a rehash write lock. SQLite therefore uses a true
-    autocommit connection; asyncpg statements are already autocommit outside an
-    explicit transaction.
-
-    Also taken by routes that only read or whose services commit each write (ADR 104, "one writer per request").
+    DatabasePool releases PostgreSQL checkouts after each statement, and
+    compound writes open their own transaction. SQLite needs true autocommit
+    so a rehash never holds the writer across another service (ADR-104).
     """
+    if getattr(db_pool, "pool", None) is not None:
+        return nullcontext(db_pool)
+    return db_pool.acquire_statement_autocommit()
+
+
+async def get_login_db_connection() -> AsyncGenerator[Any, None]:
+    """Provide statement-autocommit access for login, refresh and standalone reads."""
     connection_entered = False
     try:
         db_pool = await get_db_pool()
-        async with db_pool.acquire_statement_autocommit() as conn:
+        async with login_statements(db_pool) as conn:
             connection_entered = True
             yield conn
     except (DatabaseLockError, ConnectionPoolExhaustedError) as exc:

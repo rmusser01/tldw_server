@@ -60,7 +60,7 @@ def test_v2_single_update_has_no_skipped_field(auth_headers) -> None:
 
 @pytest.mark.asyncio
 async def test_v2_stale_version_precedes_invalid_value_rejection(monkeypatch) -> None:
-    async def _active_user(_principal):
+    async def _active_user(_principal, *, write_conn):
         return {"id": "7"}
 
     monkeypatch.setattr(
@@ -117,7 +117,7 @@ def test_v2_profile_update_route_has_rate_limit_dependency() -> None:
 async def test_v2_profile_update_uses_injected_command_service_and_structured_errors(
     monkeypatch,
 ) -> None:
-    async def _active_user(_principal):
+    async def _active_user(_principal, *, write_conn):
         return {"id": "7"}
 
     monkeypatch.setattr(
@@ -158,7 +158,7 @@ async def test_v2_profile_update_uses_injected_command_service_and_structured_er
 
 @pytest.mark.asyncio
 async def test_v2_forbidden_command_result_has_no_audit(monkeypatch) -> None:
-    async def _active_user(_principal):
+    async def _active_user(_principal, *, write_conn):
         return {"id": "7"}
 
     audit_calls: list[dict[str, Any]] = []
@@ -210,7 +210,7 @@ async def test_v2_forbidden_command_result_has_no_audit(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_v2_profile_update_logs_audit_failure_without_failing(monkeypatch) -> None:
-    async def _active_user(_principal):
+    async def _active_user(_principal, *, write_conn):
         return {"id": "7"}
 
     async def _failing_audit(*_args, **_kwargs) -> None:
@@ -253,7 +253,7 @@ async def test_v2_profile_update_logs_audit_failure_without_failing(monkeypatch)
 async def test_v2_dry_run_preserves_duplicate_applied_key_order_without_audit(
     monkeypatch,
 ) -> None:
-    async def _active_user(_principal):
+    async def _active_user(_principal, *, write_conn):
         return {"id": "7"}
 
     audit_calls: list[dict[str, Any]] = []

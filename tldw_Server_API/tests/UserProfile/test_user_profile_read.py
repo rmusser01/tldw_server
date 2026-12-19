@@ -176,7 +176,7 @@ def test_admin_profile_mask_secrets_false(auth_headers) -> None:
 def test_user_profile_me_rejects_unverified_user(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {
             "id": 1,
@@ -202,7 +202,7 @@ def test_user_profile_me_rejects_unverified_user(auth_headers, monkeypatch) -> N
 def test_users_api_keys_reject_inactive_user(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {
             "id": 1,
@@ -229,7 +229,7 @@ def test_users_api_keys_reject_inactive_user(auth_headers, monkeypatch) -> None:
 def test_users_sessions_reject_unverified_user(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {
             "id": 1,
@@ -256,7 +256,7 @@ def test_users_sessions_reject_unverified_user(auth_headers, monkeypatch) -> Non
 def test_users_storage_reject_inactive_user(auth_headers, monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import users as users_endpoints
 
-    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False):
+    async def _fake_resolve_user_context(_principal, *, allow_missing: bool = False, write_conn=None):
         del allow_missing
         return {
             "id": 1,

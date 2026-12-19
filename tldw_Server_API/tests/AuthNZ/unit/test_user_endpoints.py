@@ -122,8 +122,11 @@ class TestUserEndpoints:
         # Setup mock connection with proper transaction context
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
-        # The account-lock read (PostgreSQL branch): the row is not locked.
-        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
+        # Eligibility and the row lock use the same connection as the password read.
+        mock_conn.fetchrow = AsyncMock(side_effect=[
+            {key: test_user_copy[key] for key in ("id", "username", "email", "is_active", "is_verified")},
+            {"security_locked_at": None, "credentials_valid_after": None},
+        ])
         mock_conn.execute = AsyncMock()
         mock_conn.commit = AsyncMock()
 
@@ -132,24 +135,15 @@ class TestUserEndpoints:
         mock_db_pool.transaction.return_value.__aexit__.return_value = None
 
         from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-            get_current_active_user,
+            get_auth_principal,
             get_db_transaction,
             get_password_service_dep,
         )
         from tldw_Server_API.app.api.v1.endpoints import users as users_endpoint
 
-        async def mock_get_current_active_user():
-            return test_user_copy
-
-        fake_repo = AsyncMock()
-        fake_repo.get_user_by_id = AsyncMock(return_value=test_user_copy)
-
-        monkeypatch.setattr(
-            users_endpoint.AuthnzUsersRepo,
-            "from_pool",
-            AsyncMock(return_value=fake_repo),
+        app.dependency_overrides[get_auth_principal] = lambda: users_endpoint.AuthPrincipal(
+            kind="user", user_id=test_user_copy["id"], username=test_user_copy["username"],
         )
-        app.dependency_overrides[get_current_active_user] = mock_get_current_active_user
 
         async def mock_get_db_transaction():
             yield mock_conn
@@ -169,6 +163,7 @@ class TestUserEndpoints:
         data = response.json()
         assert "Password changed successfully" in data["message"]
 
+        mock_conn.fetchval.assert_awaited_once_with("SELECT password_hash FROM users WHERE id = $1", test_user_copy["id"])
         app.dependency_overrides.clear()
 
     @pytest.mark.asyncio
@@ -182,32 +177,26 @@ class TestUserEndpoints:
         # Setup mock connection with proper transaction context
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
-        # The account-lock read (PostgreSQL branch): the row is not locked.
-        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
+        # Eligibility and the row lock use the same connection as the password read.
+        mock_conn.fetchrow = AsyncMock(side_effect=[
+            {key: test_user_copy[key] for key in ("id", "username", "email", "is_active", "is_verified")},
+            {"security_locked_at": None, "credentials_valid_after": None},
+        ])
 
         # Mock the transaction context manager
         mock_db_pool.transaction.return_value.__aenter__.return_value = mock_conn
         mock_db_pool.transaction.return_value.__aexit__.return_value = None
 
         from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-            get_current_active_user,
+            get_auth_principal,
             get_db_transaction,
             get_password_service_dep,
         )
         from tldw_Server_API.app.api.v1.endpoints import users as users_endpoint
 
-        async def mock_get_current_active_user():
-            return test_user_copy
-
-        fake_repo = AsyncMock()
-        fake_repo.get_user_by_id = AsyncMock(return_value=test_user_copy)
-
-        monkeypatch.setattr(
-            users_endpoint.AuthnzUsersRepo,
-            "from_pool",
-            AsyncMock(return_value=fake_repo),
+        app.dependency_overrides[get_auth_principal] = lambda: users_endpoint.AuthPrincipal(
+            kind="user", user_id=test_user_copy["id"], username=test_user_copy["username"],
         )
-        app.dependency_overrides[get_current_active_user] = mock_get_current_active_user
 
         async def mock_get_db_transaction():
             yield mock_conn
@@ -228,6 +217,7 @@ class TestUserEndpoints:
         assert "Current password is incorrect" in response.json()["detail"]
         assert counted == [(int(test_user_copy["id"]), "current_password")]
 
+        mock_conn.fetchval.assert_awaited_once_with("SELECT password_hash FROM users WHERE id = $1", test_user_copy["id"])
         app.dependency_overrides.clear()
 
     @pytest.mark.asyncio
@@ -524,7 +514,7 @@ async def test_change_password_failure_log_is_sanitized(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import users
     from tldw_Server_API.app.api.v1.schemas.auth_schemas import PasswordChangeRequest
 
-    async def _failing_require_principal_active_verified(_principal):
+    async def _failing_require_principal_active_verified(_principal, *, write_conn):
         raise RuntimeError("password backend exploded at /private/password.db")
 
     current_password = "Current" + "@Pass" + "#2024"
@@ -552,14 +542,14 @@ async def test_change_password_failure_log_is_sanitized(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
+async def test_change_password_uses_only_request_transaction(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import users
     from tldw_Server_API.app.api.v1.schemas.auth_schemas import PasswordChangeRequest
 
     class _FailingUsersRepo:
         @classmethod
         async def from_pool(cls):
-            raise RuntimeError("repo lookup exploded at /private/users.db")
+            pytest.fail("password change attempted a second pool checkout")
 
     class _PasswordService:
         def verify_password(self, current_password: str, password_hash: str):
@@ -589,10 +579,12 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
         async def fetchone(self) -> tuple[None, None]:
             return (None, None)  # the account-lock read: not locked
 
-    async def _fake_require_principal_active_verified(_principal):
+    async def _fake_require_principal_active_verified(_principal, *, write_conn):
+        assert write_conn is db
         return {"id": 7, "username": "alice"}
 
     async def _fake_fetch_password_hash_for_user(_db, user_id: int):
+        assert _db is db
         assert user_id == 7
         return "stored-hash"
 
@@ -627,6 +619,4 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
         ("SELECT security_locked_at, credentials_valid_after FROM users WHERE id = ?", ((7,),)),
         ("set_password", (7, "new-hash")),
     ]
-    assert logger_stub.debugs == ["User repo lookup skipped for password change"]
-    assert "repo lookup exploded" not in str(logger_stub.debugs)
-    assert "/private/users.db" not in str(logger_stub.debugs)
+    assert logger_stub.debugs == []
