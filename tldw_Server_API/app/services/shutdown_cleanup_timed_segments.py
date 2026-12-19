@@ -33,6 +33,14 @@ async def shutdown_cleanup_timed_segments(
     logger.info("App Shutdown: Cleaning up resources...")
     logger.info("App Shutdown: Audit services cleanup handled by dependency injection")
 
+    from tldw_Server_API.app.services.startup_resource_governor import shutdown_policy_reload
+
+    # The DB-backed policy store still needs the auth pool during its final poll.
+    try:
+        await shutdown_policy_reload(app)
+    except startup_guard_exceptions as exc:
+        logger.warning("Policy reload shutdown failed ({})", type(exc).__name__)
+
     await _shutdown_auth_db_pool(
         db_pool=db_pool,
         in_pytest_for_db_pool_shutdown=in_pytest_for_db_pool_shutdown,
