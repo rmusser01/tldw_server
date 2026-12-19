@@ -70,6 +70,8 @@ Blank source content returns HTTP 422. If a chunker produces zero usable chunks 
     `NEMOTRON_SKIP_SPECIAL_TOKENS` defaults to false to preserve layout tags for structured output.
   - Request-level OCR params (per job): `ocr_output_format` and `ocr_prompt_preset` influence structured OCR output and prompt selection when supported by the backend; env defaults are used if these are omitted.
   - `loaded_config_data['media_processing']` keys honored by validator, e.g.: `max_audio_file_size_mb`, `max_video_file_size_mb`, `max_document_file_size_mb`, `max_archive_file_size_mb`, `max_archive_internal_files`, `max_archive_uncompressed_size_mb`, `max_archive_member_uncompressed_size_mb`, `max_archive_nesting_depth`, `yara_fail_open`.
+  - In `[Media-Processing]`, a missing or malformed PDF, audio or video timeout uses its own default (300, 600 or 1200 seconds). A blank or malformed value emits a warning identifying the option without its contents. Other settings, including the chat provider and Redis connection, keep their configured values.
+  - Missing upload, archive and kept-video limits retain their existing defaults. An explicitly blank or non-integer limit stops settings assembly with the section and option name. Correct the setting and reload configuration before retrying.
   - Chunking defaults via `chunking_config` in config; see `app/core/Chunking/__init__.py:1`.
 - Concurrency & Performance:
   - Batch processing for audio/video lists; temp directories for large artifacts; ffmpeg pipelines.
