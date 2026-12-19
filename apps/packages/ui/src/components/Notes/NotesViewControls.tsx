@@ -27,7 +27,7 @@ export const buildNotesViewOptions = (t: Translate): NotesViewOption[] => [
     value: 'timeline',
     label: t('option:notesSearch.viewModeTimeline', { defaultValue: 'Timeline' }),
     description: t('option:notesSearch.viewModeTimelineDescription', {
-      defaultValue: 'Notes grouped by the day they last changed.'
+      defaultValue: 'Notes grouped by the month they last changed.'
     })
   },
   {
