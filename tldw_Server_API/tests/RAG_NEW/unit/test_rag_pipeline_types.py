@@ -37,7 +37,7 @@ HIDDEN = {k for ks in HIDDEN_KEYS.values() for k in ks}
 PARAMS = {n: p for n, p in inspect.signature(unified_rag_pipeline).parameters.items() if n != "kwargs"}
 FIELDS = {f.name: f for _, cls in run_config._GROUPS for f in dataclasses.fields(cls)}
 
-# The request schema and the config overlap on 194 names; these are the rest, frozen so a new field on either
+# The request schema and the config overlap on 195 names; these are the rest, frozen so a new field on either
 # side is a conscious decision.
 REQUEST_ONLY = frozenset(
     {"collection_id", "corpus", "enable_analytics", "explain_only", "strategy", "use_connection_pool", "use_embedding_cache"}
@@ -52,7 +52,7 @@ REQUEST_ONLY = frozenset(
     )}
 )  # fmt: skip
 # Runtime fields only `run_rag_pipeline` callers set (#4103).
-ENTRY_ONLY = frozenset({"evaluation_fixed_base", "evaluation_corpus_index"})
+ENTRY_ONLY = frozenset({"evaluation_fixed_base", "evaluation_corpus_index", "evaluation_query_embedder"})
 CONFIG_ONLY = frozenset(
     {
         "_adaptive_rerun", "abstention_policy", "adaptive_hybrid_weights", "auto_temporal_filters", "cache_ttl",
@@ -73,7 +73,7 @@ CONFIG_ONLY = frozenset(
 def test_every_parameter_is_exactly_one_config_field() -> None:
     assert len(PARAMS) == 233
     assert set(FIELD_GROUP) == set(PARAMS) | HIDDEN | ENTRY_ONLY
-    assert len(FIELD_GROUP) == 249 == len(FIELDS)
+    assert len(FIELD_GROUP) == 250 == len(FIELDS)
     sizes = Counter(g for k, g in FIELD_GROUP.items() if k in PARAMS)
     assert dict(sizes) == PARAMS_PER_GROUP
     hidden = {g: {k for k, kg in FIELD_GROUP.items() if kg == g and k in HIDDEN} for g in HIDDEN_KEYS}
@@ -107,7 +107,7 @@ def _sentinel_call_locals() -> tuple[dict[str, object], dict[str, object]]:
 def test_from_call_locals_keeps_every_value_by_identity() -> None:
     values, call_locals = _sentinel_call_locals()
     out = RagRunConfig.from_call_locals(call_locals).as_kwargs()
-    assert set(out) == set(values) and len(out) == 249
+    assert set(out) == set(values) and len(out) == 250
     assert all(out[k] is v for k, v in values.items())
 
 
@@ -147,7 +147,7 @@ def test_config_tracks_the_request_schema() -> None:
     shared = set(FIELD_GROUP) & set(model)
     assert len(shared) == 195
     assert set(model) - set(FIELD_GROUP) == REQUEST_ONLY and len(REQUEST_ONLY) == 36
-    assert set(FIELD_GROUP) - set(model) == CONFIG_ONLY and len(CONFIG_ONLY) == 54
+    assert set(FIELD_GROUP) - set(model) == CONFIG_ONLY and len(CONFIG_ONLY) == 55
 
     def same(a: object, b: object) -> bool:
         return a is b if a is None or b is None or isinstance(a, bool) or isinstance(b, bool) else a == b
