@@ -936,6 +936,14 @@ mcp-unified-gateway export-config \
   --config ./gateway.json
 ```
 
+Both `export-config` and `tool-events export` write to stdout when you omit
+`--output`. For a file export, choose a writable destination directory with
+space for a complete second copy. The CLI stages the output privately in this
+directory, flushes it and atomically replaces the destination. A failed write
+or replacement leaves the previous file intact. New files use the process
+umask. Replacing an existing file preserves its permission bits and, on POSIX,
+its owner and group. A symbolic link continues to point to its updated target.
+
 Validate an import without writing:
 
 ```bash
