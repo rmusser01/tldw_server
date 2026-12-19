@@ -11,6 +11,7 @@ from hashlib import sha256
 from hmac import compare_digest
 from typing import Any, Optional, Union
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 #
 # 3rd-Party Libraries
@@ -86,6 +87,41 @@ _USER_DB_MEMBERSHIP_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 #######################################################################################################################
+
+# Leave room in the shared executor for unrelated work during DB contention.
+_RBAC_WORKERS = 4
+_rbac_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.BoundedSemaphore] = WeakValueDictionary()
+
+
+async def _load_request_rbac(
+    user_id: int | None,
+    user_data: dict,
+    *,
+    pii_redact_logs: bool,
+) -> tuple[list[str], list[str], bool]:
+    """Limit pending and running RBAC reads across both request entry points."""
+    loop = asyncio.get_running_loop()
+    slots = _rbac_slots.setdefault(loop, asyncio.BoundedSemaphore(_RBAC_WORKERS))
+    await slots.acquire()
+    try:
+        work = asyncio.create_task(
+            asyncio.to_thread(
+                _enrich_user_with_rbac, user_id, user_data, pii_redact_logs=pii_redact_logs
+            )
+        )
+    except BaseException:
+        slots.release()
+        raise
+
+    def finished(task: asyncio.Task) -> None:
+        slots.release()
+        if not task.cancelled():
+            task.exception()  # Observe failures even when the HTTP caller has gone.
+
+    # Cancelling the HTTP request cannot stop a running synchronous DB query.
+    work.add_done_callback(finished)
+    return await asyncio.shield(work)
+
 
 def is_single_user_mode() -> bool:
     """Compatibility helper for tests and legacy callers."""
@@ -513,7 +549,7 @@ def _access_principal(user: User) -> AuthPrincipal:
         username=getattr(user, "username", None),
         email=getattr(user, "email", None),
         subject=None,
-        token_type="access",
+        token_type="access",  # nosec B106 - AuthPrincipal method label
         jti=None,
         impersonation=user.impersonation,
         impersonated_by=user.impersonated_by,
@@ -758,8 +794,8 @@ async def verify_jwt_and_fetch_user(request: Request, token: str = Depends(oauth
         subject_db_id_int = None
 
     # --- Enrich with roles/permissions from central AuthNZ RBAC tables ---
-    roles, perms, is_admin = await asyncio.to_thread(
-        _enrich_user_with_rbac, subject_db_id_int, user_data, pii_redact_logs=pii_redact_logs
+    roles, perms, is_admin = await _load_request_rbac(
+        subject_db_id_int, user_data, pii_redact_logs=pii_redact_logs
     )
 
     # --- Create and validate the User Pydantic model ---
@@ -1099,7 +1135,7 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
                         username=getattr(user, "username", None),
                         email=getattr(user, "email", None),
                         subject="single_user",
-                        token_type="api_key",
+                        token_type="api_key",  # nosec B106 - AuthPrincipal method label
                         jti=None,
                         roles=list(user.roles or []),
                         permissions=list(user.permissions or []),
@@ -1222,8 +1258,8 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
         if user_data.get("is_superuser"):
             user_data.setdefault("is_admin", True)
 
-        roles, perms, is_admin_flag = await asyncio.to_thread(
-            _enrich_user_with_rbac, user_id, user_data, pii_redact_logs=getattr(settings, "PII_REDACT_LOGS", False)
+        roles, perms, is_admin_flag = await _load_request_rbac(
+            user_id, user_data, pii_redact_logs=getattr(settings, "PII_REDACT_LOGS", False)
         )
 
         user_data["roles"] = roles
@@ -1404,7 +1440,7 @@ async def authenticate_api_key_user(request: Request, api_key: str) -> User:
                 username=getattr(user_obj, "username", None),
                 email=getattr(user_obj, "email", None),
                 subject=subject_val,
-                token_type="api_key",
+                token_type="api_key",  # nosec B106 - AuthPrincipal method label
                 jti=None,
                 roles=list(user_obj.roles or []),
                 permissions=list(user_obj.permissions or []),
