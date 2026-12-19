@@ -6,19 +6,22 @@ read that fails today fails the same way: ``UnboundLocalError``, which the pipel
 ladder does not catch, rather than an ``AttributeError``, which it would.
 """
 
-from typing import Any
-
-from .run_config import RagRunConfig
-from dataclasses import replace
-from typing import Literal
-from typing import Optional
-from typing import cast
 import asyncio
 import contextlib
 import os
 import time
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast
+
 from fastapi import HTTPException
+
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+
+from .run_config import RagRunConfig
+
+if TYPE_CHECKING:
+    from .. import database_retrievers
+    from ..post_generation_verifier import VerificationOutcome
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
 MUTATED_PARAMS: tuple[tuple[str, str], ...] = (
@@ -66,6 +69,15 @@ class EarlyReturn(Exception):
 
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
+
+    config: "database_retrievers.RetrievalConfig | None"
+    retriever: "database_retrievers.MultiDatabaseRetriever | None"
+    vres: "VerificationOutcome"
+    low_confidence: bool
+    answer_declined: bool
+    claims_payload: list[dict[str, Any]] | None
+    factuality_payload: dict[str, Any] | None
+    retrieval_search_mode: Literal["fts", "vector", "hybrid"]
 
     __slots__: tuple[str, ...] = (
         "rcfg",

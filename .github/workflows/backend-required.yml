@@ -377,6 +377,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_two_tier_gate.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_post_retrieval_coordinator.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_post_verifier.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_postcheck_contract.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py \
@@ -449,6 +450,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_two_tier_gate.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_post_retrieval_coordinator.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_post_verifier.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_postcheck_contract.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py \
