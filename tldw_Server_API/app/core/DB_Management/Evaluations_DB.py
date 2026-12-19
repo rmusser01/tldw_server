@@ -36,6 +36,12 @@ from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.evaluation_creation import CREATE_RECEIPTS_DDL, RECEIPT_RLS_DDL
+from tldw_Server_API.app.core.DB_Management.evaluation_dispatch import (
+    DISPATCH_DDL,
+    POSTGRES_DISPATCH_DDL,
+    enqueue,
+    fence,
+)
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
@@ -655,6 +661,9 @@ class EvaluationsDatabase:
             )
 
             cursor.execute(CREATE_RECEIPTS_DDL)
+            for statement in DISPATCH_DDL.split(";"):
+                if statement.strip():
+                    cursor.execute(statement)
 
             # Embeddings A/B test tables
             cursor.execute("""
@@ -1141,6 +1150,7 @@ class EvaluationsDatabase:
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
             + CREATE_RECEIPTS_DDL
             + ";\n"
+            + POSTGRES_DISPATCH_DDL
             + RECEIPT_RLS_DDL
             + ";\n".join(SCORE_TABLES)
             + ";\n"
@@ -2550,6 +2560,7 @@ class EvaluationsDatabase:
         webhook_url: Optional[str] = None,
         *,
         run_id: Optional[str] = None,
+        dispatch: tuple[str, dict[str, Any]] | None = None,
     ) -> str:
         """Create a new evaluation run.
 
@@ -2562,6 +2573,8 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
             self.insert_run(cursor, run_id, eval_id, target_model, config, webhook_url)
+            if dispatch:
+                enqueue(cursor, run_id, *dispatch)
             conn.commit()
 
         logger.info(f"Created run: {run_id} for evaluation: {eval_id}")
@@ -2581,7 +2594,7 @@ class EvaluationsDatabase:
             eval_id,
             "pending",
             target_model,
-            json.dumps(config) if config else None,
+            json.dumps({k: v for k, v in config.items() if k not in ("api_key", "apiKey")}) if config else None,
             webhook_url
         ))
 
@@ -2663,6 +2676,9 @@ class EvaluationsDatabase:
         """Transition an active run and report whether this writer changed the row."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            if not fence(cursor, run_id):
+                conn.rollback()
+                return False
 
             updates = {"status": status}
 
@@ -2717,6 +2733,9 @@ class EvaluationsDatabase:
         """Update progress, atomically retaining completed batches for an active run."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            if not fence(cursor, run_id):
+                conn.rollback()
+                return False
             if results is not None:
                 cursor.execute("""
                     UPDATE evaluation_runs
@@ -2742,6 +2761,9 @@ class EvaluationsDatabase:
         """Store run results"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
+            if not fence(cursor, run_id):
+                conn.rollback()
+                return False
             cursor.execute("""
                 UPDATE evaluation_runs
                 SET results = ?, usage = ?, status = 'completed', completed_at = CURRENT_TIMESTAMP
