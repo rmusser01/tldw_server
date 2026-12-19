@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write
     update_version_safe_metadata_in_transaction,
 )
 from tldw_Server_API.app.core.exceptions import ReferenceImportError
+from tldw_Server_API.app.core.External_Sources.connector_attempt import ConnectorLeaseLost, publication
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
     get_reference_item_binding,
     upsert_reference_item_binding,
@@ -445,12 +446,13 @@ async def sync_reference_manager_source(
                     ),
                     same_provider_item,
                 )
-                _merge_missing_reference_metadata(
-                    media_db,
-                    media_id=same_provider_media_id,
-                    incoming_safe_metadata=safe_metadata,
-                )
-                async with connectors_pool.transaction() as db:
+                async with publication():
+                    _merge_missing_reference_metadata(
+                        media_db,
+                        media_id=same_provider_media_id,
+                        incoming_safe_metadata=safe_metadata,
+                    )
+                async with publication(), connectors_pool.transaction() as db:
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -477,12 +479,13 @@ async def sync_reference_manager_source(
                     selected_attachment=None,
                     safe_metadata=safe_metadata,
                 )
-                _merge_missing_reference_metadata(
-                    media_db,
-                    media_id=doi_media_id,
-                    incoming_safe_metadata=safe_metadata,
-                )
-                async with connectors_pool.transaction() as db:
+                async with publication():
+                    _merge_missing_reference_metadata(
+                        media_db,
+                        media_id=doi_media_id,
+                        incoming_safe_metadata=safe_metadata,
+                    )
+                async with publication(), connectors_pool.transaction() as db:
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -540,12 +543,13 @@ async def sync_reference_manager_source(
             )
 
             if matched_media_id is not None:
-                _merge_missing_reference_metadata(
-                    media_db,
-                    media_id=int(matched_media_id),
-                    incoming_safe_metadata=safe_metadata,
-                )
-                async with connectors_pool.transaction() as db:
+                async with publication():
+                    _merge_missing_reference_metadata(
+                        media_db,
+                        media_id=int(matched_media_id),
+                        incoming_safe_metadata=safe_metadata,
+                    )
+                async with publication(), connectors_pool.transaction() as db:
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -565,7 +569,7 @@ async def sync_reference_manager_source(
                 continue
 
             if selected_attachment is None:
-                async with connectors_pool.transaction() as db:
+                async with publication(), connectors_pool.transaction() as db:
                     await upsert_reference_item_binding(
                         db,
                         source_id=source_id,
@@ -584,14 +588,15 @@ async def sync_reference_manager_source(
                 processed += 1
                 continue
 
-            media_id = _ingest_reference_attachment(
-                media_db,
-                item=item,
-                selected_attachment=selected_attachment,
-                content_text=content_text,
-                safe_metadata=safe_metadata,
-            )
-            async with connectors_pool.transaction() as db:
+            async with publication():
+                media_id = _ingest_reference_attachment(
+                    media_db,
+                    item=item,
+                    selected_attachment=selected_attachment,
+                    content_text=content_text,
+                    safe_metadata=safe_metadata,
+                )
+            async with publication(), connectors_pool.transaction() as db:
                 await upsert_reference_item_binding(
                     db,
                     source_id=source_id,
@@ -608,6 +613,8 @@ async def sync_reference_manager_source(
                 )
             imported += 1
             processed += 1
+        except ConnectorLeaseLost:
+            raise
         except Exception as exc:  # pragma: no cover - defensive counter path
             failed += 1
             logger.warning(
