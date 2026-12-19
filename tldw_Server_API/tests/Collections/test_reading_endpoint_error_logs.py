@@ -97,21 +97,10 @@ async def test_delete_saved_search_sanitizes_backend_log(monkeypatch):
 @pytest.mark.asyncio
 async def test_list_reading_import_jobs_includes_canonical_pagination():
     class _JobManager:
-        def list_jobs(self, **_kwargs):
+
+        def list_jobs(self, **kwargs):
+            assert (kwargs["limit"], kwargs["offset"]) == (2, 1)
             return [
-                {
-                    "id": 1,
-                    "uuid": "job-1",
-                    "status": "queued",
-                    "payload_json": "{}",
-                    "result_json": None,
-                    "error_message": None,
-                    "progress": 0,
-                    "created_at": "2026-01-01T00:00:00",
-                    "updated_at": "2026-01-01T00:00:00",
-                    "started_at": None,
-                    "completed_at": None,
-                },
                 {
                     "id": 2,
                     "uuid": "job-2",
@@ -127,7 +116,8 @@ async def test_list_reading_import_jobs_includes_canonical_pagination():
                 },
             ]
 
-        def count_jobs(self, **_kwargs):
+        def count_jobs(self, **kwargs):
+            assert kwargs["job_type"] == reading.READING_IMPORT_JOB_TYPE
             return 5
 
     response = await reading.list_reading_import_jobs(

@@ -935,20 +935,20 @@ async def list_reading_import_jobs(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ) -> ReadingImportJobsListResponse:
-    fetch_limit = limit + offset
-    rows = jm.list_jobs(
+    jobs = jm.list_jobs(
         domain=READING_IMPORT_DOMAIN,
         owner_user_id=str(current_user.id),
         job_type=READING_IMPORT_JOB_TYPE,
         status=status,
-        limit=fetch_limit,
+        limit=limit,
+        offset=offset,
     )
     total = jm.count_jobs(
         domain=READING_IMPORT_DOMAIN,
         owner_user_id=str(current_user.id),
+        job_type=READING_IMPORT_JOB_TYPE,
         status=status,
     )
-    jobs = rows[offset: offset + limit] if offset else rows[:limit]
     return ReadingImportJobsListResponse(
         jobs=[_to_import_job_status(row) for row in jobs],
         total=total,

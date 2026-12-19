@@ -6197,6 +6197,12 @@ class JobManager:
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
             raise BadRequestError("before_id requires created_before with created_at DESC ordering")  # noqa: TRY003
+        if offset < 0:
+            raise BadRequestError("offset must be non-negative")
+        # The reading API accepts arbitrary non-negative Python integers.
+        # Both databases require a signed 64-bit SQL offset.
+        if offset > 2**63 - 1:
+            return []
         conn = self._connect()
         try:
             if self.backend == "postgres":
