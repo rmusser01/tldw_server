@@ -20,8 +20,8 @@ Usage:
 Tests can call reconcile_once(limit) directly for determinism.
 """
 
-import contextlib
 import asyncio
+import contextlib
 import os
 import time
 from sqlite3 import Error as SQLiteError
@@ -29,6 +29,7 @@ from threading import Event
 from typing import Any
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.Jobs.metrics import set_queue_gauges
 from tldw_Server_API.app.core.testing import is_truthy
@@ -40,7 +41,7 @@ except ImportError:  # Fallback path for historical imports
     from tldw_Server_API.app.core.Jobs.manager import JobManager  # type: ignore
 
 
-_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS = (
+_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     ConnectionError,
     LookupError,
@@ -188,7 +189,31 @@ class JobsMetricsService:
                     domain, queue, job_type, ready, processing,
                     backlog=ready + scheduled, scheduled=scheduled,
                 )
+        try:
+            self._refresh_prompt_studio_gauges()
+        except (ImportError, *_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS) as exc:
+            logger.bind(error_type=type(exc).__name__).debug("Prompt Studio queue collection failed")
         return len(repairs)
+
+    def _refresh_prompt_studio_gauges(self) -> None:
+        """Collect the configured Studio queue across owners only from this internal service."""
+        from tldw_Server_API.app.core.Jobs.queue_stats import get_queue_snapshot
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import (
+            _PROMPT_STUDIO_DOMAIN,
+            _jobs_queue,
+        )
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.monitoring import prompt_studio_metrics
+
+        with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=_PROMPT_STUDIO_DOMAIN, owner_user_id=None):
+            snapshot = get_queue_snapshot(
+                self.jm,
+                domain=_PROMPT_STUDIO_DOMAIN,
+                queue=_jobs_queue(),
+                owner_user_id=None,
+                warn_seconds=30,
+                active_only=True,
+            )
+        prompt_studio_metrics.publish_job_queue(self.jm.backend or "unknown", snapshot)
 
     def run_forever(self) -> None:
         """Blocking loop for environments that prefer threads/processes over asyncio."""
@@ -210,11 +235,11 @@ async def run_jobs_metrics_reconcile(stop_event) -> None:
     """Async reconcile loop that respects a stop_event (asyncio.Event)."""
     if not _is_truthy(os.getenv("JOBS_METRICS_RECONCILE_ENABLE")):
         return
-    svc = JobsMetricsService()
+    svc = await asyncio.to_thread(JobsMetricsService)
     interval = svc.interval
     while not stop_event.is_set():
         try:
-            svc.reconcile_once()
+            await asyncio.to_thread(svc.reconcile_once)
         except _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS as e:
             logger.bind(error_type=type(e).__name__).debug("Jobs reconcile loop error")
         await _wait_for_stop_or_timeout(stop_event, interval)
