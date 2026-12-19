@@ -404,11 +404,11 @@ def _mfa_setup_cache_key(user_id: int) -> str:
 
 # Why turning MFA on was refused, by the code of ``password_service.current_password_refusal``.
 _MFA_PASSWORD_REFUSALS = {
-    "current_password_required": (
+    "current_password_required": (  # nosec B105 - user-facing MFA validation message
         "Enter your current password to turn on two-factor authentication. If you sign in with SSO or an email "
         "link, use Forgot password to set one first."
     ),
-    "current_password_invalid": (
+    "current_password_invalid": (  # nosec B105 - user-facing MFA validation message
         "Current password is incorrect. If you sign in with SSO or an email link, use Forgot password to set one "
         "first."
     ),
@@ -532,7 +532,7 @@ async def _issue_multi_user_tokens(
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type="bearer",
+        token_type="bearer",  # nosec B106 - OAuth token type
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
@@ -1838,12 +1838,16 @@ async def login(
 
         # Verify password
         is_test_mode = _testing.is_test_mode()
-        is_valid, needs_rehash = password_service.verify_password(form_data.password, user['password_hash'])
+        is_valid, needs_rehash = await _password_service.run_password_work(
+            password_service.verify_password, form_data.password, user["password_hash"]
+        )
         # In TEST_MODE, double-check with a fresh PasswordService to rule out stale settings
         if not is_valid and is_test_mode:
             try:
                 fresh_ps = PasswordService(settings)
-                is_valid2, needs_rehash2 = fresh_ps.verify_password(form_data.password, user['password_hash'])
+                is_valid2, needs_rehash2 = await _password_service.run_password_work(
+                    fresh_ps.verify_password, form_data.password, user["password_hash"]
+                )
                 if is_valid2:
                     is_valid = True
                     needs_rehash = needs_rehash2
@@ -1924,7 +1928,7 @@ async def login(
 
         # If password needs rehashing, update it
         if needs_rehash:
-            new_hash = password_service.hash_password(form_data.password)
+            new_hash = await _password_service.run_password_work(password_service.hash_password, form_data.password)
             await update_user_password_hash(db, int(user['id']), new_hash, verified_hash=user['password_hash'])
             logger.info(f"Updated password hash for user {user['username']} with new parameters")
 
@@ -2081,7 +2085,7 @@ async def login(
         result = TokenResponse(
             access_token=access_token,
             refresh_token=refresh_token,
-            token_type="bearer",
+            token_type="bearer",  # nosec B106 - OAuth token type
             expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
         )
         with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
@@ -2203,7 +2207,7 @@ async def logout(
                         jti=jti,
                         expires_at=expires_at,
                         user_id=user_id,
-                        token_type="access",
+                        token_type="access",  # nosec B106 - JWT purpose label
                         reason="User logout",
                     )
                 except _AUTH_NONCRITICAL_EXCEPTIONS as revoke_exc:
@@ -2641,7 +2645,7 @@ async def refresh_token(
                         jti=old_jti,
                         expires_at=expires_at,
                         user_id=int(user['id']),
-                        token_type="refresh",
+                        token_type="refresh",  # nosec B106 - JWT purpose label
                         reason="refresh-rotated",
                         revoked_by=None,
                         ip_address=(_auth_request_client_ip(http_request) if http_request else None),
@@ -2666,7 +2670,7 @@ async def refresh_token(
         return TokenResponse(
             access_token=new_access_token,
             refresh_token=new_refresh_token,
-            token_type="bearer",
+            token_type="bearer",  # nosec B106 - OAuth token type
             expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
         )
 
@@ -2830,7 +2834,7 @@ async def reset_password(
         # 2. The token hash is verified against password_reset_tokens table
         # 3. used_at check prevents token reuse even if not blacklisted
         try:
-            payload = jwt_service.verify_token(data.token, token_type="password_reset")
+            payload = jwt_service.verify_token(data.token, token_type="password_reset")  # nosec B106 - JWT purpose label
         except _AUTH_NONCRITICAL_EXCEPTIONS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2896,7 +2900,7 @@ async def reset_password(
             ) from e
 
         # Hash new password
-        new_password_hash = password_service.hash_password(data.new_password)
+        new_password_hash = await _password_service.run_password_work(password_service.hash_password, data.new_password)
 
         now_utc = datetime.utcnow()
         # A concurrent redemption that also read the token unused may have spent it since: refuse as reused.
@@ -2945,7 +2949,7 @@ async def verify_email(
         # Verify token cryptographically
         # NOTE: Using sync verify_token() is acceptable for email_verification tokens.
         try:
-            payload = jwt_service.verify_token(token, token_type="email_verification")
+            payload = jwt_service.verify_token(token, token_type="email_verification")  # nosec B106 - JWT purpose label
         except _AUTH_NONCRITICAL_EXCEPTIONS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -3308,7 +3312,7 @@ async def verify_magic_link(
         )
 
     try:
-        payload = await jwt_service.verify_token_async(data.token, token_type="magic_link")
+        payload = await jwt_service.verify_token_async(data.token, token_type="magic_link")  # nosec B106 - JWT purpose label
     except TokenExpiredError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -3507,7 +3511,7 @@ async def verify_magic_link(
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type="bearer",
+        token_type="bearer",  # nosec B106 - OAuth token type
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
@@ -3787,7 +3791,7 @@ async def disable_mfa(
             )
 
         # verify_password answers a mismatch with False; hasher.verify raised an error no handler here caught.
-        if not password_service.verify_password(password, password_hash)[0]:
+        if not (await _password_service.run_password_work(password_service.verify_password, password, password_hash))[0]:
             await _identity_write_limits.count(db, int(user_id), _identity_write_limits.WRONG_PASSWORD)
             # Returned, not raised: a raise rolls the request transaction back and the count with it.
             return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid credentials"})
