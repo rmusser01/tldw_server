@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import tempfile
 import zipfile
@@ -13,9 +14,6 @@ from fastapi.responses import FileResponse
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.bundle_schemas import (
     BundleCreateRequest,
     BundleCreateResponse,
@@ -25,6 +23,9 @@ from tldw_Server_API.app.api.v1.schemas.bundle_schemas import (
     BundleItem,
     BundleListResponse,
     BundleMetadataResponse,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_offset_pagination_meta,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.exceptions import (
@@ -37,6 +38,7 @@ from tldw_Server_API.app.core.exceptions import (
     BundleRateLimitError,
     BundleSchemaIncompatibleError,
 )
+from tldw_Server_API.app.services import admin_bundle_archive as bundle_archive
 from tldw_Server_API.app.services import admin_bundle_service as svc
 from tldw_Server_API.app.services import admin_scope_service
 
@@ -150,6 +152,8 @@ def _handle_bundle_error(exc: BundleError) -> HTTPException:
 
     # --- Import errors ---
     if isinstance(exc, BundleImportError):
+        if code == "bundle_limit_exceeded":
+            return HTTPException(status_code=413, detail=code)
         if code == "restore_failed":
             detail: dict[str, Any] = {
                 "error_code": code,
@@ -299,15 +303,21 @@ async def import_bundle(
 
         # Save upload to temp file using chunked streaming
         with tempfile.NamedTemporaryFile(delete=False, suffix=".zip", prefix="tldw_bundle_import_") as tmp:
+            tmp_path = tmp.name
+            limit = bundle_archive.upload_limit()
+            received = 0
             while True:
-                chunk = await file.read(65536)
+                chunk = await file.read(min(65536, limit - received + 1))
                 if not chunk:
                     break
+                received += len(chunk)
+                bundle_archive.check_budget(received, limit)
                 tmp.write(chunk)
-            tmp_path = tmp.name
 
         try:
-            manifest = await asyncio.to_thread(svc._read_manifest_from_zip, tmp_path)
+            manifest = await asyncio.to_thread(svc._read_manifest_from_zip, tmp_path, importing=True)
+        except BundleImportError:
+            raise
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             raise BundleImportError("invalid_bundle", error_code="invalid_bundle") from exc
         if isinstance(manifest, dict) and svc.is_postgresql_bundle(manifest):
@@ -356,6 +366,8 @@ async def import_bundle(
     except HTTPException:
         raise
     except _BUNDLE_NONCRITICAL_EXCEPTIONS as exc:
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            raise HTTPException(status_code=507, detail="insufficient_disk_space") from exc
         logger.error("Failed to import bundle")
         raise HTTPException(status_code=500, detail="Failed to import bundle") from exc
     finally:
@@ -363,7 +375,7 @@ async def import_bundle(
             try:
                 os.unlink(tmp_path)
             except OSError:
-                pass
+                logger.warning("Could not remove temporary backup upload")
 
 
 # ---------------------------------------------------------------------------
