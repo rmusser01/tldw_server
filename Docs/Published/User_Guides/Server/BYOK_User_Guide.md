@@ -113,6 +113,14 @@ Notes:
 - `org_id` / `project_id` are applied when not `null`.
 - Unsupported fields return `400`.
 
+## Provider validation
+
+`POST /api/v1/config/validate-provider` requires a caller-supplied key.
+Only a successful provider response sets `valid` to `true`. Unknown providers
+and providers that do not require a key return `valid: false` with an
+unsupported validation message. A configuration error or temporary provider
+failure also returns `valid: false`. Neither confirms whether the key works.
+
 ## User Endpoints
 
 Create or update a key:
@@ -181,7 +189,9 @@ providers update the next time they are opened. See `Docs/API-related/Providers_
 
 ## Org/Team Shared Keys (Manager Role)
 
-Org/team owners, admins, and leads can manage shared keys. Global admins are allowed.
+Owners, admins, and leads with an active membership can manage shared keys.
+The server checks the caller's membership directly, regardless of roster size.
+Global admins retain their existing access.
 
 Org endpoints:
 
