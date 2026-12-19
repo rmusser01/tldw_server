@@ -5,29 +5,21 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+
+	"github.com/tldw/tldw-agent/internal/framing"
 )
 
 const (
 	// MaxMessageSize caps ACP stdio messages to 1MB.
-	MaxMessageSize = 1024 * 1024
+	MaxMessageSize = framing.ControlBytes
 )
 
 // ReadLineMessage reads a single JSON-RPC message delimited by a newline.
 func ReadLineMessage(r *bufio.Reader) ([]byte, error) {
 	for {
-		line, err := r.ReadBytes('\n')
+		line, err := framing.ReadLine(r)
 		if err != nil && err != io.EOF {
 			return nil, fmt.Errorf("read message: %w", err)
-		}
-		if len(line) == 0 {
-			return nil, err
-		}
-
-		if line[len(line)-1] == '\n' {
-			line = line[:len(line)-1]
-		}
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
 		}
 
 		trimmed := bytes.TrimSpace(line)
@@ -36,13 +28,6 @@ func ReadLineMessage(r *bufio.Reader) ([]byte, error) {
 				return nil, err
 			}
 			continue
-		}
-
-		if bytes.Contains(trimmed, []byte{'\n'}) {
-			return nil, fmt.Errorf("message contains embedded newline")
-		}
-		if len(trimmed) > MaxMessageSize {
-			return nil, fmt.Errorf("message length %d exceeds maximum %d", len(trimmed), MaxMessageSize)
 		}
 
 		return trimmed, nil
@@ -71,9 +56,5 @@ func validateLineMessage(data []byte) error {
 }
 
 func writeValidatedLine(w io.Writer, data []byte) error {
-	if _, err := w.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("write message: %w", err)
-	}
-
-	return nil
+	return framing.WriteLine(w, data, MaxMessageSize)
 }

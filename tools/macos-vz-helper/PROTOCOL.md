@@ -9,6 +9,23 @@ service and the native `vz_linux` macOS helper daemon.
 - request/response JSON messages
 - one operation per request
 
+Control requests and responses are limited to 1 MiB of encoded JSON on
+both Unix and guest sockets. Count whitespace and exclude the LF or CRLF
+terminator. Each Unix connection carries one exchange. An oversized request
+returns `request_too_large` when possible. An oversized reply becomes a
+`response_too_large` failure. The Python client also checks sizes locally.
+Oversized guest input ends that stream without draining an unbounded line.
+
+An execution reply can additionally use up to six encoded bytes per allowed
+raw output byte for JSON escaping. The output allowance covers stdout and
+stderr together. A guest advertising `output_cap_v1` uses the requested
+`max_output_bytes` value. Without an explicit limit, the guest applies
+the 256 MiB protocol ceiling. For older guests the helper accepts replies
+up to that ceiling plus encoding overhead before applying the requested
+limit locally. The helper-to-Python reply always uses the requested budget
+when present. For example, a 10 MiB output allowance permits a 61 MiB
+encoded frame including metadata.
+
 ## Required Response Metadata
 
 Every successful response should include:
