@@ -349,7 +349,7 @@ class RegistrationService:
             or user.get("username") != username or user.get("email") != email
         ):
             raise RegistrationError("Cannot resume registration")
-        matches, _ = await asyncio.to_thread(
+        matches, _ = await run_password_work(
             self.password_service.verify_password, password, user["password_hash"]
         )
         if not matches:

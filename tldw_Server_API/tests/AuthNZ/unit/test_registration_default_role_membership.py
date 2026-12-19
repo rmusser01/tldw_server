@@ -460,7 +460,20 @@ async def test_org_scoped_registration_uses_registration_writer_on_caller_connec
 
 
 @pytest.mark.asyncio
-async def test_invite_resume_verifies_the_reserved_account_and_credentials(tmp_path: Path) -> None:
+async def test_invite_resume_verifies_the_reserved_account_and_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signup and both resume checks use the same bounded worker pool."""
+    from tldw_Server_API.app.services import registration_service
+
+    operations: list[str] = []
+    run_work = registration_service.run_password_work
+
+    async def record_work(operation: Any, *args: str) -> Any:
+        operations.append(operation.__name__)
+        return await run_work(operation, *args)
+
+    monkeypatch.setattr(registration_service, "run_password_work", record_work)
     service, _ = _make_service(tmp_path)
     identity = {"username": "child", "email": "child@example.com", "password": uuid4().hex}
     reservation = str(uuid4())
@@ -471,6 +484,7 @@ async def test_invite_resume_verifies_the_reserved_account_and_credentials(tmp_p
     for changed in [{"username": "other"}, {"email": "p@example.com"}, {"password": uuid4().hex}]:
         with pytest.raises(RegistrationError):
             await service.registered_user_id(reservation, **(identity | changed))
+    assert operations == ["hash_password", "verify_password", "verify_password"]
 
 
 @pytest.mark.asyncio
