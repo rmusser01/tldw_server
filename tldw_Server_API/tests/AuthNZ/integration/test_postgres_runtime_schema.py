@@ -475,6 +475,7 @@ def _startup_snapshot(owner):
             "AUTHNZ_USER_TIMESTAMPS_NOT_READY",
         ),
         ("DROP TABLE public.share_audit_log", "AUTHNZ_PG_SHARING_SCHEMA_NOT_READY"),
+        ("DROP INDEX public.uq_tool_catalogs_exact_name", "AUTHNZ_PG_TOOL_CATALOGS_NOT_READY"),
         (
             "DELETE FROM public.role_permissions WHERE role_id = (SELECT id FROM public.roles WHERE name='user') AND permission_id = (SELECT id FROM public.permissions WHERE name='prompts.read')",
             "AUTHNZ_CORE_SCHEMA_NOT_READY",
@@ -506,6 +507,7 @@ def _startup_snapshot(owner):
         "registration-org-fk",
         "user-timestamp",
         "sharing",
+        "tool-catalog-scope-index",
         "mcp-default-grant",
         "calendar-catalog",
         "calendar-user-grant",

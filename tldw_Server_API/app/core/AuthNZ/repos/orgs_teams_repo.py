@@ -45,6 +45,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGa
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
+from tldw_Server_API.app.core.DB_Management.tool_catalog_schema import guard_catalog_scope_deletion
 
 DEFAULT_BASE_TEAM_NAME = "Default-Base"
 DEFAULT_BASE_TEAM_SLUG = "default-base"
@@ -904,7 +905,7 @@ class AuthnzOrgsTeamsRepo:
                 if snapshot is None:
                     return
                 try:
-                    async with self._membership_transaction() as conn:
+                    async with self._membership_transaction() as conn, guard_catalog_scope_deletion():
                         await writer.apply_scope_deletion(
                             conn=conn,
                             context=context,
@@ -1133,7 +1134,7 @@ class AuthnzOrgsTeamsRepo:
                 if snapshot is None:
                     return
                 try:
-                    async with self._membership_transaction() as conn:
+                    async with self._membership_transaction() as conn, guard_catalog_scope_deletion():
                         await writer.apply_scope_deletion(
                             conn=conn,
                             context=context,

@@ -35,6 +35,7 @@ from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
 )
 from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager, migration_foreign_keys
+from tldw_Server_API.app.core.DB_Management.tool_catalog_schema import migrate_sqlite_catalogs
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_explicit_pytest_runtime
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
@@ -409,7 +410,8 @@ def rollback_003_drop_api_keys_table(conn: sqlite3.Connection) -> None:
     logger.info("Rollback 003: Dropped api_keys table")
 
 
-_PASSWORD_RESET_TOKENS_TABLE_SQL = """
+_PASSWORD_RESET_TOKENS_TABLE_SQL = (  # nosec B105 - table DDL for storing token hashes
+    """
         CREATE TABLE IF NOT EXISTS password_reset_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -421,6 +423,7 @@ _PASSWORD_RESET_TOKENS_TABLE_SQL = """
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
     """
+)
 
 
 def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
@@ -6595,7 +6598,23 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Enforce MCP catalog name and scope ownership", migration_114_catalog_scope),
     ]
+
+
+def migration_114_catalog_scope(conn: sqlite3.Connection) -> None:
+    """Install the catalog guard on complete and partial AuthNZ databases."""
+    catalogs = _sqlite_table_exists(conn, "tool_catalogs")
+    entries = _sqlite_table_exists(conn, "tool_catalog_entries")
+    if not catalogs and entries and conn.execute("SELECT 1 FROM tool_catalog_entries LIMIT 1").fetchone():
+        raise RuntimeError("Restore missing tool_catalogs before upgrading existing tool_catalog_entries")
+    if not _sqlite_table_exists(conn, "organizations") or not _sqlite_table_exists(conn, "teams"):
+        if catalogs:
+            raise RuntimeError("Restore missing organization and team tables before upgrading tool_catalogs")
+        return
+    if not catalogs or not entries:
+        migration_022_create_tool_catalogs(conn)
+    migrate_sqlite_catalogs(conn)
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:
