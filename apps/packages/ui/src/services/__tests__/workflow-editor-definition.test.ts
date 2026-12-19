@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { compileWorkflowCanvas, reopenWorkflowDefinition } from "../workflow-editor-definition"
-import type { ServerWorkflowDefinition } from "@/types/workflow-editor"
+import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition } from "../workflow-editor-definition"
+import type { ServerWorkflowDefinition, WorkflowNode } from "@/types/workflow-editor"
 
 const canvas = (count = 2): ServerWorkflowDefinition => {
   const ids = ["start", ...Array.from({ length: count }, (_, index) => `step-${index}`), "end"]
@@ -14,6 +14,13 @@ describe("workflow canvas definition boundary", () => {
     const definition = compileWorkflowCanvas(original)
     expect(definition.steps.map((step) => step.id)).toEqual(Array.from({ length: count }, (_, index) => `step-${index}`))
     expect(reopenWorkflowDefinition({ id: 4, name: definition.name, version: 1, is_active: true, definition }).nodes).toEqual(original.nodes)
+  })
+  it("refuses an edge wired from a Rejected handle but compiles one from Approved", () => {
+    const value = canvas(2)
+    value.edges[1].sourceHandle = "approved"
+    expect(() => compileWorkflowCanvas(value)).not.toThrow()
+    value.edges[1].sourceHandle = "rejected"
+    expect(() => compileWorkflowCanvas(value)).toThrow("A rejection stops the run. Connect the next step from Approved.")
   })
   it("accepts actual server defaults without treating them as a changed canvas", () => {
     const definition = compileWorkflowCanvas(canvas())
@@ -44,5 +51,24 @@ describe("workflow canvas definition boundary", () => {
     if (kind === "tags") Object.assign(definition, { tags: ["research"] })
     if (kind === "future editor metadata") definition.metadata = { editor: { version: 2, canvas: canvas() } }
     expect(() => reopenWorkflowDefinition({ id: 4, name: definition.name, version: 1, is_active: true, definition })).toThrow(/cannot preserve|unsupported editor metadata/)
+  })
+})
+
+describe("nameStepsInMessage", () => {
+  const nameOf = (node: WorkflowNode) => node.data.label
+  it("replaces a quoted step id with the step's name", () => {
+    const nodes = [{ id: "node-1-abc", data: { label: "Log" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("Invalid config for step 'node-1-abc': missing required field 'message'", nodes, nameOf)).toEqual({
+      message: `Invalid config for step "Log": missing required field 'message'`,
+      stepIds: ["node-1-abc"]
+    })
+  })
+
+  it("lets the longer of two overlapping ids name its own step", () => {
+    const nodes = [{ id: "a", data: { label: "First" } }, { id: "a'b", data: { label: "Second" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("Invalid config for step 'a'b': missing required field 'message'", nodes, nameOf)).toEqual({
+      message: `Invalid config for step "Second": missing required field 'message'`,
+      stepIds: ["a'b"]
+    })
   })
 })

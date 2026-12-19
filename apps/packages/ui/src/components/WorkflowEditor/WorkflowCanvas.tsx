@@ -15,6 +15,7 @@ import {
   useReactFlow,
   type Connection,
   type OnConnect,
+  type OnConnectEnd,
   type OnNodesChange,
   type OnEdgesChange,
   type OnSelectionChangeFunc,
@@ -27,12 +28,47 @@ import "@xyflow/react/dist/style.css"
 import { message } from "antd"
 
 import { getComputedTokens } from "@/themes/runtime-tokens"
-import type { WorkflowStepType, WorkflowNode, WorkflowNodeData } from "@/types/workflow-editor"
-import { useWorkflowEditorStore } from "@/store/workflow-editor"
+import type { WorkflowStepType, WorkflowNode, WorkflowNodeData, WorkflowEdge } from "@/types/workflow-editor"
+import { stepLabel, useWorkflowEditorStore } from "@/store/workflow-editor"
 import { buildWorkflowNodeTypes } from "./nodes/WorkflowNode"
-import { getStepMetadata } from "./step-registry"
-import { validateWorkflowConnection } from "./connection-validation"
+import { getStepMetadata, type StepRegistry } from "./step-registry"
+import { refusedDragReason, validateWorkflowConnection } from "./connection-validation"
 import { isEditableTarget } from "@/utils/editable-target"
+
+/** Gives each edge a screen-reader name from its end nodes' labels. */
+export const labelEdges = (
+  edges: WorkflowEdge[],
+  nodes: WorkflowNode[],
+  registry: StepRegistry
+): WorkflowEdge[] => {
+  const labels = new Map(nodes.map((n) => [n.id, stepLabel(n, registry)]))
+  return edges.map((e) => ({
+    ...e,
+    ariaLabel: `Connection from ${labels.get(e.source) ?? e.source} to ${labels.get(e.target) ?? e.target}`
+  }))
+}
+
+/** Memoised on the labels, not on `nodes`, which changes identity on every drag frame. */
+export const useLabelledEdges = (
+  edges: WorkflowEdge[],
+  nodes: WorkflowNode[],
+  registry: StepRegistry
+): WorkflowEdge[] => {
+  const labelSignature = nodes.map((n) => `${n.id}:${n.data?.stepType}:${n.data?.label}`).join("\n")
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => labelEdges(edges, nodes, registry), [edges, labelSignature, registry])
+}
+
+const CONTROLS_STYLE = {
+  "--xy-controls-button-background-color": "rgb(var(--color-surface))",
+  "--xy-controls-button-background-color-hover": "rgb(var(--color-surface-2))",
+  "--xy-controls-button-color": "rgb(var(--color-text))",
+  "--xy-controls-button-color-hover": "rgb(var(--color-text))",
+  "--xy-controls-button-border-color": "rgb(var(--color-border))"
+} as React.CSSProperties
+
+// "\_\_" keeps xyflow's literal "__"; a bare "_" in an arbitrary variant becomes a space.
+export const FOCUS_CLASSES = String.raw`[&_.react-flow\_\_node:focus-visible]:!outline-dashed [&_.react-flow\_\_node:focus-visible]:!outline-2 [&_.react-flow\_\_node:focus-visible]:!outline-offset-4 [&_.react-flow\_\_node:focus-visible]:!outline-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-primary [&_.react-flow\_\_edge:focus-visible_.react-flow\_\_edge-path]:!stroke-[3px]`
 
 interface WorkflowCanvasProps {
   className?: string
@@ -58,6 +94,8 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
   const setSelectedEdges = useWorkflowEditorStore((s) => s.setSelectedEdges)
   const setZoom = useWorkflowEditorStore((s) => s.setZoom)
   const setPanPosition = useWorkflowEditorStore((s) => s.setPanPosition)
+
+  const labelledEdges = useLabelledEdges(edges, nodes, stepRegistry)
 
   const tokens = useMemo(() => getComputedTokens(), [])
 
@@ -106,6 +144,15 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
   const isValidConnection = useCallback(
     (connection: Connection) =>
       validateWorkflowConnection(connection, nodes, stepRegistry).valid,
+    [nodes, stepRegistry]
+  )
+
+  const handleConnectEnd: OnConnectEnd = useCallback(
+    (_, state) => {
+      if (state.isValid !== false) return
+      const reason = refusedDragReason(state, nodes, stepRegistry)
+      if (reason) message.warning(reason)
+    },
     [nodes, stepRegistry]
   )
 
@@ -214,10 +261,11 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
     <div className={`h-full w-full ${className}`}>
       <ReactFlow
         nodes={nodes}
-        edges={edges}
+        edges={labelledEdges}
         onNodesChange={onNodesChange as OnNodesChange<WorkflowNode>}
         onEdgesChange={onEdgesChange as OnEdgesChange}
         onConnect={handleConnect}
+        onConnectEnd={handleConnectEnd}
         isValidConnection={isValidConnection}
         onSelectionChange={handleSelectionChange}
         onDragOver={handleDragOver}
@@ -252,7 +300,8 @@ const WorkflowCanvasInner = ({ className = "" }: WorkflowCanvasProps) => {
         proOptions={{
           hideAttribution: true
         }}
-        className="bg-bg"
+        style={CONTROLS_STYLE}
+        className={`bg-bg ${FOCUS_CLASSES}`}
       >
         {isGridVisible && (
           <Background

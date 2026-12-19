@@ -11,8 +11,12 @@ import {
   STEP_CATEGORIES,
   BASE_STEP_REGISTRY,
   CATEGORY_OVERRIDES,
-  ICON_OVERRIDES
+  ICON_OVERRIDES,
+  getCategorizedSteps,
+  getStepMetadata
 } from "../step-registry"
+import { validateWorkflowConnection } from "../connection-validation"
+import { compileWorkflowCanvas } from "@/services/workflow-editor-definition"
 import { schemaToConfigFields } from "../schema-utils"
 import { STEP_ICON_COMPONENTS } from "../step-icons"
 import type { WorkflowStepSchema, StepCategory } from "@/types/workflow-editor"
@@ -57,7 +61,6 @@ const BACKEND_STEP_TYPES = loadBackendStepTypes()
 // Expected frontend categorization map (must track backend registry)
 const ALL_STEP_TYPES: Record<StepCategory, string[]> = {
   ai: [
-    "prompt",
     "llm",
     "llm_with_tools",
     "llm_compare",
@@ -107,6 +110,7 @@ const ALL_STEP_TYPES: Record<StepCategory, string[]> = {
     "document_diff"
   ],
   text: [
+    "prompt",
     "json_transform",
     "json_validate",
     "csv_to_json",
@@ -456,5 +460,69 @@ describe("schemaToConfigFields", () => {
     expect(byKey.output_id.type).toBe("select")
     expect(byKey.run_ids.type).toBe("multiselect")
     expect(byKey.item_ids.type).toBe("multiselect")
+  })
+})
+
+describe("palette", () => {
+  const registry = buildStepRegistry(
+    [
+      ...new Set([
+        ...Object.keys(BASE_STEP_REGISTRY),
+        ...Object.keys(CATEGORY_OVERRIDES)
+      ])
+    ].map((name) => ({ name }))
+  )
+  const paletteSteps = getCategorizedSteps(registry).flatMap((c) => c.steps)
+  const node = (id: string, stepType: string) => ({
+    id,
+    type: stepType,
+    position: { x: 0, y: 0 },
+    data: { label: stepType, stepType, config: {} }
+  })
+
+  it("every palette step connects Start to End and compiles", () => {
+    for (const step of paletteSteps) {
+      const nodes: any[] = [node("start", "start"), node("s", step.type), node("end", "end")]
+      const input = step.inputs.find((p) => p.dataType !== "control")
+      const output = step.outputs.find((p) => p.dataType !== "control")
+      const edges = [
+        { id: "e1", source: "start", target: "s", sourceHandle: "output", targetHandle: input?.id ?? null },
+        { id: "e2", source: "s", target: "end", sourceHandle: output?.id ?? null, targetHandle: "input" }
+      ]
+      for (const e of edges) {
+        expect(validateWorkflowConnection(e, nodes, registry).valid, step.type).toBe(true)
+      }
+      expect(
+        () => compileWorkflowCanvas({ name: "t", description: "", nodes, edges } as any),
+        step.type
+      ).not.toThrow()
+    }
+  })
+
+  it("hides steps whose outputs are control-only", () => {
+    const types = paletteSteps.map((s) => s.type)
+    for (const hidden of ["branch", "acp_stage", "retry", "cache_result", "checkpoint", "workflow_call"]) {
+      expect(types).not.toContain(hidden)
+    }
+  })
+
+  it("wait_for_approval is not offered", () => {
+    expect(paletteSteps.map((s) => s.type)).not.toContain("wait_for_approval")
+    expect(getStepMetadata("wait_for_approval", registry)?.type).toBe("wait_for_approval")
+  })
+
+  it("keeps hidden steps resolvable for saved canvases", () => {
+    expect(getStepMetadata("branch", registry)?.label).toBe("Branch")
+    expect(getStepMetadata("retry", registry)?.outputs.length).toBeGreaterThan(0)
+  })
+})
+
+describe("prompt step", () => {
+  it("prompt is a text template, not an LLM call", () => {
+    const built = buildStepRegistry([{ name: "prompt" }])
+    expect(BASE_STEP_REGISTRY.prompt.label).toBe("Prompt Template")
+    expect(BASE_STEP_REGISTRY.prompt.category).toBe("text")
+    expect(built.prompt.category).toBe("text")
+    expect(BASE_STEP_REGISTRY.prompt.configSchema.map((f) => f.key)).toEqual(["template"])
   })
 })

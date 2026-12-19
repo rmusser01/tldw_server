@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { WorkflowEditor } from "../WorkflowEditor"
 import { validateWithAjv } from "../../../../../../tldw-frontend/lib/ajv"
@@ -13,6 +13,14 @@ vi.mock("../WorkflowCanvas", () => ({ WorkflowCanvas: () => <div aria-label="Wor
 vi.mock("../NodePalette", () => ({ NodePalette: () => <div>Palette</div> }))
 
 const initialState = useWorkflowEditorStore.getState()
+
+// Each test mounts the whole editor, which runs close to the 15 s default on a busy machine.
+vi.setConfig({ testTimeout: 30_000 })
+
+// The run panel is lazy; its cold load takes longer than Testing Library's 1 s wait.
+beforeAll(async () => {
+  await import("../ExecutionPanel")
+}, 60_000)
 const validateInputs = (data: unknown, schema: Record<string, unknown>) => validateWithAjv(data, schema, { strict: true })
 const nodes = [
   { id: "start", type: "start", position: { x: 0, y: 0 }, data: { label: "Start", stepType: "start", config: { inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } } } },
@@ -71,8 +79,8 @@ describe("workflow editor server integration", () => {
     const panel = await screen.findByRole("heading", { name: "Execution" })
     const execution = panel.closest("div")?.parentElement?.parentElement
     expect(execution).not.toBeNull()
-    await waitFor(() => expect(within(execution as HTMLElement).getByRole("button", { name: "Run" })).toBeEnabled())
-    fireEvent.click(within(execution as HTMLElement).getByRole("button", { name: "Run" }))
+    await waitFor(() => expect(within(execution as HTMLElement).getByRole("button", { name: "Start run" })).toBeEnabled())
+    fireEvent.click(within(execution as HTMLElement).getByRole("button", { name: "Start run" }))
     await act(async () => { await Promise.resolve() })
     expect(useWorkflowEditorStore.getState().runId).toBeNull()
     expect(io.request.mock.calls.some(([request]) => request.path.includes("/run"))).toBe(false)
@@ -92,6 +100,23 @@ describe("workflow editor server integration", () => {
     expect(useWorkflowEditorStore.getState().isDirty).toBe(false)
   })
 
+  it("offers to show the step a failed save names while the Run panel is open, saying it once", async () => {
+    io.request.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/preflight")) return { valid: false, errors: [{ code: "definition_invalid", message: "Invalid config for step 'clean': missing required field 'text'", step_id: null }], warnings: [] }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    render(<WorkflowEditor validateInputs={validateInputs} />)
+    expect(await screen.findByRole("heading", { name: "Execution" })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    const show = await screen.findByRole("button", { name: 'Show "Text Clean"' })
+    expect(screen.getAllByText(`Invalid config for step "Text Clean": missing required field 'text'`)).toHaveLength(1)
+    fireEvent.click(show)
+    expect(useWorkflowEditorStore.getState().selectedNodeIds).toEqual(["clean"])
+    expect(useWorkflowEditorStore.getState().sidebarPanel).toBe("config")
+  })
+
   it("dispatches valid inputs once and displays actual server steps and output", async () => {
     const canvas = useWorkflowEditorStore.getState().saveWorkflow()
     useWorkflowEditorStore.setState({ workflowId: "17", workflowVersion: 1, savedCanvasKey: workflowCanvasKey(canvas), isDirty: false })
@@ -105,7 +130,7 @@ describe("workflow editor server integration", () => {
     render(<WorkflowEditor validateInputs={validateInputs} />)
     const inputs = await screen.findByRole("textbox", { name: "Run inputs" })
     fireEvent.change(inputs, { target: { value: '{"text":"hello"}' } })
-    const runButton = within(inputs.parentElement!.parentElement!).getByRole("button", { name: "Run" })
+    const runButton = within(inputs.parentElement!.parentElement!).getByRole("button", { name: "Start run" })
     await waitFor(() => expect(runButton).toBeEnabled())
     fireEvent.click(runButton)
     fireEvent.click(runButton)
@@ -152,7 +177,6 @@ describe("workflow editor server integration", () => {
       if (path === "/api/v1/workflows/17") return { id: 17, name: "C12 text workflow", version: 1, is_active: true, definition }
       throw new Error(`Unexpected request: ${path}`)
     })
-    vi.spyOn(window, "confirm").mockReturnValue(true)
     render(<WorkflowEditor validateInputs={validateInputs} />)
     await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
     fireEvent.click(screen.getByRole("button", { name: "Open saved workflow" }))
@@ -162,6 +186,7 @@ describe("workflow editor server integration", () => {
     const openButton = await screen.findByRole("button", { name: "Open selected workflow" })
     await waitFor(() => expect(openButton).toBeEnabled())
     fireEvent.click(openButton)
+    fireEvent.click(await screen.findByRole("button", { name: "Discard and open" }))
     await waitFor(() => expect(useWorkflowEditorStore.getState().workflowId).toBe("17"))
     expect(useWorkflowEditorStore.getState().nodes[0].data.config.inputSchema).toEqual(nodes[0].data.config.inputSchema)
     expect(useWorkflowEditorStore.getState().savedCanvasKey).toBe(workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow()))

@@ -29,6 +29,7 @@ export const compileWorkflowCanvas = (canvas: ServerWorkflowDefinition, version 
   const incoming = new Map<string, number>()
   for (const edge of snapshot.edges) {
     if (!nodes.has(edge.source) || !nodes.has(edge.target)) throw new Error("A workflow connection refers to a missing node.")
+    if (edge.sourceHandle === "rejected") throw new Error("A rejection stops the run. Connect the next step from Approved.")
     if (outgoing.has(edge.source)) throw new Error("Multiple outgoing connections require unsupported graph routing.")
     if (edge.source === ends[0].id || edge.target === starts[0].id) throw new Error("Start and End connections have the wrong direction.")
     outgoing.set(edge.source, edge.target)
@@ -108,4 +109,29 @@ export const workflowInputSchema = (canvas: ServerWorkflowDefinition): Record<st
   if (schema === undefined) return null
   if (!object(schema)) throw new Error("Start input schema must be a JSON object.")
   return schema
+}
+
+/**
+ * Name the canvas steps a server message quotes by id: each `'<id>'` or `"<id>"`
+ * becomes `"<name>"`, as `nameOf` gives it. Ids come from reopened or imported canvases
+ * and may hold any character, so matching is literal (split/join, never RegExp or replace).
+ */
+export const nameStepsInMessage = (text: string, nodes: WorkflowNode[], nameOf: (node: WorkflowNode) => string): { message: string; stepIds: string[] } => {
+  const quote = (id: string) => [`'${id}'`, `"${id}"`]
+  const firstAt = (id: string) => Math.min(...quote(id).map((quoted) => text.indexOf(quoted)).filter((at) => at >= 0))
+  // Longest first, so an id that prefixes another cannot claim the other's match.
+  const pairs = nodes
+    .flatMap((node) => quote(node.id).map((quoted) => ({ quoted, node })))
+    .filter(({ quoted }) => text.includes(quoted))
+    .sort((a, b) => b.quoted.length - a.quoted.length)
+  const named = new Set<string>()
+  // Replace only inside the original text, never inside a label already put in.
+  const name = (part: string, [pair, ...rest]: typeof pairs): string => {
+    if (!pair) return part
+    const pieces = part.split(pair.quoted)
+    if (pieces.length > 1) named.add(pair.node.id)
+    return pieces.map((piece) => name(piece, rest)).join(`"${nameOf(pair.node)}"`)
+  }
+  const message = name(text, pairs)
+  return { message, stepIds: [...named].sort((a, b) => firstAt(a) - firstAt(b)) }
 }

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import NodePalette from "../NodePalette"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
-import { buildStepRegistry } from "../step-registry"
+import { buildStepRegistry, CATEGORY_OVERRIDES } from "../step-registry"
 
 const originalLoadStepTypes = useWorkflowEditorStore.getState().loadStepTypes
 const originalAddNode = useWorkflowEditorStore.getState().addNode
@@ -72,11 +72,11 @@ describe("NodePalette step-type loading UX", () => {
     })
 
     render(<NodePalette />)
-    fireEvent.click(screen.getByRole("button", { name: "Add LLM Prompt" }))
+    fireEvent.click(screen.getByRole("button", { name: "Add RAG Search" }))
 
     expect(addNodeMock).toHaveBeenCalledTimes(1)
     expect(addNodeMock).toHaveBeenCalledWith({
-      type: "prompt",
+      type: "rag_search",
       position: expect.objectContaining({
         x: expect.any(Number),
         y: expect.any(Number)
@@ -97,7 +97,7 @@ describe("NodePalette step-type loading UX", () => {
     })
 
     render(<NodePalette />)
-    const item = screen.getByRole("button", { name: "Add LLM Prompt" })
+    const item = screen.getByRole("button", { name: "Add RAG Search" })
     fireEvent.keyDown(item, { key: "Enter" })
 
     expect(addNodeMock).toHaveBeenCalledTimes(1)
@@ -116,5 +116,23 @@ describe("NodePalette step-type loading UX", () => {
     })
 
     expect(screen.getByText("Media Ingest")).toBeInTheDocument()
+  })
+
+  it("searching llm lists the model-calling step first", () => {
+    useWorkflowEditorStore.setState({
+      stepRegistry: buildStepRegistry(
+        Object.keys(CATEGORY_OVERRIDES).map((name) => ({ name }))
+      ),
+      stepTypesStatus: "ready",
+      stepTypesError: null
+    })
+
+    render(<NodePalette />)
+    fireEvent.change(screen.getByPlaceholderText("Search nodes..."), {
+      target: { value: "llm" }
+    })
+
+    const first = screen.getAllByRole("button", { name: /^Add / })[0]
+    expect(first).toHaveAccessibleName("Add LLM")
   })
 })

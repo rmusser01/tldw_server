@@ -6,7 +6,7 @@
  * execution status, and selection state.
  */
 
-import { memo, useMemo } from "react"
+import { Fragment, memo, useMemo } from "react"
 import { Handle, Position } from "@xyflow/react"
 import type { NodeProps } from "@xyflow/react"
 import {
@@ -118,6 +118,11 @@ const CATEGORY_STYLES: Record<string, { border: string; bg: string; header: stri
 export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => {
   const nodeStates = useWorkflowEditorStore((s) => s.nodeStates)
   const stepRegistry = useWorkflowEditorStore((s) => s.stepRegistry)
+  // Primitive selectors, so a validate pass re-renders only the nodes it changes.
+  const issueMessage = useWorkflowEditorStore(
+    (s) => s.issues.find((i) => i.nodeId === id && i.severity === "error")?.message
+  )
+  const namedBySaveError = useWorkflowEditorStore((s) => s.saveErrorStepIds.includes(id))
   const executionState = nodeStates[id]
 
   const metadata = useMemo(
@@ -129,6 +134,8 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
     (metadata?.icon && STEP_ICON_COMPONENTS[metadata.icon]) || FALLBACK_ICON
   const category = metadata?.category || "utility"
   const styles = CATEGORY_STYLES[category]
+
+  const typeBadge = metadata?.label || data.stepType
 
   const StatusIcon = executionState?.status
     ? STATUS_ICONS[executionState.status]
@@ -143,7 +150,14 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
   const isWaiting =
     executionState?.status === "waiting_human" ||
     executionState?.status === "waiting_approval"
-  const hasError = executionState?.status === "failed"
+  const hasError =
+    executionState?.status === "failed" || issueMessage !== undefined || namedBySaveError
+  // The node's title already names the step, so drop the "<label>: " the issue starts with.
+  const errorMessage =
+    executionState?.error ||
+    (issueMessage?.startsWith(`${data.label}: `)
+      ? issueMessage.slice(data.label.length + 2)
+      : issueMessage)
 
   return (
     <div
@@ -177,11 +191,13 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
       {/* Body */}
       <div className="px-3 py-2">
         {/* Step type badge */}
-        <div className="flex items-center justify-between mb-2">
-          <span className="text-xs text-text-muted uppercase tracking-wide">
-            {metadata?.label || data.stepType}
-          </span>
-        </div>
+        {typeBadge.trim().toLowerCase() !== data.label.trim().toLowerCase() && (
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs text-text-muted uppercase tracking-wide">
+              {typeBadge}
+            </span>
+          </div>
+        )}
 
         {/* Streaming output preview (for prompt nodes) */}
         {executionState?.streamingOutput && (
@@ -194,10 +210,10 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
         )}
 
         {/* Error message */}
-        {executionState?.error && (
+        {errorMessage && (
           <div className="mt-2 p-2 bg-danger/10 rounded text-xs text-danger flex items-start gap-1">
             <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
-            <span className="line-clamp-2">{executionState.error}</span>
+            <span className="line-clamp-2">{errorMessage}</span>
           </div>
         )}
 
@@ -226,22 +242,33 @@ export const WorkflowNode = memo(({ id, data, selected }: WorkflowNodeProps) => 
         />
       ))}
 
-      {/* Output Handles */}
-      {metadata?.outputs.map((output, idx) => (
-        <Handle
-          key={output.id}
-          type="source"
-          position={Position.Right}
-          id={output.id}
-          className={`
-            !w-3 !h-3 !border-2 !border-surface
-            ${PORT_COLORS[output.dataType] || PORT_COLORS.any}
-          `}
-          style={{
-            top: `${((idx + 1) / (metadata.outputs.length + 1)) * 100}%`
-          }}
-        />
-      ))}
+      {/* Output Handles, labelled when there is more than one to tell apart */}
+      {metadata?.outputs.map((output, idx) => {
+        const top = `${((idx + 1) / (metadata.outputs.length + 1)) * 100}%`
+        return (
+          <Fragment key={output.id}>
+            <Handle
+              type="source"
+              position={Position.Right}
+              id={output.id}
+              className={`
+                !w-3 !h-3 !border-2 !border-surface
+                ${PORT_COLORS[output.dataType] || PORT_COLORS.any}
+              `}
+              style={{ top }}
+            />
+            {metadata.outputs.length > 1 && (
+              <span
+                className="absolute left-full ml-2 -translate-y-full text-[11px] text-text-muted whitespace-nowrap pointer-events-none"
+                style={{ top }}
+              >
+                <span className="sr-only">Output </span>
+                {output.label}
+              </span>
+            )}
+          </Fragment>
+        )
+      })}
     </div>
   )
 })

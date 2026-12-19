@@ -1,13 +1,32 @@
 import { useEffect, useRef, useState } from "react"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
-import { compileWorkflowCanvas, reopenWorkflowDefinition, workflowCanvasKey, workflowInputSchema } from "@/services/workflow-editor-definition"
+import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition, workflowCanvasKey, workflowInputSchema } from "@/services/workflow-editor-definition"
 import { controlWorkflowRun, getWorkflowDefinition, getWorkflowInvestigation, getWorkflowRun, getWorkflowRunSteps, listWorkflowDefinitions, preflightWorkflowDefinition, reviewWorkflowStep, runSavedWorkflow, saveWorkflowDefinition, type WorkflowRequestOptions } from "@/services/tldw/workflows"
-import { useWorkflowEditorStore } from "@/store/workflow-editor"
+import { stepLabel, useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
 import type { SavedWorkflowSummary, ServerWorkflowRun, WorkflowInputValidator, WorkflowRunStepSummary, StepExecutionState } from "@/types/workflow-editor"
 
 const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed", "cancelled"].includes(status)
 const timestamp = (value: unknown): number | undefined => typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined
 const message = (error: unknown) => error instanceof Error ? error.message : "Workflow request failed."
+
+/** A failed save, with the canvas steps its message names and the content it failed on. */
+class SaveError extends Error {
+  stepIds: string[]
+  contentKey: string
+  constructor(text: string, stepIds: string[], failedContentKey: string) {
+    super(text)
+    this.stepIds = stepIds
+    this.contentKey = failedContentKey
+  }
+}
+
+/** What a save is about: positions are left out, so moving a step keeps its error. */
+const contentKey = (state: Pick<WorkflowEditorState, "workflowName" | "workflowDescription" | "nodes" | "edges">) => JSON.stringify([
+  state.workflowName,
+  state.workflowDescription,
+  state.nodes.map(({ id, data }) => [id, data]),
+  state.edges.map(({ source, sourceHandle, target, targetHandle }) => [source, sourceHandle, target, targetHandle])
+])
 
 const lastWorkflowKey = (scopeKey: string) => `tldw:workflow-editor:last-definition:${scopeKey}`
 
@@ -39,6 +58,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const operationController = useRef<AbortController | null>(null)
   const runBinding = useRef<{ id: string; view: number; workflowId: number; version: number; owner: ServicePromptSnapshot } | null>(null)
   const refreshRef = useRef<(binding: NonNullable<typeof runBinding.current>) => Promise<void>>(async () => {})
+  const failedSaveKey = useRef<string | null>(null)
   const [ready, setReady] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -49,9 +69,17 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const currentRun = (binding: NonNullable<typeof runBinding.current>) => currentOwner(binding.owner) && runBinding.current === binding && useWorkflowEditorStore.getState().viewRevision === binding.view && useWorkflowEditorStore.getState().runId === binding.id
   const requestOptions = (snapshot: ServicePromptSnapshot, signal = snapshot.scopeSignal): WorkflowRequestOptions => ({ requestScope: snapshot.requestScope, signal })
   const stopPolling = () => { clearTimeout(pollTimer.current); pollTimer.current = undefined }
+  /** The banner and the rings on the steps it names live and die together. */
+  const showError = (text: string | null, stepIds: string[] = []) => {
+    // Any new message ends the last save error's clear-on-edit; a save failure re-arms it.
+    failedSaveKey.current = null
+    setError(text)
+    useWorkflowEditorStore.getState().setSaveErrorStepIds(stepIds)
+  }
 
   useEffect(() => {
     mounted.current = true
+    showError(null)
     const initial = useWorkflowEditorStore.getState()
     if (!initial.nodes.length && !initial.workflowId && !initial.isDirty) initial.newWorkflow()
     const initialView = useWorkflowEditorStore.getState().viewRevision
@@ -68,7 +96,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       setReady(false)
       setOutput(null)
       setDefinitions([])
-      setError("The authenticated workflow owner changed. Reopen the editor to reconnect.")
+      showError("The authenticated workflow owner changed. Reopen the editor to reconnect.")
     }
     void loadServicePromptSnapshot([], { signal: controller.signal }).then((resolved) => {
       if (!mounted.current || controller.signal.aborted || resolved.scopeSignal.aborted || resolved.scopeInvalidatedSignal.aborted) { resolved.release(); return }
@@ -92,7 +120,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         const id = readLastWorkflow(resolved.scopeKey)
         if (id !== null) void open(id)
       }
-    }).catch((failure) => { if (mounted.current && !controller.signal.aborted) setError(message(failure)) })
+    }).catch((failure) => { if (mounted.current && !controller.signal.aborted) showError(message(failure)) })
     const unsubscribe = useWorkflowEditorStore.subscribe((state, previous) => {
       if (state.viewRevision !== previous.viewRevision || (previous.runId && !state.runId)) {
         if (owner.current && !state.workflowId && state.viewRevision !== previous.viewRevision) {
@@ -102,7 +130,10 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         runBinding.current = null
         stopPolling()
         setOutput(null)
-        setError(null)
+        showError(null)
+      }
+      if (failedSaveKey.current && (state.nodes !== previous.nodes || state.edges !== previous.edges || state.workflowName !== previous.workflowName || state.workflowDescription !== previous.workflowDescription) && contentKey(state) !== failedSaveKey.current) {
+        showError(null)
       }
     })
     return () => {
@@ -121,7 +152,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const perform = async <T,>(action: (snapshot: ServicePromptSnapshot, view: number, options: WorkflowRequestOptions, isCurrent: () => boolean) => Promise<T>): Promise<T | undefined> => {
     if (busy.current) return undefined
     const snapshot = owner.current
-    if (!snapshot || !currentOwner(snapshot)) { setError("Connect to the server before using workflows."); return undefined }
+    if (!snapshot || !currentOwner(snapshot)) { showError("Connect to the server before using workflows."); return undefined }
     const view = useWorkflowEditorStore.getState().viewRevision
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -130,9 +161,15 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     const isCurrent = () => currentOwner(snapshot) && !controller.signal.aborted && useWorkflowEditorStore.getState().viewRevision === view
     busy.current = true
     setPending(true)
-    setError(null)
+    showError(null)
     try { return await action(snapshot, view, requestOptions(snapshot, controller.signal), isCurrent) }
-    catch (failure) { if (isCurrent()) setError(message(failure)); return undefined }
+    catch (failure) {
+      if (isCurrent()) {
+        showError(message(failure), failure instanceof SaveError ? failure.stepIds : [])
+        if (failure instanceof SaveError) failedSaveKey.current = failure.contentKey
+      }
+      return undefined
+    }
     finally {
       snapshot.scopeSignal.removeEventListener("abort", abort)
       if (operationController.current === controller) operationController.current = null
@@ -156,7 +193,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         if (!terminal(run.status) && currentRun(binding)) pollTimer.current = setTimeout(() => void refresh(binding), 1500)
       } catch (failure) {
         if (!currentRun(binding)) return
-        setError(message(failure))
+        showError(message(failure))
         // A failed refresh cannot change the last verified run state.
         pollTimer.current = setTimeout(() => void refresh(binding), 5000)
       }
@@ -201,25 +238,38 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
 
   const save = () => perform(async (snapshot, _view, options, isCurrent) => {
     const state = useWorkflowEditorStore.getState()
-    const canvas = state.saveWorkflow()
-    const key = workflowCanvasKey(canvas)
-    const definition = compileWorkflowCanvas(canvas, (state.workflowVersion || 0) + 1)
-    const schema = workflowInputSchema(canvas)
-    if (schema) {
-      if (!validateInputs) throw new Error("Workflow schema validation is unavailable in this client.")
-      // Compilation validates the schema even when required run inputs are absent.
-      await validateInputs({}, schema)
+    let issueStepIds: string[] = []
+    try {
+      const canvas = state.saveWorkflow()
+      const key = workflowCanvasKey(canvas)
+      const definition = compileWorkflowCanvas(canvas, (state.workflowVersion || 0) + 1)
+      const schema = workflowInputSchema(canvas)
+      if (schema) {
+        if (!validateInputs) throw new Error("Workflow schema validation is unavailable in this client.")
+        // Compilation validates the schema even when required run inputs are absent.
+        await validateInputs({}, schema)
+      }
+      if (!isCurrent()) return undefined
+      const preflight = await preflightWorkflowDefinition({ definition, validation_mode: "block" }, options)
+      if (!isCurrent()) return undefined
+      if (preflight.valid !== true || !Array.isArray(preflight.errors) || preflight.errors.length) {
+        issueStepIds = (preflight.errors ?? []).flatMap((issue) => issue.step_id ? [issue.step_id] : [])
+        throw new Error(preflight.errors?.map((issue) => issue.message).join("; ") || "Workflow preflight failed.")
+      }
+      const saved = await saveWorkflowDefinition(definition, state.workflowId ? Number(state.workflowId) : null, options)
+      if (!isCurrent()) return undefined
+      const clean = workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow()) === key
+      useWorkflowEditorStore.setState({ workflowId: String(saved.id), workflowVersion: saved.version, savedCanvasKey: key, isDirty: !clean })
+      rememberWorkflow(snapshot.scopeKey, saved.id)
+      return { ...saved, clean }
+    } catch (failure) {
+      // Server messages quote step ids (preflight's step_id is often null): name the steps instead.
+      // The content is read now, not at the start: edits made while the save ran are already seen.
+      const current = useWorkflowEditorStore.getState()
+      const named = nameStepsInMessage(message(failure), current.nodes, (node) => stepLabel(node, current.stepRegistry))
+      const onCanvas = new Set(current.nodes.map((node) => node.id))
+      throw new SaveError(named.message, [...new Set([...named.stepIds, ...issueStepIds])].filter((id) => onCanvas.has(id)), contentKey(current))
     }
-    if (!isCurrent()) return undefined
-    const preflight = await preflightWorkflowDefinition({ definition, validation_mode: "block" }, options)
-    if (!isCurrent()) return undefined
-    if (preflight.valid !== true || !Array.isArray(preflight.errors) || preflight.errors.length) throw new Error(preflight.errors?.map((issue) => issue.message).join("; ") || "Workflow preflight failed.")
-    const saved = await saveWorkflowDefinition(definition, state.workflowId ? Number(state.workflowId) : null, options)
-    if (!isCurrent()) return undefined
-    const clean = workflowCanvasKey(useWorkflowEditorStore.getState().saveWorkflow()) === key
-    useWorkflowEditorStore.setState({ workflowId: String(saved.id), workflowVersion: saved.version, savedCanvasKey: key, isDirty: !clean })
-    rememberWorkflow(snapshot.scopeKey, saved.id)
-    return { ...saved, clean }
   })
 
   const list = () => perform(async (_snapshot, _view, options, isCurrent) => {
