@@ -1030,6 +1030,8 @@ class CharactersRAGDB:
             self, message_id: str, include_deleted: bool = False, *, strict_images: bool = False
         ) -> dict[str, Any] | None: ...
 
+        def count_messages_by_content(self, content_query: str, conversation_id: str) -> int: ...
+
         def search_messages_by_content(
             self, content_query: str, conversation_id: str | None = None, limit: int = 10, offset: int = 0
         ) -> list[dict[str, Any]]: ...
@@ -12190,6 +12192,7 @@ for _message_store_method in (
     "has_system_message_for_conversation",
     "update_message",
     "soft_delete_message",
+    "count_messages_by_content",
     "search_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",

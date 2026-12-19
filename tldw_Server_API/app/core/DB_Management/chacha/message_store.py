@@ -3626,29 +3626,55 @@ class MessageStore:
         Raises:
             CharactersRAGDBError: For database search errors.
         """
+        return self._query_message_content(content_query, conversation_id, limit=limit, offset=offset)
+
+    def count_messages_by_content(self, content_query: str, conversation_id: str) -> int:
+        """Count all eligible hits even when the requested page is empty."""
+        rows = self._query_message_content(content_query, conversation_id, count_only=True)
+        return int(rows[0]["total"]) if rows else 0
+
+    def _query_message_content(
+        self,
+        content_query: str,
+        conversation_id: str | None,
+        *,
+        limit: int = 10,
+        offset: int = 0,
+        count_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Use identical visibility filters and FTS normalization for counts and pages."""
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             tsquery = FTSQueryTranslator.normalize_query(content_query, 'postgresql')
             if not tsquery:
                 logger.debug("Message content query normalized to empty tsquery for input '{}'", content_query)
                 return []
 
+            projection = (
+                "SELECT COUNT(*) AS total"
+                if count_only
+                else "SELECT m.*, c.title AS conversation_title, "
+                "ts_rank(m.messages_fts_tsv, to_tsquery('english', ?)) AS rank"
+            )
             base_query = [
-                "SELECT m.*, c.title AS conversation_title, ts_rank(m.messages_fts_tsv, to_tsquery('english', ?)) AS rank",
+                projection,
                 "FROM messages m",
                 "JOIN conversations c ON c.id = m.conversation_id",
                 "WHERE m.deleted = FALSE",
                 "AND c.deleted = FALSE AND c.client_id = ?",
                 "AND m.messages_fts_tsv @@ to_tsquery('english', ?)",
             ]
-            params_list: list[Any] = [tsquery, self._ctx.client_id, tsquery]
+            params_list: list[Any] = [self._ctx.client_id, tsquery]
+            if not count_only:
+                params_list.insert(0, tsquery)
 
             if conversation_id:
                 base_query.append("AND m.conversation_id = ?")
                 params_list.append(conversation_id)
 
-            base_query.append("ORDER BY rank DESC, m.last_modified DESC")
-            base_query.append("LIMIT ? OFFSET ?")
-            params_list.extend([limit, offset])
+            if not count_only:
+                base_query.append("ORDER BY rank DESC, m.last_modified DESC, m.id DESC")
+                base_query.append("LIMIT ? OFFSET ?")
+                params_list.extend([limit, offset])
 
             try:
                 cursor = self._ctx.execute_query("\n".join(base_query), tuple(params_list))
@@ -3661,8 +3687,8 @@ class MessageStore:
         safe_search_term = f'"{safe_literal}"' if '"' in content_query else safe_literal
         if not safe_search_term.strip():
             return []
-        base_query = """
-                     SELECT m.*, c.title AS conversation_title
+        projection = "SELECT COUNT(*) AS total" if count_only else "SELECT m.*, c.title AS conversation_title"
+        sqlite_query = projection + """
                      FROM messages_fts, messages m
                      JOIN conversations c ON c.id = m.conversation_id
                      WHERE messages_fts.rowid = m.rowid \
@@ -3672,16 +3698,17 @@ class MessageStore:
                      """
         params_list = [safe_search_term]
         if conversation_id:
-            base_query += " AND m.conversation_id = ?"
+            sqlite_query += " AND m.conversation_id = ?"
             params_list.append(conversation_id)
 
-        base_query += " ORDER BY bm25(messages_fts) ASC, m.last_modified DESC LIMIT ? OFFSET ?"
-        params_list.extend([limit, offset])
+        if not count_only:
+            sqlite_query += " ORDER BY bm25(messages_fts) ASC, m.last_modified DESC, m.id DESC LIMIT ? OFFSET ?"
+            params_list.extend([limit, offset])
 
         try:
             try:
                 # Retain valid FTS syntax; normalize only prose parse failures.
-                rows = self._ctx.get_connection().execute(base_query, tuple(params_list)).fetchall()
+                rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             except sqlite3.OperationalError as exc:
                 if not any(marker in str(exc).lower() for marker in ("fts5: syntax error", "no such column:")):
                     raise
@@ -3689,9 +3716,13 @@ class MessageStore:
                 if normalized == safe_search_term:
                     raise
                 params_list[0] = normalized
-                rows = self._ctx.get_connection().execute(base_query, tuple(params_list)).fetchall()
+                rows = self._ctx.get_connection().execute(sqlite_query, tuple(params_list)).fetchall()
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
+            # A malformed expression such as a bare AND has no page of hits after
+            # normalization. Only that syntax failure can safely yield a zero count.
+            if count_only and isinstance(exc, sqlite3.OperationalError) and "fts5: syntax error" in str(exc).lower():
+                return []
             raise CharactersRAGDBError(f"Message search failed: {exc}") from exc  # noqa: TRY003
         except CharactersRAGDBError as e:
             logger.error("Error searching messages for content '{}': {}", safe_search_term, e)
