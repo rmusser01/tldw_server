@@ -8,8 +8,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.endpoints.prompts import _resolve_prompts_auth_user
 from tldw_Server_API.app.api.v1.endpoints.prompts import router as prompts_router
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
 pytestmark = pytest.mark.integration
 
@@ -700,7 +701,7 @@ class TestCollectionTenantIsolation:
                 is_admin=True,
             )
 
-        app.dependency_overrides[get_request_user] = _override_user
+        app.dependency_overrides[_resolve_prompts_auth_user] = _override_user
 
         with TestClient(app) as client:
             p1 = client.post(

@@ -9,7 +9,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import prompts as prompts_endpoint
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import (
     prompt_studio_projects,
@@ -41,7 +40,7 @@ def studio_db(tmp_path: Path) -> PromptStudioDatabase:
 def _make_prompts_client(db: PromptsDatabase) -> TestClient:
     app = FastAPI()
     app.include_router(prompts_endpoint.router, prefix="/api/v1/prompts")
-    app.dependency_overrides[get_prompts_db_for_user] = lambda: db
+    app.dependency_overrides[prompts_endpoint.get_prompts_db_for_user] = lambda: db
     app.dependency_overrides[prompts_endpoint.verify_prompts_user] = lambda: {"id": 1, "username": "tester"}
     return TestClient(app)
 
