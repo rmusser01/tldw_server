@@ -1517,7 +1517,9 @@ def _shared_transcript_dedupe_candidates(
     form_data: Any,
 ) -> list[tuple[str, str]]:
     raw_source = str(source_path_or_url or "").strip()
-    if not raw_source:
+    if not raw_source or any(
+        getattr(form_data, field, None) for field in ("use_cookies", "cookies", "custom_headers", "hotwords")
+    ):
         return []
 
     signature_payload = {
@@ -1897,9 +1899,17 @@ async def _populate_reused_transcript_summary(
         process_result["video_lite_summary_status"] = "failed"
 
 
+def _owner_transcript_key(user_id: int, kind: str, value: str) -> str:
+    # Legacy global keys point at mutable media and cannot establish ownership.
+    return f"owner:{user_id}:{kind}:{value}"
+
+
 async def _maybe_build_reused_transcript_process_result(
     *,
     media_type: str,
+    user_id: int | None,
+    db_path: str,
+    client_id: str,
     original_input_ref: str,
     source_path_or_url: str,
     source_hash: str | None,
@@ -1908,7 +1918,7 @@ async def _maybe_build_reused_transcript_process_result(
     loop: asyncio.AbstractEventLoop,
     analysis_refusal: LLMQuotaExceededError | None = None,
 ) -> dict[str, Any] | None:
-    if str(media_type) != "video":
+    if str(media_type) != "video" or user_id is None:
         return None
 
     dedupe_candidates = _shared_transcript_dedupe_candidates(
@@ -1922,7 +1932,7 @@ async def _maybe_build_reused_transcript_process_result(
     repo = await _get_media_ingest_dedupe_repo()
     hit = await repo.lookup_source(
         media_type=str(media_type),
-        dedupe_keys=[f"{kind}:{value}" for kind, value in dedupe_candidates],
+        dedupe_keys=[_owner_transcript_key(user_id, kind, value) for kind, value in dedupe_candidates],
     )
     if not hit:
         return None
@@ -1935,38 +1945,13 @@ async def _maybe_build_reused_transcript_process_result(
     except (TypeError, ValueError):
         return None
 
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-    from tldw_Server_API.app.core.DB_Management.media_db.api import (
-        get_media_transcripts,
-    )
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime.defaults import (
-        build_media_runtime_config,
-    )
+    if source_user_id_int != user_id:
+        return None
 
-    stored_source_db_path = str(hit.get("source_db_path") or "").strip()
-    default_source_db_path = str(DatabasePaths.get_media_db_path(str(source_user_id_int)))
-    source_db_path = stored_source_db_path or default_source_db_path
-    runtime_config = build_media_runtime_config()
-    if not runtime_config.postgres_content_mode and not FilePath(source_db_path).exists():
-        if stored_source_db_path and stored_source_db_path != default_source_db_path:
-            logger.warning(
-                "Reusable transcript hit for media_id={} has stale source DB path {}; trying current default {}.",
-                source_media_id_int,
-                stored_source_db_path,
-                default_source_db_path,
-            )
-            source_db_path = default_source_db_path
-        if not FilePath(source_db_path).exists():
-            logger.warning(
-                "Ignoring reusable transcript hit for media_id={} because source DB does not exist.",
-                source_media_id_int,
-            )
-            return None
+    from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_transcripts
 
-    source_db = create_media_database(
-        client_id=f"media_ingest_dedupe_source:{source_user_id_int}",
-        db_path=source_db_path,
-    )
+    # Only the caller's resolved database is authoritative, never the registry path.
+    source_db = create_media_database(client_id=client_id, db_path=db_path)
     try:
         source_media = source_db.get_media_by_id(
             source_media_id_int,
@@ -1974,6 +1959,13 @@ async def _maybe_build_reused_transcript_process_result(
             include_trash=False,
         )
         if not source_media:
+            return None
+        owner = source_media.get("owner_user_id")
+        if owner is None and source_db.backend_type == BackendType.POSTGRESQL:
+            owner = source_media.get("client_id")
+            if owner is None:
+                return None
+        if owner is not None and str(owner) != str(user_id):
             return None
         if not _source_media_matches_reuse_hit(
             source_media=source_media,
@@ -2042,7 +2034,7 @@ async def _register_reusable_transcript_source(
     repo = await _get_media_ingest_dedupe_repo()
     for key_type, key_value in dedupe_candidates:
         await repo.upsert_source(
-            dedupe_key=f"{key_type}:{key_value}",
+            dedupe_key=_owner_transcript_key(user_id, key_type, key_value),
             key_type=key_type,
             media_type=str(media_type),
             source_user_id=int(user_id),
@@ -4537,6 +4529,9 @@ async def process_batch_media(
                 form_data, chunk_options, analysis_refusal = await prepare_new_items()
                 prepare_new_items = None
             reused_process_result = await _maybe_build_reused_transcript_process_result(
+                user_id=user_id,
+                db_path=db_path,
+                client_id=client_id,
                 media_type=str(media_type),
                 original_input_ref=str(input_ref),
                 source_path_or_url=str(source_path_or_url),

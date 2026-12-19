@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -256,7 +257,9 @@ async def test_media_ingest_job_second_submit_reuses_existing_media_id_without_r
 
 
 @pytest.mark.asyncio
-async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reprocessing(
+@pytest.mark.parametrize("second_owner", ["1", "2"])
+async def test_video_jobs_reuse_editable_transcripts_only_for_the_same_owner(
+    second_owner,
     monkeypatch,
     tmp_path, fresh_services
 ):
@@ -290,13 +293,13 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
                     "input_ref": source_url,
                     "processing_source": source_url,
                     "media_type": "video",
-                    "content": "Reusable transcript content.",
+                    "content": "Reusable transcript content." if call_no == 1 else "Fresh transcript.",
                     "segments": [],
                     "analysis": f"processor summary {call_no}",
                     "analysis_details": {"transcription_language": "en"},
                     "metadata": {
-                        "title": "Reusable Cross-User Video",
-                        "author": "Test Author",
+                        "title": "Fresh video",
+                        "author": "Fresh author",
                         "source_url": source_url,
                         "url": source_url,
                         "model": "whisper-test",
@@ -333,15 +336,15 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
     )
 
     job_manager = JobManager()
-    captured_details: list[dict[str, object]] = []
+    captured_details: list[dict[str, Any]] = []
 
-    for user_id in ("1", "2"):
+    for index, user_id in enumerate(("1", second_owner)):
         row = job_manager.create_job(
             domain="media_ingest",
             queue="default",
             job_type="media_ingest_item",
             payload={
-                "batch_id": f"batch-cross-{user_id}",
+                "batch_id": f"batch-cross-{index}",
                 "media_type": "video",
                 "source": source_url,
                 "source_kind": "url",
@@ -350,6 +353,7 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
                     "media_type": "video",
                     "transcription_model": "whisper-test",
                     "perform_analysis": True,
+                    "overwrite_existing": bool(index),
                     "api_name": "openai",
                     "custom_prompt": "Summarize this transcript.",
                     "perform_chunking": False,
@@ -367,11 +371,33 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
             db_path=str(DatabasePaths.get_media_db_path(user_id)),
         )
         try:
+            if index == 0 and second_owner == "2":
+                edited_id, _, _ = db.add_media_with_keywords(
+                    url=source_url,
+                    title="Private title",
+                    author="Private author",
+                    media_type="video",
+                    content="Owner edit",
+                    overwrite=True,
+                )
+                assert edited_id == int(result["media_id"])
             details = get_full_media_details_rich(db, int(result["media_id"]))
             assert details is not None
             captured_details.append(details)
         finally:
             db.close_connection()
+
+    if second_owner == "2":
+        assert processor_calls == [source_url, source_url]
+        assert captured_details[0]["content"]["text"] == "Owner edit"
+        assert "Private title" in str(captured_details[0])
+        assert "Private author" in str(captured_details[0])
+        assert captured_details[1]["content"]["text"] == "Fresh transcript."
+        assert "Private title" not in str(captured_details[1])
+        assert "Private author" not in str(captured_details[1])
+        assert "processor summary 1" not in str(captured_details[1])
+        assert analyze_calls == []
+        return
 
     assert processor_calls == [source_url]
     assert captured_details[0]["processing"]["safe_metadata"]["video_lite"]["summary"] == (
@@ -493,7 +519,7 @@ async def test_media_ingest_dedupe_skips_missing_source_db_path(
 
 
 @pytest.mark.asyncio
-async def test_media_ingest_dedupe_falls_back_when_stored_source_db_path_is_stale(
+async def test_media_ingest_dedupe_ignores_legacy_registry_entries_with_stale_paths(
     monkeypatch,
     tmp_path, fresh_services
 ):
@@ -625,11 +651,11 @@ async def test_media_ingest_dedupe_falls_back_when_stored_source_db_path_is_stal
     assert second_result.get("media_id")
     assert default_source_db.exists()
     assert not stale_source_db.exists()
-    assert processor_calls == [source_url]
+    assert processor_calls == [source_url, source_url]
 
 
 @pytest.mark.asyncio
-async def test_media_ingest_cross_user_dedupe_prefers_transcript_artifact_over_media_content(
+async def test_media_ingest_same_owner_dedupe_prefers_transcript_artifact_over_media_content(
     monkeypatch,
     tmp_path, fresh_services
 ):
@@ -696,15 +722,16 @@ async def test_media_ingest_cross_user_dedupe_prefers_transcript_artifact_over_m
     )
 
     job_manager = JobManager()
-    captured_details: list[dict[str, object]] = []
+    captured_details: list[dict[str, Any]] = []
 
-    for user_id in ("1", "2"):
+    user_id = "1"
+    for index in range(2):
         row = job_manager.create_job(
             domain="media_ingest",
             queue="default",
             job_type="media_ingest_item",
             payload={
-                "batch_id": f"batch-artifact-{user_id}",
+                "batch_id": f"batch-artifact-{index}",
                 "media_type": "video",
                 "source": source_url,
                 "source_kind": "url",
@@ -713,6 +740,7 @@ async def test_media_ingest_cross_user_dedupe_prefers_transcript_artifact_over_m
                     "media_type": "video",
                     "transcription_model": "whisper-test",
                     "perform_analysis": False,
+                    "overwrite_existing": bool(index),
                     "perform_chunking": False,
                 },
             },
@@ -740,7 +768,7 @@ async def test_media_ingest_cross_user_dedupe_prefers_transcript_artifact_over_m
 
 
 @pytest.mark.asyncio
-async def test_media_ingest_cross_user_dedupe_skips_reuse_when_clip_options_differ(
+async def test_media_ingest_same_owner_dedupe_skips_reuse_when_clip_options_differ(
     monkeypatch,
     tmp_path, fresh_services
 ):
@@ -837,11 +865,12 @@ async def test_media_ingest_cross_user_dedupe_skips_reuse_when_clip_options_diff
                 "perform_analysis": False,
                 "perform_chunking": False,
                 "start_time": "10",
+                "overwrite_existing": True,
                 "end_time": "60",
                 "timestamp_option": False,
             },
         },
-        owner_user_id="2",
+        owner_user_id="1",
     )
     job2 = job_manager.get_job(int(row2.get("id")))
     assert job2 is not None
@@ -865,13 +894,13 @@ async def cross_user_dedupe(monkeypatch, tmp_path):
     await reset_db_pool()
 
 
-def _reusable_video_job(job_manager, source_url: str, user_id: str) -> dict:
+def _reusable_video_job(job_manager, source_url: str, user_id: str, *, overwrite=False) -> dict:
     row = job_manager.create_job(
         domain="media_ingest",
         queue="default",
         job_type="media_ingest_item",
         payload={
-            "batch_id": f"batch-refused-reuse-{user_id}",
+            "batch_id": f"batch-refused-reuse-{user_id}-{overwrite}",
             "media_type": "video",
             "source": source_url,
             "source_kind": "url",
@@ -880,6 +909,7 @@ def _reusable_video_job(job_manager, source_url: str, user_id: str) -> dict:
                 "media_type": "video",
                 "transcription_model": "whisper-test",
                 "perform_analysis": True,
+                "overwrite_existing": overwrite,
                 "api_name": "openai",
                 "perform_chunking": False,
             },
@@ -949,10 +979,10 @@ async def test_a_job_refused_at_its_start_records_the_refusal_on_a_reused_transc
     refuse_llm_calls(monkeypatch)
 
     result = await worker._handle_job(
-        _reusable_video_job(job_manager, source_url, "2"), job_manager, worker._ProgressState()
+        _reusable_video_job(job_manager, source_url, "1", overwrite=True), job_manager, worker._ProgressState()
     )
 
-    db = create_media_database(client_id="test-user-2", db_path=str(DatabasePaths.get_media_db_path("2")))
+    db = create_media_database(client_id="test-user-1", db_path=str(DatabasePaths.get_media_db_path("1")))
     try:
         details = get_full_media_details_rich(db, int(result["media_id"]))
     finally:
