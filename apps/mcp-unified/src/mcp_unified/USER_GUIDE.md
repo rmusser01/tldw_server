@@ -106,6 +106,17 @@ mcp-unified-smoke --help
 mcp-unified-smoke inprocess --json-report -
 ```
 
+The HTTP smoke client checks the decoded response size as chunks arrive.
+The default limit is 1 MiB. An oversized JSON-RPC response fails with
+`response_too_large`. The client closes HTTP error responses before retrying
+eligible requests.
+
+The optional real LLM step in `--scenario real-world` expects a nonblank
+string in `choices[0].message.content`. Invalid JSON or an unusable first
+choice fails the step and the report with `real_llm_invalid_response`.
+A successful step reports completion metadata only. Without provider
+configuration the step is skipped, including in strict mode.
+
 ### Embed The Strict Stdio Server
 
 The public `mcp_unified.gateway` API supports these exact protocol profiles:
@@ -199,6 +210,12 @@ Example `gateway.json`:
 }
 ```
 
+On first startup the gateway creates an editable copy of the preset in SQLite.
+Later starts reuse that copy and preserve your edits, even after a bundled
+preset update. If an unrelated profile already uses the same ID, startup
+reports a conflict. To select an existing profile directly, use
+`default_profile_id` and remove `default_preset_id`.
+
 Validate it:
 
 ```bash
@@ -250,6 +267,11 @@ Show the current default:
 mcp-unified-gateway get-default-profile \
   --config ./gateway.json
 ```
+
+An explicit profile takes precedence. Otherwise, the gateway uses the most
+recently updated enabled default with no principal or workspace. When two
+updates represent the same instant, the lower assignment ID in alphabetical
+order wins. If no assignment qualifies, the configured fallback applies.
 
 ### Know Which Tools Are Available
 
@@ -827,6 +849,12 @@ Create `search-server.json`:
   "auto_start": false
 }
 ```
+
+For stdio, the first entry in `command` names the executable and must be
+nonblank after trimming. Each later entry is one argument. The registry,
+snapshot export, and launcher preserve empty strings and surrounding spaces.
+For example, `["search-server", "--label", "", "--query", " two words "]`
+passes an empty label and a query with a space on each end.
 
 Add it to the registry:
 

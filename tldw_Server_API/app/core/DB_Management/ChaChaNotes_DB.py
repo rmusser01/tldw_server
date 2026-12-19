@@ -1085,6 +1085,10 @@ class CharactersRAGDB:
             include_studio_summary: bool = False,
         ) -> dict[str, Any] | None: ...
 
+        def get_notes_by_ids(
+            self, note_ids: list[str], include_deleted: bool = False
+        ) -> list[dict[str, Any]]: ...
+
         def update_note(
             self,
             note_id: str,
@@ -3523,56 +3527,8 @@ class CharactersRAGDB:
     # Message metadata extra / RAG helpers are delegated to MessageStore at module bottom.
 
     def get_conversation_citations(self, conversation_id: str) -> list[dict[str, Any]]:
-        """
-        Retrieve all citations from a conversation's messages.
-
-        This aggregates all retrieved_documents from rag_context across
-        all messages in a conversation, useful for export and citation
-        bibliography generation.
-
-        Returns:
-            List of unique retrieved documents with their source message IDs
-        """
-        try:
-            messages = self.get_messages_for_conversation(conversation_id, limit=1000)
-            citations_by_id: dict[str, dict[str, Any]] = {}
-
-            # One batched metadata query instead of a round-trip per message.
-            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
-            metadata_map = self.get_message_metadata_map(message_ids) if message_ids else {}
-
-            for msg in messages:
-                msg_id = msg.get('id')
-                if not msg_id:
-                    continue
-
-                metadata = metadata_map.get(msg_id)
-                if not metadata:
-                    continue
-                extra = metadata.get('extra')
-                if not isinstance(extra, dict):
-                    continue
-                rag_context = extra.get('rag_context')
-                if not rag_context:
-                    continue
-
-                retrieved_docs = rag_context.get('retrieved_documents', [])
-                for doc in retrieved_docs:
-                    doc_id = doc.get('id') or doc.get('chunk_id') or f"anon_{len(citations_by_id)}"
-                    if doc_id not in citations_by_id:
-                        citations_by_id[doc_id] = {
-                            **doc,
-                            'message_ids': [msg_id],
-                            'first_cited_at': msg.get('timestamp')
-                        }
-                    else:
-                        if msg_id not in citations_by_id[doc_id]['message_ids']:
-                            citations_by_id[doc_id]['message_ids'].append(msg_id)
-
-            return list(citations_by_id.values())
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"get_conversation_citations failed for conversation {conversation_id}: {e}")
-            return []
+        """Return unique retrieved documents and their source messages in citation order."""
+        return self.message_store.get_conversation_citations(conversation_id)
 
     def backfill_tool_calls_from_inline(self, strip_inline: bool = False, limit: int | None = None) -> dict[str, int]:
         """Scan assistant messages for an inline "[tool_calls]: <json>" suffix and backfill message_metadata.

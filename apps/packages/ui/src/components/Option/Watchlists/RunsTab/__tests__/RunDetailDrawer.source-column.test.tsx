@@ -84,7 +84,7 @@ vi.mock("antd", () => {
   const DescriptionsComponent = ({ children }: any) => <div>{children}</div>
   ;(DescriptionsComponent as any).Item = ({ children }: any) => <div>{children}</div>
 
-  const Switch = () => null
+  const Switch = (props: React.ComponentProps<"button">) => <button role="switch" aria-label={props["aria-label"]} />
   const Tag = ({ children }: any) => <span>{children}</span>
   const Button = ({ children, onClick }: any) => (
     <button type="button" onClick={() => onClick?.()}>
@@ -241,6 +241,7 @@ describe("RunDetailDrawer source column", () => {
     render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
 
     await waitFor(() => {
+      expect(screen.getByRole("switch", { name: /Toggle reviewed for Test item/ })).toBeVisible()
       expect(screen.getByText("TechCrunch")).toBeInTheDocument()
       // Collected is not the same as used in a briefing.
       expect(screen.getByText("Collected")).toBeInTheDocument()

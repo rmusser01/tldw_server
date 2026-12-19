@@ -271,21 +271,6 @@ func (s *Server) ListTools() []ToolDefinition {
 			},
 		},
 		{
-			Name:        "fs.apply_patch",
-			Description: "Apply a unified diff patch",
-			Tier:        "write",
-			Parameters: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"patch": map[string]interface{}{
-						"type":        "string",
-						"description": "Unified diff to apply",
-					},
-				},
-				"required": []string{"patch"},
-			},
-		},
-		{
 			Name:        "fs.mkdir",
 			Description: "Create a directory",
 			Tier:        "write",
@@ -411,6 +396,7 @@ func (s *Server) ExecuteTool(toolName string, arguments json.RawMessage) (*ToolR
 	case "fs.write":
 		return s.fsTools.Write(args)
 	case "fs.apply_patch":
+		// Preserve the unsupported result for clients with a cached tool list.
 		return s.fsTools.ApplyPatch(args)
 	case "fs.mkdir":
 		return s.fsTools.Mkdir(args)

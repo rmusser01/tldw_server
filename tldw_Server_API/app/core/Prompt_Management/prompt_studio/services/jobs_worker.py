@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import Database
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     provider_auth_is_resolved,
 )
@@ -129,13 +130,6 @@ def _jobs_manager() -> JobManager:
         return JobManager()
     backend = "postgres" if db_url.startswith("postgres") else None
     return JobManager(backend=backend, db_url=db_url)
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 _MAX_CACHE_ENTRIES = max(1, _coerce_int(os.getenv("PROMPT_STUDIO_JOBS_CACHE_MAX_USERS"), 20))

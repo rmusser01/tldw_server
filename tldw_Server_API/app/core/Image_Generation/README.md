@@ -23,6 +23,12 @@ Image_Generation normalizes provider-backed image creation for file artifacts an
 - Refine prompts within configured length limits.
 - Expose configured image models to the LLM provider catalog.
 
+## Stable Diffusion CPP paths and diagnostics
+
+Set `sd_cpp_binary_path` to an executable file. The adapter resolves relative paths from the server working directory before launching the CLI in the executable’s directory. Model, LLM and VAE inputs must be files. Each configured LoRA path must be a directory. Leave unused optional inputs unset. An invalid configured input stops generation before launch.
+
+The adapter also resolves the documented model, LLM, VAE and LoRA input flags in allowed extra parameters. Keep the default empty allowlist unless a deployment needs specific options. The adapter logs generation start, completion and failure. It discards CLI stdout and stderr because the CLI can echo prompts and paths.
+
 ## Module Map
 
 - `config.py`: backend configuration, limits, and environment fallback handling.

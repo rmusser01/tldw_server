@@ -463,27 +463,33 @@ class AuthnzStorageQuotasRepo:
         Returns:
             Tuple of (can_allocate, reason)
         """
-        size_mb = size_bytes / (1024 * 1024)
-
         status = await self.check_quota_status(org_id=org_id, team_id=team_id)
+        return evaluate_storage_allocation(status, size_bytes)
 
-        if not status["has_quota"]:
-            return True, "No quota limit set"
 
-        remaining_mb = status["remaining_mb"]
-        if remaining_mb is None:
-            return True, "No quota limit set"
+def evaluate_storage_allocation(
+    status: dict[str, Any], size_bytes: int, *, hard_limit_first: bool = False,
+) -> tuple[bool, str]:
+    """Evaluate one shared-pool snapshot, preserving upload and registration reason precedence."""
+    if not status.get("has_quota"):
+        return True, "No quota limit set"
 
-        if size_mb > remaining_mb:
-            return False, f"Insufficient storage quota. Need {size_mb:.2f} MB, only {remaining_mb:.2f} MB available"
+    hard_limit = status.get("at_hard_limit", False)
+    hard_denial = (False, "Storage quota exceeded (at hard limit)")
+    if hard_limit_first and hard_limit:
+        return hard_denial
 
-        if status["at_hard_limit"]:
-            return False, "Storage quota exceeded (at hard limit)"
-
-        if status["at_soft_limit"]:
-            return True, "Warning: Approaching storage limit (soft limit reached)"
-
-        return True, "Quota check passed"
+    remaining_mb = status.get("remaining_mb", 0.0)
+    if remaining_mb is None:
+        return True, "No quota limit set"
+    size_mb = size_bytes / (1024 * 1024)
+    if size_mb > remaining_mb:
+        return False, f"Insufficient storage quota. Need {size_mb:.2f} MB, only {remaining_mb:.2f} MB available"
+    if hard_limit:
+        return hard_denial
+    if status.get("at_soft_limit"):
+        return True, "Warning: Approaching storage limit (soft limit reached)"
+    return True, "Quota check passed"
 
 
 # Type alias for import convenience

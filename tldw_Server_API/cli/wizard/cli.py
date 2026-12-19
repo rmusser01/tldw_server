@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import difflib
+import configparser
 import json
 import os
+import re
 import socket
 
 # The wizard starts fixed Python module commands with shell=False.
@@ -51,23 +52,25 @@ def _emit(result: dict[str, Any], use_json: bool) -> None:
         # Minimal human-friendly print
         status = result.get("status", "ok")
         typer.echo(f"Status: {status}")
-        for k in ("actions", "facts", "notes"):
+        for k in ("paths", "actions", "facts", "notes"):
             if k in result and result[k]:
                 typer.echo(f"{k.capitalize()}: {result[k]}")
 
 
-def _resolve_database_url(env_path: Path, *, prefer_env_file: bool = False) -> str | None:
-    env_values = env_utils.load_env(env_path)
-    if prefer_env_file:
-        value = env_values.get("DATABASE_URL") or os.getenv("DATABASE_URL")
-    else:
-        value = os.getenv("DATABASE_URL") or env_values.get("DATABASE_URL")
-    if value is None:
-        return None
-    trimmed = value.strip()
-    if not trimmed or trimmed.lower() in {"none", "null", "nil"}:
-        return None
-    return trimmed
+def _structured_postgres(values: dict[str, str]) -> bool:
+    """Docker multi-user files store separate fields instead of a host DSN."""
+    return not values.get("DATABASE_URL") and all(
+        values.get(key) for key in ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB")
+    )
+
+
+def _resolve_database_url(values: dict[str, str]) -> str | None:
+    if _structured_postgres(values):
+        return profile_utils.build_postgres_database_url(
+            user=values["POSTGRES_USER"], password=values["POSTGRES_PASSWORD"], db=values["POSTGRES_DB"]
+        )
+    value = values.get("DATABASE_URL", os.getenv("DATABASE_URL", "")).strip()
+    return None if value.lower() in {"", "none", "null", "nil"} else value
 
 
 def _validate_database_url(db_url: str) -> tuple[bool, str]:
@@ -85,7 +88,7 @@ def _validate_database_url(db_url: str) -> tuple[bool, str]:
     return False, f"unsupported scheme '{scheme}'"
 
 
-def _resolve_sqlite_db_path(db_url: str) -> Path | None:
+def _resolve_sqlite_db_path(db_url: str, root: Path) -> Path | None:
     try:
         from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     except ImportError:
@@ -94,20 +97,57 @@ def _resolve_sqlite_db_path(db_url: str) -> Path | None:
     if not fs_path or fs_path == ":memory:":
         return None
     path = Path(fs_path).expanduser()
-    path = (Path.cwd() / path).resolve() if not path.is_absolute() else path.resolve()
-    return path
+    return (root / path).resolve()
 
 
-def _resolve_user_db_base_dir_for_dry_run() -> Path:
-    raw = os.getenv("USER_DB_BASE_DIR") or os.getenv("USER_DB_BASE")
-    if raw:
-        try:
-            candidate = Path(raw).expanduser()
-        except (OSError, TypeError, ValueError):
-            candidate = Path(raw)
-        candidate = (Path.cwd() / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
-        return candidate
-    return (Path.cwd() / "Databases" / "user_databases").resolve()
+def _user_db_base_dir(root: Path, values: dict[str, str]) -> Path:
+    raw = (
+        values.get("USER_DB_BASE_DIR")
+        or values.get("USER_DB_BASE")
+        or os.getenv("USER_DB_BASE_DIR")
+        or os.getenv("USER_DB_BASE")
+    )
+    if not raw:
+        return root / "Databases" / "user_databases"
+    path = Path(raw).expanduser()
+    target = (root / path).resolve()
+    if not path.is_absolute() and not target.is_relative_to(root):
+        raise ValueError("Relative USER_DB_BASE_DIR must stay in the deployment directory.")
+    return target
+
+
+def _prepare_user_databases(base_dir: Path, user_id: int) -> dict[str, Path]:
+    """Scope DatabasePaths validation to this synchronous CLI invocation."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    previous = os.environ.get("USER_DB_BASE_DIR")
+    os.environ["USER_DB_BASE_DIR"] = str(base_dir)
+    try:
+        if not DatabasePaths.validate_database_structure(user_id):
+            return {}
+        return {
+            "media": DatabasePaths.get_media_db_path(user_id),
+            "chacha": DatabasePaths.get_chacha_db_path(user_id),
+            "evaluations": DatabasePaths.get_evaluations_db_path(user_id),
+        }
+    finally:
+        if previous is None:
+            os.environ.pop("USER_DB_BASE_DIR", None)
+        else:
+            os.environ["USER_DB_BASE_DIR"] = previous
+
+
+async def _check_postgres(db_url: str) -> bool:
+    """Check the selected DSN without initializing the process-wide AuthNZ pool."""
+    import asyncpg
+
+    dsn = "postgresql:" + db_url.split(":", 1)[1]
+    try:
+        connection = await asyncpg.connect(dsn, timeout=5)
+        await connection.close(timeout=5)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, ValueError):
+        return False
+    return True
 
 
 def _timestamped_backup(path: Path, content: str) -> Path:
@@ -117,105 +157,79 @@ def _timestamped_backup(path: Path, content: str) -> Path:
     while backup.exists():
         backup = path.with_name(f"{path.name}.{timestamp}.{counter}.bak")
         counter += 1
-    files_utils.atomic_write(backup, content)
+    files_utils.atomic_write(backup, content, newline="")
     return backup
 
 
-def _render_unified_diff(before: str, after: str, *, label: str) -> str:
-    diff = difflib.unified_diff(
-        before.splitlines(),
-        after.splitlines(),
-        fromfile=f"{label} (before)",
-        tofile=f"{label} (after)",
-        lineterm="",
-    )
-    return "\n".join(diff)
-
-
-def _split_ini_inline_comment(value: str) -> tuple[str, str]:
-    for idx, ch in enumerate(value):
-        if ch in {"#", ";"} and (idx == 0 or value[idx - 1].isspace()):
-            return value[:idx].rstrip(), value[idx:].rstrip()
-    return value.rstrip(), ""
+def _replace_ini_value(line: str, start: int, value: str) -> str:
+    """Keep the original option spelling, delimiter, spacing, comment and line ending."""
+    raw = line[start:]
+    comment = re.search(r"(?<!\S)[#;]", raw)
+    field = raw[: comment.start()] if comment else raw
+    left = len(field) - len(field.lstrip(" \t"))
+    right = max(left, len(field.rstrip()))
+    suffix = raw[right:]
+    if comment and suffix.startswith(("#", ";")):
+        suffix = " " + suffix
+    return line[:start] + raw[:left] + value + suffix
 
 
 def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> tuple[str, bool, list[str]]:
+    """Patch only requested options. ConfigParser matches section names exactly and folds option case."""
     if not updates:
         return content, False, []
-    lines = content.splitlines()
-    target = section.strip()
-    section_header = f"[{target}]"
-    in_section = False
-    section_found = False
-    last_index: dict[str, int] = {}
+    lines = content.splitlines(keepends=True)
+    newline = next((line[len(line.rstrip("\r\n")) :] for line in lines if line.endswith(("\r", "\n"))), "\n")
+    requested = {key.lower(): (key, value) for key, value in updates.items()}
+    last: dict[str, tuple[int, int]] = {}
+    insert_at = None
+    active = False
+    option_indent = None
+    replacing = False
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            in_section = stripped == section_header
-            if in_section:
-                section_found = True
+        if not stripped or stripped.startswith(("#", ";")):
             continue
-        if not in_section:
+        # As in ConfigParser, deeper indentation continues the preceding value.
+        indent = len(line) - len(line.lstrip())
+        if option_indent is not None and indent > option_indent:
+            if replacing:
+                lines[idx] = ""
             continue
-        if not stripped or stripped.startswith("#") or stripped.startswith(";"):
+        option_indent = None
+        replacing = False
+        header = configparser.ConfigParser.SECTCRE.match(stripped)
+        if header:
+            if active:
+                insert_at = idx
+            active = header["header"] == section
             continue
-        if "=" not in line:
-            continue
-        key = line.split("=", 1)[0].strip()
-        if key in updates:
-            last_index[key] = idx
+        delimiter = re.search("[:=]", line)
+        if delimiter:
+            option_indent = indent
+            key = line[: delimiter.start()].strip().lower()
+            replacing = active and key in requested
+            if replacing:
+                if key in last:
+                    lines[last[key][0]] = ""
+                last[key] = (idx, delimiter.end())
 
-    missing = [key for key in updates if key not in last_index]
-    rendered: list[str] = []
-    in_section = False
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            if in_section and missing:
-                for key in missing:
-                    rendered.append(f"{key} = {updates[key]}")
-                missing = []
-            in_section = stripped == section_header
-            rendered.append(line)
-            if in_section:
-                section_found = True
-            continue
-        if not in_section:
-            rendered.append(line)
-            continue
-        if not stripped or stripped.startswith("#") or stripped.startswith(";") or "=" not in line:
-            rendered.append(line)
-            continue
-        key_part, raw_value = line.split("=", 1)
-        key = key_part.strip()
-        if key not in updates:
-            if last_index.get(key) != idx:
-                continue
-            rendered.append(line)
-            continue
-        if last_index.get(key) != idx:
-            continue
-        value_part, comment = _split_ini_inline_comment(raw_value)
-        prefix = key_part[: len(key_part) - len(key_part.lstrip())]
-        suffix = f" {comment}" if comment else ""
-        rendered.append(f"{prefix}{key} = {updates[key]}{suffix}")
-
-    if in_section and missing:
-        for key in missing:
-            rendered.append(f"{key} = {updates[key]}")
-        missing = []
-
-    if not section_found:
-        if rendered and rendered[-1].strip():
-            rendered.append("")
-        rendered.append(section_header)
-        for key, value in updates.items():
-            rendered.append(f"{key} = {value}")
-
-    new_content = "\n".join(rendered)
-    if new_content and not new_content.endswith("\n"):
-        new_content += "\n"
-    return new_content, new_content != content, missing
+    if active:
+        insert_at = len(lines)
+    for key, (idx, start) in last.items():
+        lines[idx] = _replace_ini_value(lines[idx], start, requested[key][1])
+    additions = [f"{name} = {value}{newline}" for key, (name, value) in requested.items() if key not in last]
+    if additions:
+        if insert_at is None:
+            insert_at = len(lines)
+            additions.insert(0, f"[{section}]{newline}")
+            if lines and lines[-1].strip():
+                additions.insert(0, newline)
+        if insert_at and not lines[insert_at - 1].endswith(("\r", "\n")):
+            additions.insert(0, newline)
+        lines[insert_at:insert_at] = additions
+    updated = "".join(lines)
+    return updated, updated != content, []
 
 
 _PROVIDER_SOURCES = [
@@ -320,7 +334,7 @@ def _resolve_mcp_candidate_paths(client: str) -> list[Path]:
 def _load_json_file(path: Path) -> tuple[dict[str, Any], str]:
     if not path.exists():
         return {}, ""
-    raw = path.read_text(encoding="utf-8")
+    raw = path.read_bytes().decode("utf-8")
     if not raw.strip():
         return {}, raw
     data = json.loads(raw)
@@ -456,11 +470,57 @@ def _stop_process(proc: subprocess.Popen, timeout: float = 5.0) -> None:
         proc.kill()
 
 
-def _build_initializer_env(env_path: Path, updates: dict[str, str | None]) -> dict[str, str]:
+def _deployment_env(env_path: Path) -> dict[str, str]:
+    """Pin child processes to the selected deployment, including generated key writes."""
     env = os.environ.copy()
     env.update(env_utils.load_env(env_path))
-    env.update({key: str(value) for key, value in updates.items() if value is not None})
+    env["TLDW_ENV_FILE"] = str(env_path)
+    env["TLDW_ENV_FILE_EXCLUSIVE"] = "1" if env_path.is_file() else "0"
     return env
+
+
+def _initialize_authnz(
+    env_path: Path, *, docker: bool, dry_run: bool, yes: bool, non_interactive: bool, json_out: bool
+) -> dict[str, Any]:
+    """Report the actual outcome separately from skipped and deferred work."""
+    cmd = [sys.executable, "-m", "tldw_Server_API.app.core.AuthNZ.initialize"]
+    action = {"command": " ".join(cmd)}
+    if docker:
+        return {
+            **action,
+            "status": "deferred_to_docker",
+            "reason": "Docker profiles initialize AuthNZ inside the container.",
+        }
+    if not yes and (non_interactive or not sys.stdin.isatty()):
+        return {**action, "status": "skipped_non_interactive"}
+    if dry_run:
+        return {**action, "status": "would_run" if yes else "would_prompt"}
+    if not yes and not typer.confirm("Run AuthNZ initializer now?", default=False):
+        return {**action, "status": "skipped"}
+    # Machine output must contain a single wizard document and no child credentials.
+    quiet = yes or json_out
+    if quiet:
+        cmd.append("--non-interactive")
+    stream = subprocess.DEVNULL if quiet else None
+    try:
+        proc = subprocess.run(  # nosec B603
+            cmd, check=False, env=_deployment_env(env_path), stdout=stream, stderr=stream
+        )
+    except OSError:
+        return {**action, "status": "failed", "reason": "Could not start the AuthNZ initializer."}
+    return {**action, "status": "failed" if proc.returncode else "completed", "returncode": proc.returncode}
+
+
+def _report_setup(result: dict[str, Any], initializer: dict[str, Any] | None, json_out: bool) -> None:
+    """A failed initializer leaves the selected configuration available for retry."""
+    if initializer:
+        result["actions"].append({"authnz_initializer": initializer})
+        if initializer["status"] == "failed":
+            result["status"] = "error"
+            result.setdefault("notes", []).append("AuthNZ initialization failed. Check the saved settings and retry.")
+    _emit(result, json_out)
+    if result["status"] == "error":
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -509,15 +569,7 @@ def init(
         _emit(result, json_out)
         raise typer.Exit(2) from exc
 
-    env_path = (
-        profile_utils.resolve_env_path(
-            profile=setup_profile,
-            start_dir=base,
-            explicit_env_file=env_file,
-        )
-        if setup_profile
-        else (env_file.expanduser().resolve() if env_file is not None else base / ".env")
-    )
+    env_path = profile_utils.resolve_env_path(profile=setup_profile, start_dir=base, explicit_env_file=env_file)
     actions = []
     if not env_path.exists():
         actions.append({"create": str(env_path)})
@@ -525,7 +577,7 @@ def init(
 
     uses_structured_postgres = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
     existing_env = env_utils.load_env(env_path, raw_values=uses_structured_postgres)
-    updates: dict[str, str | None] = {}
+    updates: dict[str, str] = {}
     if setup_profile:
         requested_admin_username = admin_username or os.getenv("ADMIN_USERNAME")
         try:
@@ -546,48 +598,29 @@ def init(
                 "actions": [{"admin_username": {"valid": False, "reason": str(exc)}}],
                 "notes": [str(exc)],
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2) from exc
         auth_mode = updates["AUTH_MODE"]
     else:
-        if env_file is not None:
-            auth_mode = (
-                existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or ("single_user" if default or yes else "")
-            )
-        else:
-            auth_mode = (
-                os.getenv("AUTH_MODE") or existing_env.get("AUTH_MODE") or ("single_user" if default or yes else "")
-            )
+        auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or ("single_user" if default or yes else "")
+        uses_structured_postgres = auth_mode == "multi_user" and _structured_postgres(existing_env)
     initializer_action: dict[str, Any] | None = None
     validation_action: dict[str, Any] | None = None
     if auth_mode:
         updates["AUTH_MODE"] = auth_mode
     if auth_mode == "single_user":
-        if setup_profile and updates.get("SINGLE_USER_API_KEY"):
-            existing_key = updates["SINGLE_USER_API_KEY"]
-        elif env_file is not None:
-            existing_key = (
-                existing_env.get("SINGLE_USER_API_KEY") or os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
-            )
-        else:
-            existing_key = (
-                os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY") or existing_env.get("SINGLE_USER_API_KEY")
-            )
+        existing_key = (
+            updates.get("SINGLE_USER_API_KEY")
+            or existing_env.get("SINGLE_USER_API_KEY")
+            or os.getenv("SINGLE_USER_API_KEY")
+            or os.getenv("API_KEY")
+        )
         if not existing_key:
             existing_key = env_utils.generate_single_user_api_key()
         updates["SINGLE_USER_API_KEY"] = existing_key
     if auth_mode == "multi_user":
-        if uses_structured_postgres:
-            db_url = profile_utils.build_postgres_database_url(
-                user=updates.get("POSTGRES_USER") or "tldw_user",
-                password=updates.get("POSTGRES_PASSWORD") or "",
-                db=updates.get("POSTGRES_DB") or "tldw_users",
-            )
-        else:
-            db_url = updates.get("DATABASE_URL") or _resolve_database_url(
-                env_path,
-                prefer_env_file=env_file is not None,
-            )
+        db_url = _resolve_database_url(updates if setup_profile else existing_env)
         if not db_url:
             result = {
                 "command": "init",
@@ -596,6 +629,7 @@ def init(
                 "actions": [{"validate_database_url": {"present": False, "valid": False, "reason": "missing"}}],
                 "notes": ["DATABASE_URL is required for multi_user mode."],
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2)
         valid, reason = _validate_database_url(db_url)
@@ -607,73 +641,38 @@ def init(
                 "actions": [{"validate_database_url": {"present": True, "valid": False, "reason": reason}}],
                 "notes": [f"DATABASE_URL invalid for multi_user: {reason}"],
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2)
         validation_action = {"validate_database_url": {"present": True, "valid": True, "reason": None}}
         if not uses_structured_postgres:
             updates["DATABASE_URL"] = db_url
-        cmd = [sys.executable, "-m", "tldw_Server_API.app.core.AuthNZ.initialize"]
-        if setup_profile and setup_profile.docker:
-            initializer_action = {
-                "command": "AuthNZ initializer",
-                "status": "deferred_to_docker",
-                "reason": "Docker profiles initialize AuthNZ inside the container.",
-            }
-        elif dry_run:
-            if yes:
-                initializer_action = {"command": " ".join(cmd), "status": "would_run"}
-            elif non_interactive or not sys.stdin.isatty():
-                initializer_action = {"command": " ".join(cmd), "status": "skipped_non_interactive"}
-            else:
-                initializer_action = {"command": " ".join(cmd), "status": "would_prompt"}
-        else:
-            if yes:
-                proc = subprocess.run(cmd, check=False, env=_build_initializer_env(env_path, updates))  # nosec
-                initializer_action = {"command": " ".join(cmd), "returncode": proc.returncode}
-            elif non_interactive or not sys.stdin.isatty():
-                initializer_action = {"command": " ".join(cmd), "status": "skipped_non_interactive"}
-            else:
-                if typer.confirm("Run AuthNZ initializer now?", default=False):
-                    proc = subprocess.run(cmd, check=False, env=_build_initializer_env(env_path, updates))  # nosec
-                    initializer_action = {"command": " ".join(cmd), "returncode": proc.returncode}
-                else:
-                    initializer_action = {"command": "AuthNZ initializer", "status": "skipped"}
+    if not dry_run:
+        env_result = env_utils.ensure_env(
+            env_path,
+            updates=updates,
+            remove_keys={"DATABASE_URL", "JOBS_DB_URL"} if uses_structured_postgres else None,
+            raw_values=uses_structured_postgres,
+        )
+        if env_result.backup_path:
+            actions.append({"backup": str(env_result.backup_path)})
+        files_utils.ensure_gitignore(
+            (profile_utils.resolve_repo_root(base) or base) / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES
+        )
 
-    if dry_run:
-        if updates:
-            actions.append({"set_env": env_utils.mask_env_values({k: v for k, v in updates.items() if v is not None})})
-        if validation_action:
-            actions.append(validation_action)
-        if initializer_action:
-            actions.append({"authnz_initializer": initializer_action})
-        result = {
-            "command": "init",
-            "status": "ok",
-            "facts": facts,
-            "actions": actions,
-            "paths": {"env": str(env_path)},
-            "notes": [
-                "dry-run only; no changes made",
-            ],
-        }
-        _emit(result, json_out)
-        raise typer.Exit(0)
-    env_utils.ensure_env(
-        env_path,
-        updates=updates,
-        remove_keys={"DATABASE_URL", "JOBS_DB_URL"} if uses_structured_postgres else None,
-        raw_values=uses_structured_postgres,
-    )
-
-    # Ensure .gitignore entries
-    files_utils.ensure_gitignore(base / ".gitignore", entries=_ENV_GITIGNORE_ENTRIES)
-
+    if auth_mode == "multi_user":
+        initializer_action = _initialize_authnz(
+            env_path,
+            docker=uses_structured_postgres,
+            dry_run=dry_run,
+            yes=yes,
+            non_interactive=non_interactive,
+            json_out=json_out,
+        )
     if updates:
-        actions.append({"set_env": env_utils.mask_env_values({k: v for k, v in updates.items() if v is not None})})
+        actions.append({"set_env": env_utils.mask_env_values(updates)})
     if validation_action:
         actions.append(validation_action)
-    if initializer_action:
-        actions.append({"authnz_initializer": initializer_action})
 
     result = {
         "command": "init",
@@ -682,11 +681,14 @@ def init(
         "actions": actions,
         "paths": {"env": str(env_path)},
     }
-    _emit(result, json_out)
+    if dry_run:
+        result["notes"] = ["dry-run only; no changes made"]
+    _report_setup(result, initializer_action, json_out)
 
 
 @app.command()
 def auth(
+    env_file: Path | None = typer.Option(None, "--env-file", help="Explicit deployment env file path"),
     mode: str = typer.Option(
         "single_user",
         "--mode",
@@ -702,7 +704,7 @@ def auth(
     if mode not in {"single_user", "multi_user"}:
         typer.echo("Invalid mode. Use single_user or multi_user.")
         raise typer.Exit(2)
-    env_path = Path.cwd() / ".env"
+    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
     existing_env = env_utils.load_env(env_path)
     updates: dict[str, str | None] = {"AUTH_MODE": mode}
     notes = []
@@ -711,7 +713,7 @@ def auth(
     initializer_action: dict[str, Any] | None = None
     if mode == "single_user":
         existing_key = (
-            os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY") or existing_env.get("SINGLE_USER_API_KEY")
+            existing_env.get("SINGLE_USER_API_KEY") or os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
         )
         if not existing_key:
             if dry_run:
@@ -721,7 +723,7 @@ def auth(
         if existing_key:
             updates["SINGLE_USER_API_KEY"] = existing_key
     if mode == "multi_user":
-        db_url = _resolve_database_url(env_path)
+        db_url = _resolve_database_url(existing_env)
         if not db_url:
             validation = {"database_url": {"present": False, "valid": False, "reason": "missing"}}
             notes.append("DATABASE_URL is required for multi_user mode.")
@@ -751,41 +753,24 @@ def auth(
             }
             _emit(result, json_out)
             raise typer.Exit(2)
-        cmd = [sys.executable, "-m", "tldw_Server_API.app.core.AuthNZ.initialize"]
-        if dry_run:
-            if yes:
-                initializer_action = {"command": " ".join(cmd), "status": "would_run"}
-            elif sys.stdin.isatty():
-                initializer_action = {"command": " ".join(cmd), "status": "would_prompt"}
-            else:
-                initializer_action = {"command": " ".join(cmd), "status": "skipped_non_interactive"}
-                notes.append("Non-interactive session; skipping AuthNZ initializer prompt.")
-        else:
-            if yes:
-                proc = subprocess.run(cmd, check=False)  # nosec B603
-                initializer_action = {"command": " ".join(cmd), "returncode": proc.returncode}
-                if proc.returncode != 0:
-                    notes.append("AuthNZ initializer failed; see output for details.")
-            elif sys.stdin.isatty():
-                if typer.confirm("Run AuthNZ initializer now?", default=False):
-                    proc = subprocess.run(cmd, check=False)  # nosec B603
-                    initializer_action = {"command": " ".join(cmd), "returncode": proc.returncode}
-                    if proc.returncode != 0:
-                        notes.append("AuthNZ initializer failed; see output for details.")
-                else:
-                    initializer_action = {"command": "AuthNZ initializer", "status": "skipped"}
-                    notes.append("Skipped AuthNZ initializer; run it later if needed.")
-            else:
-                notes.append("Non-interactive session; skipping AuthNZ initializer prompt.")
-    env_result = env_utils.ensure_env(env_path, updates=updates, dry_run=dry_run)
+        if not _structured_postgres(existing_env):
+            updates["DATABASE_URL"] = db_url
+    env_result = None if dry_run else env_utils.ensure_env(env_path, updates=updates)
+    if mode == "multi_user":
+        initializer_action = _initialize_authnz(
+            env_path,
+            docker=_structured_postgres(existing_env),
+            dry_run=dry_run,
+            yes=yes,
+            non_interactive=False,
+            json_out=json_out,
+        )
     masked = env_utils.mask_env_values({k: v for k, v in updates.items() if v is not None})
     actions.append({"set_env": masked})
-    if env_result.backup_path:
+    if env_result and env_result.backup_path:
         actions.append({"backup": str(env_result.backup_path)})
     if validation:
         actions.append({"validate_database_url": validation})
-    if initializer_action:
-        actions.append({"authnz_initializer": initializer_action})
     result = {
         "command": "auth",
         "status": "ok",
@@ -795,7 +780,7 @@ def auth(
         "notes": notes,
         "paths": {"env": str(env_path)},
     }
-    _emit(result, json_out)
+    _report_setup(result, initializer_action, json_out)
 
 
 @app.command()
@@ -887,7 +872,9 @@ def verify(
             raise typer.Exit(2)
         raise typer.Exit(0)
 
-    env_port = os.getenv("TLDW_SERVER_PORT")
+    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
+    env = _deployment_env(env_path)
+    env_port = env.get("TLDW_SERVER_PORT")
     preferred_port = int(env_port) if env_port and env_port.isdigit() else 8000
     base_url = f"http://127.0.0.1:{preferred_port}"
 
@@ -912,6 +899,7 @@ def verify(
             "check_provider": bool(check_provider),
             "dry_run": True,
         }
+        result["paths"] = {"env": str(env_path)}
         _emit(result, json_out)
         raise typer.Exit(0)
     probe = _probe_endpoint(base_url, "/api/v1/healthz")
@@ -933,6 +921,7 @@ def verify(
                     "check_provider": bool(check_provider),
                     "dry_run": dry_run,
                 }
+                result["paths"] = {"env": str(env_path)}
                 _emit(result, json_out)
                 raise typer.Exit(2)
             server_port = preferred_port
@@ -940,7 +929,6 @@ def verify(
             server_port = _pick_free_port()
 
         base_url = f"http://127.0.0.1:{server_port}"
-        env = os.environ.copy()
         env.setdefault("DEFER_HEAVY_STARTUP", "true")
         proc = _start_ephemeral_server(server_port, env)
 
@@ -964,6 +952,7 @@ def verify(
                 "check_provider": bool(check_provider),
                 "dry_run": dry_run,
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2)
 
@@ -991,6 +980,7 @@ def verify(
         "check_provider": bool(check_provider),
         "dry_run": dry_run,
     }
+    result["paths"] = {"env": str(env_path)}
     _emit(result, json_out)
     if status != "ok":
         raise typer.Exit(2)
@@ -998,15 +988,20 @@ def verify(
 
 @app.command()
 def providers(
+    env_file: Path | None = typer.Option(None, "--env-file", help="Explicit deployment env file path"),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
     check_provider: bool = typer.Option(
         False, "--check-provider", help="Attempt provider checks (offline/mock in scaffold)"
     ),
-    write_config: bool = typer.Option(False, "--write-config", help="Write provider keys to config.txt when set"),
+    write_config: bool = typer.Option(
+        False,
+        "--write-config",
+        help="Write provider keys to config.txt when set. Preview option names without printing configuration contents.",
+    ),
 ):
     """Collect/store provider keys."""
-    env_path = Path.cwd() / ".env"
+    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
     existing_env = env_utils.load_env(env_path)
     actions: list[dict[str, Any]] = []
     notes: list[str] = []
@@ -1072,7 +1067,7 @@ def providers(
         from tldw_Server_API.app.core.config_paths import resolve_config_file
 
         config_path = resolve_config_file()
-        config_content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        config_content = config_path.read_bytes().decode("utf-8") if config_path.exists() else ""
         created = False
         if not config_path.exists():
             minimal = "[API]\n"
@@ -1091,12 +1086,12 @@ def providers(
         if changed:
             if dry_run:
                 config_action["status"] = "would_update"
-                config_action["diff"] = _render_unified_diff(config_content, updated_content, label=str(config_path))
+                config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
             else:
                 backup_path = None
                 if config_path.exists() and config_content:
                     backup_path = _timestamped_backup(config_path, config_content)
-                files_utils.atomic_write(config_path, updated_content)
+                files_utils.atomic_write(config_path, updated_content, newline="")
                 config_action["status"] = "updated"
                 if backup_path:
                     config_action["backup"] = str(backup_path)
@@ -1127,17 +1122,19 @@ def providers(
 
 @app.command()
 def db(
+    env_file: Path | None = typer.Option(None, "--env-file", help="Explicit deployment env file path"),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
 ):
     """Initialize/validate databases (Stage 3)."""
-    env_path = Path.cwd() / ".env"
+    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
     notes: list[str] = []
     actions: list[dict[str, Any]] = []
 
     existing_env = env_utils.load_env(env_path)
-    auth_mode = os.getenv("AUTH_MODE") or existing_env.get("AUTH_MODE") or "single_user"
-    db_url = _resolve_database_url(env_path)
+    root = profile_utils.resolve_repo_root() or Path.cwd()
+    auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or "single_user"
+    db_url = _resolve_database_url(existing_env)
 
     if auth_mode == "multi_user":
         if not db_url:
@@ -1148,6 +1145,7 @@ def db(
                 "notes": ["DATABASE_URL is required for multi_user mode."],
                 "dry_run": dry_run,
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2)
         valid, reason = _validate_database_url(db_url)
@@ -1159,6 +1157,7 @@ def db(
                 "notes": [f"DATABASE_URL invalid for multi_user: {reason}"],
                 "dry_run": dry_run,
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2)
 
@@ -1177,60 +1176,60 @@ def db(
             "notes": [f"Unsupported DATABASE_URL scheme: {scheme}"],
             "dry_run": dry_run,
         }
+        result["paths"] = {"env": str(env_path)}
         _emit(result, json_out)
         raise typer.Exit(2)
 
-    if dry_run:
-        if scheme in {"postgres", "postgresql"}:
+    if auth_mode == "multi_user" and _structured_postgres(existing_env):
+        actions.append({"postgres_check": {"status": "deferred_to_docker"}})
+        _emit(
+            {"command": "db", "status": "ok", "paths": {"env": str(env_path)}, "actions": actions, "dry_run": dry_run},
+            json_out,
+        )
+        return
+
+    try:
+        fixed_id = existing_env.get("SINGLE_USER_FIXED_ID") or os.getenv("SINGLE_USER_FIXED_ID", "1")
+        user_id = int(fixed_id)
+        base_dir = _user_db_base_dir(root, existing_env)
+    except (OSError, RuntimeError, ValueError) as exc:
+        _emit(
+            {
+                "command": "db",
+                "status": "error",
+                "paths": {"env": str(env_path)},
+                "dry_run": dry_run,
+                "actions": [{"sqlite_structure": {"status": "error"}}],
+                "notes": ["Check SINGLE_USER_FIXED_ID and USER_DB_BASE_DIR for this deployment."],
+            },
+            json_out,
+        )
+        raise typer.Exit(2) from exc
+    if scheme in {"postgres", "postgresql"}:
+        if dry_run:
             actions.append({"postgres_check": {"status": "skipped_dry_run"}})
         else:
-            auth_db_path = _resolve_sqlite_db_path(db_url)
-            if auth_db_path is None:
-                notes.append("AuthNZ sqlite path not resolved (maybe :memory:); skipping file creation.")
-            else:
-                actions.append({"authnz_db": {"path": str(auth_db_path), "status": "would_create"}})
-
-        user_id = int(os.getenv("SINGLE_USER_FIXED_ID", "1"))
-        base_dir = _resolve_user_db_base_dir_for_dry_run()
-        user_dir = base_dir / str(user_id)
-        sqlite_files = [
-            {"name": "media", "path": str(user_dir / "Media_DB_v2.db"), "status": "would_create"},
-            {"name": "chacha", "path": str(user_dir / "ChaChaNotes.db"), "status": "would_create"},
-            {
-                "name": "evaluations",
-                "path": str(user_dir / "evaluations" / "evaluations.db"),
-                "status": "would_create",
-            },
-            {
-                "name": "evaluations_shared",
-                "path": str((Path.cwd() / "Databases" / "evaluations.db").resolve()),
-                "status": "would_create",
-            },
-        ]
-        actions.append({"sqlite_files": sqlite_files})
-        result = {"command": "db", "status": "ok", "actions": actions, "notes": notes, "dry_run": True}
-        _emit(result, json_out)
-        raise typer.Exit(0)
-
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
-    if scheme in {"postgres", "postgresql"}:
-        try:
-            from tldw_Server_API.app.core.AuthNZ.database import test_database_connection
-
-            ok = asyncio.run(test_database_connection())
-        except _WIZARD_NONCRITICAL_EXCEPTIONS as exc:
-            ok = False
-            notes.append(f"Postgres validation failed: {exc}")
-        actions.append({"postgres_check": {"status": "ok" if ok else "error"}})
-        if not ok:
-            result = {"command": "db", "status": "error", "actions": actions, "notes": notes, "dry_run": dry_run}
-            _emit(result, json_out)
-            raise typer.Exit(2)
+            ok = asyncio.run(_check_postgres(db_url))
+            actions.append({"postgres_check": {"status": "ok" if ok else "error"}})
+            if not ok:
+                _emit(
+                    {
+                        "command": "db",
+                        "status": "error",
+                        "paths": {"env": str(env_path)},
+                        "actions": actions,
+                        "notes": ["Postgres connection failed. Check the selected database settings."],
+                        "dry_run": False,
+                    },
+                    json_out,
+                )
+                raise typer.Exit(2)
     else:
-        auth_db_path = _resolve_sqlite_db_path(db_url)
+        auth_db_path = _resolve_sqlite_db_path(db_url, root)
         if auth_db_path is None:
             notes.append("AuthNZ sqlite path not resolved (maybe :memory:); skipping file creation.")
+        elif dry_run:
+            actions.append({"authnz_db": {"path": str(auth_db_path), "status": "would_create"}})
         else:
             try:
                 created = _ensure_writable_file(auth_db_path)
@@ -1241,29 +1240,38 @@ def db(
                     "status": "error",
                     "actions": [{"authnz_db": {"path": str(auth_db_path), "error": str(exc)}}],
                     "dry_run": dry_run,
+                    "paths": {"env": str(env_path)},
                 }
                 _emit(result, json_out)
                 raise typer.Exit(2) from exc
 
-    user_id = DatabasePaths.get_single_user_id()
-    if not DatabasePaths.validate_database_structure(user_id):
-        result = {
-            "command": "db",
-            "status": "error",
-            "actions": [{"sqlite_structure": {"status": "error", "user_id": str(user_id)}}],
-            "dry_run": dry_run,
-        }
-        _emit(result, json_out)
-        raise typer.Exit(2)
-
     sqlite_files: list[dict[str, Any]] = []
-    db_paths = {
-        "media": DatabasePaths.get_media_db_path(user_id),
-        "chacha": DatabasePaths.get_chacha_db_path(user_id),
-        "evaluations": DatabasePaths.get_evaluations_db_path(user_id),
-        "evaluations_shared": (Path.cwd() / "Databases" / "evaluations.db").resolve(),
-    }
+    if dry_run:
+        user_dir = base_dir / str(user_id)
+        db_paths = {
+            "media": user_dir / "Media_DB_v2.db",
+            "chacha": user_dir / "ChaChaNotes.db",
+            "evaluations": user_dir / "evaluations" / "evaluations.db",
+        }
+    else:
+        db_paths = _prepare_user_databases(base_dir, user_id)
+        if not db_paths:
+            _emit(
+                {
+                    "command": "db",
+                    "status": "error",
+                    "paths": {"env": str(env_path)},
+                    "dry_run": False,
+                    "actions": [{"sqlite_structure": {"status": "error", "user_id": str(user_id)}}],
+                },
+                json_out,
+            )
+            raise typer.Exit(2)
+    db_paths["evaluations_shared"] = root / "Databases" / "evaluations.db"
     for name, path in db_paths.items():
+        if dry_run:
+            sqlite_files.append({"name": name, "path": str(path), "status": "would_create"})
+            continue
         try:
             created = _ensure_writable_file(path)
             sqlite_files.append({"name": name, "path": str(path), "created": created})
@@ -1274,11 +1282,13 @@ def db(
                 "actions": [{"sqlite_db": {"name": name, "path": str(path), "error": str(exc)}}],
                 "dry_run": dry_run,
             }
+            result["paths"] = {"env": str(env_path)}
             _emit(result, json_out)
             raise typer.Exit(2) from exc
 
     actions.append({"sqlite_files": sqlite_files})
     result = {"command": "db", "status": "ok", "actions": actions, "notes": notes, "dry_run": dry_run}
+    result["paths"] = {"env": str(env_path)}
     _emit(result, json_out)
 
 
@@ -1331,7 +1341,7 @@ def mcp(
     verify_api_key: str | None = None
     credential_source = "placeholder"
     if api_key:
-        header_api_key = "<provided-api-key>" if dry_run else api_key
+        header_api_key = api_key
         verify_api_key = api_key
         credential_source = "api_key"
     elif api_key_env:
@@ -1490,7 +1500,12 @@ def mcp(
                 client_action["message"] = "Configured; run --verify to check server and credential readiness."
         if changed:
             if dry_run:
-                client_action["diff"] = _render_unified_diff(raw or "{}", new_content, label=str(candidate_path))
+                # Describe only the requested change, never old client data or endpoint URLs.
+                if action == "remove":
+                    client_action["diff"] = f"Remove {_MCP_SERVER_NAME}"
+                else:
+                    reference = "<provided-api-key>" if api_key else header_api_key
+                    client_action["diff"] = f"Set {_MCP_SERVER_NAME} ({transport}) with {reference}"
             else:
                 backup_path = None
                 if candidate_path.exists() and raw:
@@ -1551,6 +1566,7 @@ def format(
 
 @app.command()
 def doctor(
+    env_file: Path | None = typer.Option(None, "--env-file", help="Explicit deployment env file path"),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
     yes: bool = typer.Option(False, "--yes", "--no-input", help="Assume 'yes' for prompts (non-interactive)"),
@@ -1574,14 +1590,14 @@ def doctor(
     else:
         notes.append("Non-interactive session; use --yes to apply fixes.")
 
-    env_path = Path.cwd() / ".env"
+    env_path = profile_utils.resolve_env_path(explicit_env_file=env_file)
     existing_env = env_utils.load_env(env_path)
     env_exists = env_path.exists()
     updates: dict[str, str] = {}
     env_action: dict[str, Any] = {"path": str(env_path), "status": "ok"}
     missing_keys: list[str] = []
 
-    auth_mode = os.getenv("AUTH_MODE") or existing_env.get("AUTH_MODE")
+    auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE")
     if not auth_mode:
         auth_mode = "single_user"
         missing_keys.append("AUTH_MODE")
@@ -1592,10 +1608,10 @@ def doctor(
 
     if auth_mode == "single_user":
         existing_key = (
-            os.getenv("SINGLE_USER_API_KEY")
-            or os.getenv("API_KEY")
-            or existing_env.get("SINGLE_USER_API_KEY")
+            existing_env.get("SINGLE_USER_API_KEY")
             or existing_env.get("API_KEY")
+            or os.getenv("SINGLE_USER_API_KEY")
+            or os.getenv("API_KEY")
         )
         if not existing_key:
             missing_keys.append("SINGLE_USER_API_KEY")
@@ -1604,13 +1620,13 @@ def doctor(
             if "SINGLE_USER_API_KEY" not in existing_env and os.getenv("SINGLE_USER_API_KEY"):
                 updates["SINGLE_USER_API_KEY"] = existing_key
     elif auth_mode == "multi_user":
-        db_url = _resolve_database_url(env_path)
+        db_url = _resolve_database_url(existing_env)
         if not db_url:
             actions.append({"validate_database_url": {"present": False, "valid": False, "reason": "missing"}})
         else:
             valid, reason = _validate_database_url(db_url)
             actions.append({"validate_database_url": {"present": True, "valid": valid, "reason": reason or None}})
-            if valid and "DATABASE_URL" not in existing_env and os.getenv("DATABASE_URL"):
+            if valid and "DATABASE_URL" not in existing_env and not _structured_postgres(existing_env):
                 updates["DATABASE_URL"] = db_url
 
     if not env_exists:
@@ -1618,7 +1634,7 @@ def doctor(
     if missing_keys:
         env_action["missing_keys"] = missing_keys
 
-    port_raw = os.getenv("TLDW_SERVER_PORT") or existing_env.get("TLDW_SERVER_PORT")
+    port_raw = existing_env.get("TLDW_SERVER_PORT") or os.getenv("TLDW_SERVER_PORT")
     port = int(port_raw) if port_raw and port_raw.isdigit() else 8000
     if not _port_available(port):
         suggested = _pick_free_port()
@@ -1645,7 +1661,7 @@ def doctor(
     if env_action.get("status") != "ok":
         actions.append({"env": env_action})
 
-    gitignore_path = Path.cwd() / ".gitignore"
+    gitignore_path = (profile_utils.resolve_repo_root() or Path.cwd()) / ".gitignore"
     desired_entries = _ENV_GITIGNORE_ENTRIES
     existing_lines = gitignore_path.read_text(encoding="utf-8").splitlines() if gitignore_path.exists() else []
     existing_set = {line.strip() for line in existing_lines if line.strip()}
@@ -1683,6 +1699,7 @@ def doctor(
         "dry_run": dry_run,
         "notes": notes,
     }
+    result["paths"] = {"env": str(env_path)}
     _emit(result, json_out)
     if had_error:
         raise typer.Exit(2)

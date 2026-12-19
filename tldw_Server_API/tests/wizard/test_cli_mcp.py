@@ -344,3 +344,29 @@ def test_mcp_add_unchanged_skips_backup():
         assert_action_field(actions, "mcp_client", "status", "unchanged")
         backups = list(config_path.parent.glob("cursor_settings.json.*.bak"))
         assert not backups
+
+
+def test_existing_client_details_stay_out_of_previews_and_survive_backup(tmp_path):
+    path = tmp_path / "cursor_settings.json"
+    previous = {"headers": {"X-API-KEY": "previous-example-marker"}}
+    other = {"headers": {"Authorization": "adjacent-example-marker"}}
+    original = json.dumps({"mcpServers": {"tldw_server": previous, "other": other}}) + "\r\n"
+    path.write_text(original, encoding="utf-8")
+    options = ["--client", "cursor", "--config-path", str(path), "--yes"]
+    key = ["--api-key", "new-example-marker"]
+    for action in ("add", "remove"):
+        args = ["mcp", action, *options, *(key if action == "add" else [])]
+        for extra in ([], ["--json"]):
+            result = runner.invoke(app, [*args, "--dry-run", *extra])
+            assert result.exit_code == 0, result.output
+            assert "tldw_server" in result.output
+            assert "-example-marker" not in result.output
+            assert path.read_bytes() == original.encode()
+    result = runner.invoke(app, ["mcp", "add", *options, *key])
+    assert result.exit_code == 0, result.output
+    backup = next(tmp_path.glob("cursor_settings.json.*.bak"))
+    assert backup.read_bytes() == original.encode()
+    servers = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers["other"] == other
+    assert servers["tldw_server"]["headers"]["X-API-KEY"] == "new-example-marker"
+    assert not (path.stat().st_mode | backup.stat().st_mode) & 0o077

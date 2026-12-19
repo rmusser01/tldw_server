@@ -126,6 +126,18 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+### Saved conversation citations
+
+`GET /api/v1/chat/conversations/{conversation_id}/citations` returns the saved
+bibliography for the entire active conversation. The response includes
+`conversation_id`, `citations` and `total_count`. Each document keeps its
+first recorded fields, `first_cited_at` and the ordered list of distinct
+`message_ids` that cited it. Deleted messages are excluded.
+
+An empty bibliography has a count of zero. A missing or deleted conversation
+returns HTTP 404. A failed citation read returns HTTP 500 so clients can retry
+without replacing a previously saved bibliography with an empty one.
+
 ### Evidence and OCR confidence
 
 With `require_hard_citations`, the service reports the number of supported
@@ -171,6 +183,15 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
 When all selected sources complete successfully and find no matches, agentic search returns HTTP 200 with empty document and citation lists and `generated_answer: null`. If retrieval fails and leaves no usable evidence, `POST /search` returns HTTP 503 with `detail.error_code` set to `document_retrieval_failed`. If another selected source supplies evidence, the response keeps those documents and identifies failed sources in `metadata.source_status`.
 
 ## Streaming Answers
+
+With `strict_extractive`, the server selects sentences directly from the retrieved
+sources. With `require_hard_citations`, it checks the entire answer against the
+returned sources before sending any answer text. A verified answer arrives as
+a `hard_citations` event with sentence offsets followed by one `delta`. Missing
+evidence, incomplete coverage or an answer longer than the 10,000-character
+verification window produces a terminal `insufficient_evidence` error without
+answer text. Retrieval and provider failures can also end the stream with an
+error. Respect `allow_non_stream_fallback` before retrying.
 
 `POST /search/stream` streams NDJSON and requires `enable_generation: true`.
 

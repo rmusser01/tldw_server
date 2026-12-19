@@ -17,7 +17,7 @@ from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, overload
 from urllib.parse import urlparse
 
 import yaml
@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.testing import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
+    from tldw_Server_API.app.core.config_sections.stt import ExternalProviderConfig
 
 _CONFIG_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -977,6 +978,13 @@ class _RawConfigView:
 
 
 # --- Helper Function (Optional but can keep dictionary creation clean) ---
+def get_external_stt_config(provider_name: str) -> ExternalProviderConfig | None:
+    """Read named STT options literally, including percent signs in prompts, keys and URLs."""
+    from tldw_Server_API.app.core.config_sections.stt import load_external_stt_config
+
+    return load_external_stt_config(_RawConfigView(_load_config_parser()), provider_name)
+
+
 def _load_claims_review_metrics_settings(parser: configparser.ConfigParser | None) -> dict[str, Any]:
     """Load Claims production flags while leaving numeric bounds to consumers."""
     defaults = {
@@ -1047,12 +1055,8 @@ def load_settings():
     jwt_algorithm = "HS256"
 
     # --- Redis Configuration ---
-    # Initialize comprehensive_config early to avoid UnboundLocalError
-    try:
-        comprehensive_config: dict[str, Any] = load_and_log_configs() or {}
-    except _CONFIG_NONCRITICAL_EXCEPTIONS as e:
-        _log_error(f"Error loading comprehensive_config: {e}", exc_info=True)
-        comprehensive_config = {}
+    # Invalid settings must reach startup instead of silently replacing unrelated projections.
+    comprehensive_config: dict[str, Any] = load_and_log_configs() or {}
     def _redis_section_get(key: str, default: Optional[str] = None) -> Optional[str]:
         section = comprehensive_config.get('Redis') or {}
         try:
@@ -3756,15 +3760,87 @@ def route_enabled(route_key: str, *, default_stable: bool = True) -> bool:
 
 
 
-def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, int]:
+class _ConfigProjectionError(ValueError):
+    """Unsafe or unusable settings must never publish an empty configuration."""
+
+
+@overload
+def _projection_int(
+    parser: configparser.ConfigParser,
+    section: str,
+    key: str,
+    default: int,
+    *,
+    strict: bool = False,
+) -> int: ...
+
+
+@overload
+def _projection_int(
+    parser: configparser.ConfigParser,
+    section: str,
+    key: str,
+    default: None,
+    *,
+    strict: bool = False,
+) -> int | None: ...
+
+
+def _projection_int(
+    parser: configparser.ConfigParser,
+    section: str,
+    key: str,
+    default: int | None,
+    *,
+    strict: bool = False,
+) -> int | None:
+    """Use the normal missing-key default. Never widen a malformed safety limit."""
+    try:
+        return parser.getint(section, key, fallback=default)
+    except (ValueError, configparser.InterpolationError):
+        message = f"Expected an integer for [{section}] {key}"
+        if strict:
+            raise _ConfigProjectionError(message) from None
+        _log_warning(f"{message}. Using the default for this setting.")
+        return default
+
+
+def _load_media_processing(parser: configparser.ConfigParser) -> dict[str, int | bool]:
+    """Project each media setting independently, retaining legacy upload inheritance."""
     section = "Media-Processing"
-    defaults = dict.fromkeys(("audio", "pdf", "video", "epub", "document"), MAX_STANDARD_MEDIA_UPLOAD_MIB)
-    # Legacy custom configs can make these policies inherit the document limit.
-    legacy_document_limit = config.getint(section, "max_document_file_size_mb", fallback=50)
-    defaults.update(dict.fromkeys(("email", "code", "unknown"), legacy_document_limit))
+    limits = dict.fromkeys(("audio", "pdf", "video", "epub", "document"), MAX_STANDARD_MEDIA_UPLOAD_MIB)
+    # A missing document limit defaults to 1024 for documents but 50 for legacy dependents.
+    inherited = _projection_int(parser, section, "max_document_file_size_mb", 50, strict=True)
+    limits.update(dict.fromkeys(("email", "code", "unknown"), inherited))
+    bounds = {f"max_{kind}_file_size_mb": default for kind, default in limits.items()}
+    bounds.update(
+        {
+            "max_archive_internal_files": 100,
+            "max_archive_uncompressed_size_mb": 200,
+            "max_archive_nesting_depth": 2,
+            "max_archive_member_uncompressed_size_mb": 100,
+            "kept_video_max_files": 5,
+            "kept_video_max_storage_mb": 500,
+            "kept_video_retention_hours": 2,
+        }
+    )
+    defaults = {
+        "pdf_conversion_timeout_seconds": 300,
+        "audio_processing_timeout_seconds": 600,
+        "video_processing_timeout_seconds": 1200,
+        "audio_transcription_buffer_size_mb": 10,
+        "uuid_generation_length": 8,
+    }
+    toggles = (
+        "sanitize_html_uploads",
+        "sanitize_xml_uploads",
+        "sanitize_email_html_bodies",
+        "validate_email_archive_contents",
+    )
     return {
-        f"max_{kind}_file_size_mb": config.getint(section, f"max_{kind}_file_size_mb", fallback=default)
-        for kind, default in defaults.items()
+        **{key: _projection_int(parser, section, key, default, strict=True) for key, default in bounds.items()},
+        **{key: _projection_int(parser, section, key, default) for key, default in defaults.items()},
+        **{key: is_truthy(parser.get(section, key, fallback="true")) for key in toggles},
     }
 
 
@@ -3919,7 +3995,13 @@ def _build_and_log_configs(
         google_api_retry_delay = config_parser_object.get('API', 'google_api_retry_delay', fallback='5')
 
         # HuggingFace
-        huggingface_use_router_url_format = config_parser_object.getboolean('API', 'huggingface_use_router_url_format', fallback=False)
+        try:
+            huggingface_use_router_url_format = config_parser_object.getboolean(
+                "API", "huggingface_use_router_url_format", fallback=False,
+            )
+        except (ValueError, configparser.InterpolationError):
+            _log_warning("Expected a boolean for [API] huggingface_use_router_url_format. Using false.")
+            huggingface_use_router_url_format = False
         huggingface_router_base_url = config_parser_object.get('API', 'huggingface_router_base_url', fallback='https://router.huggingface.co/hf-inference')
         huggingface_api_base_url = config_parser_object.get('API', 'huggingface_api_base_url', fallback='https://router.huggingface.co/v1')
         huggingface_api_chat_path = config_parser_object.get('API', 'huggingface_api_chat_path', fallback=None)
@@ -4369,59 +4451,6 @@ def _build_and_log_configs(
         # Auto-Save Values
         save_character_chats = config_parser_object.get('Auto-Save', 'save_character_chats', fallback='False')
         save_rag_chats = config_parser_object.get('Auto-Save', 'save_rag_chats', fallback='False')
-
-        media_upload_limits = _load_media_upload_limits(config_parser_object)
-        # Processing timeouts
-        pdf_conversion_timeout_seconds = int(config_parser_object.get('Media-Processing', 'pdf_conversion_timeout_seconds', fallback='300'))
-        audio_processing_timeout_seconds = int(config_parser_object.get('Media-Processing', 'audio_processing_timeout_seconds', fallback='600'))
-        video_processing_timeout_seconds = int(config_parser_object.get('Media-Processing', 'video_processing_timeout_seconds', fallback='1200'))
-        # Archive processing limits
-        max_archive_internal_files = int(config_parser_object.get('Media-Processing', 'max_archive_internal_files', fallback='100'))
-        max_archive_uncompressed_size_mb = int(config_parser_object.get('Media-Processing', 'max_archive_uncompressed_size_mb', fallback='200'))
-        max_archive_nesting_depth = int(config_parser_object.get('Media-Processing', 'max_archive_nesting_depth', fallback='2'))
-        max_archive_member_uncompressed_size_mb = int(
-            config_parser_object.get(
-                'Media-Processing',
-                'max_archive_member_uncompressed_size_mb',
-                fallback='100',
-            )
-        )
-        sanitize_html_uploads = is_truthy(
-            config_parser_object.get(
-                'Media-Processing',
-                'sanitize_html_uploads',
-                fallback='true',
-            )
-        )
-        sanitize_xml_uploads = is_truthy(
-            config_parser_object.get(
-                'Media-Processing',
-                'sanitize_xml_uploads',
-                fallback='true',
-            )
-        )
-        sanitize_email_html_bodies = is_truthy(
-            config_parser_object.get(
-                'Media-Processing',
-                'sanitize_email_html_bodies',
-                fallback='true',
-            )
-        )
-        validate_email_archive_contents = is_truthy(
-            config_parser_object.get(
-                'Media-Processing',
-                'validate_email_archive_contents',
-                fallback='true',
-            )
-        )
-        # Transcription settings
-        audio_transcription_buffer_size_mb = int(config_parser_object.get('Media-Processing', 'audio_transcription_buffer_size_mb', fallback='10'))
-        # General settings
-        uuid_generation_length = int(config_parser_object.get('Media-Processing', 'uuid_generation_length', fallback='8'))
-        # Kept video storage limits
-        kept_video_max_files = int(config_parser_object.get('Media-Processing', 'kept_video_max_files', fallback='5'))
-        kept_video_max_storage_mb = int(config_parser_object.get('Media-Processing', 'kept_video_max_storage_mb', fallback='500'))
-        kept_video_retention_hours = int(config_parser_object.get('Media-Processing', 'kept_video_retention_hours', fallback='2'))
 
         # Local API Timeout
         local_api_timeout = config_parser_object.get('Local-API', 'local_api_timeout', fallback='90')
@@ -5369,25 +5398,7 @@ def _build_and_log_configs(
                 'save_video_transcripts': save_video_transcripts,
             },
             'processing_choice': processing_choice,
-            'media_processing': {
-                **media_upload_limits,
-                'pdf_conversion_timeout_seconds': pdf_conversion_timeout_seconds,
-                'audio_processing_timeout_seconds': audio_processing_timeout_seconds,
-                'video_processing_timeout_seconds': video_processing_timeout_seconds,
-                'max_archive_internal_files': max_archive_internal_files,
-                'max_archive_uncompressed_size_mb': max_archive_uncompressed_size_mb,
-                'max_archive_nesting_depth': max_archive_nesting_depth,
-                'max_archive_member_uncompressed_size_mb': max_archive_member_uncompressed_size_mb,
-                'sanitize_html_uploads': sanitize_html_uploads,
-                'sanitize_xml_uploads': sanitize_xml_uploads,
-                'sanitize_email_html_bodies': sanitize_email_html_bodies,
-                'validate_email_archive_contents': validate_email_archive_contents,
-                'audio_transcription_buffer_size_mb': audio_transcription_buffer_size_mb,
-                'uuid_generation_length': uuid_generation_length,
-                'kept_video_max_files': kept_video_max_files,
-                'kept_video_max_storage_mb': kept_video_max_storage_mb,
-                'kept_video_retention_hours': kept_video_retention_hours,
-            },
+            'media_processing': _load_media_processing(config_parser_object),
             'chat_dictionaries': {
                 'enable_chat_dictionaries': enable_chat_dictionaries,
                 'post_gen_replacement': post_gen_replacement,
@@ -5667,18 +5678,18 @@ def _build_and_log_configs(
                 # PGVector connection params under [RAG]
                 rag_section['pgvector'] = {
                     'host': config_parser_object.get('RAG', 'pgvector_host', fallback='localhost'),
-                    'port': config_parser_object.getint('RAG', 'pgvector_port', fallback=5432),
+                    'port': _projection_int(config_parser_object, 'RAG', 'pgvector_port', 5432),
                     'database': config_parser_object.get('RAG', 'pgvector_database', fallback='postgres'),
                     'user': config_parser_object.get('RAG', 'pgvector_user', fallback='postgres'),
                     'password': config_parser_object.get('RAG', 'pgvector_password', fallback=''),
                     'sslmode': config_parser_object.get('RAG', 'pgvector_sslmode', fallback='prefer'),
                     'dsn': (config_parser_object.get('RAG', 'pgvector_dsn', fallback='') or None),
                     # Pool configuration (psycopg_pool)
-                    'pool_min_size': config_parser_object.getint('RAG', 'pgvector_pool_min_size', fallback=1),
-                    'pool_max_size': config_parser_object.getint('RAG', 'pgvector_pool_max_size', fallback=5),
-                    'pool_size': config_parser_object.getint('RAG', 'pgvector_pool_size', fallback=5),
+                    'pool_min_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_min_size', 1),
+                    'pool_max_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_max_size', 5),
+                    'pool_size': _projection_int(config_parser_object, 'RAG', 'pgvector_pool_size', 5),
                     # HNSW tuning
-                    'hnsw_ef_search': config_parser_object.getint('RAG', 'pgvector_hnsw_ef_search', fallback=64),
+                    'hnsw_ef_search': _projection_int(config_parser_object, 'RAG', 'pgvector_hnsw_ef_search', 64),
                 }
             return_dict['RAG'] = rag_section
         except _CONFIG_NONCRITICAL_EXCEPTIONS:
@@ -5692,21 +5703,23 @@ def _build_and_log_configs(
                 backend_priority = config_parser_object.get('OCR', 'backend_priority', fallback='')
                 if backend_priority:
                     ocr_section['backend_priority'] = backend_priority
-                page_conc = config_parser_object.get('OCR', 'page_concurrency_default', fallback='')
-                if page_conc:
-                    ocr_section['page_concurrency_default'] = int(page_conc)
-                sglang_timeout = config_parser_object.get('OCR', 'sglang_timeout', fallback='')
-                if sglang_timeout:
-                    ocr_section['sglang_timeout'] = int(sglang_timeout)
+                for key in ("page_concurrency_default", "sglang_timeout"):
+                    number = _projection_int(config_parser_object, "OCR", key, None)
+                    if number is not None:
+                        ocr_section[key] = number
                 if ocr_section:
                     return_dict['OCR'] = ocr_section
         except _CONFIG_NONCRITICAL_EXCEPTIONS:
             pass
 
         return return_dict
-    except _CONFIG_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Error loading config: {e!s}")
-        return None
+    except _ConfigProjectionError:
+        raise
+    except configparser.InterpolationError as exc:
+        raise _ConfigProjectionError(f"Invalid interpolation for [{exc.section}] {exc.option}") from None
+    except _CONFIG_NONCRITICAL_EXCEPTIONS as exc:
+        # Exception messages can include raw configuration values.
+        raise _ConfigProjectionError(f"Configuration assembly failed ({type(exc).__name__})") from None
 
 
 def _current_load_and_log_signature() -> tuple[Any, Any, tuple[tuple[str, str], ...]]:
@@ -5734,7 +5747,8 @@ def load_and_log_configs(
     runtime or test env/loader changes never return stale data. Passing an
     explicit ``environment`` view (BYOK snapshots) always builds fresh because
     the snapshot is only valid for the process env. An error build (``None``)
-    is never cached, preserving retry-on-next-call behavior for broken configs.
+    is never cached. Malformed safety limits or unrecoverable projections
+    raise a sanitized ValueError without publishing an empty snapshot.
     """
     global _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE
     if environment is not None:

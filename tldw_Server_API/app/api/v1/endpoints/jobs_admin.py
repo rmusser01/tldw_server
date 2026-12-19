@@ -40,6 +40,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import (
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
+from tldw_Server_API.app.core.DB_Management.jobs_sla_repository import list_sla_breach_candidates
 from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import (
     JobManager,
@@ -554,7 +555,7 @@ async def delete_sla_policy_endpoint(
 
 
 @router.get("/jobs/sla/breaches")
-async def list_sla_breaches_endpoint(
+def list_sla_breaches_endpoint(
     domain: str | None = None,
     queue: str | None = None,
     job_type: str | None = None,
@@ -569,37 +570,17 @@ async def list_sla_breaches_endpoint(
     db_url = os.getenv("JOBS_DB_URL")
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
     jm = JobManager(backend=backend, db_url=db_url)
-    if backend == "postgres":
-        _set_pg_rls_for_user(admin_user, domain)
-    # 1. Load enabled SLA policies
-    policies = admin_operations.list_enabled_sla_policies(jm)
-    if not policies:
-        return []
-
-    # Build lookup: (domain, queue, job_type) -> policy
-    policy_lookup: dict[tuple[str, str, str], dict] = {}
-    for pol in policies:
-        key = (str(pol.get("domain", "")), str(pol.get("queue", "")), str(pol.get("job_type", "")))
-        policy_lookup[key] = pol
-
-    # 2. Load active jobs (queued + processing)
-    active_jobs = admin_operations.list_active_jobs(jm, domain=domain, queue=queue, job_type=job_type)
-
     now = jm._clock.now_utc()
-    breaches: list[dict] = []
-    for job in active_jobs:
-        jd = str(job.get("domain", ""))
-        jq = str(job.get("queue", ""))
-        jjt = str(job.get("job_type", ""))
-        pol = policy_lookup.get((jd, jq, jjt))
-        if not pol:
-            continue
+    with jm.scoped_rls_context(is_admin=True, domain_allowlist=domain, owner_user_id=str(admin_user.get("id") or "")):
+        candidates = list_sla_breach_candidates(jm, now=now, domain=domain, queue=queue, job_type=job_type)
 
+    breaches: list[dict] = []
+    for job in candidates:
         breach_kinds: list[str] = []
         breach_details: dict[str, Any] = {}
 
         # Check wait time (time in queue before being acquired)
-        max_qlat = pol.get("max_queue_latency_seconds")
+        max_qlat = job.get("max_queue_latency_seconds")
         if max_qlat is not None:
             created_at = _parse_dt_safe(job.get("created_at"))
             if created_at:
@@ -614,7 +595,7 @@ async def list_sla_breaches_endpoint(
                     breach_details["max_wait_seconds"] = int(max_qlat)
 
         # Check processing duration
-        max_dur = pol.get("max_duration_seconds")
+        max_dur = job.get("max_duration_seconds")
         if max_dur is not None and job.get("status") == "processing":
             started_at = _parse_dt_safe(job.get("started_at")) or _parse_dt_safe(job.get("acquired_at"))
             if started_at:
@@ -625,15 +606,17 @@ async def list_sla_breaches_endpoint(
                     breach_details["max_processing_seconds"] = int(max_dur)
 
         if breach_kinds:
-            breaches.append({
-                "job_id": job.get("id"),
-                "domain": jd,
-                "queue": jq,
-                "job_type": jjt,
-                "status": job.get("status"),
-                "breach_kinds": breach_kinds,
-                **breach_details,
-            })
+            breaches.append(
+                {
+                    "job_id": job.get("id"),
+                    "domain": job["domain"],
+                    "queue": job["queue"],
+                    "job_type": job["job_type"],
+                    "status": job.get("status"),
+                    "breach_kinds": breach_kinds,
+                    **breach_details,
+                }
+            )
 
     return breaches
 

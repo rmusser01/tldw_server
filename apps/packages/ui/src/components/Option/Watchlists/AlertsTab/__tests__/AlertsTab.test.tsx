@@ -257,6 +257,7 @@ describe("AlertsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.alertSeed = null
+    mocks.setAlertSeed.mockImplementation(seed => { mocks.alertSeed = seed })
     mocks.selectedWatchlistId = 42
     mocks.alertsItemFilter = null
     mocks.alertsRuleFilter = null
@@ -281,6 +282,18 @@ describe("AlertsTab", () => {
     id: i + 1,
     name: `Rule ${i + 1}`
   }))
+
+  it("explains missing evaluation data for an empty filtered inbox", async () => {
+    mocks.fetchAlerts.mockResolvedValue({ items: [], total: 0 })
+    render(<AlertsTab />)
+    expect(await screen.findByText(/evaluation history unavailable/i)).toBeVisible()
+    mocks.fetchAlerts.mockResolvedValue({ items: [{ ...alert, status: "read" }], total: 1 })
+    fireEvent.click(screen.getByRole("button", { name: "Show all alerts" }))
+    await waitFor(() => expect(mocks.fetchAlerts).toHaveBeenLastCalledWith(
+      42, expect.objectContaining({ status: undefined, page: 1 }), expect.any(AbortSignal)
+    ))
+    await waitFor(() => expect(screen.queryByText(/evaluation history unavailable/i)).toBeNull())
+  })
 
   it("opens Alert Inbox first by default and switches between Inbox, Alert Rules, and Tracked Topics", async () => {
     mocks.fetchJobs.mockResolvedValue({
@@ -714,7 +727,9 @@ describe("AlertsTab", () => {
     fireEvent.click(await screen.findByTestId("watchlists-alerts-create-rule-button"))
 
     // Empty name & pattern blocked
+    screen.getByRole("button", { name: "Save rule" }).focus()
     fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(screen.getByLabelText("Rule name")).toHaveFocus()
     expect(screen.getByText("Name and pattern are required")).toBeInTheDocument()
     expect(screen.getByLabelText("Pattern")).toHaveAttribute("aria-invalid", "true")
     expect(mocks.createRule).not.toHaveBeenCalled()

@@ -727,20 +727,133 @@ class VNPlayRepository:
         *,
         after_sequence: int | None = None,
         limit: int | None = None,
+        owner_user_id: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Read a forward page using the session/sequence index for suffix reads."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
             """
             SELECT *
             FROM vn_play_events
             WHERE session_id = ?
-              AND (? IS NULL OR sequence_number > ?)
+              AND sequence_number > COALESCE(?, 0)
+              AND (? IS NULL OR owner_user_id = ?)
             ORDER BY sequence_number ASC
             LIMIT COALESCE(?, -1)
             """,
-            (session_id, after_sequence, after_sequence, limit),
+            (session_id, after_sequence, owner_user_id, owner_user_id, limit),
         )
         return [_decode_event(row) for row in cursor.fetchall()]
+
+    def list_recent_events(
+        self,
+        session_id: int,
+        *,
+        owner_user_id: int,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Return the newest events in chronological order for turn context."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT *
+            FROM vn_play_events
+            WHERE session_id = ? AND owner_user_id = ?
+            ORDER BY sequence_number DESC
+            LIMIT ?
+            """,
+            (session_id, owner_user_id, max(0, limit)),
+        )
+        return [_decode_event(row) for row in reversed(cursor.fetchall())]
+
+    def find_parent_choice_event_id(
+        self,
+        session_id: int,
+        *,
+        owner_user_id: int,
+        scene_last_event_id: int | None,
+        choice_id: str,
+    ) -> int | None:
+        """Search backwards from the visible scene, stopping at a restore boundary."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT id, event_type, event_payload_json
+            FROM vn_play_events
+            WHERE session_id = ? AND owner_user_id = ?
+              AND (? IS NULL OR id <= ?)
+              AND event_type IN ('choice_presented', 'session_restored')
+            ORDER BY sequence_number DESC
+            """,
+            (session_id, owner_user_id, scene_last_event_id, scene_last_event_id),
+        )
+        for row in cursor:
+            if row["event_type"] == "session_restored":
+                break
+            payload = _decode_event(row)["event_payload"]
+            if isinstance(payload, Mapping) and _choice_id_is_visible(
+                payload.get("choices", payload.get("visible_choices")), choice_id
+            ):
+                return int(row["id"])
+        return None
+
+    def get_scene_checkpoint(self, session_id: int, *, owner_user_id: int) -> dict[str, Any] | None:
+        """Resolve the saved cursor to an owned sequence, falling back to replay on drift."""
+        self._ensure_schema_initialized()
+        row = self.db.execute_query(
+            """
+            SELECT scene.*, event.sequence_number, event.event_type, event.event_payload_json
+            FROM vn_play_scene_state AS scene
+            JOIN vn_play_events AS event ON event.id = scene.last_event_id
+              AND event.session_id = scene.session_id AND event.owner_user_id = scene.owner_user_id
+            JOIN vn_play_sessions AS session ON session.id = scene.session_id
+              AND session.owner_user_id = scene.owner_user_id AND session.scene_version = scene.scene_version
+            WHERE scene.session_id = ? AND scene.owner_user_id = ?
+            """,
+            (session_id, owner_user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        checkpoint = _decode_event(row)
+        event_type = checkpoint.pop("event_type")
+        anchor = checkpoint.pop("event_payload")
+        if not isinstance(anchor, Mapping) or anchor.get("scene_version") != checkpoint["scene_version"]:
+            return None
+        # SQLite affinity alone does not guarantee the scalar types used by the reducer.
+        for field in (
+            "current_background_item_id",
+            "current_depth_item_id",
+            "active_branch_node_id",
+            "transcript_cursor",
+        ):
+            if checkpoint[field] is not None and not isinstance(checkpoint[field], int):
+                return None
+        for field in ("location_key", "mood", "weather", "time_of_day"):
+            if checkpoint[field] is not None and not isinstance(checkpoint[field], str):
+                return None
+        # The public reader treats malformed JSON as empty. Replay must recover it instead.
+        for field in ("active_sprite_items", "visible_choices", "warnings"):
+            entries = _json_loads(checkpoint.pop(f"{field}_json"), None)
+            if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+                return None
+            checkpoint[field] = entries
+        if event_type == "session_restored":
+            # Historic partial restores merge into the prior state during replay.
+            # A materialized row with NULL defaults cannot represent that merge.
+            snapshot = anchor.get("scene_state_snapshot")
+            fields = checkpoint.keys() - {
+                "session_id",
+                "owner_user_id",
+                "last_event_id",
+                "sequence_number",
+                "scene_version",
+                "updated_at",
+            }
+            if not isinstance(snapshot, Mapping) or any(
+                field not in snapshot or snapshot[field] != checkpoint[field] for field in fields
+            ):
+                return None
+        return checkpoint
 
     def can_filter_branch_events_by_tags(self, session_id: int) -> bool:
         """Return true when explicit branch tags can satisfy branch event filtering."""

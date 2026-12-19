@@ -699,3 +699,41 @@ def test_graph_rejects_a_bound_outside_the_utc_range(client_and_db, route, bound
 
     assert response.status_code == 422, response.text
     assert "supported" in response.text
+
+
+def test_graph_and_neighbors_normalize_the_same_query_filters(client_and_db, monkeypatch):
+    """Keep both HTTP routes in sync with direct model input and the neighbor overrides."""
+    from tldw_Server_API.app.api.v1.schemas.notes_graph import EdgeType, NoteGraphRequest
+
+    client, db = client_and_db
+    center = _create_note(client, "Center")
+    other = _create_note(client, "Neighbor")
+    link = client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": other}, headers=_headers())
+    assert link.status_code == 200, link.text  # nosec B101
+    _backdate(db, other, modified="2026-01-01T00:15:00+02:00")
+    observed = []
+    original = graph_service_module.NoteGraphService.generate_graph
+
+    def observe(service, req):
+        observed.append((req.center_note_id, req.radius, req.edge_types))
+        return original(service, req)
+
+    monkeypatch.setattr(graph_service_module.NoteGraphService, "generate_graph", observe)
+    for route in ("graph", f"{center}/neighbors"):
+        path = f"/api/v1/notes/{route}"
+        params = [
+            ("center_note_id", center if route == "graph" else other),
+            ("radius", "1" if route == "graph" else "2"),
+            ("time_start", "2025-12-31T22:15:00Z"),
+            ("time_end", "2025-12-31T14:15:00-08:00"),
+        ]
+        for raw in ([], [" , ", ""], ["manual, wikilink"], ["wikilink", "manual"], [" wikilink, manual, ", "manual"]):
+            response = client.get(path, params=params + [("edge_types", value) for value in raw], headers=_headers())
+            assert response.status_code == 200, response.text  # nosec B101
+            assert observed[-1] == (center, 1, NoteGraphRequest(edge_types=raw).edge_types)  # nosec B101
+            assert set(_note_ids(response.json())) == {center, other}  # nosec B101
+        invalid = client.get(
+            path, params=params + [("edge_types", "manual"), ("edge_types", " , bad, wikilink")], headers=_headers()
+        )
+        assert invalid.status_code == 400, invalid.text  # nosec B101
+        assert invalid.json()["detail"] == f"Invalid edge_type: 'bad'. Valid: {[edge.value for edge in EdgeType]}"  # nosec B101

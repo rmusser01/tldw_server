@@ -145,47 +145,38 @@ def test_sitemap_live_filter_sees_stripped_loc_before_truthy_max_urls():
 
 
 @given(st.lists(st.integers(min_value=0, max_value=20), max_size=30))
-def test_normalization_keeps_encounter_order_and_accounting(numbers):
+def test_discovery_keeps_resolved_targets_order_and_accounting(numbers):
     document = "".join(f'<a href="/p/{number}?utm_source=x#f">x</a>' for number in numbers)
     result, usage = run(document)
-    assert [link.url for link in result.links] == [f"https://example.com/p/{number}" for number in numbers]
+    assert [link.url for link in result.links] == [
+        f"https://example.com/p/{number}?utm_source=x#f" for number in numbers
+    ]
     assert usage.discovered_candidates == len(numbers)
 
 
-@pytest.mark.parametrize("allowance", [48, 49])
-def test_unicode_query_normalization_is_admitted_before_percent_encoding(monkeypatch, allowance):
-    from tldw_Server_API.app.core.Web_Scraping import url_utils
-
-    encoded = []
-    original = url_utils.urlencode
-
-    def encode(*args, **kwargs):
-        encoded.append(True)
-        assert allowance == 49, "over-limit query reached allocating urlencode"
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(url_utils, "urlencode", encode)
+@pytest.mark.parametrize("allowance", [28, 29])
+def test_discovery_bounds_original_unicode_query_before_retention(allowance):
     kwargs = {
         "request": "https://e.test/a",
         "final": "https://e.test/a",
         "limits": CrawlLimits(max_url_bytes=allowance),
     }
-    if allowance == 48:
+    document = '<a href="/x?q=' + "é" * 5 + '">x</a>'
+    if allowance == 28:
         with pytest.raises(ParentStop, match="budget_exhausted"):
-            run('<a href="/x?q=' + "\u00e9" * 5 + '">x</a>', **kwargs)
-        assert not encoded
+            run(document, **kwargs)
     else:
-        result, _ = run('<a href="/x?q=' + "\u00e9" * 5 + '">x</a>', **kwargs)
-        assert result.links[0].url == "https://e.test/x?q=" + "%C3%A9" * 5
-        assert len(result.links[0].url.encode()) == allowance
-        assert encoded
+        result, usage = run(document, **kwargs)
+        assert result.links[0].url == "https://e.test/x?q=" + "é" * 5
+        assert usage.discovered_url_bytes == 3 * len(kwargs["request"]) + allowance
 
 
-@given(st.text(alphabet="az09%&=+ /~\u00e9\u0130\u2603\U0001f600", max_size=24))
-def test_bounded_query_normalization_preserves_established_canonicalization(query):
+@given(st.text(alphabet="az09%&=+ /~éİ☃😀", max_size=24))
+def test_crawl_identity_preserves_query_spelling_order_and_path_parameters(query):
+    from urllib.parse import quote
+
     from tldw_Server_API.app.core.Web_Scraping.crawl.discovery import normalize_reference
-    from tldw_Server_API.app.core.Web_Scraping.url_utils import normalize_for_crawl
 
-    resolved = plan()
-    value = "https://EXAMPLE.com:443/a//b/;unused?utm_source=drop&b=" + query + "&a=&q=%FF#fragment"
-    assert normalize_reference(value, BASE, resolved) == normalize_for_crawl(value, BASE)
+    value = "https://EXAMPLE.com:443/a//b/;edition?utm_source=drop&b=" + query + "&a=&q=%FF#fragment"
+    escaped = "".join(char if char.isascii() else quote(char) for char in query)
+    assert normalize_reference(value, BASE, plan()) == "https://example.com/a//b/;edition?b=" + escaped + "&a=&q=%FF"

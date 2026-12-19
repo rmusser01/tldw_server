@@ -78,16 +78,19 @@ def resolve_repo_root(start_dir: Path | None = None) -> Path | None:
 
 def resolve_env_path(
     *,
-    profile: SetupProfile,
+    profile: SetupProfile | None = None,
     start_dir: Path | None = None,
     explicit_env_file: Path | None = None,
 ) -> Path:
-    del profile  # Reserved for later profile-specific env placement.
+    """Prefer an explicit path or configured checkout. Retain local unprofiled setups."""
     if explicit_env_file is not None:
         return explicit_env_file.expanduser().resolve()
     repo_root = resolve_repo_root(start_dir)
     if repo_root is not None:
-        return repo_root / "tldw_Server_API" / "Config_Files" / ".env"
+        configured = repo_root / "tldw_Server_API" / "Config_Files" / ".env"
+        if profile or configured.exists():
+            return configured
+        return repo_root / ".env"
     return (start_dir or Path.cwd()).resolve() / ".env"
 
 
@@ -154,7 +157,7 @@ def build_postgres_database_url(
     host: str = "postgres",
     port: str = "5432",
 ) -> str:
-    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}" f"@{host}:{port}/{quote(db, safe='')}"
+    return f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{quote(db, safe='')}"
 
 
 def build_profile_env(

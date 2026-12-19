@@ -516,24 +516,27 @@ class NoteGraphRequest(BaseModel):
     def _normalize_dataset_id(cls, value: object) -> object:
         return _normalize_optional_nonblank(value)
 
+    @staticmethod
+    def edge_type_tokens(value: object) -> list[str]:
+        """Split repeated or CSV edge names without losing order for error reporting."""
+        if value is None:
+            return []
+        values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        tokens: list[str] = []
+        for item in values:
+            if not isinstance(item, str):
+                raise ValueError("edge_types entries must be strings")
+            for part in item.split(","):
+                if token := part.strip():
+                    tokens.append(token)
+        return tokens
+
     @field_validator("edge_types", mode="before")
     @classmethod
-    def _split_csv_edge_types(cls, v):
-        if v is None:
-            return v
-        # Accept CSV string or repeated values that arrive as list[str]
-        if isinstance(v, str):
-            parts = [p.strip() for p in v.split(",") if p.strip()]
-            return list(_canonical_edge_types([EdgeType(p) for p in parts]))
-        if isinstance(v, list):
-            out: list[EdgeType] = []
-            for item in v:
-                if isinstance(item, EdgeType):
-                    out.append(item)
-                elif isinstance(item, str):
-                    out.extend(EdgeType(part) for part in (value.strip() for value in item.split(",")) if part)
-            return list(_canonical_edge_types(out))
-        return v
+    def normalize_edge_types(cls, value: object) -> list[EdgeType] | None:
+        """Resolve names and typed enums to a canonical selection, or the legacy default."""
+        edges = [EdgeType(token) for token in cls.edge_type_tokens(value)]
+        return list(_canonical_edge_types(edges)) or None
 
     @property
     def resolved_edge_types(self) -> tuple[EdgeType, ...]:

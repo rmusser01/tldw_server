@@ -8,7 +8,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 from loguru import logger
 
@@ -22,7 +22,7 @@ from .extractors.javascript_extractor import JavaScriptTreeSitterExtractor
 from .extractors.js_ts_imports import cache_project_configs
 from .extractors.kotlin_extractor import KotlinTreeSitterExtractor
 from .extractors.python_extractor import PythonAstExtractor
-from .extractors.tree_sitter_loader import load_parser
+from .extractors.tree_sitter_loader import cache_parsers, load_parser
 from .extractors.typescript_extractor import TypeScriptTreeSitterExtractor
 from .incremental import extracted_imports, extraction_generation, imports_match
 from .language_registry import CodeGraphLanguageRegistry
@@ -41,6 +41,12 @@ class IndexingResult:
     status: str
     counters: dict[str, int] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
+
+
+class _Extractor(Protocol):
+    """Common extraction contract for all registered languages."""
+
+    def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult: ...
 
 
 @dataclass(frozen=True)
@@ -90,21 +96,16 @@ class CodeGraphIndexer:
         self._settings = settings
         self._registry = registry
         self._monotonic = monotonic or time.monotonic
-        self._extractors = {"python": PythonAstExtractor()}
-        if load_parser("javascript").available:
-            self._extractors["javascript"] = JavaScriptTreeSitterExtractor()
-        if load_parser("typescript").available:
-            self._extractors["typescript"] = TypeScriptTreeSitterExtractor()
-        if load_parser("java").available:
-            self._extractors["java"] = JavaTreeSitterExtractor()
-        if load_parser("kotlin").available:
-            self._extractors["kotlin"] = KotlinTreeSitterExtractor()
-        if load_parser("csharp").available:
-            self._extractors["csharp"] = CSharpTreeSitterExtractor()
-        if load_parser("c").available:
-            self._extractors["c"] = CTreeSitterExtractor()
-        if load_parser("cpp").available:
-            self._extractors["cpp"] = CppTreeSitterExtractor()
+        self._extractors: dict[str, _Extractor] = {
+            "python": PythonAstExtractor(),
+            "javascript": JavaScriptTreeSitterExtractor(),
+            "typescript": TypeScriptTreeSitterExtractor(),
+            "java": JavaTreeSitterExtractor(),
+            "kotlin": KotlinTreeSitterExtractor(),
+            "csharp": CSharpTreeSitterExtractor(),
+            "c": CTreeSitterExtractor(),
+            "cpp": CppTreeSitterExtractor(),
+        }
 
     def index_workspace(
         self,
@@ -148,6 +149,7 @@ class CodeGraphIndexer:
         )
 
     @cache_project_configs()
+    @cache_parsers()
     def _run(
         self,
         workspace_root: Path,
@@ -409,8 +411,16 @@ class CodeGraphIndexer:
                     counters["files_skipped"] += 1
                     continue
 
-                has_extractor = language.language_id in self._extractors
-                if language.stage == "foundation" and (not language.symbol_extraction or not has_extractor):
+                # Check the selected grammar before charging foreground limits.
+                # Extraction reuses this parser through the run-scoped cache.
+                grammar = language.language_id
+                if grammar == "typescript" and relative_path.endswith(".tsx"):
+                    grammar = "tsx"
+                if language.stage == "foundation" and (
+                    not language.symbol_extraction
+                    or language.language_id not in self._extractors
+                    or (grammar != "python" and not load_parser(grammar).available)
+                ):
                     unavailable_paths.add(relative_path)
                     counters["dependency_missing_language_skipped"] += 1
                     counters["files_skipped"] += 1
@@ -450,14 +460,14 @@ class CodeGraphIndexer:
         if extractor is None:
             return ExtractionResult()
         try:
-            kwargs = {
-                "workspace_key": workspace_key,
-                "file_path": candidate.relative_path,
-                "source": source,
-            }
-            if candidate.language_id in {"javascript", "typescript"}:
-                kwargs["workspace_root"] = workspace_root
-            return extractor.extract(**kwargs)
+            if isinstance(extractor, (JavaScriptTreeSitterExtractor, TypeScriptTreeSitterExtractor)):
+                return extractor.extract(
+                    workspace_key=workspace_key,
+                    file_path=candidate.relative_path,
+                    source=source,
+                    workspace_root=workspace_root,
+                )
+            return extractor.extract(workspace_key=workspace_key, file_path=candidate.relative_path, source=source)
         except (ValueError, OSError, ImportError, AttributeError, TypeError, RuntimeError) as exc:
             logger.opt(exception=exc).warning(f"CodeGraph extractor failed for {candidate.relative_path}: {exc}")
             return ExtractionResult(errors=(str(exc),))

@@ -63,6 +63,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
         title={title}
         open={open}
         onClose={() => setOpen(false)}
+        destroyOnHidden
         placement="bottom"
         size="min(86vh, 680px)"
         data-testid="watchlists-constrained-nav-drawer"
@@ -105,7 +106,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
                       <span className="min-w-0">
                         <span className="block font-medium text-text">{item.label}</span>
                         {item.description ? (
-                          <span className="mt-0.5 block text-xs text-text-subtle">
+                          <span className={`mt-0.5 block text-xs ${selected ? "text-text" : "text-text-subtle"}`}>
                             {item.description}
                           </span>
                         ) : null}

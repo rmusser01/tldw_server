@@ -53,6 +53,7 @@
       "slug": "audio",
       "label": "Audio jobs worker",
       "module": "tldw_Server_API.app.services.audio_jobs_worker",
+      "gpu_transcribe_module": "tldw_Server_API.app.services.audio_transcribe_gpu_worker",
       "optional": false
     },
     {

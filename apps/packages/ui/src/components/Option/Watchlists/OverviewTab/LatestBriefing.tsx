@@ -152,7 +152,7 @@ const relativeDate = (value: string, locale: string): string | null => {
   )
 }
 
-const stageLabel = (stage: string, t: TFunction): string => {
+export const stageLabel = (stage: string, t: TFunction): string => {
   const stages: Record<string, [string, string]> = {
     render_text: ["renderText", "Text report"],
     persist_text: ["persistText", "Save report in Reports"],

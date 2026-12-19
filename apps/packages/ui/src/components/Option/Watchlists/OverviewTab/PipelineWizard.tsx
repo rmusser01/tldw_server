@@ -1177,7 +1177,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
         data-testid="watchlists-pipeline-scroll-region"
       >
         <nav aria-label={t("watchlists:overview.pipelineSetup.progress", "Briefing setup steps")}>
-          <ol className="flex min-w-0 gap-1 overflow-x-auto" role="list">
+          <ol className="flex min-w-0 flex-wrap gap-1 overflow-x-auto" role="list">
             {STEPS.map((step, index) => (
               <li key={step} className="min-w-max flex-1">
                 <button

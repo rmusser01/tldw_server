@@ -42,18 +42,21 @@ def test_shipped_provider_tokens_are_valid_ini_scalars(monkeypatch):
         ("custom-model", "off", "env-selected", "env-selected", "off"),
     ],
 )
+@pytest.mark.parametrize("timeout", ["300", "invalid"])
 def test_legacy_settings_feed_real_provider_calls(
-    model, safe, override, expected_model, expected_safe, tmp_path, monkeypatch
+    model, safe, override, expected_model, expected_safe, timeout, tmp_path, monkeypatch
 ):
     from tldw_Server_API.app.core.Claims_Extraction.claim_vector_reconciliation import reconcile_claim
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
     from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
     from tldw_Server_API.app.core.Embeddings import ChromaDB_Library
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import google
     from tldw_Server_API.tests.DB_Management.test_claim_cluster_rebuild_snapshot import seed
 
     source = tmp_path / "legacy.ini"
     source.write_text(
+        f"[Media-Processing]\npdf_conversion_timeout_seconds={timeout}\n"
         f"[Claims]\nCLAIMS_EMBED=true\nCLAIMS_EMBED_MODEL_ID={model}\n"
         "[Embeddings]\nembedding_provider=local\nembedding_model=default-encoder\n"
         "[Search-Engines]\nsearch_engine_api_url_google=https://93.184.216.34/search\n"
@@ -84,6 +87,8 @@ def test_legacy_settings_feed_real_provider_calls(
     assert embed.call_args.kwargs["texts"] == ["new"]
     assert embed.call_args.kwargs["model_id_override"] == (expected_model or "default-encoder")
 
+    # Use the settings for this file even if another test previously cached a provider config.
+    monkeypatch.setattr(google, "get_loaded_config", config.load_and_log_configs)
     fetch = Mock(return_value={"items": []})
     monkeypatch.setattr(http_client, "fetch_json", fetch)
     web_search.search_web_google(

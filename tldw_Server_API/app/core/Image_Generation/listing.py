@@ -148,6 +148,7 @@ def list_image_models_for_catalog() -> list[dict[str, Any]]:
                 logger.debug("Image backend config check failed for {}: {}", name, exc)
                 is_configured = False
 
+        supports_reference = enabled and resolve_backend_reference_image_capability(name, config=cfg).supported
         entry: dict[str, Any] = {
             "provider": "image",
             "id": f"image/{name}",
@@ -155,9 +156,12 @@ def list_image_models_for_catalog() -> list[dict[str, Any]]:
             "type": "image",
             "capabilities": {
                 "image_generation": True,
-                "image_reference_input": resolve_backend_reference_image_capability(name, config=cfg).supported,
+                "image_reference_input": supports_reference,
             },
-            "modalities": {"input": ["text"], "output": ["image"]},
+            "modalities": {
+                "input": ["text", "image"] if supports_reference else ["text"],
+                "output": ["image"],
+            },
             "is_configured": bool(is_configured),
         }
 

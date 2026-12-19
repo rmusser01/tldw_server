@@ -6749,26 +6749,26 @@ class SyncV2Service:
             blob_store.discard_upload(upload_id)
             raise SyncStoreError("Sync blob upload session has expired")
         try:
-            storage_key = blob_store.write_upload_chunk(
+            with blob_store.stage_upload_chunk(
                 upload_id=upload_id,
                 chunk_index=chunk_index,
                 payload=chunk_payload,
                 expected_hash=chunk_hash,
-            )
+            ) as staged:
+                return self.store.record_blob_chunk(
+                    SyncBlobChunkCreate(
+                        upload_id=upload_id,
+                        dataset_id=dataset_id,
+                        chunk_index=chunk_index,
+                        offset_bytes=offset_bytes,
+                        size_bytes=len(chunk_payload),
+                        chunk_hash=chunk_hash,
+                        storage_key=staged.storage_key,
+                    ),
+                    publish=staged.publish,
+                )
         except SyncBlobStoreError as exc:
             raise SyncStoreError(str(exc)) from exc
-        try:
-            return self.store.record_blob_chunk(
-                SyncBlobChunkCreate(
-                    upload_id=upload_id,
-                    dataset_id=dataset_id,
-                    chunk_index=chunk_index,
-                    offset_bytes=offset_bytes,
-                    size_bytes=len(chunk_payload),
-                    chunk_hash=chunk_hash,
-                    storage_key=storage_key,
-                )
-            )
         except SyncStoreError:
             # The deadline can pass between the check above and the store's own check.
             # The session is then dead, so discard its staged chunks rather than leave

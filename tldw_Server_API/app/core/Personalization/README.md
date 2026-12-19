@@ -60,6 +60,8 @@ Personalization provides opt-in user memory and companion-context helpers for pr
 - Adjacent features record explicit activity through `companion_activity.py`; derivation helpers turn that activity into bounded knowledge cards, goals, reflections, and follow-up prompts.
 - `companion_context.py` ranks and formats a compact context bundle for chat/persona callers without exposing the entire activity log.
 - The reflection scheduler enqueues daily and weekly Jobs with deterministic idempotency keys; worker code generates reflections and optional notification items.
+- Once a slot commits, retries honor its stored title, summary and delivery decision even if activity changes. Legacy slots without a decision default to delivered. The notification key is stable per owner, cadence and slot.
+- Reflection cleanup captures one owner's IDs, removes linked notifications first, then deletes only those reflections in bounded batches. Delivery and cleanup both reserve the Personalization write transaction before writing Collections. If either step fails, the unfinished batch retains its reflection IDs for retry. Counts include only rows deleted by the current call.
 - Lifecycle helpers purge or rebuild derived scopes while keeping raw activity unless a full purge path is requested.
 
 ### State And Data

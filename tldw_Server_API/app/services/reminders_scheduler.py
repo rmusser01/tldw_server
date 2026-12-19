@@ -3,6 +3,8 @@ Reminders scheduler service.
 
 Cron/date scheduler that enqueues due reminder task jobs into the core Jobs
 pipeline and persists next-run bookkeeping in the per-user Collections DB.
+A rescan retains unchanged timers and leaves due slots to their callbacks.
+Registration retries missing bookkeeping without replacing the timer.
 
 Env:
   REMINDERS_SCHEDULER_ENABLED=true -> start service at app startup
@@ -22,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as core_settings
@@ -87,6 +90,21 @@ def _normalize_slot_to_utc_iso(slot: datetime, *, timezone_name: str | None = No
     return slot.astimezone(timezone.utc).isoformat()
 
 
+def _same_reminder_trigger(current: CronTrigger | DateTrigger, desired: CronTrigger | DateTrigger) -> bool:
+    """Compare the effective schedule, including sub-second dates and explicit offsets."""
+    if isinstance(current, DateTrigger) and isinstance(desired, DateTrigger):
+        current_date: datetime = current.run_date
+        desired_date: datetime = desired.run_date
+        return current_date.isoformat() == desired_date.isoformat()
+    return (
+        isinstance(current, CronTrigger)
+        and isinstance(desired, CronTrigger)
+        and current.timezone == desired.timezone
+        # APScheduler range expression equality omits the step (1-59/5 vs 1-59/7).
+        and str(current) == str(desired)
+    )
+
+
 class _RemindersScheduler:
     def __init__(self) -> None:
         self._aps: AsyncIOScheduler | None = None
@@ -95,6 +113,7 @@ class _RemindersScheduler:
         self._started = False
         self._rescan_task: asyncio.Task | None = None
         self._jobs = JobManager()
+        self._pending_due_writes: dict[str, tuple[int, str | None, str | None]] = {}
 
     async def start(self) -> None:
         async with self._lock:
@@ -145,6 +164,7 @@ class _RemindersScheduler:
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     db.close()
             self._db_cache.clear()
+            self._pending_due_writes.clear()
             logger.info("Reminders scheduler stopped")
 
     def _get_db(self, user_id: int) -> CollectionsDatabase:
@@ -191,6 +211,7 @@ class _RemindersScheduler:
                     continue
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     self._aps.remove_job(job.id)
+                self._pending_due_writes.pop(job.id, None)
         except _NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -205,10 +226,12 @@ class _RemindersScheduler:
             except KeyError:
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     self._aps.remove_job(task_id)
+                self._pending_due_writes.pop(task_id, None)
                 return
             if not task.enabled:
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     self._aps.remove_job(task_id)
+                self._pending_due_writes.pop(task_id, None)
                 return
             self._add_job(task, int(user_id))
 
@@ -219,6 +242,7 @@ class _RemindersScheduler:
                 return
             with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                 self._aps.remove_job(task_id)
+            self._pending_due_writes.pop(task_id, None)
 
     def _add_job(self, task: ReminderTaskRow, user_id: int | None = None) -> None:
         if not self._aps:
@@ -228,19 +252,31 @@ class _RemindersScheduler:
             trigger = build_reminder_trigger(
                 task.schedule_kind, task.run_at, task.cron, task.timezone or os.getenv("REMINDERS_SCHEDULER_TZ", "UTC"),
             )
-            job = self._aps.add_job(
-                self._run_task_schedule,
-                trigger=trigger,
-                id=task.id,
-                args=[task.id, effective_uid],
-                replace_existing=True,
-                max_instances=1,
-                coalesce=True,
-                misfire_grace_time=300,
-            )
-            self._get_db(effective_uid).update_reminder_task(
-                task.id, {"next_run_at": job.next_run_time.isoformat() if job.next_run_time else None},
-            )
+            job = self._aps.get_job(task.id)
+            args = (task.id, effective_uid)
+            changed = not job or job.args != args or not _same_reminder_trigger(job.trigger, trigger)
+            if changed:
+                job = self._aps.add_job(
+                    self._run_task_schedule,
+                    trigger=trigger,
+                    id=task.id,
+                    args=args,
+                    replace_existing=True,
+                    max_instances=1,
+                    coalesce=True,
+                    misfire_grace_time=300,
+                )
+            due = job.next_run_time.isoformat() if job.next_run_time else None
+            pending = self._pending_due_writes.pop(task.id, None)
+            write = (effective_uid, task.next_run_at, due)
+            # A callback owns the previous slot once APS advances. Retry a failed
+            # edit only while both the stored slot and the timer are unchanged.
+            if not changed and task.next_run_at and pending != write:
+                return
+            if task.next_run_at != due:
+                self._pending_due_writes[task.id] = write
+                self._get_db(effective_uid).update_reminder_task(task.id, {"next_run_at": due})
+                self._pending_due_writes.pop(task.id)
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Reminders scheduler failed to add task {}: {}", task.id, exc)
 

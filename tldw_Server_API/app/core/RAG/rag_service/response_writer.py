@@ -151,10 +151,10 @@ def get_writer_depth_policy(
         target_word_max = 3000
         if token_budget is not None and token_budget < quality_required_tokens:
             degraded = True
-            # Keep lower bound practical while encouraging depth.
-            est_words = max(600, int(token_budget * 0.75))
-            target_word_min = est_words
-            target_word_max = max(est_words + 200, int(est_words * 1.25))
+            # Use the estimate as an upper bound. Keep the full report's 2:3
+            # range so the writer has room for citations and formatting.
+            target_word_max = max(1, token_budget * 3 // 4)
+            target_word_min = max(1, target_word_max * 2 // 3)
 
     return {
         "mode": normalized_mode,
@@ -200,12 +200,14 @@ def build_writer_system_prompt(
         token_budget = policy.get("max_generation_tokens")
         target_range = policy.get("target_word_range", [2000, 3000])
         if degraded:
+            # Omit the full report's competing minimum and seven required sections.
+            base = _WRITER_BASE_RULES + "\n\n## Mode: Quality (Budget Limited)"
             budget_adaptation = f"""
 
 ## Budget Adaptation
 - Available max generation tokens: {token_budget}
 - A strict 2000+ word minimum is likely not feasible under this cap
-- Produce the deepest possible report within budget, prioritizing high-signal analysis
+- Lead with the most important finding and include only evidence that fits
 - Target approximately {target_range[0]}-{target_range[1]} words while preserving citations"""
         else:
             if token_budget is not None:

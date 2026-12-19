@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import hmac
 import hashlib
@@ -52,6 +53,9 @@ async def test_webhook_step_signing_redirect_and_size_limit(monkeypatch, tmp_pat
 
         def __exit__(self, exc_type, exc, tb):
             return False
+
+        def stream(self, *args, **kwargs):
+            return closing(self.request(*args, **kwargs))
 
         def request(self, method, url, headers=None, content=None, params=None, **kwargs):
             calls.append({"method": method, "url": url, "headers": headers or {}, "content": content})

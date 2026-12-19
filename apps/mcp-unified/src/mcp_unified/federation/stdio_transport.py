@@ -12,6 +12,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from mcp_unified.federation.models import (
     BrokeredExternalCredential,
     ExternalToolCallResult,
@@ -487,11 +489,14 @@ class StdioExternalTransport:
         proc = self._proc
         if proc is None or proc.stderr is None:
             return
-        while True:
-            line = await proc.stderr.readline()
-            if not line:
-                return
-            self._stderr_bytes += len(line)
+        try:
+            # Diagnostics have no framing. Count bytes without retaining their contents.
+            while size := len(await proc.stderr.read(64 * 1024)):
+                self._stderr_bytes += size
+        except Exception:  # noqa: BLE001 - a reader error may include diagnostic content.
+            logger.warning("External stdio stderr drain failed")
+            if self._proc is proc:
+                self._schedule_process_cleanup(proc)
 
     def _build_child_env(self) -> dict[str, str]:
         child_env: dict[str, str] = {}
@@ -537,13 +542,13 @@ class StdioExternalTransport:
                 reason_code="unsupported_transport",
                 server_id=server.id,
             )
-        command = tuple(str(part).strip() for part in server.command if str(part).strip())
-        if not command:
+        if not server.command or not server.command[0].strip():
             raise StdioExternalTransportError(
                 "External stdio transport requires a non-empty command",
                 reason_code="missing_command",
                 server_id=server.id,
             )
+        command = (server.command[0].strip(), *server.command[1:])
         env_names = {str(name).strip() for name in server.env_allowlist}
         if cls._requires_path_lookup(command[0]) and "PATH" not in env_names:
             raise StdioExternalTransportError(

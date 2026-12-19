@@ -3,11 +3,13 @@ Workflows Scheduler service
 
 Provides a lightweight recurring scheduler (cron-based) that enqueues
 `workflow_run` tasks into the core Scheduler and persists definitions
-in the Workflows Scheduler DB.
+in the Workflows Scheduler DB. Watchlist jitter belongs to the active trigger.
+Skipped runs report that timer's next occurrence, including its actual delay.
 
 Env:
   WORKFLOWS_SCHEDULER_ENABLED=false  -> opt out of startup (enabled by default)
   WORKFLOWS_SCHEDULER_TZ=<IANA>      -> default timezone (e.g., UTC)
+  WATCHLISTS_SCHEDULER_JITTER_SEC=90 -> maximum watchlist delay in seconds (0 disables)
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDa
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
+from tldw_Server_API.app.core.config_sections.workflows import scheduled_virtual_keys_enabled
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
 )
@@ -161,9 +164,12 @@ def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigg
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
 
-def _next_run_iso(schedule: WorkflowSchedule) -> str | None:
-    """Next fire time of ``schedule`` as ISO text, or None when it cannot be computed."""
+def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None = None) -> str | None:
+    """Use the registered fire time, including jitter, or estimate for a direct run."""
     try:
+        job = scheduler.get_job(schedule.id) if scheduler is not None else None
+        if job is not None:
+            return job.next_run_time.isoformat() if job.next_run_time else None
         trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
@@ -795,7 +801,7 @@ class _WFRecurringScheduler:
         if await blocked_owners.owner_blocked_async(user_id):
             logger.debug("Workflows scheduler: ACP schedule {} skipped, owner {} is {}", schedule_id, user_id, blocked_owners.OWNER_BLOCKED_REASON)
             try:
-                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s, self._aps))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
             return
@@ -890,7 +896,7 @@ class _WFRecurringScheduler:
         if await blocked_owners.owner_blocked_async(owner_user_id):
             logger.debug("Workflows scheduler: schedule {} skipped, owner {} is {}", schedule_id, owner_user_id, blocked_owners.OWNER_BLOCKED_REASON)
             try:
-                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s, self._aps))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for {schedule_id}: {e}")
             return
@@ -913,30 +919,10 @@ class _WFRecurringScheduler:
                 skipped_status = None if sessions else "skipped_offline"
             if skipped_status is not None:
                 try:
-                    db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s))
+                    db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s, self._aps))
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug("Failed to record {} for schedule {} ({})", skipped_status, schedule_id, type(exc).__name__)
                 return
-        # Optionally mint a short-lived, scoped bearer token and inject into run secrets
-        try:
-            use_vk = env_flag_enabled("WORKFLOWS_MINT_VIRTUAL_KEYS")
-            if use_vk:
-                from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
-                from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-                settings = _get_settings()
-                jwt_svc = JWTService(settings)
-                ttl = int(os.getenv("WORKFLOWS_VIRTUAL_KEY_TTL_MIN", "15") or 15)
-                token = jwt_svc.create_virtual_access_token(
-                    user_id=owner_user_id,
-                    username=str(owner_user_id),
-                    role="user",
-                    scope="workflows",
-                    ttl_minutes=ttl,
-                    schedule_id=str(schedule_id),
-                )
-                payload["secrets"] = {"jwt": token}
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as _vk_e:
-            logger.debug(f"Scheduler: virtual-key minting disabled/failed: {_vk_e}")
         try:
             if self._core_scheduler is None:
                 logger.warning("Core Scheduler not initialized; skipping schedule run")
@@ -968,6 +954,14 @@ class _WFRecurringScheduler:
                     latest = db.get_schedule(s.id)
                     if latest is None or latest.managed_watchlist_job_id is not None:
                         return None
+            # The worker verifies the live schedule after both queue waits.
+            if (
+                handler_name == "workflow_run"
+                and s.workflow_id is not None
+                and not s.acp_config_json
+                and scheduled_virtual_keys_enabled()
+            ):
+                payload["virtual_key_schedule_id"] = s.id
             await ensure_schedule_queue_worker(self._core_scheduler, queue_name)
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
