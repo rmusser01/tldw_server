@@ -420,6 +420,59 @@ def _cleanup_temp_target_sync(fd: int, temp_path: str) -> None:
         os.unlink(temp_path)
 
 
+class _UploadTempTarget:
+    """Coordinate temp-file prepare/write/finalize/cleanup across event loop and worker threads."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fd: int | None = None
+        self._temp_path: str | None = None
+        self._closed = False
+        self._abandoned = False
+
+    def prepare_sync(self, target: str) -> int:
+        fd, temp_path, existing_size = _prepare_temp_target_sync(target)
+        with self._lock:
+            if not self._abandoned:
+                self._fd = fd
+                self._temp_path = temp_path
+                return existing_size
+        _cleanup_temp_target_sync(fd, temp_path)
+        return 0
+
+    def write_sync(self, chunk: bytes) -> None:
+        with self._lock:
+            if self._abandoned or self._closed or self._fd is None:
+                return
+            _write_fd_chunk_sync(self._fd, chunk)
+
+    def finalize_sync(self, target: str) -> None:
+        with self._lock:
+            if self._abandoned or self._closed or self._fd is None or self._temp_path is None:
+                return
+            fd = self._fd
+            temp_path = self._temp_path
+            self._fd = None
+            self._closed = True
+            _finalize_temp_target_sync(fd, temp_path, target)
+            self._temp_path = None
+
+    def cleanup_sync(self) -> None:
+        with self._lock:
+            self._abandoned = True
+            fd = self._fd
+            temp_path = self._temp_path
+            self._fd = None
+            self._temp_path = None
+            self._closed = True
+            if fd is not None:
+                with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                    os.close(fd)
+            if temp_path is not None:
+                with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                    os.unlink(temp_path)
+
+
 def _make_directory_sync(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
@@ -993,9 +1046,10 @@ async def upload_files(
                 *,
                 workspace_used: int,
             ) -> tuple[int, int]:
-                fd, temp_path, existing_size = await asyncio.to_thread(_prepare_temp_target_sync, target)
+                temp_target = _UploadTempTarget()
                 file_bytes = 0
                 try:
+                    existing_size = await asyncio.to_thread(temp_target.prepare_sync, target)
                     while True:
                         chunk = await upload.read(chunk_size)
                         if not chunk:
@@ -1003,12 +1057,13 @@ async def upload_files(
                         next_total = workspace_used - existing_size + file_bytes + len(chunk)
                         if next_total > cap_bytes:
                             raise HTTPException(status_code=413, detail="workspace_cap_exceeded")
-                        await asyncio.to_thread(_write_fd_chunk_sync, fd, chunk)
+                        await asyncio.to_thread(temp_target.write_sync, chunk)
                         file_bytes += len(chunk)
-                    await asyncio.to_thread(_finalize_temp_target_sync, fd, temp_path, target)
+                    await asyncio.to_thread(temp_target.finalize_sync, target)
                     return file_bytes, workspace_used - existing_size + file_bytes
-                except Exception:
-                    await asyncio.to_thread(_cleanup_temp_target_sync, fd, temp_path)
+                except BaseException:
+                    cleanup = asyncio.get_running_loop().run_in_executor(None, temp_target.cleanup_sync)
+                    await asyncio.shield(cleanup)
                     raise
 
             workspace_used = await asyncio.to_thread(_workspace_usage_bytes_sync, ws_root)
