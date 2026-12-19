@@ -21,12 +21,15 @@ def _spec(base_image: str | None) -> RunSpec:
 
 
 @pytest.fixture
-def created_configs(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+def created_configs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict]:
     """Record the YAML consumed by limactl and simulate a successful shell."""
     configs: list[dict] = []
+    limactl = str(tmp_path / "Host Tools" / "limactl")
+    monkeypatch.setattr(lima_runner.shutil, "which", lambda name: limactl if name == "limactl" else None)
 
     def run(args: list[str], **kwargs: object) -> SimpleNamespace:
-        if args[:2] == ["limactl", "create"]:
+        assert args[0] == limactl
+        if args[1] == "create":
             configs.append(yaml.safe_load(Path(args[-1]).read_text(encoding="utf-8")))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
