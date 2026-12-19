@@ -591,7 +591,7 @@ async def test_late_selected_output_moderation_requires_durable_audit(monkeypatc
     )
     monkeypatch.setattr(chat_service, "_capture_moderation_review_item_safely_async", AsyncMock())
     text, blocked = await moderation_pipeline._apply_stream_output_policies(
-        call, "answer", enforce_resolved_action=True
+        call, "answer", require_policy_check=True
     )
     assert (text, blocked) == ((None, True) if action == "block" else ("safe text", False))
     with pytest.raises(StopStreamWithError) as error:
