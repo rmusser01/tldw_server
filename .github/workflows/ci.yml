@@ -894,6 +894,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_llm_usage_endpoints.py
               tldw_Server_API/tests/Admin/test_admin_llm_usage_reads.py
+              tldw_Server_API/tests/Admin/test_manual_usage_aggregate.py
           - name: admin-maintenance-misc
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
@@ -2767,6 +2768,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_llm_usage_endpoints.py
               tldw_Server_API/tests/Admin/test_admin_llm_usage_reads.py
+              tldw_Server_API/tests/Admin/test_manual_usage_aggregate.py
           - name: admin-maintenance-misc
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
@@ -4311,6 +4313,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_llm_usage_endpoints.py
               tldw_Server_API/tests/Admin/test_admin_llm_usage_reads.py
+              tldw_Server_API/tests/Admin/test_manual_usage_aggregate.py
           - name: admin-maintenance-misc
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
