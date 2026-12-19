@@ -119,7 +119,7 @@ def downweight_injection_docs(docs: list[Document], strength: float = 0.5) -> di
 # -------------------- Numeric fidelity check --------------------
 
 _NUMERIC_RE = re.compile(
-    r"\b(\d{1,3}(?:[\,\._]\d{3})*|\d+(?:\.\d+)?)(?:\s*(%|k|m|b))?(?=[^0-9A-Za-z]|$)",
+    r"\b((?:\d{1,3}(?:[,_]\d{3})+|\d+)(?:\.\d+)?)(?:\s*(%|k|m|b))?(?=[^0-9A-Za-z]|$)",
     re.IGNORECASE,
 )
 
@@ -134,6 +134,8 @@ _WORD_MULTIPLIERS = {
     "percent": "%",
     "percentage": "%",
 }
+
+_QUANTITY_RE = re.compile(_NUMERIC_RE.pattern + r"(?:\s+(millions?|billions?|thousands?|percent(?:age)?)\b)?", re.I)
 
 # Currency symbols to strip for normalization
 _CURRENCY_PREFIX = set("$€£¥₩₹")
@@ -164,19 +166,15 @@ def _extract_numeric_tokens(text: str) -> set[str]:
     - Strips currency symbols
     """
     s = _clip_guardrail_text(text)
-    toks = [m.group(0) for m in _NUMERIC_RE.finditer(s)]
-    # Handle simple word multipliers like "3 million" or "5 percent"
+    # Parse the quantity once. "1.5 million" must not also assert a separate 1.5.
     try:
-        word_pairs = re.findall(
-            r"(\d+(?:\.\d+)?)\s+(million|millions|billion|billions|thousand|thousands|percent|percentage)\b",
-            s,
-            re.IGNORECASE,
-        )
-        for num, word in word_pairs:
-            unit = _WORD_MULTIPLIERS.get(word.lower(), "")
-            toks.append(f"{num}{unit}")
+        toks = [
+            number + (suffix or _WORD_MULTIPLIERS.get(word.lower(), ""))
+            for number, suffix, word in re.findall(_QUANTITY_RE, s)
+        ]
     except (TypeError, re.error):
         logger.debug("Guardrail numeric word-pair extraction failed")
+        toks = [m.group(0) for m in _NUMERIC_RE.finditer(s)]
     base: set[str] = set()
     expanded: set[str] = set()
     for raw in toks:
@@ -187,19 +185,7 @@ def _extract_numeric_tokens(text: str) -> set[str]:
         if re.fullmatch(r"\d", nrm):
             continue
         base.add(nrm)
-        # Add canonical numeric form (strip separators and dot) for matching
-        try:
-            canon = nrm
-            unit = canon[-1] if canon and canon[-1] in {"k", "m", "b", "%"} else ""
-            if not unit:  # only for plain numbers
-                core = canon.replace(",", "").replace("_", "").replace(".", "")
-                if core and core.isdigit():
-                    expanded.add(core)
-        except (TypeError, ValueError) as numeric_error:
-            logger.debug(
-                "Guardrail numeric canonicalization failed",
-                error_type=type(numeric_error).__name__,
-            )
+        # Never alias a decimal to an integer by removing its decimal point.
         # Add expansion for k/m/b to canonical integer string for matching against raw numbers
         try:
             unit = nrm[-1] if nrm and nrm[-1] in {"k", "m", "b", "%"} else ""

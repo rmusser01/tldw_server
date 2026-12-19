@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 )
 from tldw_Server_API.app.core.LLM_Calls.error_utils import (
     build_sanitized_chat_error,
+    privacy_safe_chat_error,
     raise_chat_error_from_http,
 )
 from tldw_Server_API.app.core.LLM_Calls.providers.base import ChatProvider
@@ -177,13 +178,14 @@ def _httpx_429(content: bytes, *, read: bool = True) -> httpx.HTTPStatusError:
     ("content", "read", "expected"),
     [
         (json.dumps(_SPENT_QUOTA_BODY).encode(), True, True),
+        (json.dumps({"error": {"code": "credit_balance_exhausted"}}).encode(), True, True),
         (json.dumps({"error": {"type": "tokens", "code": "rate_limit_exceeded"}}).encode(), True, False),
         (json.dumps({"error": {"code": ["insufficient_quota"]}}).encode(), True, False),
         (json.dumps({"error": "insufficient_quota"}).encode(), True, False),
         (b"insufficient_quota", True, False),
         (json.dumps(_SPENT_QUOTA_BODY).encode(), False, False),
     ],
-    ids=["insufficient-quota", "rate-limit", "list-code", "string-error", "not-json", "unread-body"],
+    ids=["insufficient-quota", "spent-credits", "rate-limit", "list-code", "string-error", "not-json", "unread-body"],
 )
 def test_a_rate_limit_says_whether_the_billing_quota_is_spent(
     content: bytes,
@@ -196,6 +198,9 @@ def test_a_rate_limit_says_whether_the_billing_quota_is_spent(
     assert normalized.status_code == 429
     assert normalized.quota_exhausted is expected
     assert "private-quota-body" not in repr(vars(normalized))
+    safe = privacy_safe_chat_error("openai", normalized)
+    assert isinstance(safe, ChatRateLimitError)
+    assert safe.quota_exhausted is expected
 
 
 def test_requests_adapters_keep_the_spent_quota_signal() -> None:

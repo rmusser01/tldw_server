@@ -476,6 +476,50 @@ def test_e2e_required_explicitly_loads_pytest_asyncio_plugin() -> None:
     assert "-p pytest_asyncio.plugin" in retry["run"]
 
 
+def _assert_browser_runner_supports_locked_playwright(runner: str, lock: str) -> None:
+    """Ubuntu 26 requires the Playwright upgrade accepted in TASK-15552."""
+    if runner in {"ubuntu-22.04", "ubuntu-24.04"}:
+        return
+    assert runner in {"ubuntu-latest", "ubuntu-26.04"}
+    versions = re.findall(
+        r'^\s*"[^"]+":\s*\["(@playwright/test|playwright|playwright-core)@(\d+)\.(\d+)\.(\d+)"',
+        lock,
+        re.MULTILINE,
+    )
+    assert {name for name, *_ in versions} == {"@playwright/test", "playwright", "playwright-core"}
+    assert all(tuple(map(int, version)) >= (1, 61, 0) for _, *version in versions)
+
+
+@pytest.mark.parametrize(
+    ("runner", "versions", "supported"),
+    [
+        ("ubuntu-24.04", [], True),
+        ("ubuntu-22.04", ["1.58.0"] * 3, True),
+        ("ubuntu-latest", ["1.65.1"] * 3, True),
+        ("ubuntu-26.04", ["1.61.0"] * 3, True),
+        ("ubuntu-latest", ["1.60.0"] * 3, False),
+        ("ubuntu-latest", ["1.65.1", "1.65.1", "1.58.0"], False),
+        ("ubuntu-latest", ["1.65.1"] * 3 + ["1.58.0"], False),
+        ("ubuntu-latest", [], False),
+        ("ubuntu-latest", ["1.65.1"] * 2, False),
+        ("ubuntu-28.04", ["1.65.1"] * 3, False),
+    ],
+)
+def test_browser_runner_guard_rejects_unsupported_or_incomplete_locks(
+    runner: str, versions: list[str], supported: bool,
+) -> None:
+    names = ["@playwright/test", "playwright", "playwright-core", "playwright-core"]
+    lock = "\n".join(
+        f'"package-{index}": ["{name}@{version}", "", {{}}],'
+        for index, (name, version) in enumerate(zip(names, versions))
+    )
+    if supported:
+        _assert_browser_runner_supports_locked_playwright(runner, lock)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_browser_runner_supports_locked_playwright(runner, lock)
+
+
 LINUX_NATIVE_SCRAPING_JOBS = ("full-suite-linux-312-shards", "full-suite-linux-313-shards")
 
 
@@ -523,14 +567,9 @@ def test_playwright_browser_jobs_use_supported_ubuntu_image(
     workflow_name: str, job_name: str
 ) -> None:
     job = _load(f".github/workflows/{workflow_name}")["jobs"][job_name]
-    locked = re.search(
-        r'"playwright": \["playwright@(\d+)\.(\d+)\.', Path("apps/bun.lock").read_text(encoding="utf-8"),
+    _assert_browser_runner_supports_locked_playwright(
+        job["runs-on"], Path("apps/bun.lock").read_text(encoding="utf-8")
     )
-    assert locked is not None
-    supported = {"ubuntu-22.04", "ubuntu-24.04"}
-    if tuple(map(int, locked.groups())) >= (1, 61):
-        supported.update({"ubuntu-latest", "ubuntu-26.04"})
-    assert job["runs-on"] in supported
 
 
 def test_playwright_browser_job_inventory_is_complete() -> None:
@@ -1297,6 +1336,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         }
         assert shard_path_sets["media-core-documents"] == {
             "tldw_Server_API/tests/Media/test_document*.py",
+            "tldw_Server_API/tests/Media/test_pdf_page_provenance.py",
             "tldw_Server_API/tests/Media/test_pdf_text_normalization.py",
         }
         assert shard_path_sets["media-core-api"] == {
@@ -1355,6 +1395,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_ms_g_eval_validation.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py",
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py",
         }
         assert shard_path_sets["media-ingestion-new-unit-persistence"] == {
@@ -1688,6 +1729,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_context_api.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_job_status.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py",
+            "tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py",
             "tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py",
@@ -2929,3 +2971,8 @@ def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() 
         ):
             assert command in script
         assert steps.index(install) < steps.index(_get_step(steps, "Run release OS shard tests"))
+
+
+def test_broad_ci_workflow_stays_within_file_budget() -> None:
+    """Catch oversized matrices locally before Actions can reject the whole workflow."""
+    assert Path(".github/workflows/ci.yml").stat().st_size < 500_000

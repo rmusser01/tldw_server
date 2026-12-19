@@ -1,0 +1,931 @@
+"""Canonical context expansion preserves source identity and exact locations."""
+
+import asyncio
+import hashlib
+import threading
+from contextlib import nullcontext
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+
+class ParentReader:
+    def __init__(self, content, *, visible=True, mapped=True):
+        self.content = content
+        self.visible = visible
+        self.rows = []
+        self.reads = []
+        midpoint = len(content) // 2
+        self.metadata = {
+            "page_map_content_hash": hashlib.sha256(content.encode()).hexdigest() if mapped else "stale",
+            "page_map": [
+                {"page_number": 1, "start_char": 0, "end_char": midpoint, "printed_page_label": "12"},
+                {"page_number": 2, "start_char": midpoint, "end_char": len(content), "printed_page_label": "13"},
+            ],
+        }
+
+    def get_media_by_id(self, media_id, **kwargs):
+        self.reads.append(("parent", media_id))
+        return {"id": media_id, "content": "obsolete parent text"} if self.visible else None
+
+    def get_scoped_media_by_id(self, media_id, **kwargs):
+        return self.get_media_by_id(media_id, **kwargs)
+
+    def get_document_version(self, **kwargs):
+        self.reads.append(("version", kwargs["media_id"]))
+        return {"content": self.content, "safe_metadata": self.metadata}
+
+    def get_unvectorized_chunks_in_range(self, media_id, start_index, end_index):
+        self.reads.append(("siblings", start_index, end_index))
+        return [row for row in self.rows if start_index <= row["chunk_index"] <= end_index]
+
+
+class OwnedParentReader(ParentReader):
+    def __init__(self, content, **overrides):
+        super().__init__(content)
+        self.parent = {"id": 1, "type": "pdf", "title": "Owned policy source", "url": "owned-source.pdf", **overrides}
+
+    def get_media_by_id(self, media_id, **kwargs):
+        self.reads.append(("parent", media_id))
+        return self.parent
+
+
+def seed(content, start, end, **metadata):
+    return Document(
+        id="chunk-5",
+        content=content[start:end],
+        score=0.8,
+        chunk_index=5,
+        start_char=start,
+        end_char=end,
+        page_number=88,
+        metadata={
+            "media_id": "1",
+            "chunk_index": 5,
+            "start_char": start,
+            "end_char": end,
+            "page_number": 88,
+            "page_spans": [{"page_number": 88}],
+            **metadata,
+        },
+    )
+
+
+async def expand(documents, db, **options):
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import expand_media_context
+
+    # Ordinary fixture cases run as the authenticated owner; visibility tests
+    # supply their own narrowed scope and the missing-authority test calls directly.
+    authority = nullcontext() if get_scope() is not None else scoped_context(user_id=1, is_admin=True)
+    with authority:
+        return await expand_media_context(
+            documents,
+            media_db=db,
+            **{
+                "enable_parent_expansion": True,
+                "parent_context_size": 100,
+                "include_sibling_chunks": False,
+                "sibling_window": 1,
+                **options,
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_expands_truncated_sentence_from_current_version_with_exact_pages():
+    content = "Introduction. " * 10 + "Move the office to the Department of Labor, subject to review. " + "After. " * 30
+    start = content.index("Move")
+    end = content.index(" Labor")
+    original = seed(content, start, end)
+    expanded, stats = await expand([original], ParentReader(content))
+    result = expanded[0]
+    assert "Department of Labor, subject to review." in result.content
+    assert result.content == content[result.start_char : result.end_char]
+    assert (result.id, result.score, result.chunk_index) == (original.id, original.score, original.chunk_index)
+    assert result.metadata["matched_start_char"] == start and result.metadata["matched_end_char"] == end
+    assert result.metadata["start_char"] == result.start_char and result.metadata["end_char"] == result.end_char
+    assert result.page_number == result.metadata["page_spans"][0]["page_number"] != 88
+    assert stats["context_expanded_count"] == 1
+    assert original.content == content[start:end] and original.page_number == 88
+
+
+@pytest.mark.asyncio
+async def test_neighbors_extend_seed_without_repeating_or_crossing_section_bounds():
+    content = "A" * 200 + "B" * 20 + "C" * 200
+    db = ParentReader(content)
+    db.rows = [
+        {"chunk_index": index, "start_char": start, "end_char": end, "chunk_text": content[start:end]}
+        for index, start, end in [(4, 0, 200), (5, 200, 220), (6, 220, 420)]
+    ]
+    result, stats = await expand(
+        [seed(content, 200, 220, section_start=175, section_end=250)],
+        db,
+        enable_parent_expansion=False,
+        include_sibling_chunks=True,
+    )
+    assert result[0].content == content[175:250]
+    assert ("siblings", 4, 6) in db.reads
+    assert stats["siblings_added_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_invalid_neighbor_offsets_do_not_expand():
+    content = "A" * 200 + "B" * 20 + "C" * 200
+    db = ParentReader(content)
+    db.rows = [{"chunk_index": 6, "start_char": 220, "end_char": 420, "chunk_text": "outdated text"}]
+    result, stats = await expand(
+        [seed(content, 200, 220)], db, enable_parent_expansion=False, include_sibling_chunks=True
+    )
+    assert result[0].content == content[200:220] and stats["context_expanded_count"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verification_only", [False, True])
+async def test_hidden_parent_is_removed_before_any_version_or_neighbor_read(verification_only):
+    db = ParentReader("secret", visible=False)
+    result, stats = await expand([seed("secret", 0, 6)], db,
+                                 enable_parent_expansion=not verification_only,
+                                 include_sibling_chunks=not verification_only,
+                                 verify_locations=verification_only)
+    assert result == [] and stats["context_hidden_count"] == 1
+    assert db.reads == [("parent", 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verification_only", [False, True])
+async def test_stale_seed_does_not_attach_unrelated_current_text(verification_only):
+    db = ParentReader("Swapped pages have the same length.")
+    original = seed("Original text has the same length!", 0, 20)
+    result, stats = await expand([original], db, enable_parent_expansion=not verification_only,
+                                 verify_locations=verification_only)
+    assert result[0].content == original.content and stats["context_skipped_count"] == 1
+    assert result[0].page_number is None and "page_spans" not in result[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_stale_page_hash_drops_old_pages_when_expanding_valid_text():
+    content = "Canonical source. " * 30
+    result, _ = await expand([seed(content, 100, 120)], ParentReader(content, mapped=False))
+    assert result[0].content == content[0:220]
+    assert result[0].page_number is None and "page_number" not in result[0].metadata
+    assert "page_spans" not in result[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_disabled_flags_and_nonmedia_sources_do_not_read_parent():
+    db = ParentReader("text")
+    original = seed("text", 0, 4)
+    result, _ = await expand([original], db, enable_parent_expansion=False)
+    assert result == [original] and db.reads == []
+    note = Document(id="note", content="private note", metadata={}, source=DataSource.NOTES)
+    result, _ = await expand([note], db)
+    assert result == [note] and db.reads == []
+
+
+@pytest.mark.asyncio
+async def test_notes_only_does_not_open_an_unavailable_media_database(monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service import media_context_expansion as mod
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Notes context must not open a media database")
+
+    monkeypatch.setattr(mod, "managed_media_database", forbidden)
+    note = Document(id="note", content="Note evidence", metadata={}, source=DataSource.NOTES)
+    result, _ = await mod.expand_media_context(
+        [note],
+        media_db_path="unavailable.db",
+        enable_parent_expansion=True,
+        parent_context_size=100,
+        include_sibling_chunks=True,
+        sibling_window=1,
+    )
+    assert result == [note]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_stops_before_loading_next_parent():
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    db = ParentReader("a" * 400)
+    read = db.get_media_by_id
+
+    def held(media_id, **kwargs):
+        started.set()
+        release.wait(2)
+        result = read(media_id, **kwargs)
+        finished.set()
+        return result
+
+    db.get_media_by_id = held
+    task = asyncio.create_task(expand([seed(db.content, 100, 120), seed(db.content, 200, 220, media_id="2")], db))
+    await asyncio.to_thread(started.wait, 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    await asyncio.to_thread(finished.wait, 2)
+    assert db.reads == [("parent", 1)]
+
+
+@pytest.mark.asyncio
+async def test_existing_database_path_loads_canonical_parent(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.media_db.media_database import MediaDatabase
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import expand_media_context
+
+    path = tmp_path / "media.db"
+    db = MediaDatabase(db_path=str(path), client_id="context-test")
+    try:
+        content = "One complete source sentence. " * 20
+        media_id, _, _ = db.add_media_with_keywords(title="Source", media_type="document", content=content, keywords=[])
+        with scoped_context(user_id=1, is_admin=True):
+            result, _ = await expand_media_context(
+                [seed(content, 100, 120, media_id=str(media_id))],
+                media_db_path=str(path),
+                enable_parent_expansion=True,
+                parent_context_size=100,
+                include_sibling_chunks=False,
+                sibling_window=1,
+            )
+        assert result[0].content == content[:220]
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("visibility", "team_id", "org_id", "user_id", "is_admin", "allowed"),
+    [
+        ("personal", None, None, 1, False, False),
+        ("team", 11, None, 1, False, False),
+        ("org", None, 21, 1, False, False),
+        ("personal", None, None, 2, False, True),
+        ("team", 10, None, 1, False, True),
+        ("org", None, 20, 1, False, True),
+        ("personal", None, None, 1, True, True),
+        ("personal", None, None, None, False, False),
+    ],
+)
+async def test_cached_seed_rechecks_current_source_visibility_before_reading_context(
+    media_database, monkeypatch, visibility, team_id, org_id, user_id, is_admin, allowed
+):
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.RAG.rag_service import media_context_expansion as mod
+
+    content = "Previously shared excerpt. Newly private details. " * 10
+    media_id, _, _ = media_database.add_media_with_keywords(
+        title="Visibility fixture", media_type="document", content=content, keywords=[], owner_user_id=2
+    )
+    media_database.share_media(media_id, "team", team_id=10)
+    cached_seed = seed(content, 0, 26, media_id=str(media_id))
+    with scoped_context(user_id=1, team_ids=[10], org_ids=[20]):
+        initial, _ = await expand([cached_seed], media_database)
+    assert initial
+
+    media_database.share_media(media_id, visibility, team_id=team_id, org_id=org_id)
+    reads = []
+    get_version = mod.get_document_version
+    get_neighbors = mod.get_unvectorized_chunks_in_range
+
+    def read_version(*args, **kwargs):
+        reads.append("version")
+        return get_version(*args, **kwargs)
+
+    def read_neighbors(*args, **kwargs):
+        reads.append("neighbors")
+        return get_neighbors(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "get_document_version", read_version)
+    monkeypatch.setattr(mod, "get_unvectorized_chunks_in_range", read_neighbors)
+    with scoped_context(user_id=user_id, team_ids=[10], org_ids=[20], is_admin=is_admin):
+        result, stats = await expand([cached_seed], media_database, include_sibling_chunks=True)
+
+    assert [doc.id for doc in result] == ([cached_seed.id] if allowed else [])
+    assert reads == (["version", "neighbors"] if allowed else [])
+    assert stats["context_hidden_count"] == int(not allowed)
+
+
+@pytest.mark.asyncio
+async def test_context_without_authority_cannot_read_canonical_parent(media_database):
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import expand_media_context
+
+    assert get_scope() is None
+    content = "Unscoped fixture content. " * 10
+    media_id, _, _ = media_database.add_media_with_keywords(
+        title="No authority", media_type="document", content=content, keywords=[], owner_user_id=2
+    )
+    result, stats = await expand_media_context(
+        [seed(content, 0, 20, media_id=str(media_id))], media_db=media_database,
+        enable_parent_expansion=True, parent_context_size=100, include_sibling_chunks=False, sibling_window=1,
+    )
+    assert result == [] and stats["context_hidden_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_custom_reader_cannot_silently_ignore_scoped_lookup():
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    reader = ParentReader("Fixture content. " * 30)
+    reader.get_scoped_media_by_id = None
+    with scoped_context(user_id=1, is_admin=True), pytest.raises(TypeError, match="scoped"):
+        await expand([seed(reader.content, 100, 120)], reader)
+    assert reader.reads == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verification_only", [False, True])
+@pytest.mark.parametrize("owner_type", ["pdf", "video"])
+@pytest.mark.parametrize("cached_fields", [{}, {"title": "Spoofed title", "type": "unknown", "media_type": "video", "url": "https://untrusted.example/",
+    "source_id": "99", "source_type": "notes", "source": "notes", "evidence_origin": "web_search"}, {"type": "pdf", "media_type": "pdf",
+    "source_id": "99", "source_type": "notes", "source": "notes", "evidence_origin": "web_search"}])
+async def test_old_and_new_vector_metadata_uses_verified_owning_row_without_extra_reads(verification_only, owner_type, cached_fields):
+    content = "Canonical PDF policy paragraph. " * 20
+    db = OwnedParentReader(content, type=owner_type)
+    first, second = seed(content, 100, 120, **cached_fields), seed(content, 150, 170, **cached_fields)
+    results, _ = await expand([first, second], db, enable_parent_expansion=not verification_only, verify_locations=verification_only)
+    for result in results:
+        assert {key: result.metadata[key] for key in ("media_id", "source_id", "source_type", "source", "evidence_origin", "type", "media_type", "title", "url")} == {
+            "media_id": "1", "source_id": "1", "source_type": "media_db", "source": "media_db", "evidence_origin": "local_library",
+            "type": owner_type, "media_type": owner_type, "title": "Owned policy source", "url": "owned-source.pdf"}
+        assert result.content == content[result.start_char:result.end_char]
+    assert (results[0].id, results[0].score, results[0].chunk_index) == (first.id, first.score, first.chunk_index)
+    assert db.reads == [("parent", 1), ("version", 1)]
+    assert first.metadata.get("title") == cached_fields.get("title")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_fields", [{"deleted": True}, {"is_trash": True}, {"system_operation_id": "internal"}, {"id": 2}])
+async def test_unusable_or_mismatched_owner_never_enriches_or_reads_version(parent_fields):
+    content = "Hidden source text. " * 20
+    db = OwnedParentReader(content, **parent_fields)
+    result, stats = await expand([seed(content, 100, 120)], db, verify_locations=True)
+    assert result == []
+    assert stats["context_hidden_count"] == 1
+    assert db.reads == [("parent", 1)]
+
+
+@pytest.mark.asyncio
+async def test_mismatched_seed_is_not_given_verified_parent_metadata():
+    db = OwnedParentReader("Changed canonical paragraph. " * 20)
+    original = seed("Old paragraph. " * 40, 100, 120)
+    results, stats = await expand([original], db, verify_locations=True)
+    assert results[0].content == original.content
+    assert results[0].page_number is None and "page_spans" not in results[0].metadata
+    assert "media_type" not in results[0].metadata and "title" not in results[0].metadata
+    assert stats["context_skipped_count"] == 1
+    assert db.reads == [("parent", 1), ("version", 1)]
+
+
+@settings(max_examples=20, deadline=None)
+@given(st.text(min_size=220, max_size=600), st.integers(min_value=100, max_value=2000))
+def test_expansion_always_preserves_exact_substring_and_bounded_sides(content, budget):
+    result, _ = asyncio.run(expand([seed(content, 100, 120)], ParentReader(content), parent_context_size=budget))
+    expanded = result[0]
+    assert expanded.content == content[expanded.start_char : expanded.end_char]
+    assert 0 <= 100 - expanded.start_char <= budget and 0 <= expanded.end_char - 120 <= budget
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["complete", "section", "page", "budget", "ordinary", "disabled"])
+async def test_vector_seed_inside_list_title_keeps_its_condition_and_actor(boundary):
+    prior = "Unrelated text.\n\n"
+    actor = "Until review, the board should:\n\n"
+    lead = "- l **Transfer only the funds remaining after reimbursement to "
+    if boundary == "budget":
+        lead += "the appropriate " * 30
+    if boundary == "ordinary":
+        lead = "Another paragraph about "
+    seed_text = "the reserve.** The board cannot retain these funds."
+    start = len(prior + actor + lead)
+    end = start + len(seed_text)
+    text = prior + actor + lead + seed_text + "\n\n" + "z" * end
+    db = OwnedParentReader(text)
+    cut = start - 5 if boundary == "section" else 0
+    if boundary == "page":
+        db.metadata["page_map"][0]["end_char"] = start - 1
+        db.metadata["page_map"][1]["start_char"] = start - 1
+    doc = seed(text, start, end, retrieval_method="vector", section_start=cut, section_end=end)
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=boundary != "disabled")
+    expected = len(prior) if boundary == "complete" else start
+    assert result[0].content == text[expected:end]
+    assert result[0].metadata["page_spans"][0]["start_char"] == expected
+    if expected != start:
+        assert result[0].metadata["matched_start_char"] == start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["complete", "section", "next_page", "new_paragraph", "budget", "disabled", "lexical"])
+async def test_scoped_vector_excerpt_finishes_only_its_own_sentence(boundary):
+    prefix = "The act establishes employee councils. 3. Amends labor "
+    suffix = "law to let qualifying companies elect a non-voting board representative."
+    if boundary == "new_paragraph":
+        suffix = "\n\nUnrelated material starts here."
+    if boundary == "budget":
+        suffix = "a " * 200 + "long continuation."
+    content = prefix + suffix + " Separate claims." + (" " * 200)
+    db = OwnedParentReader(content)
+    if boundary == "next_page":
+        db.metadata["page_map"][0]["end_char"] = len(prefix) + 4
+        db.metadata["page_map"][1]["start_char"] = len(prefix) + 4
+    doc = seed(content, 0, len(prefix), retrieval_method="fts" if boundary == "lexical" else "vector",
+               section_start=0, section_end=len(prefix) + 3 if boundary == "section" else len(content))
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=boundary != "disabled")
+    expected = prefix + suffix if boundary == "complete" else prefix
+    assert result[0].content == expected
+    assert result[0].end_char == result[0].metadata["end_char"] == len(expected)
+    assert result[0].metadata["page_spans"][0]["end_char"] == len(expected)
+    assert result[0].id == doc.id and doc.content == prefix
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["match", "irrelevant", "heading", "section", "page", "ordinary"])
+async def test_comparison_follows_relevant_paragraphs_only_in_the_verified_section(stop):
+    lead = "The chair manages the two offices."
+    gap = "This is background." if stop != "heading" else "## Another contributor"
+    detail = "The chair must clarify cabinet responsibilities."
+    extra = "\n\n" + gap + "\n\n" + detail
+    text = lead + extra + "\n\nSeparate." + " " * 300
+    db = OwnedParentReader(text)
+    if stop == "page":
+        db.metadata["page_map"][0]["end_char"] = len(lead) + 6
+        db.metadata["page_map"][1]["start_char"] = len(lead) + 6
+    doc = seed(text, 0, len(lead), section_start=0, chunk_type="text",
+               section_end=len(lead) + 8 if stop == "section" else len(text))
+    query = {"irrelevant": "Compare food and vegetables.", "ordinary": "What are cabinet responsibilities?"}.get(
+        stop, "Compare the chair and cabinet responsibilities."
+    )
+    result, stats = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                                 finish_pdf_sentences=True, query=query)
+    expected = lead + extra if stop == "match" else lead
+    assert result[0].content == expected
+    assert result[0].metadata["page_spans"][0]["end_char"] == len(expected)
+    assert stats["context_expanded_count"] == int(stop == "match")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["same", "page", "section", "unrelated"])
+async def test_scoped_vector_recovers_a_matching_paragraph_and_its_lead(scope):
+    lead = "For fiscal year 2031 the city assigned $90 million, of which "
+    hit = "$30 million goes to bridges."
+    paragraph = "The bridge inspectors can issue repair notices."
+    content = lead + hit + "\n\n" + paragraph + "\n\nAnother paragraph." + " " * 400
+    db = OwnedParentReader(content)
+    end = len(lead + hit)
+    if scope == "page":
+        db.metadata["page_map"][0]["end_char"] = end
+        db.metadata["page_map"][1]["start_char"] = end
+    doc = seed(content, len(lead), end, retrieval_method="vector", section_start=0,
+               section_end=end if scope == "section" else len(content))
+    query = "What can bridge inspectors do for fiscal year 2031?" if scope != "unrelated" else "Who manages airports?"
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=True, query=query)
+    expected = hit if scope == "unrelated" else lead + hit
+    if scope == "same":
+        expected += "\n\n" + paragraph
+    assert result[0].content == expected
+    assert content[result[0].start_char:result[0].end_char] == expected
+    assert result[0].metadata["page_spans"][0]["end_char"] == result[0].end_char
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["none", "section", "page", "stale", "not_scoped", "other", "wrong_columns"])
+async def test_owned_pdf_table_recovers_rows_within_verified_boundaries(limit):
+    header = "|Route|Fare|\n|---|---|\n"
+    hit = "|North|8|"
+    missing = "|South|6<br>weekdays|" if limit != "wrong_columns" else "|South|6|night|"
+    table = header + hit + "\n" + missing
+    content = "Schedule\n\n" + table + "\n\n|Other|15|" + " " * 300
+    db = OwnedParentReader(content, type="text" if limit == "other" else "pdf")
+    start = content.index(hit)
+    end = start + len(hit)
+    if limit == "page":
+        db.metadata["page_map"][0]["end_char"] = end
+        db.metadata["page_map"][1]["start_char"] = end
+    if limit == "stale":
+        db.metadata["page_map_content_hash"] = "stale"
+    doc = seed(content, start, end, chunk_type="table", section_start=start if limit == "section" else 0,
+               section_end=end if limit == "section" else len(content))
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=limit != "not_scoped")
+    expected = {"none": table, "page": header + hit, "wrong_columns": header + hit}.get(limit, hit)
+    row = result[0]
+    assert row.content == content[row.start_char:row.end_char] == expected
+    if expected != hit:
+        assert (row.metadata["matched_start_char"], row.metadata["matched_end_char"]) == (start, end)
+        assert row.metadata["page_spans"][0]["end_char"] == row.end_char
+
+
+@pytest.mark.asyncio
+async def test_table_row_budget_never_adds_a_fragment_or_leaks_a_second_table():
+    hit = "|tin|2|"
+    giant = "|ore|" + "n" * 2100 + "|"
+    content = giant + "\n" + hit + "\n|zinc|4|\n|New|Cost|\n|---|---|\n|lead|6|\n" + " " * 2500
+    doc = seed(content, content.index(hit), content.index(hit) + len(hit), chunk_type="table")
+    result, _ = await expand([doc], OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True)
+    assert result[0].content == hit + "\n|zinc|4|"
+
+
+@given(budget=st.integers(min_value=0, max_value=3500), size=st.integers(min_value=1, max_value=950))
+def test_table_neighbors_preserve_seed_and_respect_shared_character_budget(budget, size):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_neighbors
+
+    line = "|a|" + "x" * size + "|"
+    text = "\n".join([line] * 19)
+    start = (len(line) + 1) * 9
+    end = start + len(line)
+    low, high = _table_neighbors(text, start, end, 0, len(text), [{"start_char": 0, "end_char": len(text)}], budget)
+    assert 0 <= low <= start < end <= high <= len(text)
+    assert start - low + high - end <= budget
+    assert all(item == line for item in text[low:high].splitlines())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["present", "missing", "ambiguous", "unscoped", "hidden", "stale", "other", "cross_page", "covered"])
+async def test_explicit_table_locator_uses_only_unambiguous_verified_pdf_rows(case):
+    intro = "The index mentions Table 8b. City routes\n\n"
+    wrong = "**Table 8. Timetables**\n\n|City|Fare|\n|---|---|\n|Vale|30|\n\n"
+    table = "(Fares in cents)\n\n### **Table 8b. City routes**\n\n|City|Fare|\n|---|---|\n|Vale|25|\n|Grove|40|"
+    content = intro + wrong + table + "\n\nEnd of appendix.\n" + (table if case == "ambiguous" else "") + " " * 700
+    db = OwnedParentReader(content, type="text" if case == "other" else "pdf")
+    if case == "hidden":
+        db.parent["deleted"] = True
+    if case == "stale":
+        db.metadata["page_map_content_hash"] = "stale"
+    if case == "cross_page":
+        pos = content.index("|City", len(intro + wrong))
+        db.metadata["page_map"][0]["end_char"] = pos
+        db.metadata["page_map"][1]["start_char"] = pos
+    first = seed(content, 0, len(intro), retrieval_method="vector")
+    if case == "covered":
+        first = seed(content, len(intro + wrong), len(intro + wrong + table))
+    query = "Read Table 8c" if case == "missing" else "What fares does Table 8B list?"
+    result, _ = await expand([first], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=case != "unscoped", query=query)
+    if case == "hidden":
+        assert not result
+        return
+    assert len(result) == 1
+    hit = result[0]
+    if case != "present":
+        assert hit.id == first.id and hit.content == first.content
+        return
+    assert hit.content == content[hit.start_char:hit.end_char] == table
+    assert hit.metadata["page_spans"][0]["start_char"] == hit.start_char
+    assert hit.metadata["media_id"] == "1" and hit.id != first.id
+    assert "chunk_index" not in hit.metadata and hit.chunk_index is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_table_does_not_truncate_a_row_or_replace_a_different_source():
+    intro = "A general description of short routes."
+    title = "# Table 13.4 — Long routes"
+    rows = "|Route|Time|\n|---|---|\n|Central|25|"
+    content = intro + "\n\n" + title + "\n" + rows + "\n|West|" + "a" * 3700 + "|\n" + " " * 4500
+    db = OwnedParentReader(content)
+    original = seed(content, 0, len(intro), retrieval_method="vector")
+    unrelated = Document(id="personal", content="My journal", metadata={}, source=DataSource.NOTES)
+    opts = {
+        "enable_parent_expansion": False,
+        "verify_locations": True,
+        "finish_pdf_sentences": True,
+        "query": "Look up Table 13.4.",
+    }
+    result, _ = await expand([original, unrelated], db, **opts)
+    assert [d.id for d in result] == [original.id, unrelated.id]
+    result, _ = await expand([original], db, **opts)
+    assert result[0].content == title + "\n" + rows
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query, label, row", [
+    ("Read Table 9-4", "9", "|Port|18|"),
+    ("Read Table 9", "9-4", "|Port|18|"),
+    ("Read Table 9", "9.4", "|Port|18|"),
+    ("Compare Table 9 and Table 5", "9", "|Port|18|"),
+    ("Read Table 9", "9", "|Port|18|12|"),
+    ("Read Table 9", "9", "|---|---|"),
+    ("Read Table 9", "9", "|Port|18|\n\nTable 9. Inland\n|Town|Toll|\n|---|---|\n|" + "X" * 3200 + "|21|"),
+])
+async def test_table_locator_declines_partial_labels_ambiguous_or_invalid_tables(query, label, row):
+    intro = "General port access."
+    content = f"{intro}\nTable {label}. Port tolls\n|Town|Toll|\n|---|---|\n{row}\n" + " " * 4500
+    first = seed(content, 0, len(intro), retrieval_method="vector")
+    result, _ = await expand([first], OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query=query)
+    assert [doc.id for doc in result] == [first.id]
+
+
+@pytest.mark.asyncio
+async def test_table_locator_preserves_other_ranks_when_replacing_redundant_row():
+    intro = "The route network.\nPort closures.\n"
+    row = "|Bay|11|"
+    table = "Table 3. Routes\n|Port|Time|\n|---|---|\n" + row
+    content = intro + table + "\n" + " " * 400
+    row_start = content.index(row)
+    hits = [
+        seed(content, 0, intro.index("\n"), retrieval_method="vector"),
+        seed(content, row_start, row_start + len(row)),
+        seed(content, intro.index("\n") + 1, len(intro) - 1),
+    ]
+    result, _ = await expand(hits, OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query="Show Table 3.")
+    assert [doc.content for doc in result] == [table, hits[0].content, hits[2].content]
+
+@pytest.mark.asyncio
+async def test_table_locator_stops_before_new_header_and_preserves_search_score():
+    intro = "Nearby port locations."
+    table = "Table 2. Docks\n|Port|Dock|\n|---|---|\n|Vale|5|"
+    content = intro + "\n" + table + "\n|Ship|Tonnage|\n|---|---|\n|Wind|91|\n" + " " * 240
+    first = seed(content, 0, len(intro), retrieval_method="vector")
+    result, _ = await expand([first], OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query="Read Table 2")
+    assert result[0].content == table
+    assert result[0].score == first.score
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["recover", "unrelated", "ambiguous", "unmapped", "already", "page", "table", "plain"])
+async def test_missing_topic_requires_a_unique_related_paragraph_in_scoped_pdf_search(case):
+    intro = "Garden permits are reviewed annually."
+    paragraph = "The council may waive permit charges after frost damage to seedlings."
+    if case == "unrelated":
+        paragraph = "The nursery had seedlings on display."
+    if case == "table":
+        paragraph = "|Garden permits|seedlings|"
+    text = intro + "\n\nOffice locations.\n\n" + paragraph + "\n\n" + ("Another permit for seedlings." if case == "ambiguous" else "")
+    text += " " * 650
+    db = OwnedParentReader(text)
+    start = text.index(paragraph)
+    if case == "unmapped":
+        db.metadata["page_map_content_hash"] = "bad"
+    if case == "page":
+        db.metadata["page_map"][0]["end_char"] = start + 5
+        db.metadata["page_map"][1]["start_char"] = start + 5
+    docs = [seed(text, 0, len(intro), retrieval_method="vector"), seed(text, 0, len(intro))]
+    if case == "already":
+        docs[1] = seed(text, start, start + len(paragraph))
+    query = "Summarize the garden permit rules. Explain the exception for seedlings."
+    got, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                          finish_pdf_sentences=case != "plain", query=query)
+    assert len(got) == 2 and got[0].content == intro
+    if case == "recover":
+        assert got[1].content == paragraph == text[got[1].start_char:got[1].end_char]
+        assert got[1].page_number == 1
+        assert got[1].metadata["media_id"] == "1" and got[1].chunk_index is None
+    else:
+        assert [doc.content for doc in got] == [doc.content for doc in docs]
+
+
+@pytest.mark.asyncio
+async def test_missing_topic_keeps_the_only_result_for_another_requested_detail():
+    intro = "Archived correspondence."
+    second = "The closing date is April 1."
+    text = intro + "\n\nUnrelated.\n\n" + second + "\n\nGarden permits cover seedlings.\n\n" + " " * 500
+    start = text.index(second)
+    docs = [seed(text, 0, len(intro), retrieval_method="vector"), seed(text, start, start + len(second))]
+    got, _ = await expand(docs, OwnedParentReader(text), enable_parent_expansion=False, verify_locations=True,
+                          finish_pdf_sentences=True, query="Summarize the garden rules for seedlings. Give the closing date.")
+    assert second in [doc.content for doc in got]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unique", "duplicate", "different", "short", "next_page", "unbound"])
+async def test_named_caption_includes_the_final_row_only_for_a_unique_table(case):
+    """A clipped total must remain traceable to the same caption, page and version."""
+    title = "Rail Traffic by Route" if case != "short" else "Traffic"
+    table = f"# **{title} – National totals**\n\n|Route|Passengers|\n|---|---|\n|West|29|\n|All|56|"
+    text = table + "\n\n" + (table if case == "duplicate" else "") + " " * 550
+    db = OwnedParentReader(text)
+    if case == "next_page":
+        db.metadata["page_map"][0]["end_char"] = text.index("|All")
+        db.metadata["page_map"][1]["start_char"] = text.index("|All")
+    start = text.index("|Route")
+    first = seed(text, start, text.index("\n|All"))
+    name = title if case != "different" else "Rail Traffic by Region"
+    hits, _ = await expand([first], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=case != "unbound", query=f"In the {name} table, what was the total?")
+    if case == "unique":
+        assert hits[0].content == table == text[hits[0].start_char:hits[0].end_char]
+        assert hits[0].metadata["retrieval_method"] == "pdf_table_locator"
+    else:
+        assert "|All|56|" not in hits[0].content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["joined", "quoted", "wrong", "duplicate", "unrelated", "other_page", "only_hit"])
+async def test_referenced_note_is_local_unique_and_relevant(case):
+    """An incidental number or a different page must never establish a note link."""
+    head = "Late arrivals fell in the spring.<sup>6, 7</sup>"
+    definition = "7 Sampling omitted overnight services."
+    prefix = "> " if case == "quoted" else "6 Coverage changed. "
+    body = prefix + (definition if case != "wrong" else "8 Sampling omitted overnight services.")
+    text = head + "\n\nSchedules.\n\n" + body + "\n\n" + (definition if case == "duplicate" else "") + " " * 700
+    db = OwnedParentReader(text)
+    if case == "other_page":
+        db.metadata["page_map"][0]["end_char"] = text.index(body)
+        db.metadata["page_map"][1]["start_char"] = text.index(body)
+    docs = [seed(text, 0, len(head)) for _ in range(1 if case == "only_hit" else 2)]
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True, finish_pdf_sentences=True,
+                           query="Report late arrivals" if case == "unrelated" else "Why did overnight arrivals fall?")
+    assert hits[0].content == head and len(hits) == len(docs)
+    if case in {"joined", "quoted"}:
+        note = hits[1]
+        assert note.content == definition == text[note.start_char:note.end_char]
+        assert note.page_number == 1 and note.metadata["media_id"] == "1"
+    else:
+        assert all(hit.content == head for hit in hits)
+
+
+@pytest.mark.asyncio
+async def test_table_measure_above_units_is_citable_but_stays_within_its_page():
+    intro = "Annual report.\n\n"
+    subject = "### **Containers shipped overseas**\n\n"
+    table = "(Thousands of units)\n\n#### Table 5. Monthly rate\n\n|Month|Large|\n|---|---|\n|April|13|"
+    text = intro + subject + table + "\n" + " " * 450
+    db = OwnedParentReader(text)
+    first = seed(text, 0, len(intro))
+    hits, _ = await expand([first], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query="What does Table 5 show?")
+    assert hits[0].content == subject + table
+
+
+@pytest.mark.asyncio
+async def test_note_uses_redundant_slot_and_ignores_term_on_another_page():
+    """Mentioning a similar issue elsewhere cannot stand in for the linked note."""
+    main = "The ferry closed.<sup>8</sup>"
+    note = "8 Overnight sailings were suspended."
+    gap = " " * 100
+    other = "Overnight freight schedule. Weekend rates."
+    text = main + "\n\n" + note + "\n\n" + gap + other
+    db = OwnedParentReader(text)
+    docs = [
+        seed(text, 0, len(main)),
+        seed(text, text.index(other), text.index(" Weekend")),
+        seed(text, 0, len(main)),
+        seed(text, text.index("Weekend"), len(text)),
+    ]
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query="Explain overnight ferry services and weekend rates.")
+    assert [hit.content for hit in hits] == [main, "Overnight freight schedule.", note, "Weekend rates."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_note_competition_respects_reference_rank_not_physical_page_order(reverse):
+    """A lower ranked page cannot veto the unique definition of a leading hit."""
+    left = "Orchard survey.<sup>3</sup>"
+    right = "Orchard deliveries.<sup>6</sup>"
+    first = "3 Regional rates vary."
+    second = "6 Winter loads travel by rail."
+    text = (left + "\n\n" + first + "\n\n").ljust(95) + (right + "\n\n" + second + "\n\n").ljust(95)
+    docs = [seed(text, 0, len(left)), seed(text, 95, 95 + len(right))]
+    if reverse:
+        docs.reverse()
+    hits, _ = await expand([*docs, docs[0]], OwnedParentReader(text), enable_parent_expansion=False,
+                           verify_locations=True, finish_pdf_sentences=True, query="Compare regional winter shipments")
+    assert hits[-1].content == (second if reverse else first)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query, caption", [
+    ("Give the total in Coastal Ferry Fares for visitors. Explain the notes.",
+     "Coastal Ferry Fares – Visitors"),
+    ("Use the data table for Figure 7 to compare fares.", "Data table for Figure 7. Prices"),
+])
+async def test_scoped_caption_keeps_final_rows_and_only_its_referenced_definitions(query, caption):
+    """An adjacent display note must not detach a table from its verified caption."""
+    rows = "|Port|Fares<sup>1, 2</sup>|\n|---|---|\n|East|11|\n|All|21|"
+    table = f"### **{caption}**\n\n##### <u>[Rounded]</u>\n\n{rows}"
+    wanted = table + "\n\n1 Includes transfers.\n\n2 Excludes tax."
+    text = wanted + "\n\n3 Other conditions.\n\n### **Ports**\n\n" + rows + "\n\n1 No transfers." + " " * 550
+    doc = seed(text, 0, text.index("\n"), chunk_type="heading")
+    hits, _ = await expand([doc], OwnedParentReader(text), enable_parent_expansion=False,
+                           verify_locations=True, finish_pdf_sentences=True, query=query)
+    assert hits[0].content == wanted == text[hits[0].start_char:hits[0].end_char]
+
+
+@pytest.mark.parametrize("case", ["ambiguous", "unrequested", "prefix", "page", "budget"])
+def test_caption_locator_respects_caption_identity_page_and_note_budget(case):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    table = "### Data table for Figure 7. Fares\n\n|Class|Fare<sup>1</sup>|\n|---|---|\n|West|39|"
+    text = table + "\n\n1 Excludes tax.\n\n"
+    if case == "ambiguous":
+        text += table
+    query = {"prefix": "Table for Figure 70", "unrequested": "Compare Figure 7 trends"}.get(
+        case, "Use the table for Figure 7.")
+    end = len(table) + 6 if case == "page" else len(text)
+    limit = len(table) + 5 if case == "budget" else len(text)
+    found = _named_table(query, text, [{"start_char": 0, "end_char": end}], limit)
+    assert found == ((0, len(table)) if case in {"page", "budget"} else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["continue", "page", "section", "heading", "paragraph"])
+async def test_vector_finishes_interrupted_conditional_across_soft_wrap_only(boundary):
+    lead = "If all buses switch to electric"
+    remainder = " power by early spring,\n\noperators will save 12 percent."
+    if boundary == "heading":
+        remainder = " power by early spring,\n\n## More options."
+    if boundary == "paragraph":
+        remainder = " power by early spring,\n\nOperators save 12 percent."
+    text = lead + remainder + "\n\nOther topics." + " " * 240
+    db = OwnedParentReader(text)
+    cut = text.index("\n\n")
+    if boundary == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = cut
+    doc = seed(text, 0, len(lead), retrieval_method="vector", section_start=0,
+               section_end=cut if boundary == "section" else len(text))
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query="Compare the projected savings.")
+    assert hits[0].content == (lead + remainder if boundary == "continue" else lead)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["recover", "duplicate", "essential", "unrelated", "page"])
+async def test_summary_uses_redundant_rank_for_unique_missing_section(mode):
+    """Shared report vocabulary must not hide a requested second period."""
+    omitted = "### Harbor traffic in spring\n\nHarbor traffic doubled in spring.\n\nTrips reached 44."
+    current = "### Harbor traffic in autumn\n\nHarbor traffic slowed in autumn."
+    text = omitted + "\n\n" + current + "\n\nAll-time peak in spring.\n\n"
+    if mode == "duplicate":
+        text += omitted + "\n\n"
+    text += " " * 800
+    db = OwnedParentReader(text)
+    if mode == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = 44
+    start = text.index("Harbor traffic slowed")
+    end = text.index("\n\n", start)
+    docs = [seed(text, start, end), seed(text, text.index("All-time"), text.index("All-time") + 24)]
+    if mode != "essential":
+        docs.insert(0, seed(text, start + 7, end))
+    question = "Summarize harbor traffic in spring and autumn. Compare trips."
+    if mode == "unrelated":
+        question = "Summarize autumn traffic. Compare bridges."
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=question)
+    assert (omitted in [hit.content for hit in hits]) == (mode == "recover")
+    assert hits[-1].content == docs[-1].content
+    assert len(hits) == len(docs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["recover", "irrelevant", "table", "page", "new_heading", "oversize"])
+async def test_compare_restores_matching_section_lead_when_only_the_last_measure_was_ranked(case):
+    title = "### Autumn passenger traffic"
+    intro = "Passenger traffic rose in autumn. Trips rose from 14 to 21."
+    extra = {"table": "|area|trips|\n|---|---|\n|west|21|", "new_heading": "## Expenses",
+             "oversize": "x" * 1800}.get(case, "")
+    last = "Fares fell by 12 percent in autumn."
+    section = "\n\n".join(s for s in (title, intro, extra, last) if s)
+    text = "Background.\n\n" + section + "\n\n## Other\n\n" + " " * 2800
+    start, end = text.index(title), text.index("\n\n## Other")
+    db = OwnedParentReader(text)
+    if case == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = text.index(last)
+    doc = seed(text, text.index(last), end, chunk_type="text", section_start=start, section_end=end)
+    question = "Compare autumn and spring passenger traffic, trips and fares."
+    if case == "irrelevant":
+        question = "Compare autumn and spring fare revenue."
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=question)
+    assert hits[0].content == (section if case == "recover" else last)
+    assert hits[0].content == text[hits[0].start_char:hits[0].end_char]
+
+@pytest.mark.asyncio
+async def test_named_grouped_table_precedes_other_hits_in_shared_neighbor_budget():
+    """Repeated date rows need their owning group even when other tables ranked first."""
+    filler = "".join(f"|Local route {i} {'x' * 100}|23|\n" for i in range(35))
+    table = "### Table 6. Intercity fares\n\n|Year|Fare|\n|---|---|\n" + "".join(
+        f"|**District {i}**||\n" + "".join(f"|{year}|{year - 1990 + i}|\n" for year in range(1991, 2001))
+        for i in range(17)
+    ).rstrip()
+    first_page = filler + "\n" + table + "\n"
+    content = first_page + (" " * len(first_page))
+    seeds = []
+    for i in (7, 19, 28):
+        pos = content.index(f"|Local route {i} ")
+        seeds.append(seed(content, pos, content.index("\n", pos), chunk_type="table"))
+    result, _ = await expand(seeds, OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query="Use Table 6 for district 16.")
+    assert len(result) == 3
+    assert result[0].content == table == content[result[0].start_char:result[0].end_char]
+    assert len(table) + sum(len(d.content) - len(s.content) for d, s in zip(result[1:], seeds)) <= 3200
+
+
+@pytest.mark.parametrize("prefix", ["> 1", "> 1 ", "1 ", "> <sup>1</sup> "])
+def test_table_locator_keeps_attached_definition_without_borrowing_the_next_note(prefix):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    table = "# Table 5. Cycle times\n|Route|Minutes|\n|---|---|\n|North|<sup>1</sup>8.2|"
+    wanted = table + "\n\n" + prefix + "Includes stops." + " Extra detail." * 45
+    content = wanted + "\n\n> 2Another measure.\n"
+    pages = [{"start_char": 0, "end_char": len(content)}]
+    assert _named_table("Read Table 5", content, pages, 3200) == (0, len(wanted))
+    assert _named_table("Read Table 5", content, pages, len(wanted) - 1) == (0, len(table))

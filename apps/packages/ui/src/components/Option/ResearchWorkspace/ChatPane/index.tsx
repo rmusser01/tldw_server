@@ -1,4 +1,6 @@
 import { useResearchActorScene } from "./useResearchActorScene"
+import { ClaimVerificationPanel } from "../ClaimVerificationPanel"
+import { CLAIM_VERIFICATION_KEY, CLAIM_VERIFICATION_IMPORTED_KEY } from "@/utils/claim-verification"
 import { projectWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { isChatSubmitSuccess } from "@/hooks/chat/chat-action-utils"
 import { saveResearchWorkspaceChatReference, sha256Text } from "@/store/workspace-migration"
@@ -84,6 +86,7 @@ import {
 } from "@/utils/message-variants"
 import { buildConversationShareUrl } from "@/components/Layouts/chat-share-links"
 import { PlaygroundMessage } from "@/components/Common/Playground/Message"
+import { buildDocumentPagePath } from "@/routes/route-paths"
 import { HistorySelectionReview } from "@/components/Common/Playground/HistorySelectionReview"
 import { useLocation, useNavigate } from "react-router-dom"
 import { SafeRouterLink as Link } from "../SafeRouterLink"
@@ -1149,6 +1152,7 @@ interface ChatPaneProps {
   researchWorkspaceCapabilitiesStale?: boolean
   onRefreshResearchWorkspaceCapabilities?: () => Promise<ResearchWorkspaceCapabilitiesResponse>
   onStartWorkspaceTask?: (prefill: WorkspaceAgentTaskPrefill) => void
+  onOpenNoteDraft?: () => void
   onOpenCitationSource?: (sourceId: string, excerpt?: string) => void
   onRequestChat?: () => void
 }
@@ -1161,6 +1165,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   researchWorkspaceCapabilitiesStale = false,
   onRefreshResearchWorkspaceCapabilities,
   onStartWorkspaceTask,
+  onOpenNoteDraft,
   onOpenCitationSource,
   onRequestChat
 }) => {
@@ -1192,6 +1197,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const focusSourceById = useWorkspaceStore((s) => s.focusSourceById)
   const focusSourceByMediaId = useWorkspaceStore((s) => s.focusSourceByMediaId)
   const captureToCurrentNote = useWorkspaceStore((s) => s.captureToCurrentNote)
+  const noteDraftIsDirty = useWorkspaceStore((s) => s.currentNote.isDirty)
   const notesCaptureReadOnly = useWorkspaceStore((s) =>
     Boolean(s.serverWorkspace || s.currentNote?.serverWorkspaceId)
   )
@@ -1302,6 +1308,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [submitError, setSubmitError] = React.useState<string | null>(null)
   const [includeFullSourceContents, setIncludeFullSourceContents] =
     React.useState(false)
+  const [sourceContextNotice, setSourceContextNotice] = React.useState<string | null>(null)
   const [preparingSourceContext, setPreparingSourceContext] =
     React.useState(false)
   const [sharingConversation, setSharingConversation] = React.useState(false)
@@ -1310,6 +1317,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   >([])
   const [composerModels, setComposerModels] =
     React.useState<ChatComposerModel[]>([])
+  const [startupModelsLoading, setStartupModelsLoading] = React.useState(true)
+  const [menuModelsLoading, setMenuModelsLoading] = React.useState(false)
+  const [reconnectModelsLoading, setReconnectModelsLoading] = React.useState(false)
   const slashCommandsFetchedRef = React.useRef(false)
   const modelsFetchedRef = React.useRef(false)
   const chatMessageItemRefs = React.useRef<Record<string, HTMLDivElement | null>>(
@@ -1340,6 +1350,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       ),
     [workspaceChatReferenceId, workspaceId]
   )
+  const [noteCaptureSessionId, setNoteCaptureSessionId] = React.useState<string | null>(null)
   const checkpoint = useWorkspaceChatCheckpoint({
     workspaceId, workspaceReady: Boolean(storeHydrated && workspaceId),
     draft: composerDraft, setDraft: setComposerDraftState, chat,
@@ -1820,18 +1831,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   }, [hasQueryableSelectedSources, showAdvancedRagSettings])
 
-  const applyComposerModels = React.useCallback(
-    (models: ChatComposerModel[]) => {
-      modelsFetchedRef.current = models.length > 0
-      setComposerModels(models)
-    },
-    []
-  )
-
   React.useEffect(() => {
-    if (modelsFetchedRef.current) return
-    modelsFetchedRef.current = true
-
     let isMounted = true
     void fetchChatModels({ returnEmpty: true })
       .then((models) => {
@@ -1842,11 +1842,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         if (!isMounted) return
         setComposerModels([])
       })
+      .finally(() => {
+        if (isMounted) setStartupModelsLoading(false)
+      })
 
     return () => {
       isMounted = false
     }
-  }, [applyComposerModels])
+  }, [])
 
   React.useEffect(() => {
     selectedSourceIdsRef.current = selectedSourceIds
@@ -2195,16 +2198,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       responsePresetInstruction?: string | null,
       options?: ScopedRequestOptions,
       assertCurrent: () => void = () => {}
-    ): Promise<string> => {
+    ): Promise<{ message: string; focusedRetrieval?: boolean }> => {
+      setSourceContextNotice(null)
       const messageWithResponsePreset = responsePresetInstruction
         ? `${responsePresetInstruction}\n\nUser question: ${message}`
         : message
 
-      if (
-        !includeFullSourceContents ||
-        queryableSelectedSources.length === 0
-      ) {
-        return messageWithResponsePreset
+      if (!includeFullSourceContents || queryableSelectedSources.length === 0) {
+        return { message: messageWithResponsePreset }
       }
 
       setPreparingSourceContext(true)
@@ -2288,7 +2289,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               "Couldn't load full source contents; sending your question without inline source text."
             )
           )
-          return messageWithResponsePreset
+          return { message: messageWithResponsePreset }
         }
 
         if (skippedSourceCount > 0) {
@@ -2304,6 +2305,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           )
         }
 
+        if (resolvedSourceContexts.reduce((total, item) => total + item.fullText.length, 0) > 18000) {
+          setSourceContextNotice(t(
+            "playground:chat.longSourceUsesRetrieval",
+            "This source is too long for one answer. Searching relevant passages; use Studio chapter summaries to cover the whole document."
+          ))
+          return { message: messageWithResponsePreset, focusedRetrieval: true }
+        }
+
         const fullSourceBlock = resolvedSourceContexts
           .map(({ source, fullText }) => {
             const sourceHeader = `Source ${source.mediaId}: ${source.title}`
@@ -2311,7 +2320,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           })
           .join("\n\n")
 
-        return [
+        return { message: [
           t(
             "playground:chat.fullSourceContextInstruction",
             "Use the complete source contents below when answering the user question."
@@ -2325,7 +2334,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           fullSourceBlock,
           "",
           `${t("playground:chat.fullSourceContextQuestionLabel", "User question")}: ${message}`
-        ].join("\n")
+        ].join("\n") }
       } catch (reason) {
         assertCurrent()
         if (queryableSelectedSources.some((source) => source.webCapture))
@@ -2336,7 +2345,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             "Failed to fetch full source contents; sending your question without inline source text."
           )
         )
-        return messageWithResponsePreset
+        return { message: messageWithResponsePreset }
       } finally {
         setPreparingSourceContext(false)
       }
@@ -2373,6 +2382,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const recovery = reprepareUUID ? checkpointController?.recoveries.find(({ turn }) =>
       turn.persistence === "server" && turn.logical_user_message_id === reprepareUUID &&
       turn.owner_key === reference?.owner_key && turn.conversation_id === serverChatId)?.turn : undefined
+    const submissionOwner = captureChatReferenceOwner()
     if (
       typeof selectedModel !== "string" ||
       selectedModel.trim().length === 0
@@ -2457,7 +2467,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           const responsePresetInstruction = buildResponsePresetInstruction()
           // Recovery input already contains its response preset and source context.
           const preparedMessage = recovery?.input_text === message
-            ? message
+            ? { message, focusedRetrieval: false }
             : await buildFullSourceContextPrompt(
                 message,
                 responsePresetInstruction,
@@ -2465,7 +2475,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 assertCurrent
               )
           if (!isCurrent() || !viewIsCurrent()) return false
-          if (tldwTurn && reprepareUUID && recovery?.input_text !== preparedMessage) {
+          if (tldwTurn && reprepareUUID && recovery?.input_text !== preparedMessage.message) {
             tldwTurn.user_message_id = crypto.randomUUID()
             if (pendingReprepareUUID.current === reprepareUUID) pendingReprepareUUID.current = null
           }
@@ -2480,9 +2490,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           assertCurrent()
           if (!isCurrent() || !viewIsCurrent()) return false
           const submitResult = await onSubmit({
-            message: preparedMessage,
+            message: preparedMessage.message,
+            ragQuery: message,
             image: "",
-            ...(tldwTurn ? { requestOverrides: { tldwTurn } } : {}),
+            ...(preparedMessage.focusedRetrieval || tldwTurn ? {
+              requestOverrides: {
+                ...(preparedMessage.focusedRetrieval ? {
+                  fileRetrievalEnabled: true,
+                  ragMediaIds: queryableSelectedSources.map(source => source.mediaId)
+                } : {}),
+                ...(tldwTurn ? { tldwTurn } : {})
+              }
+            } : {}),
             ...(controller ? { controller, assertCurrent } : {})
           })
           if (!isCurrent()) return false
@@ -2492,6 +2511,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             "status" in submitResult &&
             (submitResult as { status?: unknown }).status !== "submitted"
           ) {
+            if (submitResult.status === "skipped" && submissionOwner?.isCurrent()) {
+              if ("discardedMessageIds" in submitResult && Array.isArray(submitResult.discardedMessageIds)) {
+                const discarded = new Set(submitResult.discardedMessageIds.filter((id): id is string => typeof id === "string"))
+                setMessages(previous => previous.filter(row => !discarded.has(row.id)))
+              }
+              setSourceContextNotice(t(
+                "playground:chat.preparationChanged",
+                "Your sources or chat changed before answering. Review your selection and send the question again."
+              ))
+            }
             return false
           }
           pendingReprepareUUID.current = null
@@ -2872,16 +2901,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
     setSubmitError(null)
     await checkConnectionOnce()
-    modelsFetchedRef.current = false
+    setReconnectModelsLoading(true)
     try {
       const models = await fetchChatModels({
         returnEmpty: true,
         forceRefresh: true
       })
-      applyComposerModels(models)
+      setComposerModels(models)
     } catch {
-      modelsFetchedRef.current = false
       setComposerModels([])
+    } finally {
+      setReconnectModelsLoading(false)
     }
   }
 
@@ -3123,7 +3153,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         citationRecord.chunk_index ?? meta.chunk_index ?? meta.chunkIndex
       )
       const pageNumber = toPositiveInt(
-        citationRecord.page ?? meta.page ?? meta.page_number
+        citationRecord.page_number ?? citationRecord.page ?? meta.page ?? meta.page_number
       )
       const displayText = (value: unknown) =>
         typeof value === "string" ? value.trim() : ""
@@ -3145,6 +3175,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         workspace_id: workspaceSessionId || null,
         has_media_id: citationMediaId !== null
       })
+      const type = matchedSource?.type || citationRecord.type || meta.type || meta.media_type
+      // Page links in a PDF disclosure already handle navigation.
+      if (type === "pdf" && buildDocumentPagePath(citationMediaId, pageNumber)) return
 
       // ADR-145: Open slide-over Evidence Drawer at exact cited passage/chunk,
       // and simultaneously highlight the source row in SourcesPane when present.
@@ -3235,6 +3268,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           content: snippet,
           mode: "append",
         });
+        setNoteCaptureSessionId(workspaceSessionId);
       } catch {
         messageApi.error(
           t(
@@ -3244,7 +3278,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         );
       }
     },
-    [captureToCurrentNote, messageApi, sources, t, workspaceId, serverChatId],
+    [captureToCurrentNote, messageApi, sources, t, workspaceSessionId, workspaceId, serverChatId],
   );
 
   // Share conversation handler (UX-044)
@@ -3338,13 +3372,15 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     composerModels,
     selectedModel,
     setSelectedModel: handleModelSelect,
-    navigate: navigateTo
+    navigate: navigateTo,
+    modelsLoading: startupModelsLoading || menuModelsLoading || reconnectModelsLoading
   })
 
   React.useEffect(() => {
     if (!modelDropdownOpen || composerModels.length > 0) return
 
     let isMounted = true
+    setMenuModelsLoading(true)
     void fetchChatModels({ returnEmpty: true, forceRefresh: true })
       .then((models) => {
         if (!isMounted) return
@@ -3354,9 +3390,13 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         if (!isMounted) return
         setComposerModels([])
       })
+      .finally(() => {
+        if (isMounted) setMenuModelsLoading(false)
+      })
 
     return () => {
       isMounted = false
+      setMenuModelsLoading(false)
     }
   }, [composerModels.length, modelDropdownOpen])
 
@@ -3748,11 +3788,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         onSourceClick={
                           provenanceEnabled ? handleCitationSourceClick : undefined
                         }
-                        onSaveToWorkspaceNotes={notesCaptureReadOnly ? undefined : () =>
+                        onSaveToWorkspaceNotes={notesCaptureReadOnly ? undefined : (capture) =>
                           handleSaveMessageToNotes({
                             serverMessageId: msg.serverMessageId,
                             isBot: msg.isBot,
-                            message: msg.message,
+                            message: capture.message,
                             name: msg.name,
                             sources: msg.sources
                           })
@@ -3809,6 +3849,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         hideContinue={true}
                         temporaryChat={false}
                       />
+                      {msg.isBot && msg.message.trim() && (msg.sources?.length || msg.metadataExtra?.[CLAIM_VERIFICATION_KEY]) && <div className="px-2">
+                        <ClaimVerificationPanel text={msg.message} report={msg.metadataExtra?.[CLAIM_VERIFICATION_KEY]}
+                          checking={isProcessing && idx === messages.length - 1 && msg.metadataExtra?.claim_verification_pending === true}
+                          imported={msg.metadataExtra?.[CLAIM_VERIFICATION_IMPORTED_KEY] === true} />
+                      </div>}
                       {msg.isBot && provenanceEnabled && (
                         <div className="space-y-1.5 px-2">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -3983,6 +4028,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               </button>
             </div>
           )}
+          {sourceContextNotice && <p role="status" className="mb-2 text-xs text-text-muted">{sourceContextNotice}</p>}
           {sourceQueryabilityMessage && (
             <p className="mb-2 text-xs text-text-muted">
               {sourceQueryabilityMessage}
@@ -4001,10 +4047,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           {preparingSourceContext && (
             <p className="mb-2 flex items-center gap-1.5 text-xs text-text-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {t(
-                "playground:chat.preparingSourceContext",
-                "Preparing source context"
-              )}
+              {t("playground:chat.preparingSourceContext", "Preparing source context")}
             </p>
           )}
           {isChatCapabilityWarn && chatCapabilityMessage && (
@@ -4017,6 +4060,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           )}
           {statusGuardrailsEnabled && (
             <WorkspaceCapabilityRemediation capabilities={workspaceCapabilities} />
+          )}
+          {noteCaptureSessionId === workspaceSessionId && noteDraftIsDirty && (
+            <div role="status" className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-text">
+              <span>{t("playground:chat.noteDraftCaptured", "Added to the current note draft. Not saved yet.")}</span>
+              {onOpenNoteDraft && <button type="button" onClick={onOpenNoteDraft} className="min-h-11 rounded border border-border px-3 font-medium hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{t("playground:chat.openNoteDraft", "Open draft")}</button>}
+            </div>
           )}
           <SimpleChatInput
             key={workspaceSessionId}

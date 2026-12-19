@@ -13,6 +13,7 @@ import { pageAssistModel } from "@/models"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { removeReasoning } from "@/libs/reasoning"
 import { formatDocs } from "@/utils/format-docs"
+import { workspaceAnswerContext } from "@/services/workspace-claim-verification"
 import { getNoOfRetrievedDocs } from "@/services/app"
 import { DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag"
 import { coerceBooleanOrNull } from "@/services/settings/registry"
@@ -167,7 +168,7 @@ const sanitizeRagAdvancedOptions = (options?: Record<string, unknown>) => {
     }
 
     const defaultValue = (DEFAULT_RAG_SETTINGS as Record<string, unknown>)[key]
-    if (typeof defaultValue === "boolean") {
+    if (typeof defaultValue === "boolean" || key === "enable_pre_retrieval_clarification") {
       const coerced = coerceBooleanOrNull(value)
       if (coerced === null) continue
       sanitized[key] = coerced
@@ -206,6 +207,7 @@ interface RagDocumentMetadata {
 }
 
 interface RagDocument {
+  media_id?: string | number
   id?: string | number
   source_id?: string | number
   chunk_id?: string | number
@@ -240,6 +242,8 @@ type RagSourceEntry = {
 }
 
 type RagModeParams = HistoryChatModeParams & {
+  claimVerificationWorkspaceId?: string
+  ragQuery?: string
   tldwTurn?: ChatTurnIdentity
   conversationId?: string
   selectedModel: string
@@ -354,7 +358,7 @@ const buildSelectedSourceGroundingResponse = (
 })
 
 const buildRagRewritePrompt = (ctx: ChatModeContext<RagModeParams>) => {
-  if (hasSelectedMediaSources(ctx)) {
+  if (hasSelectedMediaSources(ctx) || ctx.ragQuery?.trim()) {
     return null
   }
 
@@ -399,7 +403,7 @@ const resolveRagQuery = async (
   promptForQuestion: string | null
 ) => {
   ctx.assertPreparationCurrent?.()
-  if (!promptForQuestion) return ctx.message
+  if (!promptForQuestion) return ctx.ragQuery?.trim() || ctx.message
   const questionOllama = await pageAssistModel({
     model: ctx.selectedModel,
     toolChoice: "none",
@@ -470,7 +474,7 @@ const buildRagOptions = async (
     // Backend intent routing can otherwise bypass retrieval and produce an
     // ungrounded clarification for source-bound questions.
     ragOptions.enable_intent_routing = false
-    ragOptions.enable_pre_retrieval_clarification = false
+    ragOptions.enable_pre_retrieval_clarification ??= false
   }
   ragOptions.signal = ctx.signal
   ragOptions.requestScope = ctx.servicePromptSnapshot?.requestScope
@@ -493,7 +497,7 @@ const prepareRagRetrieval = async (
   const ragRes = (await tldwClient.ragSearch(query, ragOptions)) as RagResponse
   ctx.assertPreparationCurrent?.()
   const docs = getRagDocuments(ragRes)
-  const rawSources = docs.map((doc) => {
+  const rawSources = docs.map((doc, index) => {
     const sourceId = doc.source_id ?? doc.metadata?.source_id ?? doc.id
     const identity = {
       ...(typeof sourceId === "string" || typeof sourceId === "number"
@@ -505,6 +509,8 @@ const prepareRagRetrieval = async (
     }
     const metadata: RagDocumentMetadata = {
       ...doc.metadata,
+      ...(doc.media_id != null ? { media_id: doc.media_id } : {}),
+      citation_index: index + 1,
       ...(doc.id != null ? { id: doc.id } : {}),
       ...identity
     }
@@ -585,6 +591,20 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
         return null
       }
 
+      const clarification = retrieval.rawResponse?.metadata?.clarification
+      if (
+        sanitizeRagAdvancedOptions(ctx.ragAdvancedOptions).enable_pre_retrieval_clarification === true &&
+        clarification && typeof clarification === "object" &&
+        "required" in clarification && clarification.required === true &&
+        retrieval.rawResponse?.generated_answer?.trim()
+      ) {
+        return buildSelectedSourceGroundingResponse(
+          retrieval.rawResponse.generated_answer,
+          "clarification_required",
+          retrieval.rawResponse
+        )
+      }
+
       return buildSelectedSourceGroundingResponse(
         buildSelectedSourceNoEvidenceText(),
         "selected_source_evidence_not_found",
@@ -650,6 +670,14 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       rawRagResponse = null
     }
 
+    if (ctx.claimVerificationWorkspaceId && source.length) {
+      const headings = await workspaceAnswerContext({
+        workspaceId: ctx.claimVerificationWorkspaceId, sources: citationSources ?? source,
+        scope: ctx.servicePromptSnapshot, signal: ctx.signal
+      })
+      ctx.assertPreparationCurrent?.()
+      if (headings) context = headings + "\n\n" + context
+    }
     const renderedSystemPrompt = renderServicePromptPart(
       answerPrompt.definition,
       "template",

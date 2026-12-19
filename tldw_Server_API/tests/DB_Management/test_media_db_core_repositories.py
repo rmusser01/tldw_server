@@ -1,5 +1,5 @@
-from contextlib import contextmanager
 import sys
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -89,6 +89,7 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(mo
             "chunks": None,
             "visibility": "personal",
             "owner_user_id": None,
+            "touch_existing": True,
         }
     finally:
         db.close_connection()
@@ -957,5 +958,25 @@ def test_media_repository_default_content_deduplication_remains_owner_scoped(wri
         assert foreign_id != first_id
         assert foreign_uuid != first_uuid
         assert MediaLookupRepository.from_legacy_db(db).by_id(foreign_id)["owner_user_id"] == 2
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.unit
+def test_status_uses_latest_active_version_without_loading_analysis():
+    from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
+
+    db = MediaDatabase(db_path=":memory:", client_id="saved-analysis")
+    try:
+        media_id, _, _ = MediaRepository.from_legacy_db(db).add_text_media(
+            title="Report", content="chapter", media_type="text",
+        )
+        lookup = MediaLookupRepository.from_legacy_db(db)
+        versions = DocumentVersionsRepository.from_legacy_db(db)
+        for analysis, ready in [(None, False), ("saved text", True), ("   ", False), (None, False)]:
+            versions.create(media_id=media_id, content="chapter", analysis_content=analysis)
+            row = lookup.status_by_id(media_id)
+            assert row and "analysis_content" not in row and "content" not in row
+            assert derive_workspace_source_media_status(row)["readiness"]["summary_ready"] is ready
     finally:
         db.close_connection()

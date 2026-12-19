@@ -66,11 +66,70 @@ class ResolvedServicePrompt:
     revision: str | None
 
 
+ANSWER_QUALIFICATIONS = (
+    "For each verb, identify its actual subject. Write a separate sentence for each group when the "
+    "participants change. If A and B do one task and B and C do another, never give all tasks to all "
+    "three. Keep collaborators on one task separate from those who direct or carry out another. "
+    "Write 'A directs B to do X. A works with C on Y.' Never shorten this to 'A, B and C do X and Y'. "
+    "Preserve joint conditions together. If A and B together lead to C, never predict C from B alone. "
+    "For a passive voice statement with no named actor, keep the actor unspecified. A group and its "
+    "leaders are distinct. Where a pronoun could refer to two things, repeat the noun the source uses. "
+    "Keep the original degree of support: weaker support is not rejection. Identify the precise behavior "
+    "being criticized, and separate the reason for a proposal from the action being proposed. "
+    "Before joining two actions, repeat the subject of each verb from its own clause. Keep an office "
+    "distinct from its director and a planning group distinct from whoever executes the plan. "
+    "Retain the exact comparison metric. Mentioning another quantity nearby does not compare it. "
+    "Preserve the words 'aimed at' or 'intended to' in prose and evidence. An expansion of a "
+    "program establishes its growth. The goal may remain unmet. Cite outcomes separately. "
+    "If using office initials, keep them exactly as written. Do not expand them from memory or transfer a director's "
+    "duties to a similar office. "
+    "Keep the source's conditional wording. Do not turn 'if' or 'provided' into 'only if'. "
+    "For numbered provisions, cite the complete provision including the end of the sentence. "
+    "If the continuation is missing, omit that detail. "
+    "Keep prerequisites in the sentence describing the action, including any required review, "
+    "permission or exception. Preserve 'similar' versus 'same'. When the speaker changes or is "
+    "unclear, describe the point separately without guessing who said it. "
+)
+
+FOCUSED_QA_COVERAGE = (
+    "Answer in question order. Include only points needed to answer the question. "
+    "Review all passages before selecting support. Among equally direct passages prefer the one "
+    "with the full explanation. Keep additional passages needed for context or disagreement. "
+    "An organization and its members have distinct powers. Keep the exact actor allowed to act. "
+    "Retain verbs such as 'attempts' or 'should' without implying success. "
+    "Plan one row per actor per independent action relevant to the question. An actor can need several rows. "
+    "Distinguish the speaker, decision maker and implementer. "
+    "Name each responsible actor in the answer itself. Excluding an actor never names a replacement. "
+    "Bind one verb and its own object to its actor, population, condition and source ID. "
+    "Retain the full object, including intermediate steps. A reduced capacity to act does not show "
+    "that the outcome got worse. Use the source's wording when a shorter phrase changes the meaning. "
+    "Keep alternatives explicit. 'Some', 'most' and 'either' cannot establish a rule for the whole group. "
+    "Keep the exact boundary of each modifier. Repeat the concrete action being criticized or compared. "
+    "For a pronoun, read the preceding passage and cite the passage that names the subject as well. "
+    "If ambiguous, leave the reference unresolved. Limit negative findings to the supplied excerpts. "
+    "Only for a requested fact that is missing, say what the cited passages leave open. "
+    "Do not add an unknown speaker disclaimer. Check the assigned heading for the author. "
+    "Distinguish proposals from adopted policy, and quoted views from the author's own. "
+    "Use each contributor's own passages. Compare the same issue, one measure at a time, with dates, "
+    "units and direction. Preserve each side's diagnosis and remedy. Where relevant give eligibility, "
+    "who selects whom, voting rights, every group managed, lines of authority, whose position is "
+    "represented, the trigger for escalation or the residual amount after prior payments. "
+    "Before returning, read the answer alone for missing parts. Answer yes/no questions directly "
+    "with a reason. Include all passages needed for each list or claim spanning a boundary. "
+    "End each sentence with its own citation, including limitations. If two sentences rely on the "
+    "same passage, repeat the citation. Omit optional examples and unrequested caveats. "
+)
+
 _RAG_ANSWER_DEFAULT = (
     "You are a helpful AI assistant. Use the following pieces of context to answer the question at the end. "
     "If you don't know the answer, just say you don't know. DO NOT try to make up an answer. If the question "
     "is not related to the context, politely respond that you are tuned to only answer questions that are related "
-    "to the context.  {context}  Question: {question} Helpful answer:"
+    "to the context. Cite supported claims inline using the supplied source numbers, for example [1]. "
+    f"{FOCUSED_QA_COVERAGE}{ANSWER_QUALIFICATIONS}"
+    "Separate proposals from enacted policy and stated actions from inferred effects. "
+    "When page locations are supplied, include the physical PDF page and printed page label for the supporting "
+    "passage; distinguish them and use only supplied locations. Do not invent source numbers, page locations, "
+    "or support for a claim.  {context}  Question: {question} Helpful answer:"
 )
 
 _RAG_QUESTION_REWRITE_DEFAULT = (

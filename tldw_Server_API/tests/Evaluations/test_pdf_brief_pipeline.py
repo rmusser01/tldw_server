@@ -1,0 +1,166 @@
+"""Source selection, validation and correction for short briefs."""
+import json
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+    brief_requested,
+    candidate_prompt,
+    correction_prompt,
+    evidence_plan,
+    planning_prompt,
+    repair_issues,
+)
+
+pytestmark = pytest.mark.unit
+QUESTION = "Summarize the housing rules in 80–140 words for a general reader."
+SOURCE = {"P1": "Tenants of new units may ask for a grant if approved by the board.",
+          "P2": "The city reviews applications."}
+ROW = {"source": "P1", "actor": "Tenants of new units", "action": "may ask for a grant",
+       "condition": "if approved by the board", "role": "point"}
+
+
+def test_only_short_summary_requests_enable_extra_work():
+    assert brief_requested(QUESTION)
+    assert brief_requested("Write a short summary for beginners.")
+    assert not brief_requested("Does the executive summary give an example?")
+    assert not brief_requested("Summarize in 400–500 words for beginners.")
+    assert not brief_requested("Which tenants apply in 80–140 words?")
+
+
+def test_picker_retains_conditions_deduplicates_and_rejects_cross_passage_facts():
+    plan = evidence_plan(json.dumps({"claims": [
+        ROW, ROW, dict(ROW, source="P2"), dict(ROW, action="may evict tenants"),
+        dict(ROW, condition="if approved by the city"), dict(ROW, actor="The city"),
+    ]}), SOURCE)
+    assert plan == [ROW]
+    assert "source" in planning_prompt(QUESTION, SOURCE)
+    draft = candidate_prompt(QUESTION, plan, SOURCE)
+    assert SOURCE["P1"] in draft and SOURCE["P2"] not in draft
+    assert "if approved by the board" in draft
+
+
+@given(text=st.text(max_size=100))
+def test_invalid_evidence_never_becomes_an_instruction(text):
+    assert not evidence_plan(json.dumps({"claims": [dict(ROW, source="P7", action=text)]}), SOURCE)
+
+
+def test_repair_needs_completed_assessment_and_uses_only_flagged_evidence():
+    report = {"findings": [
+        {"status": "supported", "text": "The city reviews applications."},
+        {"status": "unsupported", "text": "All tenants qualify.", "reason": "wrong scope"},
+    ]}
+    metrics = {"integrity_valid": True, "all_claims_evaluated": True}
+    assert not repair_issues({}, {}, report)
+    assert not repair_issues({}, dict(metrics, integrity_valid=False), report)
+    issues = repair_issues({"summary_length_valid": False}, metrics, report)
+    assert len(issues) == 2 and "wrong scope" in str(issues)
+    assert "reviews applications" not in str(issues)
+    prompt = correction_prompt(QUESTION, "All tenants qualify [P1].", SOURCE, issues)
+    assert "wrong scope" in prompt and SOURCE["P1"] in prompt
+    assert "Keep supported" in prompt
+    assert not repair_issues({}, metrics, {"findings": report["findings"][:1]})
+
+
+def test_noncontiguous_selection_does_not_offer_a_dropped_id_in_format_examples():
+    """The writer and the separate correction must share the exact selected vocabulary."""
+    sources = {"P7": SOURCE["P1"]}
+    plan = [dict(ROW, source="P7")]
+    for prompt in (candidate_prompt(QUESTION, plan, sources),
+                   correction_prompt(QUESTION, "A draft [P7].", sources, [])):
+        assert "P1" not in prompt
+        assert '"source_span_ids":["P7"]' in prompt
+
+
+def test_rejects_spliced_subject_and_action_while_allowing_decimals():
+    sources = {"P3": "Owners may charge 5.5 percent. Tenants may request a hearing."}
+    good = dict(ROW, source="P3", actor="Owners", action="may charge 5.5 percent", condition="")
+    splice = dict(good, actor="Tenants")
+    assert evidence_plan(json.dumps({"claims": [good, splice]}), sources) == [good]
+
+
+def test_writer_preserves_scope_and_selects_a_requested_missing_topic():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    question = "Write a short summary of grants. Include the appeal deadline."
+    sources = {**SOURCE, "P3": "The appeal deadline is Friday."}
+    selected = writer_sources(question, [ROW], sources)
+    assert list(selected) == ["P1", "P3"]
+    prompt = candidate_prompt(question, [ROW], selected)
+    assert sources["P3"] in prompt and sources["P2"] not in prompt
+    assert '"actor": "Tenants of new units"' in prompt
+    assert "exact subject" in prompt and "appeal deadline" in prompt
+
+
+def test_check_only_flags_observed_drift_and_missing_requirements():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import brief_warnings
+
+    question = "Write a short summary of grants. Include the appeal deadline."
+    passages = {**SOURCE, "P3": "The appeal deadline is Friday."}
+    changed = "Tenants may ask for a grant [P1]."
+    issues = brief_warnings(question, changed, passages, [ROW])
+    assert {issue["kind"] for issue in issues} == {"actor", "condition", "coverage"}
+    correct = SOURCE["P1"][:-1] + " [P1]. Appeals are due Friday [P3]."
+    assert not brief_warnings(question, correct, passages, [ROW])
+    assert not brief_warnings(question, changed, SOURCE, [])
+    assert not brief_warnings(question, "The city may ask for a grant [P2].", SOURCE, [ROW])
+
+
+def test_missing_question_part_can_trigger_separate_review_after_positive_support():
+    metrics = {"integrity_valid": True, "all_claims_evaluated": True}
+    warning = {"kind": "coverage", "reason": "Check the missing deadline", "source": "P3"}
+    checks = {"brief_warnings": [warning]}
+    assert repair_issues(checks, metrics, {"findings": []}) == [warning]
+    assert not repair_issues(checks, {}, {"findings": []})
+
+
+def test_an_unrelated_condition_cannot_be_grafted_onto_a_later_action():
+    source = {"P1": "Tours must stop if the tide rises. Ferries may cross the channel."}
+    row = dict(ROW, actor="Ferries", action="may cross the channel", condition="if the tide rises")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == []
+
+
+def test_unique_requested_term_survives_selection_without_exact_bigrams():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    question = "Give a short summary of garden rules. Explain the treatment of seedlings."
+    sources = {**SOURCE, "P9": "After a frost, seedlings qualify for garden grants."}
+    assert "P9" in writer_sources(question, [ROW], sources)
+
+
+def test_subject_can_contain_initials_without_splicing_new_sentences():
+    source = {"P1": "The U.S. Forest Service may issue permits."}
+    row = dict(ROW, actor="The U.S. Forest Service", action="may issue permits", condition="")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == [row]
+
+
+@pytest.mark.parametrize("actor", ["Their reports", "They", "Its members", "Her decisions"])
+def test_outline_excludes_unresolved_subjects_instead_of_reassigning_duties(actor):
+    source = {"P1": f"All clubs hire staff. Senior auditors sign reports. {actor} must be independent."}
+    exact = dict(ROW, actor="Senior auditors", action="sign reports", condition="")
+    unresolved = dict(ROW, actor=actor, action="must be independent", condition="")
+    assert evidence_plan(json.dumps({"claims": [unresolved, exact]}), source) == [exact]
+
+
+@pytest.mark.parametrize("actor", ["operators", "licensed operators", "Only licensed operators", ""])
+def test_scope_limited_subject_is_kept_whole_in_the_outline(actor):
+    source = {"P1": "Only licensed operators in coastal districts may apply."}
+    row = dict(ROW, actor=actor, action="may apply", condition="")
+    full = dict(row, actor="Only licensed operators in coastal districts")
+    assert evidence_plan(json.dumps({"claims": [row, full]}), source) == [full]
+
+
+def test_explicit_possessive_and_passive_clauses_remain_supported():
+    source = {"P1": "Clubs and their members may apply. Records must be retained."}
+    first = dict(ROW, actor="Clubs and their members", action="may apply", condition="")
+    second = dict(first, actor="", action="Records must be retained")
+    assert evidence_plan(json.dumps({"claims": [first, second]}), source) == [first, second]
+
+
+@pytest.mark.parametrize("actor", ["", "proposals"])
+def test_pronoun_cannot_be_hidden_by_shortening_the_subject(actor):
+    source = {"P1": "Applicants meet a panel. Their proposals require approval."}
+    row = dict(ROW, actor=actor, action="require approval", condition="")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == []

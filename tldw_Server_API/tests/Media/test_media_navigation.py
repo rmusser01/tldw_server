@@ -9,8 +9,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.media import navigation as navigation_mod
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.Media import navigation as navigation_mod
 from tldw_Server_API.app.main import app
 
 FAKE_PDF_BYTES = b"%PDF-1.4\nfake pdf bytes"
@@ -80,7 +80,9 @@ async def test_navigation_prefers_pdf_outline(mock_user, mock_db, mock_storage):
         SimpleNamespace(level=2, title="Section 1.1", page=3),
     ]
 
-    with patch(
+    with patch.object(navigation_mod, "get_document_version", return_value=None), patch.object(
+        navigation_mod, "get_navigation_source_revision", return_value=[]
+    ), patch(
         "tldw_Server_API.app.core.Storage.get_storage_backend",
         return_value=mock_storage,
     ), patch.object(
@@ -780,3 +782,33 @@ async def test_navigation_returns_404_when_media_missing(mock_user, mock_db):
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+
+def test_generated_toc_retains_chapters_from_pdf_layout_tables():
+    """PDF layout tables can split headings, wrap titles and append bylines to page cells."""
+    content = (
+        "# Contents\n"
+        "|**SE**|**CTION 1: GOVERNMENT**.........19|\n"
+        "|---|---|\n"
+        "|1.|FIRST OFFICE..... ...23<br>Jane Doe|\n"
+        "|2.|EXECUTIVE OFFICE<br/>OF THE PRESIDENT......43<br />John Doe|\n"
+        "|10.DEPARTMENT OF AGRICULTURE..... 289<br>Alex Doe|\n"
+        "|11.EDUCATION.....319|\n"
+        "|Author Name|\n"
+        "# Preface\nDirector of Research 2025\n"
+    )
+    nodes = navigation_mod._extract_generated_toc_nodes(
+        42, MagicMock(), {"type": "pdf", "_navigation_document": {"content": content}}
+    )
+    assert [(n["title"], n["target_start"], n["level"]) for n in nodes] == [
+        ("SECTION 1: GOVERNMENT", 19, 1),
+        ("1. FIRST OFFICE", 23, 2),
+        ("2. EXECUTIVE OFFICE OF THE PRESIDENT", 43, 2),
+        ("10. DEPARTMENT OF AGRICULTURE", 289, 2),
+        ("11. EDUCATION", 319, 2),
+    ]
+
+
+def test_toc_table_preserves_distinct_heading_cells():
+    """An ordinary cell boundary is a word break, even before a numbered title."""
+    assert navigation_mod._toc_row_text("|Volume|Part 2.....123<br>By Author|") == "Volume Part 2.....123"

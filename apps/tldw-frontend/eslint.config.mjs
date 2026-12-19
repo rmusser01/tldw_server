@@ -112,7 +112,7 @@ const uiFolderRules = (folder, boundaries) => ({
 export const frozenUiFiles = {
   "components/Option/Playground/PlaygroundForm.tsx": [7393, 7079], // bump: #4240 adds voice and follow-up research failure descriptions.
   "components/Sidepanel/Chat/form.tsx": [4809, 4617], // bump: #4240 wires attachment and voice recovery messages.
-  "hooks/chat/useChatActions.ts": [5796, 5309], // bump: #4240 guards saved replies and retries when the conversation changes.
+  "hooks/chat/useChatActions.ts": [5787, 5309],
   "hooks/useMessage.tsx": [3985, 3848],
   "routes/sidepanel-chat.tsx": [3247, 2782] // bump: #4240 checks the active conversation before writing a late title.
 }

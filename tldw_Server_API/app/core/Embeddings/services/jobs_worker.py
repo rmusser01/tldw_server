@@ -933,7 +933,10 @@ async def _handle_embedding_job(
         _embedding_artifact_path(artifact_dir),
     )
     stored = None if force_regenerate else _read_json(embeddings_path)
-    if stored is not None and _vectors_match_chunks(chunks, stored):
+    stored_provider = stored.get("embedding_provider", embedding_provider) if isinstance(stored, dict) else embedding_provider
+    verified_coverage = isinstance(stored, dict) and stored.get("input_coverage_version") == 1
+    if (stored is not None and _vectors_match_chunks(chunks, stored)
+            and (stored_provider != "huggingface" or verified_coverage)):
         if isinstance(stored, dict):
             embeddings = stored.get("embeddings") or []
             embedding_model = stored.get("embedding_model") or embedding_model
@@ -971,8 +974,11 @@ async def _handle_embedding_job(
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             create_embeddings_batch_async,
+            prepare_media_chunks_for_embedding,
         )
 
+        chunks = await prepare_media_chunks_for_embedding(chunks, embedding_provider, embedding_model)
+        chunk_texts = [chunk["text"] for chunk in chunks]
         embeddings = await create_embeddings_batch_async(
             texts=chunk_texts,
             provider=embedding_provider,
@@ -988,6 +994,8 @@ async def _handle_embedding_job(
         if embedding_model != FALLBACK_EMBEDDING_MODEL:
             logger.warning(f"Failed with {embedding_model}, trying fallback {FALLBACK_EMBEDDING_MODEL}")
             try:
+                chunks = await prepare_media_chunks_for_embedding(chunks, "huggingface", FALLBACK_EMBEDDING_MODEL)
+                chunk_texts = [chunk["text"] for chunk in chunks]
                 embeddings = await create_embeddings_batch_async(
                     texts=chunk_texts,
                     provider="huggingface",
@@ -1004,8 +1012,11 @@ async def _handle_embedding_job(
         else:
             raise _embedding_failure_job_error(exc) from exc
 
+    _write_json(chunks_path, chunks)
+    _update_root_result(root_uuid, result={"total_chunks": len(chunks)})
     embeddings_list = _normalize_embeddings(embeddings)
     payload_to_store = {
+        "input_coverage_version": 1,
         "embeddings": embeddings_list,
         "embedding_model": embedding_model,
         "embedding_provider": embedding_provider,
@@ -1048,6 +1059,8 @@ async def _handle_storage_job(
     stored = None if force_regenerate else _read_json(storage_path)
     if stored is not None:
         if isinstance(stored, dict):
+            if stored.get("embedding_provider", embedding_provider) == "huggingface" and stored.get("input_coverage_version") != 1:
+                raise EmbeddingsJobError("Embedding input coverage is unverified; regenerate the index", retryable=False)
             return stored
         raise EmbeddingsJobError(
             "Storage artifact invalid for idempotent reuse",
@@ -1066,6 +1079,10 @@ async def _handle_storage_job(
         embedding_provider = stored_embeddings.get("embedding_provider") or embedding_provider
     else:
         embeddings = stored_embeddings
+    if embedding_provider == "huggingface" and (
+        not isinstance(stored_embeddings, dict) or stored_embeddings.get("input_coverage_version") != 1
+    ):
+        raise EmbeddingsJobError("Embedding input coverage is unverified; regenerate the index", retryable=False)
     if not isinstance(embeddings, list):
         raise EmbeddingsJobError("Embeddings payload invalid for storage stage", retryable=False)
 
@@ -1124,6 +1141,7 @@ async def _handle_storage_job(
         return exc.result
 
     result = {
+        "input_coverage_version": 1,
         "embedding_count": len(embeddings),
         "chunks_processed": len(chunks),
         "total_chunks": len(chunks),

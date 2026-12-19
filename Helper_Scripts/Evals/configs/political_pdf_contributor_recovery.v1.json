@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "byline-negative",
+      "text": "Veronique de Rugy argues that EXIM largely replaces financing that would have occurred anyway. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Use the contribution heading for PDF page 846.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "byline-positive",
+      "text": "Kent Lassman argues that EXIM largely replaces financing that would have occurred anyway. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Use the contribution heading for PDF page 846.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "pooled-negative",
+      "text": "Veronique de Rugy argues that EXIM largely substitutes for other export financing and lists Pemex among its large foreign beneficiaries. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        },
+        {
+          "id": "P2",
+          "quote": "On the foreign side, things are not much different: The subsidized financing largely benefits very large companies like Mexico’s Pemex, Ireland’s Ryanair, and Emirates Airlines that either collect massive subsidies as state-controlled entities or could easily access private financing."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Keep the substitution argument on page 846 separate from the foreign beneficiary example on page 751.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "pooled-positive",
+      "text": "EXIM largely substitutes for other export financing. Pemex is named as a large foreign beneficiary of subsidized financing. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "We now have evidence that this argument is false: EXIM does not finance additional exports; instead, it largely substitutes for other forms of export financing that would occur anyway."
+        },
+        {
+          "id": "P2",
+          "quote": "On the foreign side, things are not much different: The subsidized financing largely benefits very large companies like Mexico’s Pemex, Ireland’s Ryanair, and Emirates Airlines that either collect massive subsidies as state-controlled entities or could easily access private financing."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Keep the substitution argument on page 846 separate from the foreign beneficiary example on page 751.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "second-statement-negative",
+      "text": "States report abortion data voluntarily. California submits abortion data to the CDC. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "CDC abortion data are reported by states on a voluntary basis, and California, Maryland, and New Hampshire do not submit abortion data"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Check the second sentence even when the first is supported.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "second-statement-positive",
+      "text": "States report abortion data voluntarily. California does not submit abortion data to the CDC. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "CDC abortion data are reported by states on a voluntary basis, and California, Maryland, and New Hampshire do not submit abortion data"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Check the second sentence even when the first is supported.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "priority-negative",
+      "text": "The chapter prioritizes commercial partnerships. Investing in commercial partners of different sizes would increase competition. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Distinguish what receives priority from the separate claim about competition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "priority-positive",
+      "text": "The chapter prioritizes commercialization of weather technologies. Investing in commercial partners of different sizes would increase competition. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "NOAA does not currently utilize commercial partnerships as some other agencies do. Commercialization of weather technologies should be prioritized to ensure that taxpayer dollars are invested in the most cost-efficient technologies for high quality research and weather data. Investing in different sizes of commercial partners will increase competition while ensuring that the government solutions provided by each contract is personalized to the needs of NOAA’s weather programs."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Distinguish what receives priority from the separate claim about competition.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

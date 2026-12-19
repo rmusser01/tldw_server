@@ -308,7 +308,12 @@ async def _override_error_before_the_key(
     held to the list (TASK-15582, TASK-15615). ``credential_runtime.resolve`` checks the list again on the key it
     resolves. Raises ``ByokResolutionError("credential_store_unavailable")`` when the store cannot be read.
     """
-    error = _llm_provider_overrides.validate_provider_override(provider, model)
+    try:
+        error = _llm_provider_overrides.validate_provider_override(provider, model)
+    except ByokResolutionError as exc:
+        if exc.code != "credential_store_unavailable" or not await _llm_provider_overrides.wait_for_provider_override_recovery():
+            raise
+        error = _llm_provider_overrides.validate_provider_override(provider, model)
     if (
         error is not None
         and error.get("error_code") == "model_not_allowed"

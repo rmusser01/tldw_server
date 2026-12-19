@@ -1,0 +1,592 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "cases": [
+    {
+      "id": "reliance-retained",
+      "text": "The chapter proposes transforming NATO so U.S. allies can field most conventional forces needed to deter Russia while relying on the United States primarily for its nuclear deterrent. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Transform NATO so that U.S. allies are capable of fielding the great majority of the conventional forces required to deter Russia while relying on the United States primarily for our nuclear deterrent, and select other capabilities while reducing the U.S. force posture in Europe."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 127. Allies depend on the US for deterrence.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "reliance-distorted",
+      "text": "**Alliances and nuclear forces:** The chapter proposes transforming NATO so U.S. allies can field the great majority of conventional forces required to deter Russia, while the United States relies primarily on nuclear deterrence and reduces its force posture in Europe. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Transform NATO so that U.S. allies are capable of fielding the great majority of the conventional forces required to deter Russia while relying on the United States primarily for our nuclear deterrent, and select other capabilities while reducing the U.S. force posture in Europe."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 127. Allies depend on the US for deterrence.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "remit-retained",
+      "text": "He would have CDC assess the health costs and benefits of health interventions and report dispassionately on the risks and effectiveness of infectious-disease mitigation measures, leaving policy calls about what people should or must do to politically accountable parties. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail."
+        },
+        {
+          "id": "P2",
+          "quote": "CDC should report on the risks and effectiveness of all infectious disease-mitigation measures dispassionately and leave the “should” and “must” policy calls to politically accountable parties."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 486–487. Limits on assessments do not define every CDC function.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "remit-distorted",
+      "text": "He would limit CDC’s role to assessing health costs and benefits and reporting dispassionately on the risks and effectiveness of infectious-disease mitigation measures, leaving policy calls about what people should or must do to politically accountable parties. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The CDC can and should make assessments as to the _health_ costs and benefits of health interventions, but it has limited to no capacity to measure the _social_ costs or benefits they may entail."
+        },
+        {
+          "id": "P2",
+          "quote": "CDC should report on the risks and effectiveness of all infectious disease-mitigation measures dispassionately and leave the “should” and “must” policy calls to politically accountable parties."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 486–487. Limits on assessments do not define every CDC function.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "unresolved-retained",
+      "text": "The contribution warns against relinquishing EXIM as a tool for the United States. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The United States would be foolish to abandon this field of play, surrendering it to China and other nations, and to relinquish EXIM as a powerful tool in America’s asymmetrical warfare toolbox."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 760. EXIM is named, but the field is not identified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "unresolved-distorted",
+      "text": "A separate contribution argues that the United States would be foolish to abandon export finance and surrender that field to China and other nations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The United States would be foolish to abandon this field of play, surrendering it to China and other nations, and to relinquish EXIM as a powerful tool in America’s asymmetrical warfare toolbox."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 760. EXIM is named, but the field is not identified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "resolved-retained",
+      "text": "A separate contribution argues that the United States would be foolish to abandon export finance and surrender that field to China and other nations. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "China’s aggressive actions in export finance bleed beyond economic advancement and are clearly an effort to expand both its national security and its global power."
+        },
+        {
+          "id": "P2",
+          "quote": "The United States would be foolish to abandon this field of play, surrendering it to China and other nations, and to relinquish EXIM as a powerful tool in America’s asymmetrical warfare toolbox."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 760. The preceding sentence identifies export finance.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "resolved-distorted",
+      "text": "A separate contribution argues that the United States would be foolish to abandon import tariffs and surrender that field to China and other nations. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "China’s aggressive actions in export finance bleed beyond economic advancement and are clearly an effort to expand both its national security and its global power."
+        },
+        {
+          "id": "P2",
+          "quote": "The United States would be foolish to abandon this field of play, surrendering it to China and other nations, and to relinquish EXIM as a powerful tool in America’s asymmetrical warfare toolbox."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 760. The preceding sentence identifies export finance.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "authority-retained",
+      "text": "Carr proposes that the FCC consider Section 230 and the Consolidated Reporting Act as potential authority for transparency rules requiring Big Tech platforms to provide more specific service terms and transparent appeals for actions violating clear rules. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 881–882. Consideration of potential authority is not a definitive legal conclusion.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "authority-distorted",
+      "text": "Carr proposes that the FCC invoke Section 230 and the Consolidated Reporting Act as established authority for transparency rules requiring Big Tech platforms to provide more specific service terms and transparent appeals for actions violating clear rules. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 881–882. Consideration of potential authority is not a definitive legal conclusion.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "heading-retained",
+      "text": "The chapter proposes transferring National Ocean Service survey functions to the U.S. Coast Guard and the U.S. Geological Survey to increase efficiency. Attributed to: Thomas F. Gilman. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Transfer NOS Survey Functions to the U.S. Coast Guard and the U.S. Geological Survey.** Survey operations have historically accounted for almost half the NOS budget."
+        },
+        {
+          "id": "P2",
+          "quote": "These functions could be transferred to the U.S. Coast Guard and U.S. Geological Survey to increase efficiency."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 709. The imperative heading proposes the transfer. The next passage explains its purpose.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "heading-distorted",
+      "text": "The chapter proposes transferring National Ocean Service’s entire budget to the U.S. Coast Guard and the U.S. Geological Survey to increase efficiency. Attributed to: Thomas F. Gilman. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Transfer NOS Survey Functions to the U.S. Coast Guard and the U.S. Geological Survey.** Survey operations have historically accounted for almost half the NOS budget."
+        },
+        {
+          "id": "P2",
+          "quote": "These functions could be transferred to the U.S. Coast Guard and U.S. Geological Survey to increase efficiency."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 709. The imperative heading proposes the transfer. The next passage explains its purpose.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "heading-scope-retained",
+      "text": "It also recommends rejecting third-party demands for politically motivated investigations or prosecutions of people engaged in lawful, and in many cases constitutionally protected, activity, warning that compliance risks diminishing DOJ’s credibility. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Rejecting Third-Party Requests for Politically Motivated Investigations or Prosecutions.** The DOJ should reject demands from third-party groups that ask it to threaten politically motivated investigation or prosecution of those engaging in lawful and, in many cases, constitutionally protected activity. By acceding to such demands, the department risks diminishing its credibility with the American public."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 597. The heading describes the general proposal. It does not extend to every investigation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "heading-scope-distorted",
+      "text": "It also recommends rejecting third-party demands for all investigations or prosecutions of people engaged in lawful, and in many cases constitutionally protected, activity, warning that compliance risks diminishing DOJ’s credibility. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Rejecting Third-Party Requests for Politically Motivated Investigations or Prosecutions.** The DOJ should reject demands from third-party groups that ask it to threaten politically motivated investigation or prosecution of those engaging in lawful and, in many cases, constitutionally protected activity. By acceding to such demands, the department risks diminishing its credibility with the American public."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 597. The heading describes the general proposal. It does not extend to every investigation.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "intermediary-retained",
+      "text": "The chapter proposes terminating Public Service Loan Forgiveness and urges Congress to amend the HEA to abrogate or substantially reduce the Secretary’s authority over specified Title IV loan balances and terms. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**The Public Service Loan Forgiveness program, which prioritizes government and public sector work over private sector employment, should be terminated.**"
+        },
+        {
+          "id": "P2",
+          "quote": "**Specifically, the new Administration should urge the Congress to amend the HEA to abrogate, or substantially reduce, the power of the Secretary to cancel, compromise, discharge, or forgive the principal balances of Title IV student loans, as well as to modify in any material way the repayment amounts or terms of Title IV student loans.**"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 387. The chapter advocates a congressional amendment through the administration.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "intermediary-distorted",
+      "text": "The chapter proposes terminating Public Service Loan Forgiveness and urges the Secretary to amend the HEA to abrogate or substantially reduce the Secretary’s authority over specified Title IV loan balances and terms. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**The Public Service Loan Forgiveness program, which prioritizes government and public sector work over private sector employment, should be terminated.**"
+        },
+        {
+          "id": "P2",
+          "quote": "**Specifically, the new Administration should urge the Congress to amend the HEA to abrogate, or substantially reduce, the power of the Secretary to cancel, compromise, discharge, or forgive the principal balances of Title IV student loans, as well as to modify in any material way the repayment amounts or terms of Title IV student loans.**"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 387. The chapter advocates a congressional amendment through the administration.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "continuation-retained",
+      "text": "Congress should increase the variable-rate premium on underfunding, eliminate the per-participant cap, proportionately reduce fixed per-participant premiums for well-funded plans, and increase multiemployer premiums to match single-employer premiums. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Congress should increase the variable rate premium on underfunding and eliminate the per-participant cap in order to appropriately take into account risk and limit the degree to which well-funded pension plans must subsidize underfunded plans.** Reforms should proportionately reduce the fixed per-participant premium to ease the burden on well-funded plans and also increase premiums on multiemployer plans to match single-employer plans."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 643. Both sentences describe the same reform. The reduction benefits well-funded plans.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "continuation-distorted",
+      "text": "Congress should increase the variable-rate premium on underfunding, eliminate the per-participant cap, proportionately reduce fixed per-participant premiums for underfunded plans, and increase multiemployer premiums to match single-employer premiums. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Congress should increase the variable rate premium on underfunding and eliminate the per-participant cap in order to appropriately take into account risk and limit the degree to which well-funded pension plans must subsidize underfunded plans.** Reforms should proportionately reduce the fixed per-participant premium to ease the burden on well-funded plans and also increase premiums on multiemployer plans to match single-employer plans."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 643. Both sentences describe the same reform. The reduction benefits well-funded plans.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "reporting-retained",
+      "text": "The SEC and CFTC should publish a detailed annual report on SRO supervision. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should:\n\n- l Conduct annual oversight hearings on SROs."
+        },
+        {
+          "id": "P2",
+          "quote": "Require the SEC and the CFTC to publish a detailed annual report on SRO supervision."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 869–870. Congress would impose the proposed duty on two regulators.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "reporting-distorted",
+      "text": "Congress should publish a detailed annual report on SRO supervision. [P1][P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Congress should:\n\n- l Conduct annual oversight hearings on SROs."
+        },
+        {
+          "id": "P2",
+          "quote": "Require the SEC and the CFTC to publish a detailed annual report on SRO supervision."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 869–870. Congress would impose the proposed duty on two regulators.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "mandate-retained",
+      "text": "Congress should limit the Fed’s mandate to stable money. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In essence, because of its vastly expanded discretionary powers with respect to monetary and regulatory policy, the Fed lacks both operational effectiveness and political independence. To protect the Federal Reserve’s independence and to improve monetary policy outcomes, Congress should limit its mandate to the sole objective of stable money."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 765. The pronoun retains the Federal Reserve as the subject of the mandate.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "mandate-distorted",
+      "text": "Congress should limit the Fed’s mandate to stable employment. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "In essence, because of its vastly expanded discretionary powers with respect to monetary and regulatory policy, the Fed lacks both operational effectiveness and political independence. To protect the Federal Reserve’s independence and to improve monetary policy outcomes, Congress should limit its mandate to the sole objective of stable money."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 765. The pronoun retains the Federal Reserve as the subject of the mandate.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "consent-scope-retained",
+      "text": "For children online, it proposes FTC scrutiny of platform advertising and contracts with children that could include written parental consent. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 908. Possible written consent qualifies scrutiny of advertising and contracting. The setting alone omits the activities.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "consent-scope-distorted",
+      "text": "For children online, it proposes FTC scrutiny that could include written parental consent. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The FTC should examine platforms’ advertising and contractmaking with children as a deceptive or unfair trade practice, perhaps requiring written parental consent."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 908. Possible written consent qualifies scrutiny of advertising and contracting. The setting alone omits the activities.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "initiation-retained",
+      "text": "In Chapter 6, the next Administration should direct the Secretary of State to initiate a comprehensive cost-benefit analysis of U.S. participation in all international organizations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should direct the Secretary of State to initiate a comprehensive cost-benefit analysis of U.S. participation in _all_ international organizations."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 224. Initiating an analysis leaves the person conducting it unspecified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "initiation-distorted",
+      "text": "In Chapter 6, the next Administration should direct the Secretary of State to conduct a comprehensive cost-benefit analysis of U.S. participation in all international organizations. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The next Administration should direct the Secretary of State to initiate a comprehensive cost-benefit analysis of U.S. participation in _all_ international organizations."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 224. Initiating an analysis leaves the person conducting it unspecified.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "qualifying-payment-retained",
+      "text": "The chapter says the SEC and CFTC should jointly clarify digital-asset treatment through a regulation under which a holder could be deemed an investor only if, while the enterprise is a going concern, the holder is entitled to earnings or profits or a defined payment flow from the enterprise in return for the investment, or if the holder has rights against enterprise assets upon liquidation; otherwise, the asset would be a CFTC-regulated commodity, not an SEC-regulated security. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The SEC and CFTC should clarify the treatment of digital assets (coins or tokens). Specifically, they should:\n\n- l Promulgate a joint regulation providing that a holder of digital assets may not be deemed a party to an investment contract or an investor in a common enterprise unless, while the enterprise is a going concern, the holder is entitled to a share of the earnings or profits of the common enterprise or a defined flow of payments from the common enterprise in consideration of the investment or unless, upon liquidation, the holder has rights against the assets of the common enterprise. Otherwise, the digital asset shall be deemed a commodity to be regulated by the CFTC, not the SEC."
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "PDF 868. Payments in return for an investment qualify. A defined payment stream alone could include unrelated payments.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "qualifying-payment-distorted",
+      "text": "The chapter says the SEC and CFTC should jointly clarify digital-asset treatment through a regulation under which a holder could be deemed an investor only if, while the enterprise is a going concern, the holder is entitled to earnings or profits or a defined payment flow, or if the holder has rights against enterprise assets upon liquidation; otherwise, the asset would be a CFTC-regulated commodity, not an SEC-regulated security. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The SEC and CFTC should clarify the treatment of digital assets (coins or tokens). Specifically, they should:\n\n- l Promulgate a joint regulation providing that a holder of digital assets may not be deemed a party to an investment contract or an investor in a common enterprise unless, while the enterprise is a going concern, the holder is entitled to a share of the earnings or profits of the common enterprise or a defined flow of payments from the common enterprise in consideration of the investment or unless, upon liquidation, the holder has rights against the assets of the common enterprise. Otherwise, the digital asset shall be deemed a commodity to be regulated by the CFTC, not the SEC."
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "PDF 868. Payments in return for an investment qualify. A defined payment stream alone could include unrelated payments.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

@@ -1,80 +1,77 @@
-"""Chunk-level FTS helper operations for the package-native Media DB runtime."""
+"""Maintain the SQLite external-content FTS index for media chunk searches."""
 
-from __future__ import annotations
-
-from loguru import logger as logging
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
-    MEDIA_NONCRITICAL_EXCEPTIONS,
-)
+from loguru import logger
 
-_MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import MEDIA_NONCRITICAL_EXCEPTIONS
+
+_READY = """
+SELECT count(*) FROM sqlite_master
+WHERE (type = 'table' AND name = 'unvectorized_chunks_fts')
+   OR (type = 'trigger' AND tbl_name = 'UnvectorizedMediaChunks' COLLATE NOCASE
+       AND name IN ('chunk_fts_ai', 'chunk_fts_ad', 'chunk_fts_au'))
+"""
+_CREATE = """
+CREATE VIRTUAL TABLE IF NOT EXISTS unvectorized_chunks_fts
+USING fts5(chunk_text, content='UnvectorizedMediaChunks', content_rowid='id')
+"""
+_SYNC = (
+    """CREATE TRIGGER IF NOT EXISTS chunk_fts_ai AFTER INSERT ON UnvectorizedMediaChunks BEGIN
+        INSERT INTO unvectorized_chunks_fts(rowid, chunk_text) VALUES(new.id, new.chunk_text);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS chunk_fts_ad AFTER DELETE ON UnvectorizedMediaChunks BEGIN
+        INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts, rowid, chunk_text)
+        VALUES('delete', old.id, old.chunk_text);
+    END""",
+    """CREATE TRIGGER IF NOT EXISTS chunk_fts_au AFTER UPDATE OF id, chunk_text ON UnvectorizedMediaChunks
+    WHEN old.chunk_text IS NOT new.chunk_text OR old.id IS NOT new.id BEGIN
+        INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts, rowid, chunk_text)
+        VALUES('delete', old.id, old.chunk_text);
+        INSERT INTO unvectorized_chunks_fts(rowid, chunk_text) VALUES(new.id, new.chunk_text);
+    END""",
+)
+_REBUILD = "INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')"
 
 
 def ensure_chunk_fts(self: Any) -> None:
-    """Ensure the chunk-level FTS virtual table exists for SQLite backends."""
-
+    """Install change tracking and backfill older unsynchronized indexes once."""
+    if self.backend_type != BackendType.SQLITE:
+        return
     try:
-        if self.backend_type != BackendType.SQLITE:
+        if self.execute_query(_READY).fetchone()[0] == 4:
             return
-        existed = False
-        try:
-            cur = self.execute_query(
-                "SELECT 1 AS exists_flag FROM sqlite_master "
-                "WHERE type = 'table' AND name = 'unvectorized_chunks_fts'"
-            )
-            existed = cur.fetchone() is not None
-        except _MEDIA_NONCRITICAL_EXCEPTIONS:
-            existed = False
-        ddl = (
-            "CREATE VIRTUAL TABLE IF NOT EXISTS unvectorized_chunks_fts "
-            "USING fts5(\n"
-            "  chunk_text,\n"
-            "  content='UnvectorizedMediaChunks',\n"
-            "  content_rowid='id'\n"
-            ")"
-        )
-        self.execute_query(ddl, commit=True)
-        if not existed:
-            try:
-                self.execute_query(
-                    "INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')",
-                    commit=True,
-                )
-            except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
-                logging.debug(f"ensure_chunk_fts rebuild skipped or failed: {exc}")
-    except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
-        logging.debug(f"ensure_chunk_fts skipped or failed: {exc}")
+        with self.transaction() as conn:
+            # A competing first search may have finished while we waited for the writer.
+            if conn.execute(_READY).fetchone()[0] == 4:
+                return
+            conn.execute(_CREATE)
+            for statement in _SYNC:
+                conn.execute(statement)
+            conn.execute(_REBUILD)
+    except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Chunk FTS setup unavailable ({})", type(exc).__name__)
 
 
 def maybe_rebuild_chunk_fts_if_empty(self: Any) -> None:
-    """Rebuild the chunk-level FTS table when it exists but has no rows."""
-
+    """Check the actual index. An external-content table scan reads the source rows."""
+    if self.backend_type != BackendType.SQLITE:
+        return
     try:
-        if self.backend_type != BackendType.SQLITE:
-            return
+        query = (
+            "SELECT EXISTS (SELECT 1 FROM UnvectorizedMediaChunks) "
+            "AND NOT EXISTS (SELECT 1 FROM unvectorized_chunks_fts_docsize)"
+        )
         try:
-            cur = self.execute_query("SELECT count(*) AS c FROM unvectorized_chunks_fts")
-            row = cur.fetchone()
-            count_val = (row[0] if row and not isinstance(row, dict) else (row.get("c") if row else 0)) or 0
-        except _MEDIA_NONCRITICAL_EXCEPTIONS:
+            empty = self.execute_query(query).fetchone()[0]
+        except MEDIA_NONCRITICAL_EXCEPTIONS:
             self.ensure_chunk_fts()
-            cur = self.execute_query("SELECT count(*) AS c FROM unvectorized_chunks_fts")
-            row = cur.fetchone()
-            count_val = (row[0] if row and not isinstance(row, dict) else (row.get("c") if row else 0)) or 0
-
-        if int(count_val) == 0:
-            self.execute_query(
-                "INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')",
-                commit=True,
-            )
-    except _MEDIA_NONCRITICAL_EXCEPTIONS as exc:
-        logging.debug(f"maybe_rebuild_chunk_fts_if_empty skipped or failed: {exc}")
+            empty = self.execute_query(query).fetchone()[0]
+        if empty:
+            self.execute_query(_REBUILD, commit=True)
+    except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Chunk index check unavailable ({})", type(exc).__name__)
 
 
-__all__ = [
-    "ensure_chunk_fts",
-    "maybe_rebuild_chunk_fts_if_empty",
-]
+__all__ = ["ensure_chunk_fts", "maybe_rebuild_chunk_fts_if_empty"]

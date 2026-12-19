@@ -14,6 +14,7 @@
 # Import necessary libraries
 import asyncio
 import gc
+import hashlib
 import importlib.util
 import inspect
 import re
@@ -26,10 +27,11 @@ from typing import Any, Callable, Optional, Union
 import pymupdf
 import pymupdf4llm
 
+from tldw_Server_API.app.core.config import loaded_config_data
+
 #
 # Import Local
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as _get_ocr_backend
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     effective_page_concurrency as _effective_ocr_page_concurrency,
@@ -39,6 +41,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import
     PDFProcessingCancelled,
     check_pdf_job,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.pdf_table_references import restore_table_references
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
@@ -136,10 +139,7 @@ def _is_usable_torch_module_for_docling() -> bool:
     # Common stub modules in tests only provide Tensor/nn and omit runtime attrs.
     if not hasattr(torch_mod, "__version__"):
         return False
-    if not hasattr(torch_mod, "cuda"):
-        return False
-
-    return True
+    return hasattr(torch_mod, "cuda")
 
 
 def _is_table_like_line(line: str) -> bool:
@@ -318,7 +318,9 @@ def normalize_pdf_text_for_storage(text: str) -> str:
     return "\n".join(output_lines).strip("\n")
 
 
-def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] | None = None):
+def extract_text_and_format_from_pdf(
+    pdf_path, *, page_chunks: bool = False, page_markdown: dict[int, str] | None = None,
+):
     """
     Extract text from a PDF file and convert it to Markdown, preserving formatting.
     """
@@ -327,6 +329,7 @@ def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] 
         start_time = datetime.now()
 
         markdown_parts: list[str] = []
+        pages = []
         with pymupdf.open(pdf_path) as doc:
             for page_num, page in enumerate(doc, 1):
                 page_start = len(markdown_parts)
@@ -375,8 +378,12 @@ def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] 
                     elif block["type"] == 1:  # Image block
                         markdown_parts.append("[Image]\n\n")
                 markdown_parts.append("\n---\n\n")  # Page separator
-                if page_markdown is not None:
-                    page_markdown[page_num] = "".join(markdown_parts[page_start:])
+                if page_chunks or page_markdown is not None:
+                    fragment = "".join(markdown_parts[page_start:])
+                    if page_chunks:
+                        pages.append({"metadata": {"page": page_num}, "text": fragment})
+                    if page_markdown is not None:
+                        page_markdown[page_num] = fragment
 
         # Clean up hyphenated words
         markdown_text = "".join(markdown_parts)
@@ -387,7 +394,7 @@ def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] 
         log_histogram("pdf_text_extraction_duration", processing_time, labels={"file_path": pdf_path})
         log_counter("pdf_text_extraction_success", labels={"file_path": pdf_path})
 
-        return markdown_text
+        return pages if page_chunks else markdown_text
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error extracting text and formatting from PDF: {str(e)}")
         log_counter("pdf_text_extraction_error", labels={"file_path": pdf_path, "error": str(e)})
@@ -473,7 +480,9 @@ def docling_parse_pdf(pdf_path: str, *, page_markdown: dict[int, str] | None = N
         raise
 
 
-def pymupdf4llm_parse_pdf(pdf_path, *, page_markdown: dict[int, str] | None = None):
+def pymupdf4llm_parse_pdf(
+    pdf_path, *, page_chunks: bool = False, page_markdown: dict[int, str] | None = None,
+):
     """
     Extract text from a PDF file and convert it to Markdown, preserving formatting.
     """
@@ -481,8 +490,8 @@ def pymupdf4llm_parse_pdf(pdf_path, *, page_markdown: dict[int, str] | None = No
         log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
         start_time = datetime.now()
 
-        if page_markdown is None:
-            markdown_text = pymupdf4llm.to_markdown(pdf_path)
+        if page_chunks or page_markdown is None:
+            markdown_text = pymupdf4llm.to_markdown(pdf_path, page_chunks=page_chunks)
         else:
             chunks = pymupdf4llm.to_markdown(pdf_path, page_chunks=True)
             page_markdown.update((number, chunk["text"]) for number, chunk in enumerate(chunks, 1))
@@ -527,8 +536,58 @@ from pathlib import Path
 
 # ... other imports ...
 
+def _extract_pdf_with_parser(
+    path: str, parser: str, filename: str, result: dict[str, Any], *,
+    page_markdown: dict[int, str] | None = None,
+) -> Any:
+    """Dispatch PDF text extraction while recording the existing parser fallbacks."""
+    logging.info(f"Attempting text extraction for {filename} using parser: {parser} on path: {path}")
+    if parser == "pymupdf4llm":
+        # Now correctly called with a path
+        content = pymupdf4llm_parse_pdf(path, page_chunks=True)
+    elif parser == "pymupdf":
+        content = extract_text_and_format_from_pdf(path, page_chunks=True)
+    elif parser == "docling":
+        # Probe the top-level package; probing a dotted name raises when the parent is absent.
+        if importlib.util.find_spec("docling") is None or not _is_usable_torch_module_for_docling():
+            logging.info("Docling or torch unavailable; falling back to pymupdf4llm for %s", filename)
+            result["parser_used"] = "pymupdf4llm"
+            content = pymupdf4llm_parse_pdf(path, page_chunks=True)
+        else:
+            try:
+                options = {"page_markdown": page_markdown} if page_markdown is not None else {}
+                content = docling_parse_pdf(path, **options)
+            except _PDF_NONCRITICAL_EXCEPTIONS as docling_exc:
+                check_pdf_job()
+                logging.warning(
+                    "Docling parser failed for %s (%s); falling back to pymupdf4llm",
+                    filename,
+                    docling_exc,
+                )
+                result["parser_used"] = "pymupdf4llm"
+                content = pymupdf4llm_parse_pdf(path, page_chunks=True)
+    else:
+        # This case should ideally be caught by Pydantic validation in the endpoint
+        logging.warning(f"Unsupported PDF parser specified: {parser}. Attempting fallback to pymupdf4llm.")
+        result["warnings"].append(f"Unsupported parser '{parser}', fallback to 'pymupdf4llm'")
+        result["parser_used"] = "pymupdf4llm"
+        content = pymupdf4llm_parse_pdf(path, page_chunks=True) # Fallback also uses path
+    return content
+
+
+def _parser_page_number(metadata: Any) -> int | None:
+    """Read documented one-based page keys without guessing on conflicting metadata."""
+    if not isinstance(metadata, dict):
+        return None
+    # PyMuPDF4LLM <2 uses page; its 2.x grounding API uses page_number.
+    numbers = [metadata[key] for key in ("page", "page_number") if key in metadata]
+    if not numbers or any(type(number) is not int or number < 1 for number in numbers):
+        return None
+    return numbers[0] if all(number == numbers[0] for number in numbers) else None
+
+
 def _normalize_extracted_pdf_text(
-    result: dict[str, Any], content: str | None, filename: str
+    result: dict[str, Any], content: str | None, filename: str, mapped_content: str | None = None
 ) -> str | None:
     # Normalize the final extracted text (including OCR merge) before chunking.
     final_content = result.get("content")
@@ -536,7 +595,7 @@ def _normalize_extracted_pdf_text(
         content = final_content
     if content and content.strip():
         try:
-            normalized_content = normalize_pdf_text_for_storage(content)
+            normalized_content = content if content == mapped_content else normalize_pdf_text_for_storage(content)
             result["content"] = normalized_content
             content = normalized_content
             result.setdefault("analysis_details", {})["text_normalization"] = {
@@ -808,6 +867,8 @@ def process_pdf(
     temp_dir_for_pdf: Optional[str] = None
     path_for_processing: Optional[str] = None
     content: Optional[str] = None
+    extracted_page_map: list[dict[str, Any]] = []
+    mapped_content: str | None = None
 
     try:
         # --- Step 0: Handle Input Type and Ensure File Path for Processing ---
@@ -857,7 +918,6 @@ def process_pdf(
              raise RuntimeError("Internal logic error: path_for_processing not set")
 
         try:
-            logging.info(f"Attempting text extraction for {filename} using parser: {parser} on path: {path_for_processing}")
             mode = (ocr_mode or "fallback").lower()
             requested_backend = (ocr_backend or "").strip().lower()
             selected_pages: set[int] | None = None
@@ -870,36 +930,33 @@ def process_pdf(
                 except _PDF_NONCRITICAL_EXCEPTIONS:
                     check_pdf_job()
                     result["warnings"].append("Could not inspect individual PDF pages; using document-level OCR fallback.")
-            parser_options = {"page_markdown": page_markdown} if page_markdown is not None else {}
-            if parser == "pymupdf4llm":
-                # Now correctly called with a path
-                content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options)
-            elif parser == "pymupdf":
-                 content = extract_text_and_format_from_pdf(path_for_processing, **parser_options)
-            elif parser == "docling":
-                # Probe the top-level package; probing a dotted name raises when the parent is absent.
-                if importlib.util.find_spec("docling") is None or not _is_usable_torch_module_for_docling():
-                    logging.info("Docling or torch unavailable; falling back to pymupdf4llm for %s", filename)
-                    result["parser_used"] = "pymupdf4llm"
-                    content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options)
-                else:
-                    try:
-                        content = docling_parse_pdf(path_for_processing, **parser_options)
-                    except _PDF_NONCRITICAL_EXCEPTIONS as docling_exc:
-                        check_pdf_job()
-                        logging.warning(
-                            "Docling parser failed for %s (%s); falling back to pymupdf4llm",
-                            filename,
-                            docling_exc,
-                        )
-                        result["parser_used"] = "pymupdf4llm"
-                        content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options)
-            else:
-                # This case should ideally be caught by Pydantic validation in the endpoint
-                logging.warning(f"Unsupported PDF parser specified: {parser}. Attempting fallback to pymupdf4llm.")
-                result["warnings"].append(f"Unsupported parser '{parser}', fallback to 'pymupdf4llm'")
-                result["parser_used"] = "pymupdf4llm"
-                content = pymupdf4llm_parse_pdf(path_for_processing, **parser_options) # Fallback also uses path
+            content = _extract_pdf_with_parser(
+                path_for_processing, parser, filename, result, page_markdown=page_markdown,
+            )
+
+            if isinstance(content, list):
+                native_pages = {
+                    i: page["text"] for i, page in enumerate(content, 1)
+                    if result["parser_used"] == "pymupdf4llm" and _parser_page_number(page.get("metadata")) == i
+                }
+                repaired = restore_table_references(path_for_processing, native_pages)
+                normalized_pages = []
+                offset = 0
+                for index, page in enumerate(content, 1):
+                    markdown = repaired.get(index, page["text"])
+                    # OCR retains native formatting by physical order. Citations below
+                    # still require explicit, unambiguous page metadata.
+                    if page_markdown is not None and index in page_markdown:
+                        page_markdown[index] = markdown
+                    page_text = normalize_pdf_text_for_storage(markdown)
+                    normalized_pages.append(page_text)
+                    extracted_page_map.append({
+                        "page_number": _parser_page_number(page.get("metadata")),
+                        "start_char": offset,
+                        "end_char": offset + len(page_text),
+                    })
+                    offset += len(page_text) + 2
+                mapped_content = content = "\n\n".join(normalized_pages)
 
             check_pdf_job()
             result["content"] = content
@@ -1158,6 +1215,13 @@ def process_pdf(
             with pymupdf.open(filename=path_for_processing) as doc: # Use filename= for path
                 raw_metadata = doc.metadata
                 page_count = doc.page_count
+                if extracted_page_map and doc.get_page_labels():
+                    for page_entry in extracted_page_map:
+                        if page_entry["page_number"] is None or not 1 <= page_entry["page_number"] <= page_count:
+                            continue
+                        label = doc[page_entry["page_number"] - 1].get_label()
+                        if label:
+                            page_entry["printed_page_label"] = label
             logging.info(f"Metadata extracted for {filename}.")
 
             # Add subject and keywords from metadata to the provided keywords list
@@ -1231,7 +1295,15 @@ def process_pdf(
 
 
         check_pdf_job(35, "Normalizing PDF text")
-        content = _normalize_extracted_pdf_text(result, content, filename)
+        content = _normalize_extracted_pdf_text(result, content, filename, mapped_content)
+
+        if mapped_content is not None and content == mapped_content:
+            from tldw_Server_API.app.core.Media.page_provenance import validate_page_map
+
+            page_map = validate_page_map(extracted_page_map, len(content))
+            if page_map:
+                result["metadata"]["page_map"] = page_map
+                result["metadata"]["page_map_content_hash"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
 
         # --- Step 3: Chunking ---
         processed_chunks = None

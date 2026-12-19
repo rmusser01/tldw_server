@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,14 +34,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_dat
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import DownloadError, LLMQuotaExceededError, NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
+    apply_chunking_template_if_any,
+    async_resolve_chunking_options_and_plan,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
+    prepare_chunking_options_dict as prepare_chunking_options_dict,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
     PDF_SAVE_PROGRESS_PERCENT,
     pdf_job_progress,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
-    async_resolve_chunking_options_and_plan,
-    apply_chunking_template_if_any,
-    prepare_chunking_options_dict,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     PreparedMediaBatch,
@@ -49,6 +52,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     is_retryable_ingest_failure,
     process_batch_media,
     process_document_like_item,
+    store_original_files,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     bound_upload_source,
@@ -461,7 +465,9 @@ async def _schedule_embeddings(
     user_id: str,
     db,
     form_data: AddMediaForm,
-) -> None:
+    on_batch: Callable[[int, int], None] | None = None,
+) -> bool:
+    """Report whether storage and the media readiness update both succeeded."""
     try:
         from tldw_Server_API.app.core.Embeddings.media_embeddings import (
             generate_embeddings_for_media,
@@ -487,10 +493,11 @@ async def _schedule_embeddings(
             chunk_size=form_data.chunk_size or 1000,
             chunk_overlap=getattr(form_data, "overlap", None) or 200,
             user_id=user_id,
+            on_batch=on_batch,
         )
         allow_zero = bool(result.get("allow_zero_embeddings"))
         if result.get("status") == "success" or allow_zero:
-            await _mark_embeddings_complete_with_retry(
+            return await _mark_embeddings_complete_with_retry(
                 db=db,
                 media_id=media_id,
                 context="media_ingest_jobs_worker",
@@ -504,6 +511,7 @@ async def _schedule_embeddings(
         with contextlib.suppress(Exception):
             db.mark_embeddings_error(media_id, str(exc) or "Embedding generation failed")
         logger.warning("Embedding generation failed for media {}: {}", media_id, exc)
+    return False
 
 
 async def _handle_workspace_source_job(job: dict[str, Any], jm: JobManager, progress: _ProgressState) -> dict[str, Any]:
@@ -774,7 +782,13 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
 
             result_item = results[0] if results else {}
 
-        if cancel_check() or (not publish_progress(90, "finalize") and is_pdf):
+            await store_original_files(
+                results=results, form_data=form_data, db=db, user_id=user_id,
+                temp_dir=temp_dir, url_list=[str(input_ref)] if source_kind == "url" else [],
+                saved_files_info=[{"path": source, "original_filename": input_ref}] if source_kind == "file" else [],
+            )
+
+        if cancel_check():
             raise _MediaIngestStopped()
 
         media_id = _require_saved_media(
@@ -782,22 +796,44 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
                 form_data.accept_archives or form_data.accept_mbox or form_data.accept_pst
             ),
         )
+        if not publish_progress(90, "finalize") and is_pdf:
+            raise _MediaIngestStopped()
         skipped = _is_skipped_existing_result(result_item)
+
+        if media_id is not None and not skipped and form_data.generate_embeddings:
+            # PDF links are pinned to a media version. Publishing before the
+            # readiness write lets that write immediately stale the outline.
+            if is_pdf and not publish_progress(95, "embedding"):
+                raise _MediaIngestStopped()
+
+            def index_progress(done: int, total: int) -> None:
+                # Reserve the last point for vector publication and the readiness write.
+                # A provider fallback can restart the batch counter.
+                percent = 95.0 + 4.0 * done / total
+                if percent <= (progress.percent or 0):
+                    return
+                stage = "Saving search index" if done == total else "Indexing for search"
+                try:
+                    publish_progress(percent, f"{stage}: {done} of {total} passages")
+                except Exception:
+                    logger.warning("Cannot publish PDF indexing progress for job {}", job_id)
+
+            with llm_call_context(**FRESH_ROOT):
+                indexing = _schedule_embeddings(
+                    media_id=int(media_id), user_id=user_id, db=db, form_data=form_data,
+                    **({"on_batch": index_progress} if is_pdf else {}),
+                )
+                if not is_pdf:
+                    asyncio.create_task(indexing)
+                elif not await indexing:
+                    result_item["status"] = "Warning"
+                    result_item["warnings"] = [
+                        *(result_item.get("warnings") or []),
+                        "PDF saved. Semantic search is not ready. Use text search or retry indexing in My Media.",
+                    ]
 
         if not publish_progress(100, "completed") and is_pdf:
             raise _MediaIngestStopped()
-
-        if media_id is not None and not skipped and form_data.generate_embeddings:
-            # The task outlives the job: it keeps the owner, not the job's admission or key.
-            with llm_call_context(**FRESH_ROOT):
-                asyncio.create_task(
-                    _schedule_embeddings(
-                        media_id=int(media_id),
-                        user_id=user_id,
-                        db=db,
-                        form_data=form_data,
-                    )
-                )
 
         final_chunking_plan = chunking_plan
         result_metadata = result_item.get("metadata")
@@ -814,6 +850,15 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
             "warnings": result_item.get("warnings"),
             "db_message": result_item.get("db_message") or (result_item.get("message") if skipped else None),
         }
+        if "original_file_stored" in result_item:
+            job_result["original_file_stored"] = result_item["original_file_stored"]
+        if isinstance(result_metadata, dict):
+            page_metadata = {
+                key: result_metadata[key] for key in ("page_count", "page_map", "page_map_content_hash")
+                if key in result_metadata
+            }
+            if page_metadata:
+                job_result["metadata"] = page_metadata
         if media_id is None:
             job_result["child_db_results"] = result_item["child_db_results"]
         if final_chunking_plan is not None:
@@ -962,9 +1007,8 @@ async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = 
 
 async def main(heavy: bool = False) -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
     from tldw_Server_API.app.services.shutdown_post_worker_services import shutdown_owned_ocr
 

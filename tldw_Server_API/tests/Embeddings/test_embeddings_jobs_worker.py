@@ -4,7 +4,6 @@ from contextlib import contextmanager
 import pytest
 
 import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -722,7 +721,11 @@ async def test_worker_does_not_retry_a_denied_fallback_model(monkeypatch, tmp_pa
     with pytest.raises(jobs_worker.EmbeddingsJobError) as excinfo:
         await jobs_worker._handle_job(job)
 
-    assert calls == [("openai", "text-embedding-3-small"), ("huggingface", DENIED_MODEL)]
+    expected_calls = [("openai", "text-embedding-3-small")]
+    if job_type == "content_embeddings":
+        # Custom content has no media preparation step. Its batch enforces the policy.
+        expected_calls.append(("huggingface", DENIED_MODEL))
+    assert calls == expected_calls
     assert excinfo.value.retryable is False
     assert str(excinfo.value) == DENIED_MESSAGE
 

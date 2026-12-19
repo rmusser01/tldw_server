@@ -368,9 +368,12 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_hybrid_lane_fusion.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_media_context_expansion_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_natural_query_facets.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_generation_controls.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_post_verification_metadata.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_state_release.py \
@@ -396,6 +399,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_security_filter_authority.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_source_contract.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_standard_core_contract_threading.py \
@@ -410,6 +414,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_security_cache_helpers.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_structured_writer.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_vector_chunk_provenance.py \
             tldw_Server_API/tests/RAG/test_unified_pipeline_document_serialization.py \
             tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py \
             tldw_Server_API/tests/RAG/test_doc_researcher_features.py \
@@ -440,9 +445,12 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_hybrid_lane_fusion.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_media_context_expansion_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_natural_query_facets.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_generation_controls.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_post_verification_metadata.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pipeline_state_release.py \
@@ -468,6 +476,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_security_filter_authority.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_slides_source_retrieval_hardening.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_source_contract.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_standard_core_contract_threading.py \
@@ -482,6 +491,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_security_cache_helpers.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_structured_writer.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_vector_chunk_provenance.py \
             tldw_Server_API/tests/RAG/test_unified_pipeline_document_serialization.py \
             tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py \
             tldw_Server_API/tests/RAG/test_doc_researcher_features.py \

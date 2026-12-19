@@ -13,12 +13,12 @@ from tldw_Server_API.app.api.v1.utils.chatops.telegram_support import (
     _reset_telegram_link_state_for_tests,
     _reset_telegram_webhook_state_for_tests,
 )
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.permissions import TELEGRAM_RECEIVE, TELEGRAM_REPLY
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.services.telegram_delivery_service import TelegramDeliveryService
 from tldw_Server_API.app.services import telegram_execution_identity_service as telegram_identity_service
+from tldw_Server_API.app.services.telegram_delivery_service import TelegramDeliveryService
 
 
 def _b64_key(byte_char: bytes) -> str:

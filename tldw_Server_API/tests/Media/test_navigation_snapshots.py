@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -20,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.media_db import api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.Media import navigation as navigation_core
 from tldw_Server_API.app.main import app
 from tldw_Server_API.tests.Media.test_cache_index import _FakeRedis
 
@@ -120,6 +122,14 @@ def _count_calls(fn):
 @pytest.mark.asyncio
 async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, reader, monkeypatch):
     db, ident = database("pdf", media_type="pdf", content="0123456789" * 100)
+    text = "0123456789" * 100
+    api.create_document_version(db, ident, text, safe_metadata=json.dumps({
+        "page_map_content_hash": hashlib.sha256(text.encode()).hexdigest(),
+        "page_map": [
+            {"page_number": i + 1, "start_char": i * 100, "end_char": (i + 1) * 100}
+            for i in range(10)
+        ],
+    }))
     reader.update(db=db, owner=1)
     cache = _FakeRedis()
     monkeypatch.setattr(navigation._cache, "get_cache_client", lambda: cache)
@@ -137,9 +147,9 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
         commit=True,
     )
     storage = _pdf_storage_stub(content)
-    monkeypatch.setattr(navigation._Storage, "get_storage_backend", lambda: storage)
-    parse = _count_calls(navigation._extract_pdf_outline)
-    monkeypatch.setattr(navigation, "_extract_pdf_outline", parse)
+    monkeypatch.setattr(navigation_core._Storage, "get_storage_backend", lambda: storage)
+    parse = _count_calls(navigation_core._extract_pdf_outline)
+    monkeypatch.setattr(navigation_core, "_extract_pdf_outline", parse)
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         tree = (await client.get(base, params={"max_nodes": 2})).json()
@@ -256,6 +266,8 @@ async def test_new_content_version_and_rebuilt_structure_supersede_caches(databa
     base = f"/api/v1/media/{ident}/navigation"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         first = (await client.get(base)).json()
+        sections = await navigation_core.load_navigation_sections(ident, db)
+        assert first["navigation_version"] == sections["navigation_version"]
         old_id = first["nodes"][0]["id"]
         assert (await client.get(f"{base}/{old_id}/content")).json()["content"] == "old"
         api.create_document_version(db, ident, "updated")

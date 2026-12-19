@@ -1,4 +1,5 @@
 import { updateImageEventSyncMetadataForPayload } from "./useImageEventSync"
+import { useGreetingHistorySync } from "./useGreetingHistorySync"
 import { captureRoleplayDraft, isSavedRoleplayConversation, shouldResumeRoleplay } from "@/hooks/chat/roleplay-resume-source"
 import type { NativeHistoryEditResend, NativeHistoryRegenerate, HistoryEditAndSendBoundary, HistoryRegenerateBoundary } from "@/types/chat-modes"
 import { isStoppedNativeSettingsRead, NativeHistoryRoleplaySendError, nativeCharacterPreflightMessage, nativeHistoryFailureSourceGuard, nativeSettingsDraftRestoreGuard } from "./native-character-preflight"
@@ -31,13 +32,8 @@ import {
   generateID,
   saveHistory,
   saveMessage,
-  updateHistory,
   updateMessage,
   updateMessageById,
-  formatToChatHistory,
-  formatToMessage,
-  getSessionFiles,
-  getPromptById,
   updateLastUsedModel,
   updateLastUsedPrompt,
   updateChatHistoryCreatedAt,
@@ -78,7 +74,7 @@ import {
 } from "@/hooks/handlers/messageHandlers"
 import { type UploadedFile } from "@/db/dexie/types"
 import type { HistoryTurnRecoveryEntry } from "@/services/history-turn-keep"
-import { buildAssistantErrorContent, decodeChatErrorPayload } from "@/utils/chat-error-message"
+import { decodeChatErrorPayload } from "@/utils/chat-error-message"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
 import { buildCharacterChatAssistantErrorContent, formatCharacterChatFailureToast, formatNativeCharacterFailureToast } from "./useCharacterChatMode"
 import { detectCharacterMood } from "@/utils/character-mood"
@@ -133,7 +129,6 @@ import { syncChatSettingsForServerChat } from "@/services/chat-settings"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { validateCachedServerChatId } from "@/store/workspace-sync-contract"
-import { trackCompareMetric } from "@/utils/compare-metrics"
 import { MAX_COMPARE_MODELS } from "@/hooks/chat/compare-constants"
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord"
 import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream"
@@ -1866,7 +1861,6 @@ export const useChatActions = ({
       setServerChatTitle,
       setServerChatTopic,
       setServerChatVersion,
-      scope,
       temporaryChat
     ]
   )
@@ -3395,27 +3389,18 @@ export const useChatActions = ({
       items.filter((message) => shouldIncludeMessageForModel(message, modelId))
     )
 
-  const refreshHistoryFromMessages = React.useCallback(() => {
-    const next = buildHistoryFromMessages(messagesRef.current)
-    setHistory(next)
-  }, [buildHistoryFromMessages, setHistory])
+  const refreshHistoryFromMessages = useGreetingHistorySync(
+    messagesRef, greetingEnabled, buildHistoryFromMessages, setHistory
+  )
 
   const extractContinuationDraft = React.useCallback(
     (fullText: string, priorText: string): string => {
       const trimmedFull = fullText.trim()
-      if (!trimmedFull) return ""
-      const trimmedPrior = priorText.trim()
-      if (!trimmedPrior) return trimmedFull
-      if (!fullText.startsWith(priorText)) return trimmedFull
-      const appended = fullText.slice(priorText.length).trim()
-      return appended || trimmedFull
+      if (!trimmedFull || !priorText.trim() || !fullText.startsWith(priorText)) return trimmedFull
+      return fullText.slice(priorText.length).trim() || trimmedFull
     },
     []
   )
-
-  React.useEffect(() => {
-    refreshHistoryFromMessages()
-  }, [greetingEnabled, refreshHistoryFromMessages])
 
   const validateBeforeSubmitFn = () => {
     const effectiveSelectedModel = getEffectiveSelectedModel()
@@ -3453,6 +3438,7 @@ export const useChatActions = ({
 
   const submitResponse = async ({
     message,
+    ragQuery,
     image,
     isRegenerate = false,
     messages: chatHistory,
@@ -3496,6 +3482,7 @@ export const useChatActions = ({
     documentLocalOnly = documentBrowserOnly
   }: {
     message: string
+    ragQuery?: string
     image: string
     isRegenerate?: boolean
     isContinue?: boolean
@@ -4331,6 +4318,8 @@ export const useChatActions = ({
         sdkViewIsCurrent = workspaceServerChat.viewIsCurrent
         const ragModeParamsWithSnapshot = {
           ...chatModeParamsWithRegen,
+          claimVerificationWorkspaceId: scope?.type === "workspace" ? scope.workspaceId : undefined,
+          ragQuery,
           ...alternateHistoryParams,
           actorScene: workspaceServerChat.sceneSend.scene,
           actorSceneSend: workspaceServerChat.sceneSend,
@@ -5290,6 +5279,7 @@ export const useChatActions = ({
       if (!actorSceneSend.isCurrent()) throw new Error("actor_settings_scope_changed")
       const enhancedChatModeParams = {
         ...chatModeParams,
+        claimVerificationWorkspaceId: scope?.type === "workspace" ? scope.workspaceId : undefined,
         uploadedFiles: uploadedFiles,
         servicePromptSnapshot: replyServicePromptSnapshot
       }
