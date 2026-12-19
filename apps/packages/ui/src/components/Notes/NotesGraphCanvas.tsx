@@ -9,7 +9,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 
 import NotesGraphLegend from "./NotesGraphLegend"
-import { NOTES_GRAPH_EDGE_LABEL_LIMIT } from "./notes-graph-view"
+import { graphTagPositions, NOTES_GRAPH_EDGE_LABEL_LIMIT } from "./notes-graph-view"
 import type { ProvisionalNotesGraphOverlay } from "./hooks/useNotesGraphSuggestions"
 import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
 import {
@@ -346,7 +346,9 @@ const NotesGraphCanvas = React.forwardRef<
             }
           }
         ] as cytoscape.StylesheetJson,
-        layout: layoutOptions(layout) as cytoscape.LayoutOptions,
+        layout: layout === "tags"
+          ? { name: "preset", positions: graphTagPositions(graph, drawnNodeIds), animate: false }
+          : layoutOptions(layout) as cytoscape.LayoutOptions,
         minZoom: 0.2,
         maxZoom: 2,
         wheelSensitivity: 0.2,
