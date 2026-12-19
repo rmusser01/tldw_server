@@ -196,6 +196,17 @@ def _messages_bootstrap_ready(messages: list[dict[str, Any]]) -> bool:
 # Permission Policy store
 # ---------------------------------------------------------------------------
 
+def _policy_scope_id(value: str | int | None) -> int | None:
+    """Convert ACP's numeric TEXT to an admin scope without treating opaque IDs as global."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    digits = text[1:] if text.startswith(("+", "-")) else text
+    if not digits.isascii() or not digits.isdecimal():
+        raise ValueError("Invalid numeric ACP permission scope")
+    return int(text)
+
+
 @dataclass
 class PermissionPolicyRule:
     tool_pattern: str
@@ -1090,7 +1101,12 @@ class ACPSessionStore:
         rows = self._db.list_permission_policies()
         results: list[PermissionPolicy] = []
         for row in rows:
-            pol = self._db_row_to_permission_policy(row)
+            try:
+                pol = self._db_row_to_permission_policy(row)
+            except ValueError:
+                # The DB also accepts opaque scopes that the integer API cannot represent.
+                logger.warning("Skipping ACP permission policy {} with unsupported scope", row["id"])
+                continue
             if org_id is not None and pol.org_id is not None and pol.org_id != org_id:
                 continue
             if team_id is not None and pol.team_id is not None and pol.team_id != team_id:
@@ -1124,8 +1140,8 @@ class ACPSessionStore:
             name=row["name"],
             description=row.get("description", ""),
             rules=rules,
-            org_id=row.get("org_id"),
-            team_id=row.get("team_id"),
+            org_id=_policy_scope_id(row["org_id"]),
+            team_id=_policy_scope_id(row["team_id"]),
             priority=row.get("priority", 0),
             created_at=row.get("created_at", ""),
             updated_at=row.get("updated_at"),
