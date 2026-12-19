@@ -3,17 +3,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.email_legacy_backfill import (
+    repair_legacy_worker_messages,
+    resolve_legacy_email_target,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Run legacy email media -> normalized email backfill with resumable "
-            "checkpoint state."
+            "checkpoint state. Repairs messages from legacy_backfill_worker even "
+            "when a previous retry advanced the checkpoint. Run offline with a backup."
         )
     )
     parser.add_argument(
@@ -24,7 +30,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tenant-id",
         default=None,
-        help="Explicit tenant id for normalized email tables (defaults to the DB client scope).",
+        help=(
+            "Select user:<ID> or org:<ID>. Inferred from the email Media rows or "
+            "configured per-user path when unambiguous. For an unscoped legacy file, "
+            "verify it belongs to a single owner before supplying that owner."
+        ),
     )
     parser.add_argument(
         "--backfill-key",
@@ -41,24 +51,36 @@ def _build_parser() -> argparse.ArgumentParser:
         "--max-batches",
         type=int,
         default=None,
-        help="Optional cap on batches for this run.",
+        help="Cap new backfill batches. The initial repair covers all matching worker messages.",
     )
     return parser
 
 
 def main() -> None:
-    args = _build_parser().parse_args()
-    db_path = str(Path(args.db_path).expanduser())
-    client_id = str(args.tenant_id or "legacy_backfill_worker")
-
-    db = create_media_database(client_id, db_path=db_path)
+    parser = _build_parser()
+    args = parser.parse_args()
+    if args.batch_size <= 0 or (args.max_batches is not None and args.max_batches <= 0):
+        parser.error("--batch-size and --max-batches must be positive.")
+    db_path = Path(args.db_path).expanduser().resolve()
     try:
+        target = resolve_legacy_email_target(db_path, args.tenant_id)
+    except (ValueError, sqlite3.Error) as exc:
+        parser.error(str(exc))
+
+    db = create_media_database(target.tenant_id, db_path=str(db_path))
+    try:
+        try:
+            repaired = repair_legacy_worker_messages(db, target)
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            parser.error(f"Legacy email repair rolled back. Check conflicting email identities. {exc}")
         result: dict[str, Any] = db.run_email_legacy_backfill_worker(
             batch_size=int(args.batch_size),
-            tenant_id=args.tenant_id,
+            tenant_id=target.tenant_id,
+            target=target,
             backfill_key=str(args.backfill_key),
             max_batches=args.max_batches,
         )
+        result["repaired"] = repaired
     finally:
         db.close_connection()
 
