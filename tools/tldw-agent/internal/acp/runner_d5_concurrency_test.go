@@ -366,3 +366,67 @@ func TestTerminalWaitForExitContextUnblocksOnCancel(t *testing.T) {
 		t.Fatal("WaitForExitContext did not unblock on context cancel")
 	}
 }
+
+// A peer can read the complete reply before the transport's Write returns.
+type promptReplyWriter struct {
+	replies chan []byte
+	release chan struct{}
+}
+
+func (w *promptReplyWriter) Write(data []byte) (int, error) {
+	w.replies <- bytes.Clone(data)
+	<-w.release
+	return len(data), nil
+}
+
+func TestRunnerPromptSuccessorAfterReply(t *testing.T) {
+	downstream, peer, cleanup := makeD5TestPair(t)
+	defer cleanup()
+	peer.SetHandler(func(msg *RPCMessage) (*RPCResponse, error) {
+		return NewResultResponse(msg.ID, map[string]string{"stopReason": "end_turn"}), nil
+	})
+	go func() { _ = downstream.Run() }()
+	go func() { _ = peer.Run() }()
+
+	out := &promptReplyWriter{replies: make(chan []byte, 2), release: make(chan struct{}, 1)}
+	defer close(out.release)
+	written := make(chan error, 2)
+	runner := NewRunner(&config.Config{})
+	runner.upstream = NewConn(bytes.NewReader(nil), out)
+	runner.sessions["s"] = &Session{id: "s", downstream: downstream}
+
+	for _, id := range []string{"1", "2"} {
+		response, err := runner.handleSessionPrompt(&RPCMessage{
+			ID: json.RawMessage(id), Params: json.RawMessage(`{"sessionId":"s"}`),
+		})
+		if err != nil || response == nil || response.Error != nil {
+			t.Fatalf("prompt %s rejected after settlement: %+v, %v", id, response, err)
+		}
+		// The bounded request worker now publishes each returned response.
+		go func(reply *RPCResponse) { written <- runner.upstream.SendResponse(reply) }(response)
+		if id == "2" {
+			// Only release the first write after the next prompt was admitted.
+			out.release <- struct{}{}
+		}
+		select {
+		case data := <-out.replies:
+			var reply RPCMessage
+			if err := json.Unmarshal(data, &reply); err != nil || string(reply.ID) != id || reply.Error != nil {
+				t.Fatalf("prompt %s returned %s, %v", id, data, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("prompt %s did not reply", id)
+		}
+	}
+	out.release <- struct{}{}
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-written:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("reply writer did not finish")
+		}
+	}
+}
