@@ -300,12 +300,15 @@ describe("workflow editor server integration", () => {
         { id: "review", type: "wait_for_human", config: reviewConfig }
       ] }
     })
-    const startApproval = async (steps: Record<string, unknown>[], getVersion: () => unknown | Promise<unknown>) => {
+    const actualRun = { run_id: "server-run-44", workflow_id: 17, user_id: "1", definition_version: 1, inputs: { text: "hello" }, status: "waiting_human", outputs: null }
+    const startApproval = async (steps: Record<string, unknown>[], getVersion: () => unknown | Promise<unknown>, extra?: (request: { path: string; method?: string }) => unknown) => {
       useWorkflowEditorStore.setState({ nodes: structuredClone(approvalNodes), edges: structuredClone(approvalEdges) })
       const canvas = useWorkflowEditorStore.getState().saveWorkflow()
       useWorkflowEditorStore.setState({ workflowId: "17", workflowVersion: 1, savedCanvasKey: workflowCanvasKey(canvas), isDirty: false })
-      const actualRun = { run_id: "server-run-44", workflow_id: 17, user_id: "1", definition_version: 1, inputs: { text: "hello" }, status: "waiting_human", outputs: null }
-      io.request.mockImplementation(async ({ path, method }: { path: string; method?: string }) => {
+      io.request.mockImplementation(async (request: { path: string; method?: string }) => {
+        const custom = extra?.(request)
+        if (custom !== undefined) return custom
+        const { path, method } = request
         if (path.endsWith("/run?mode=async")) return { ...actualRun, status: "queued" }
         if (path.endsWith("/steps")) return { run_id: actualRun.run_id, steps }
         if (path === "/api/v1/workflows/17") return getVersion()
@@ -330,6 +333,79 @@ describe("workflow editor server integration", () => {
       expect(screen.getByText(/Hello Ada/)).toBeInTheDocument()
       expect(screen.queryByText(/__status__/)).not.toBeInTheDocument()
       expect(screen.queryByText(/Live canvas text/)).not.toBeInTheDocument()
+    })
+
+    it("the approval card reviews the step that feeds it, not a later side step", async () => {
+      await startApproval([
+        { step_id: "greet", status: "succeeded", outputs: { message: "Hello Ada" }, started_at: "2026-12-19T10:00:00Z" },
+        { step_id: "audit", status: "succeeded", outputs: { message: "side" }, started_at: "2026-12-19T10:00:01Z" },
+        { step_id: "review", status: "waiting_human", outputs: { __status__: "waiting_human" }, started_at: "2026-12-19T10:00:02Z" }
+      ], () => savedVersion({}))
+      expect(await screen.findByRole("heading", { name: 'Output of "Log"' }, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.getByText(/Hello Ada/)).toBeInTheDocument()
+      expect(screen.queryByText(/"side"/)).not.toBeInTheDocument()
+    })
+
+    it("the approval card reviews the latest attempt of a re-run step", async () => {
+      await startApproval([
+        { step_id: "greet", status: "succeeded", outputs: { message: "Hello Bob" }, started_at: "2026-12-19T10:00:00Z" },
+        { step_id: "greet", status: "succeeded", outputs: { message: "Hello Ada" }, started_at: "2026-12-19T10:00:05Z" },
+        { step_id: "review", status: "waiting_human", outputs: { __status__: "waiting_human" }, started_at: "2026-12-19T10:00:06Z" }
+      ], () => savedVersion({}))
+      expect(await screen.findByText(/Hello Ada/, undefined, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.queryByText(/Hello Bob/)).not.toBeInTheDocument()
+    })
+
+    it.each(["Approve", "Reject"])("focus moves to the panel heading after %s removes the card", async (action) => {
+      let reviewed = false
+      await startApproval(bothSteps, () => savedVersion({}), ({ path, method }) => {
+        if (method === "POST" && path.endsWith(`/steps/review/${action.toLowerCase()}`)) { reviewed = true; return { ok: true } }
+        if (reviewed && path.endsWith("/server-run-44")) return { ...actualRun, status: "running" }
+        return undefined
+      })
+      const button = await screen.findByRole("button", { name: action }, { timeout: 5000 })
+      await waitFor(() => expect(button).toBeEnabled())
+      act(() => button.focus())
+      fireEvent.click(button)
+      await waitFor(() => expect(screen.queryByText("Approval required")).not.toBeInTheDocument(), { timeout: 5000 })
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Execution" })))
+    })
+
+    it("leaves focus where the reviewer moved it while Approve was pending", async () => {
+      let reviewed = false
+      let release: () => void = () => {}
+      await startApproval(bothSteps, () => savedVersion({}), ({ path, method }) => {
+        if (method === "POST" && path.endsWith("/approve")) return new Promise((resolve) => { release = () => { reviewed = true; resolve({ ok: true }) } })
+        if (reviewed && path.endsWith("/server-run-44")) return { ...actualRun, status: "running" }
+        return undefined
+      })
+      const approve = await screen.findByRole("button", { name: "Approve" }, { timeout: 5000 })
+      await waitFor(() => expect(approve).toBeEnabled())
+      act(() => approve.focus())
+      fireEvent.click(approve)
+      const step = screen.getByRole("button", { name: "Log" })
+      act(() => step.focus())
+      await act(async () => release())
+      await waitFor(() => expect(screen.queryByText("Approval required")).not.toBeInTheDocument(), { timeout: 5000 })
+      await waitFor(() => expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled())
+      expect(document.activeElement).toBe(step)
+    })
+
+    it("focus returns to Approve when the approval fails", async () => {
+      let fail: () => void = () => {}
+      await startApproval(bothSteps, () => savedVersion({}), ({ path, method }) => method === "POST" && path.endsWith("/approve") ? new Promise((_resolve, reject) => { fail = () => reject(Object.assign(new Error("Server error"), { status: 500 })) }) : undefined)
+      const approve = await screen.findByRole("button", { name: "Approve" }, { timeout: 5000 })
+      await waitFor(() => expect(approve).toBeEnabled())
+      act(() => approve.focus())
+      fireEvent.click(approve)
+      await waitFor(() => expect(approve).toBeDisabled())
+      // Chrome drops focus from a disabled button; jsdom keeps it and ignores blur() on it, so drop it by hand.
+      act(() => { const away = document.body.appendChild(document.createElement("button")); away.focus(); away.remove() })
+      expect(document.activeElement).toBe(document.body)
+      await act(async () => fail())
+      await waitFor(() => expect(approve).toBeEnabled())
+      expect(screen.getByText("Approval required")).toBeInTheDocument()
+      await waitFor(() => expect(document.activeElement).toBe(approve))
     })
 
     it("shows default instructions when the step has none", async () => {
@@ -500,6 +576,23 @@ describe("workflow editor server integration", () => {
       expect(retryShownAtRead.length).toBeGreaterThanOrEqual(3)
       expect(retryShownAtRead.slice(1).every((shown) => !shown)).toBe(true)
     }, 30_000)
+
+    it("focus moves to the panel heading after Retry", async () => {
+      seedFailed()
+      let retried = false
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ path, method }) => {
+        if (method === "POST") { retried = true; return { ok: true, result: "applied" } }
+        if (retried && path.endsWith("/actual-failed")) return { ...failedRun, status: "running", error: null, ended_at: null }
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      act(() => retry.focus())
+      fireEvent.click(retry)
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument())
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Execution" })))
+    })
 
     it("shows a refused retry as refused", async () => {
       seedFailed()

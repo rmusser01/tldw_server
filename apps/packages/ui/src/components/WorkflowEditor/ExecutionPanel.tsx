@@ -5,7 +5,7 @@
  * and handles human-in-the-loop approvals.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import {
   Button,
@@ -212,19 +212,36 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   const recommendation = runInvestigation?.primary_failure?.retry_recommendation
   const failureFix = knownFailureFix(runInvestigation?.primary_failure)
   const unsafeReason = { definition: "the workflow or its inputs need a change first.", policy: "a policy refused this step.", credential: "the model provider's API key needs fixing first." }[runInvestigation?.primary_failure?.category ?? ""] ?? "the server says repeating this step isn't safe."
-  const handleRetry = async () => {
+  // When Approve, Reject or Retry settles and focus has fallen to the page (the clicked button was removed, or
+  // disabled while pending): it moves to the panel heading, or back to the button if the button is still there.
+  // Focus the user has moved elsewhere is left alone.
+  const heading = useRef<HTMLHeadingElement>(null)
+  const settledButton = useRef<HTMLElement | null>(null)
+  const [settledCount, setSettledCount] = useState(0)
+  const pending = api?.pending === true
+  useEffect(() => {
+    const button = settledButton.current
+    if (!button || pending) return
+    settledButton.current = null
+    if (document.activeElement === document.body) (button.isConnected ? button : heading.current)?.focus()
+  }, [settledCount, pending])
+  const keepFocus = (button: HTMLElement, action: Promise<unknown> | undefined) => {
+    void action?.finally(() => { settledButton.current = button; setSettledCount((count) => count + 1) })
+  }
+
+  const handleRetry = async (button: HTMLElement) => {
     if (recommendation === "conditional" && !(await confirmDanger({ title: "Retry the failed step?", content: "This step may already have had side effects, such as a message sent or a file written. Check them before retrying.", okText: "Retry" }))) return
-    void api?.retry()
+    keepFocus(button, api?.retry())
   }
 
-  const handleApprove = () => {
+  const handleApprove = (event: React.MouseEvent<HTMLElement>) => {
     if (!pendingApproval) return
-    void api?.review("approve")
+    keepFocus(event.currentTarget, api?.review("approve"))
   }
 
-  const handleReject = () => {
+  const handleReject = (event: React.MouseEvent<HTMLElement>) => {
     if (!pendingApproval) return
-    void api?.review("reject")
+    keepFocus(event.currentTarget, api?.review("reject"))
   }
 
   const isRunning = status === "running" || status === "queued"
@@ -242,7 +259,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
       {/* Header */}
       <div className="p-3 border-b border-border">
         <div className="flex items-center justify-between mb-2">
-          <h3 className="text-sm font-semibold text-text-muted flex items-center gap-2">
+          <h3 ref={heading} tabIndex={-1} className="text-sm font-semibold text-text-muted flex items-center gap-2">
             <Play className="w-4 h-4" />
             Execution
           </h3>
@@ -360,7 +377,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
           <div className="mb-4">
             {failureFix && <Alert variant="info" className="mb-3">{failureFix.text} <SafeRouterLink to={failureFix.to}>{failureFix.linkLabel}</SafeRouterLink></Alert>}
             {(recommendation === "safe" || recommendation === "conditional") && (
-              <Button size="small" icon={<RotateCcw className="w-4 h-4" />} onClick={() => void handleRetry()} disabled={!api?.ready || api.pending} className="mb-3">Retry failed step</Button>
+              <Button size="small" icon={<RotateCcw className="w-4 h-4" />} onClick={(event) => void handleRetry(event.currentTarget)} disabled={!api?.ready || api.pending} className="mb-3">Retry failed step</Button>
             )}
             {recommendation === "unsafe" && <p className="mb-3 text-xs text-text-subtle">Retry isn't offered: {unsafeReason}</p>}
             {runInvestigationLoading ? (
