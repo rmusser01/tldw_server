@@ -524,15 +524,17 @@ async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallba
     email_kwargs: list[dict[str, Any]] = []
     chatbook_kwargs: list[dict[str, Any]] = []
 
-    class FakeNotificationsService:
+    class FakeNotificationsService(watchlists.NotificationsService):
         def __init__(self, *, user_id: int, user_email: str | None = None) -> None:
-            self.user_id = user_id
-            self.user_email = user_email
+            super().__init__(user_id=user_id, user_email=user_email)
             service_instances.append(self)
+
+        def _ensure_email_service(self):
+            pytest.fail("No transport should be created for a delegated retry without recipients")
 
         async def deliver_email(self, **kwargs):
             email_kwargs.append(kwargs)
-            return SimpleNamespace(channel="email", status="skipped", details={"reason": "no_recipients"})
+            return await super().deliver_email(**kwargs)
 
         def deliver_chatbook(self, **kwargs):
             chatbook_kwargs.append(kwargs)
@@ -562,6 +564,11 @@ async def test_retry_run_delivery_uses_target_collections_db_and_does_not_fallba
     assert email_kwargs[0]["fallback_to_user_email"] is False
     assert chatbook_kwargs[0]["metadata"]["job_id"] == 0
     metadata_update = target_collections_db.patch_output_artifact_metadata.call_args.kwargs["updates"]
+    assert metadata_update["delivery_retry_results"][0] == {
+        "channel": "email",
+        "status": "skipped",
+        "reason": "no_recipients",
+    }
     assert metadata_update["chatbook_document_id"] == 222
     assert metadata_update["delivery_retry_results"][1] == {
         "channel": "chatbook",
