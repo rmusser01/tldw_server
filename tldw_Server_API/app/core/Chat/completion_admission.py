@@ -90,6 +90,7 @@ from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_top
 from tldw_Server_API.app.core.Resource_Governance.deps import derive_entity_key
 from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
+from tldw_Server_API.app.core.Usage.llm_call_context import llm_call_context
 from tldw_Server_API.app.core.Usage.usage_tracker import backfill_legacy_tokens_to_ledger
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import require_workspace_for_chat_creation
 
@@ -439,6 +440,20 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
         logger.warning(f"Input validation error: {e}")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from e
 
+    _reject_durable_slash_command(state)
+    state.context = None
+    if state.audit_service:
+        try:
+            state.context = AuditContext(
+                user_id=state.user_id,
+                request_id=state.request_id,
+                ip_address=state.request.client.host if state.request and hasattr(state.request, "client") else None,
+                endpoint="/chat/completions",
+                method="POST",
+            )
+        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Failed to initialize chat audit context: {}", type(exc).__name__)
+
 
 def admit_visual_turn(state: ChatCompletionCall, attempt: int) -> visual_state_tool.VisualTurn | None:
     """Read only server-verified history and actor bindings, after the native input was saved."""
@@ -513,16 +528,8 @@ async def resolve_chat_completion_target(state: ChatCompletionCall, deps: Any) -
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as log_err:  # pragma: no cover - defensive
         logger.debug("Provider/model resolution logging skipped: {}", log_err)
 
-    state.context = None
     if state.audit_service:
         try:
-            state.context = AuditContext(
-                user_id=state.user_id,
-                request_id=state.request_id,
-                ip_address=state.request.client.host if state.request and hasattr(state.request, "client") else None,
-                endpoint="/chat/completions",
-                method="POST",
-            )
             await state.audit_service.log_event(
                 event_type=AuditEventType.API_REQUEST,
                 context=state.context,
@@ -564,23 +571,69 @@ async def resolve_chat_completion_target(state: ChatCompletionCall, deps: Any) -
     span = await state._track_request_cm.__aenter__()  # noqa: F841 - entered for its effect; the handler never reads it
 
 
+async def preflight_optional_chat_work(
+    state: ChatCompletionCall, *, resolve_rate_limit_user_id: Callable[[], str | int | None],
+) -> None:
+    """Check raw input before optional work. Reserve only once, on the final prompt."""
+    _measure_chat_request(state)
+    await _admit_chat_rate_limits(state, resolve_rate_limit_user_id=resolve_rate_limit_user_id, preflight=True)
+    await _moderate_chat_input(state, before_dispatch=True)
+
+
+def _latest_command_input(state: ChatCompletionCall) -> tuple[int | None, str | None]:
+    """Use the same user text for command admission and dispatch."""
+    if command_router.commands_enabled():
+        for idx in reversed(range(len(state.request_data.messages))):
+            message = state.request_data.messages[idx]
+            if message.role != "user":
+                continue
+            if isinstance(message.content, str):
+                return idx, message.content
+            if isinstance(message.content, list):
+                for part in message.content:
+                    if getattr(part, "type", None) == "text" and isinstance(getattr(part, "text", None), str):
+                        return idx, part.text
+    return None, None
+
+
 async def admit_chat_completion_request(
     state: ChatCompletionCall,
     *,
     prepare_saved_media_analysis: Callable[[ChatCompletionCall], Awaitable[None]],
     resolve_rate_limit_user_id: Callable[[], str | int | None],
-) -> None:
-    """Validate client text and account for the full prompt in the rate limiter."""
+    check_command_quota: Callable[..., Awaitable[None]],
+) -> bool:
+    """Admit a command before dispatch and return whether the final input is already moderated."""
+    input_checked = state.routing_decision is not None
+    changed_index = None
     if state.media_analysis_id is None:
-        await _apply_chat_slash_command(state)
+        _, text = _latest_command_input(state)
+        if text and command_router.extract_slash_candidate(text):
+            if not input_checked:
+                await preflight_optional_chat_work(state, resolve_rate_limit_user_id=resolve_rate_limit_user_id)
+            with llm_call_context():
+                await check_command_quota(
+                    getattr(state.current_user, "id", None), state._estimated_request_tokens, provider=state.selected_provider,
+                )
+            changed_index = await _apply_chat_slash_command(state)
+            input_checked = True
     await _revalidate_injected_request(state)
     if state.media_analysis_id is not None:
         await prepare_saved_media_analysis(state)
+        input_checked = False
     await _admit_chat_rate_limits(state, resolve_rate_limit_user_id=resolve_rate_limit_user_id)
+    if changed_index is not None:
+        # A shallow copy shares the changed message for in-place redaction.
+        # Earlier turns must not trigger a second notification on injection.
+        changed = state.validation_request_data.model_copy(
+            update={"messages": [state.validation_request_data.messages[changed_index]]}
+        )
+        await _moderate_messages(state, changed, before_dispatch=True)
+    return input_checked
 
 
-async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
-    """Admission A3a: run a slash command, moderate its output and inject it, or note a chat macro intent."""
+def _reject_durable_slash_command(state: ChatCompletionCall) -> None:
+    """Validate the original candidate before moderation can transform it."""
     if (
         state.request_data.tldw_turn is not None
         and command_router.commands_enabled()
@@ -593,26 +646,13 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
                 "message": "tldw_turn does not support enabled slash commands or chat macros. Disable commands to send literal text.",
             },
         )
+
+
+async def _apply_chat_slash_command(state: ChatCompletionCall) -> int | None:
+    """Run an authorized command, returning the edited turn, or note a chat macro intent."""
     try:
         if command_router.commands_enabled() and state.request_data and state.request_data.messages:
-            # Locate the most recent user message text
-            last_user_idx = None
-            last_text = None
-            for idx in range(len(state.request_data.messages) - 1, -1, -1):
-                m = state.request_data.messages[idx]
-                if getattr(m, 'role', None) == 'user':
-                    if isinstance(m.content, str):
-                        last_text = m.content
-                        last_user_idx = idx
-                        break
-                    elif isinstance(m.content, list):
-                        for part in m.content:
-                            if getattr(part, 'type', None) == 'text' and isinstance(getattr(part, 'text', None), str):
-                                last_text = part.text
-                                last_user_idx = idx
-                                break
-                        if last_user_idx is not None:
-                            break
+            last_user_idx, last_text = _latest_command_input(state)
             if last_user_idx is not None and isinstance(last_text, str):
                 parsed = command_router.parse_slash_command(last_text)
                 if parsed:
@@ -813,6 +853,7 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
                                 state.request_data.messages.append(sys_msg)
                             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as inj_err:
                                 logger.debug(f"Failed to append system injection message: {inj_err}")
+                        return last_user_idx
                 else:
                     candidate = command_router.extract_slash_candidate(last_text)
                     if candidate:
@@ -859,6 +900,8 @@ async def _apply_chat_slash_command(state: ChatCompletionCall) -> None:
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _cmd_err:
         logger.debug(f"Slash command handling skipped due to error: {_cmd_err}")
 
+    return None
+
 
 async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
     """Admission A3b: validate the request again after slash-command injection and bound its JSON size."""
@@ -881,12 +924,16 @@ async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
             raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=error_message)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_message)
 
+    _measure_chat_request(state, record_size=True)
+
+
+def _measure_chat_request(state: ChatCompletionCall, *, record_size: bool = False) -> None:
+    """Bound the full JSON envelope and estimate only the inference portion."""
     payload = state.validation_request_data.model_dump()
     full_request_json = json.dumps(payload)
-    request_json_bytes = full_request_json.encode()
-    state.metrics.metrics.request_size_bytes.record(len(request_json_bytes))
+    if record_size:
+        state.metrics.metrics.request_size_bytes.record(len(full_request_json.encode()))
     try:
-        # Validate overall request size (post-injection JSON)
         validate_request_size(full_request_json)
     except ValueError as e:
         logger.warning(f"Input validation error: {e}")
@@ -912,10 +959,9 @@ async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
 
 async def _admit_chat_rate_limits(
     state: ChatCompletionCall, *, resolve_rate_limit_user_id: Callable[[], str | int | None],
+    preflight: bool = False,
 ) -> None:
-    """Admission A3c: reserve ResourceGovernor tokens, or check the legacy limiter and its active-request slot."""
-    # Apply rate limiting after slash command mutation so estimates are accurate.
-    #
+    """Check headroom before optional work and reserve the final post-injection estimate."""
     # When ResourceGovernor is active (via RGSimpleMiddleware), request-level
     # limits are already enforced at ingress and we prefer RG for token
     # accounting as well to avoid double enforcement.
@@ -958,8 +1004,6 @@ async def _admit_chat_rate_limits(
             rg_gov = None
             rg_loader = None
 
-    rg_ready = bool(rg_active and rg_gov is not None and rg_loader is not None)
-
     rate_limiter = None
     if not rg_active:
         rate_limiter = _rate_limiter.get_rate_limiter()
@@ -977,7 +1021,7 @@ async def _admit_chat_rate_limits(
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                 rate_limiter = None
 
-    if rg_ready:
+    if rg_active and rg_gov is not None and rg_loader is not None:
         # Estimate tokens for rate limiting (heuristic).
         estimated_tokens = state._estimated_request_tokens
         try:
@@ -1036,14 +1080,15 @@ async def _admit_chat_rate_limits(
                 completion_budget = 0
 
             reserve_units = max(1, int(estimated_tokens or 0) + max(0, completion_budget))
-            dec, hid = await rg_gov.reserve(
-                RGRequest(
-                    entity=entity,
-                    categories={"tokens": {"units": reserve_units}},
-                    tags={"policy_id": policy_id, "endpoint": state.request.url.path},
-                ),
-                op_id=state.request_id,
+            request = RGRequest(
+                entity=entity,
+                categories={"tokens": {"units": reserve_units}},
+                tags={"policy_id": policy_id, "endpoint": state.request.url.path},
             )
+            if preflight:
+                dec = await rg_gov.check(request)
+            else:
+                dec, hid = await rg_gov.reserve(request, op_id=state.request_id)
             if not bool(getattr(dec, "allowed", False)):
                 retry_after = int(getattr(dec, "retry_after", None) or 1)
                 detail = f"Rate limit exceeded (ResourceGovernor policy={policy_id})"
@@ -1081,7 +1126,8 @@ async def _admit_chat_rate_limits(
                     detail=detail,
                     headers=headers,
                 )
-            state._rg_handle_id = hid
+            if not preflight:
+                state._rg_handle_id = hid
         except HTTPException:
             raise
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as rg_exc:
@@ -1116,7 +1162,8 @@ async def _admit_chat_rate_limits(
                     # prune window
                     while dq and (now_ts - dq[0]) > _RECENT_CALLS_WINDOW_SEC:
                         dq.popleft()
-                    dq.append(now_ts)
+                    if not preflight:
+                        dq.append(now_ts)
                     concurrent_burst = len(dq) >= _RECENT_CALLS_MIN_CONCURRENT
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                     concurrent_burst = False
@@ -1127,6 +1174,15 @@ async def _admit_chat_rate_limits(
                     limiter_user_id = f"{state.user_id}:{state.request_id}"
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
                     limiter_user_id = state.user_id
+
+            if preflight:
+                allowed, rate_error = await rate_limiter.check_rate_limit(
+                    user_id=limiter_user_id, conversation_id=limiter_conversation_id,
+                    estimated_tokens=estimated_tokens, preflight=True,
+                )
+                if not allowed:
+                    raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=rate_error)
+                return
 
             allowed, rate_error = await rate_limiter.check_rate_limit(
                 user_id=limiter_user_id,
@@ -1199,18 +1255,19 @@ async def _admit_chat_rate_limits(
             await _decrement_active_request(state.user_id)
 
 
-async def finish_chat_completion_admission(state: ChatCompletionCall) -> Response | None:
+async def finish_chat_completion_admission(state: ChatCompletionCall, *, input_checked: bool) -> Response | None:
     """Admission A4: a chat macro run answers the request itself; otherwise moderate the input and resolve the persona alias."""
     early = await _run_chat_macro_if_requested(state)
     if early is not None:
         return early
-    await _moderate_chat_input(state)
+    if not input_checked:
+        await _moderate_chat_input(state)
     await _resolve_chat_persona_alias(state)
     return None
 
 
 async def _run_chat_macro_if_requested(state: ChatCompletionCall) -> Response | None:
-    """Admission A4a: answer a chat macro request with its durable run; otherwise resolve the input moderation chat type."""
+    """Answer a chat macro request with its durable run."""
     if state.chat_macro_intent is not None:
         macro_command = str(state.chat_macro_intent["command"])
         try:
@@ -1264,6 +1321,11 @@ async def _run_chat_macro_if_requested(state: ChatCompletionCall) -> Response | 
                 logger.debug("RG macro zero-usage commit skipped/failed: {}", rg_error)
         return _chat_macro_completion_response(state.request_data, macro_payload)
 
+    return None
+
+
+async def _moderate_chat_input(state: ChatCompletionCall, *, before_dispatch: bool = False) -> None:
+    """Bootstrap guardian monitoring and apply policy to the actual input messages."""
     try:
         state.input_moderation_chat_type = await resolve_input_moderation_chat_type(
             chat_db=state.chat_db,
@@ -1274,9 +1336,6 @@ async def _run_chat_macro_if_requested(state: ChatCompletionCall) -> Response | 
         logger.debug("resolve_input_moderation_chat_type failed; defaulting to None: {}", exc)
         state.input_moderation_chat_type = None
 
-
-async def _moderate_chat_input(state: ChatCompletionCall) -> None:
-    """Admission A4b: bootstrap guardian monitoring and moderate the input messages."""
     state._supervised_engine = None
     state._self_mon_service = None
     state._dep_user_id = None
@@ -1308,7 +1367,13 @@ async def _moderate_chat_input(state: ChatCompletionCall) -> None:
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Guardian moderation bootstrap failed; continuing with base moderation only: {}", exc)
 
-    # Moderation: apply global/per-user policy to input messages (redact or block)
+    await _moderate_messages(state, state.validation_request_data, before_dispatch=before_dispatch)
+
+
+async def _moderate_messages(
+    state: ChatCompletionCall, request_data: ChatCompletionRequest, *, before_dispatch: bool,
+) -> None:
+    """Apply the same request policy to the original or transformed user text."""
     try:
         moderation = _moderation_service.get_moderation_service()
         try:
@@ -1318,7 +1383,7 @@ async def _moderate_chat_input(state: ChatCompletionCall) -> None:
         original_saved_content = (state.validation_request_data.messages[-1].content
             if state.request_data.tldw_history_server_existing_input_v1 is not None else None)
         await _chat_service.moderate_input_messages(
-            request_data=state.validation_request_data,
+            request_data=request_data,
             request=state.request,
             moderation_service=moderation,
             topic_monitoring_service=mon,
@@ -1331,9 +1396,9 @@ async def _moderate_chat_input(state: ChatCompletionCall) -> None:
             self_monitoring_service=state._self_mon_service,
             dependent_user_id=state._dep_user_id,
             chat_type=state.input_moderation_chat_type,
-            # With the conversation's database, turns the client resent from
-            # saved history are not moderated a second time.
-            chat_db=state.chat_db,
+            # An optional call may consume an earlier user turn even if the
+            # conversation overlap would normally skip it as resent history.
+            chat_db=None if before_dispatch else state.chat_db,
             loop=state.current_loop,
         )
         if state.request_data.tldw_history_server_existing_input_v1 is not None and (

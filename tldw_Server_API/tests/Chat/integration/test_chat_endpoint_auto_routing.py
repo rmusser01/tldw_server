@@ -23,6 +23,7 @@ from tldw_Server_API.tests.Chat.integration.test_persona_backed_chat_conversatio
 from tldw_Server_API.tests.Chat.integration.test_persona_backed_chat_conversations import (
     persona_chat_db as persona_chat_db,
 )
+from tldw_Server_API.tests.Moderation.conftest import make_service as make_service
 
 pytest_plugins = (
     "tldw_Server_API.tests.Chat.credential_runtime_fixtures",
@@ -591,6 +592,25 @@ def test_chat_endpoint_auto_routing_uses_post_validation_tool_capabilities(
     assert captured["requested_capabilities"]["tools"] is True
 
 
+def _refuse_after_router_admission(monkeypatch):
+    """Admit the router preflight, then simulate a change in quota at the call itself."""
+    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
+
+    refuse_llm_work(monkeypatch)
+    refusal = usage_quota_deps.llm_quota_refusal
+    admitted = False
+
+    async def allow_first_check(*args, **kwargs):
+        nonlocal admitted
+        if not admitted:
+            admitted = True
+            return None
+        return await refusal(*args, **kwargs)
+
+    monkeypatch.setattr(usage_quota_deps, "llm_quota_refusal", allow_first_check)
+
+
 @pytest.mark.integration
 def test_a_refused_router_call_is_not_a_provider_failure_and_the_request_gets_the_402(
     persona_chat_client,
@@ -598,12 +618,12 @@ def test_a_refused_router_call_is_not_a_provider_failure_and_the_request_gets_th
     execution_scoped_provider_credentials,
     monkeypatch,
 ):
-    """The auto-router's LLM call runs before the boundary check; its refusal must not mark the provider unhealthy."""
+    """Refusal after the initial preflight must not mark the provider unhealthy."""
     from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
-    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
 
     authenticated_client, headers, _ = persona_chat_client
-    refuse_llm_work(monkeypatch)
+    _refuse_after_router_admission(monkeypatch)
     request_data = ChatCompletionRequest(
         model="auto",
         api_provider="openrouter",
@@ -685,10 +705,10 @@ def test_a_refused_router_call_that_leaves_no_route_still_gets_the_402(
 ):
     """Under failure_mode=error a refused router call leaves no route: the over-limit user gets the 402, not a 503."""
     from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
-    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402
 
     authenticated_client, headers, _ = persona_chat_client
-    refuse_llm_work(monkeypatch)
+    _refuse_after_router_admission(monkeypatch)
     request_data = ChatCompletionRequest(
         model="auto",
         api_provider="openrouter",
@@ -763,3 +783,68 @@ def test_an_over_limit_user_keeps_the_routing_error_when_no_router_call_was_refu
         response = authenticated_client.post("/api/v1/chat/completions", json=request_data.model_dump())
 
     assert (response.status_code, response.json()["detail"].get("error_code")) == expected
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "denial, expected", [("size", 413), ("rate", 429), ("quota", 402), ("block", 400), ("redact", 200)]
+)
+def test_raw_admission_precedes_router_provider(
+    persona_chat_client, make_service, monkeypatch, denial, expected, request
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
+
+    if denial == "redact":
+        request.getfixturevalue("execution_scoped_provider_credentials")
+    client, headers, _ = persona_chat_client
+    make_service()
+    content = "summarize forbidden" if denial == "block" else "summarize secret"
+    if denial == "size":
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_validators.max_request_size_chars", lambda _: 20)
+    if denial == "quota":
+        refuse_llm_work(monkeypatch)
+    decision = SimpleNamespace(allowed=denial != "rate", retry_after=5)
+    if denial in {"rate", "redact"}:
+        monkeypatch.setattr("tldw_Server_API.app.core.config.rg_enabled", lambda *_: True)
+        governor = SimpleNamespace(
+            check=AsyncMock(return_value=decision),
+            reserve=AsyncMock(return_value=(decision, "token-hold")),
+            commit=AsyncMock(),
+        )
+        monkeypatch.setattr(client.app.state, "rg_governor", governor, raising=False)
+        loader = SimpleNamespace(get_policy=lambda _: {})
+        monkeypatch.setattr(client.app.state, "rg_policy_loader", loader, raising=False)
+    models = [
+        {"name": name, "tool_support": True, "vision_support": True, "quality_rank": rank}
+        for rank, name in [(20, "anthropic/claude-4.5-sonnet"), (10, "openai/gpt-4.1-mini")]
+    ]
+    listing = {"providers": [{"name": "openrouter", "default_model": models[0]["name"], "models_info": models}],
+               "default_provider": "openrouter"}
+    choice = '{"provider":"openrouter","model":"anthropic/claude-4.5-sonnet"}'
+    with (
+        patch.object(chat_endpoint, "get_configured_providers", return_value=listing),
+        patch("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call_async",
+              new_callable=AsyncMock, return_value={"choices": [{"message": {"content": choice}}]}) as router,
+        patch("tldw_Server_API.app.core.Chat.chat_service.execute_non_stream_call",
+              new_callable=AsyncMock, return_value={"id": "ok", "model": models[0]["name"], "object": "chat.completion",
+                                                   "choices": [{"message": {"role": "assistant", "content": "ok"},
+                                                                "finish_reason": "stop"}]}) as provider,
+    ):
+        response = client.post("/api/v1/chat/completions", headers=headers, json={
+            "model": "auto", "api_provider": "openrouter", "messages": [{"role": "user", "content": content}],
+        })
+    assert response.status_code == expected, response.text
+    if denial == "redact":
+        governor.check.assert_awaited_once()
+        governor.reserve.assert_awaited_once()
+        router.assert_awaited_once()
+        assert router.await_args is not None
+        sent = str(router.await_args.kwargs["messages_payload"])
+        assert "secret" not in sent and "[X]" in sent
+        provider.assert_awaited_once()
+    else:
+        router.assert_not_awaited()
+        provider.assert_not_awaited()
