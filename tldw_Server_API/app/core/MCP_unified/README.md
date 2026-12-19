@@ -148,6 +148,17 @@ drain. There is no separate idempotency lock-TTL environment variable. Lock TTL
 is derived as the greater of the replay TTL and twice the module timeout plus
 the finalization bound, with a hard maximum of 604800 seconds.
 
+## Note task pagination
+
+`notes.tasks.list` filters tasks across all permitted notes before applying
+`offset` and `limit`. Tasks appear oldest first, with task ID breaking ties.
+An empty explicit note scope returns no tasks.
+
+For a list restricted to explicit note IDs, `reconcile_limit` caps how many
+notes the tool checks for checklist changes in note ID order. Tasks already
+stored for other permitted notes remain eligible for the same page. Use
+`reconcile_limit=0` for a read-only list.
+
 ## Internal Bounded Model Completion
 
 The default runtime dependency bundle supplies a lazy
