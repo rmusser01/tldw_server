@@ -897,3 +897,35 @@ async def test_compare_restores_matching_section_lead_when_only_the_last_measure
                            finish_pdf_sentences=True, query=question)
     assert hits[0].content == (section if case == "recover" else last)
     assert hits[0].content == text[hits[0].start_char:hits[0].end_char]
+
+@pytest.mark.asyncio
+async def test_named_grouped_table_precedes_other_hits_in_shared_neighbor_budget():
+    """Repeated date rows need their owning group even when other tables ranked first."""
+    filler = "".join(f"|Local route {i} {'x' * 100}|23|\n" for i in range(35))
+    table = "### Table 6. Intercity fares\n\n|Year|Fare|\n|---|---|\n" + "".join(
+        f"|**District {i}**||\n" + "".join(f"|{year}|{year - 1990 + i}|\n" for year in range(1991, 2001))
+        for i in range(17)
+    ).rstrip()
+    first_page = filler + "\n" + table + "\n"
+    content = first_page + (" " * len(first_page))
+    seeds = []
+    for i in (7, 19, 28):
+        pos = content.index(f"|Local route {i} ")
+        seeds.append(seed(content, pos, content.index("\n", pos), chunk_type="table"))
+    result, _ = await expand(seeds, OwnedParentReader(content), enable_parent_expansion=False,
+                             verify_locations=True, finish_pdf_sentences=True, query="Use Table 6 for district 16.")
+    assert len(result) == 3
+    assert result[0].content == table == content[result[0].start_char:result[0].end_char]
+    assert len(table) + sum(len(d.content) - len(s.content) for d, s in zip(result[1:], seeds)) <= 3200
+
+
+@pytest.mark.parametrize("prefix", ["> 1", "> 1 ", "1 ", "> <sup>1</sup> "])
+def test_table_locator_keeps_attached_definition_without_borrowing_the_next_note(prefix):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    table = "# Table 5. Cycle times\n|Route|Minutes|\n|---|---|\n|North|<sup>1</sup>8.2|"
+    wanted = table + "\n\n" + prefix + "Includes stops." + " Extra detail." * 45
+    content = wanted + "\n\n> 2Another measure.\n"
+    pages = [{"start_char": 0, "end_char": len(content)}]
+    assert _named_table("Read Table 5", content, pages, 3200) == (0, len(wanted))
+    assert _named_table("Read Table 5", content, pages, len(wanted) - 1) == (0, len(table))

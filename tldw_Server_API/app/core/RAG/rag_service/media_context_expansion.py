@@ -194,16 +194,18 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
     # Definitions attached to this table have local numbering. Stop at any intervening text.
     while references:
         note = _TABLE_NOTE.match(content, end, min(len(content), stop + 1))
-        if not note or note[1] not in references or note.end() > stop:
+        if not note or note[2] not in references or note.end() > stop:
             break
         if note.end() < len(content) and content[note.end()] != "\n":
             break
         end = note.end()
-        references.remove(note[1])
+        references.remove(note[2])
     return start, end
 
 
-_TABLE_NOTE = re.compile(r"\n{1,2}(\d{1,3})[ \t]+[A-Z][^|\n]{1,480}(?=\n|\Z)")
+_TABLE_NOTE = re.compile(
+    r"\n{1,2}(?:>[ \t]*)?(<sup>)?(\d{1,3})(?(1)</sup>)[ \t]*[A-Z][^|\n]{1,1399}(?=\n|\Z)"
+)
 
 
 _NOTE_REF = re.compile(r"<sup>(\d{1,3}(?:,\s*\d{1,3}){0,7})</sup>", re.I)
@@ -358,14 +360,13 @@ def _missing_section(
 
 
 def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, pages: list[dict[str, Any]],
-                           owner: dict[str, Any], budget: int) -> None:
+                           owner: dict[str, Any], budget: int, target: tuple[int, int] | None) -> None:
     """Use one slot for a named table, a referenced note or an absent query topic."""
     if not documents or owner["type"] != "pdf" or any(
         d.source != DataSource.MEDIA_DB or d.metadata.get("media_id") != owner["media_id"]
         or d.start_char is None or d.end_char is None or not d.metadata.get("page_spans") for d in documents
     ):
         return
-    target = _named_table(query, content, pages, budget)
     table = target is not None
     index = 0 if table else len(documents) - 1
     if not table and not _TABLE_LABEL.search(query):
@@ -596,6 +597,7 @@ async def expand_media_context(
         terms = _comparison_terms(query) if finish_pdf_sentences else set()
         neighbors_terms = _context_terms(query) if finish_pdf_sentences else set()
         neighbor_budget = 3200
+        table_target = None
         remaining = 3200
         session = (
             nullcontext(media_db)
@@ -651,6 +653,16 @@ async def expand_media_context(
                                 "title": parent.get("title"), "url": parent.get("url"),
                             },
                         )
+                    # Reserve the requested table before unrelated neighbor rows spend the allowance.
+                    # A partial group can otherwise leave a year and value without their owning label.
+                    owned = parents[media_id]
+                    if (owned and owned[0] and owned[2]["type"] == "pdf" and query and verify_locations
+                            and finish_pdf_sentences and not enable_parent_expansion and not include_sibling_chunks
+                            and all(d.source == DataSource.MEDIA_DB and d.metadata.get("media_id") == str(media_id)
+                                    for d in documents)):
+                        table_target = _named_table(query, owned[0], owned[1], neighbor_budget)
+                        if table_target:
+                            neighbor_budget -= table_target[1] - table_target[0]
                 cached_parent = parents[media_id]
                 if cached_parent is None:
                     stats["context_hidden_count"] += 1
@@ -765,7 +777,7 @@ async def expand_media_context(
                 and not include_sibling_chunks and len(parents) == 1 and not cancelled.is_set()):
             owned = next(iter(parents.values()))
             if owned and owned[0] and query:
-                _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget)
+                _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, table_target)
         stats["siblings_added_count"] = len(incorporated)
         return output, stats
 

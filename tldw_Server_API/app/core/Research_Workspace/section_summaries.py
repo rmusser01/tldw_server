@@ -343,6 +343,52 @@ def _section_batches(text: str, start: int, end: int) -> list[dict[str, Any]]:
     return batches
 
 
+_MULTIPART_QUESTION = re.compile(
+    r"\b(?:how|compare|contrast|agree|disagree|differ\w*|roles?|responsibilities|duties|reorgani[sz]\w*)\b", re.I
+)
+_OBLIGATION = re.compile(r"\b(?:must|shall|should|requires?|responsible for|tasked with|duties|roles?|tasks?)\b", re.I)
+_LINKED_SCOPE = re.compile(
+    r"\b(?:both|either|neither|unless|only if|provided that|except|conditional on|as long as|"
+    r"if\b[^.!?\n]{1,180}\b(?:and|or))\b", re.I
+)
+
+
+def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> str:
+    """Give the writer a bounded coverage check derived from local passage IDs only."""
+    if not _MULTIPART_QUESTION.search(instruction) or is_plain_brief(instruction, requested_word_range(instruction)):
+        return ""
+    duties, conditions = [], []
+    for row in passages:
+        if not re.fullmatch(r"P\d{1,6}", row["id"]):
+            continue
+        text = row["text"]
+        if "|" in text:
+            continue
+        if _OBLIGATION.search(text):
+            duties.append(row["id"])
+        if _LINKED_SCOPE.search(text):
+            conditions.append(row["id"])
+    if not duties and not conditions:
+        return ""
+    checks = ["Coverage check after reading the evidence. Inspect only clauses relevant to the question."]
+    if duties:
+        checks.append(
+            f"Responsibilities and constraints in {', '.join(duties[:12])}. For each side, account for every "
+            "distinct function and how it is carried out, including who controls what and any boundaries "
+            "between roles. A goal or one example cannot substitute for the other responsibilities."
+        )
+    if conditions:
+        checks.append(
+            f"Linked clauses in {', '.join(conditions[:12])}. Keep every applicable group, joint condition "
+            "and alternative attached to the correct action. Do not turn a condition into a consequence."
+        )
+    checks.append(
+        "Check the evidence rows against each relevant clause. Restore omissions before writing the summary. "
+        "Give each independent action its own cited sentence. These pointers are not evidence."
+    )
+    return "\n\n" + "\n".join(checks)
+
+
 def build_section_extraction_prompt(
     title: str, instruction: str, source: str, attribution_context: str = "", source_start: int | None = None,
     *, focused_qa: bool = False,
@@ -380,6 +426,8 @@ def build_section_extraction_prompt(
             "mechanism and limits. Read through the end of each view for concrete steps after its rationale. "
             "Do not borrow proposals from other topics with similar headings. "
             "For table claims cite the label, column headers, units, row and any status notes together. "
+            "A number inside <sup> is a note marker, separate from the adjacent value. Use definitions "
+            "attached to this table only. Do not infer a missing group label from a similar row. "
             "State requested units, time periods and estimate or forecast status for every series. "
             "Keep the source's exact subject, qualifiers and alternatives with the action. "
             "Omit unrequested assertions. Cite every necessary passage at the claim, including both "
@@ -458,6 +506,8 @@ def build_section_extraction_prompt(
             + f"\n{p['text']}" for p in passages
         )
     )
+    if focused_qa:
+        prompt += focused_coverage_check(instruction, passages)
     return prompt, passages
 
 

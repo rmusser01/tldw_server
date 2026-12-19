@@ -1384,3 +1384,40 @@ def test_explicit_writer_budget_respects_chat_admission(runner_module, config_fi
     else:
         with pytest.raises(ValueError):
             runner_module.load_plan(config_file)
+
+
+def test_strict_comparison_prompts_review_the_exact_passages_given_to_verification(
+    runner_module, strict_config, tmp_path, monkeypatch,
+):
+    """Keep prompts, structured evidence and verifier locators bound to the same two duties."""
+    fixture = Path(json.loads(strict_config.read_text())["cases"])
+    bank = json.loads(fixture.read_text())
+    bank["cases"][0]["question"] = "Compare the duties of the two port officials."
+    fixture.write_text(json.dumps(bank))
+    plan = runner_module.load_plan(strict_config)
+    claims = ["The pilot must dock ships", "The warden must log entries only if staffed"]
+    passages = [{"id": f"P{i}", "text": text, "start_char": 50 * i, "end_char": 50 * i + len(text),
+                 "source_id": "source-7", "navigation_version": "v1"} for i, text in enumerate(claims, 1)]
+    monkeypatch.setattr(runner_module.Runner, "canonical_qa_passages", lambda *_: (passages, [1]))
+    monkeypatch.setattr(runner_module.Runner, "source", lambda *_: [])
+    verified = []
+
+    def server(**kwargs):
+        body = kwargs["json"]
+        if kwargs["url"].endswith("/context"):
+            return httpx.Response(200, json={"context": "Verified heading"})
+        if kwargs["url"].endswith("/verify"):
+            verified.append([(v["id"], v["quote"]) for v in body["evidence"]])
+            return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"]))
+        prompt = body["messages"][0]["content"]
+        check = prompt.split("Coverage check after reading")[1]
+        assert "P1, P2" in check and "Linked clauses in P2" in check
+        assert all(prompt.count(text) == 1 for text in claims)
+        value = {"summary": " ".join(f"{v['text']} [{v['id']}]." for v in passages),
+                 "evidence": [{"claim": v["text"], "source_span_ids": [v["id"]]} for v in passages]}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]})
+
+    with runner_module.Runner(plan, tmp_path / "run", fetch=server) as run:
+        run.execute(["qa"])
+    # The strict fixture runs both reference-page and retrieved contexts.
+    assert verified == [[("P1", claims[0]), ("P2", claims[1])]] * 2

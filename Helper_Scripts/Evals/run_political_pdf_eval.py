@@ -902,6 +902,7 @@ class Runner:
         from tldw_Server_API.app.core.Research_Workspace.section_summaries import (
             BATCH_CHARS,
             build_section_extraction_prompt,
+            focused_coverage_check,
         )
         pages = [page["pdf_page"] for page in case["source_pages"]]
         strict = self.config.get("verification", {}).get("required", False)
@@ -935,6 +936,7 @@ class Runner:
             if headings:
                 prompt += headings + "\n\n"
             prompt += "\n\n".join(f"[{row['id']}] source characters [{row['start_char']}, {row['end_char']})\n{row['text']}" for row in passages)
+            prompt += focused_coverage_check(instruction, passages)
         else:
             prompt, passages = build_section_extraction_prompt(case["id"], instruction, source, focused_qa=True)
         body = {"api_provider": model["provider"], "model": model["model"], "messages": [{"role": "user", "content": prompt}], "stream": False, "save_to_db": False,

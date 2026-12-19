@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import
     PDFProcessingCancelled,
     check_pdf_job,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.pdf_table_references import restore_table_references
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
@@ -934,14 +935,20 @@ def process_pdf(
             )
 
             if isinstance(content, list):
+                native_pages = {
+                    i: page["text"] for i, page in enumerate(content, 1)
+                    if result["parser_used"] == "pymupdf4llm" and _parser_page_number(page.get("metadata")) == i
+                }
+                repaired = restore_table_references(path_for_processing, native_pages)
                 normalized_pages = []
                 offset = 0
                 for index, page in enumerate(content, 1):
+                    markdown = repaired.get(index, page["text"])
                     # OCR retains native formatting by physical order. Citations below
                     # still require explicit, unambiguous page metadata.
                     if page_markdown is not None and index in page_markdown:
-                        page_markdown[index] = page["text"]
-                    page_text = normalize_pdf_text_for_storage(page["text"])
+                        page_markdown[index] = markdown
+                    page_text = normalize_pdf_text_for_storage(markdown)
                     normalized_pages.append(page_text)
                     extracted_page_map.append({
                         "page_number": _parser_page_number(page.get("metadata")),
