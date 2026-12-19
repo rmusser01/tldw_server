@@ -9441,6 +9441,25 @@ class CollectionsDatabase:
         rows = self.backend.execute(q, (*params, limit, offset)).rows
         return [self._reading_digest_row_from_db(row) for row in rows], total
 
+    def find_reading_digest_output(self, job_id: int) -> OutputArtifactRow | None:
+        """Find the owner's first active publication, including jobs rendered before output keys."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND job_id = ? AND type = 'reading_digest' AND deleted = 0 "
+            "ORDER BY id LIMIT 1",
+            (self.user_id, job_id),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def finish_reading_digest_run(self, schedule_id: str, started_at: str, status: str) -> None:
+        """Close only the matching running attempt, leaving later schedule claims intact."""
+        self.backend.execute(
+            "UPDATE reading_digest_schedules SET last_status = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND last_status = 'running' AND last_run_at = ?",
+            (status, _utcnow_iso(), schedule_id, self.user_id, started_at),
+        )
+
     def set_reading_digest_history(
         self,
         schedule_id: str,
