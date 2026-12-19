@@ -4146,6 +4146,19 @@ class NoteStore:
 
         return self._ctx.owner_filter(self._ctx.client_id, alias)
 
+    def find_live_title(self, title: str) -> dict[str, Any] | None:
+        """Return the identity of one exact live title in this note library."""
+        params: tuple[str, ...]
+        self._require_deletion_authority()
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = "SELECT id, title FROM notes WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT 1"
+            params = (title, self._ctx.client_id)
+        else:
+            query = "SELECT id, title FROM notes WHERE title = ? AND deleted = 0 LIMIT 1"
+            params = (title,)
+        row = self._ctx.execute_query(query, params, read_only=True).fetchone()
+        return dict(row) if row else None
+
     def search_note_titles(self, search_term: str, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
         """Find live notes whose title contains ``search_term`` (case-insensitive).
 

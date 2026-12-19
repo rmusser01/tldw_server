@@ -1855,93 +1855,13 @@ class ChatbookService:
             return cursor_or_list
 
     def _get_conversation_by_name(self, name: str) -> dict[str, Any] | None:
-        """Get conversation by name/title - wrapper for search method."""
-        try:
-            # First try FTS search
-            if hasattr(self.db, 'search_conversations_by_title'):
-                results = self.db.search_conversations_by_title(
-                    name,
-                    limit=10,
-                    client_id=getattr(self.db, "client_id", None),
-                )
-                logger.debug(f"FTS search for conversation '{name}', found {len(results)} results")
-                # Look for exact match
-                for conv in results:
-                    conv_title = conv.get('title')
-                    conv_name = conv.get('name')
-                    logger.debug(f"  Checking: title='{conv_title}', name='{conv_name}'")
-                    if conv_title == name or conv_name == name:
-                        logger.debug("  Found exact match via FTS!")
-                        return conv
-
-            # If FTS didn't find it, try direct query (FTS might not be updated yet)
-            if hasattr(self.db, 'execute_query'):
-                logger.debug(f"FTS failed, trying direct query for '{name}'")
-                cursor = self.db.execute_query(
-                    "SELECT * FROM conversations WHERE title = ? AND deleted = 0 LIMIT 1",
-                    (name,)
-                )
-                # Fetch results from cursor
-                if cursor:
-                    results = cursor.fetchall() if hasattr(cursor, 'fetchall') else []
-                    logger.debug(f"Direct query returned {len(results)} results")
-                    if results and len(results) > 0:
-                        logger.debug(f"Found conversation via direct query: {results[0]}")
-                        # Convert tuple to dict if needed
-                        if isinstance(results[0], tuple):
-                            # Assume standard column order
-                            return {'id': results[0][0], 'title': results[0][1] if len(results[0]) > 1 else name}
-                        return results[0]
-                else:
-                    logger.debug("Direct query returned None/empty cursor")
-
-            logger.debug(f"No match found for '{name}' via FTS or direct query")
-            return None
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Error searching for conversation by name: {e}")
-            return None
+        """Find one live, exact title using the same owner scope as Chatbook imports."""
+        rows = self.db.conversation_store.recent_chats_with_title(name, limit=1)
+        return {"id": rows[0]["id"], "title": name} if rows else None
 
     def _get_note_by_title(self, title: str) -> dict[str, Any] | None:
-        """Get note by title - wrapper for search method."""
-        try:
-            # First try FTS search
-            if hasattr(self.db, 'search_notes'):
-                results = self.db.search_notes(title, limit=10)
-                logger.debug(f"FTS search for note '{title}', found {len(results)} results")
-                # Look for exact match
-                for note in results:
-                    note_title = note.get('title')
-                    logger.debug(f"  Checking note: title='{note_title}'")
-                    if note_title == title:
-                        logger.debug("  Found exact match via FTS!")
-                        return note
-
-            # If FTS didn't find it, try direct query (FTS might not be updated yet)
-            if hasattr(self.db, 'execute_query'):
-                logger.debug(f"FTS failed, trying direct query for note '{title}'")
-                cursor = self.db.execute_query(
-                    "SELECT * FROM notes WHERE title = ? AND deleted = 0 LIMIT 1",
-                    (title,)
-                )
-                # Fetch results from cursor
-                if cursor:
-                    results = cursor.fetchall() if hasattr(cursor, 'fetchall') else []
-                    logger.debug(f"Direct query returned {len(results)} results for note")
-                    if results and len(results) > 0:
-                        logger.debug(f"Found note via direct query: {results[0]}")
-                        # Convert tuple to dict if needed
-                        if isinstance(results[0], tuple):
-                            # Assume standard column order
-                            return {'id': results[0][0], 'title': results[0][1] if len(results[0]) > 1 else title}
-                        return results[0]
-                else:
-                    logger.debug("Direct query returned None/empty cursor for note")
-
-            logger.debug(f"No match found for note '{title}' via FTS or direct query")
-            return None
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Error searching for note by title: {e}")
-            return None
+        """Look up conflicts without loading or ranking note contents."""
+        return self.db.note_store.find_live_title(title)
 
     def _init_job_tables(self):
         """Initialize database tables for job tracking."""
