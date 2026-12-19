@@ -828,6 +828,12 @@ Create `search-server.json`:
 }
 ```
 
+For stdio, the first entry in `command` names the executable and must be
+nonblank after trimming. Each later entry is one argument. The registry,
+snapshot export, and launcher preserve empty strings and surrounding spaces.
+For example, `["search-server", "--label", "", "--query", " two words "]`
+passes an empty label and a query with a space on each end.
+
 Add it to the registry:
 
 ```bash

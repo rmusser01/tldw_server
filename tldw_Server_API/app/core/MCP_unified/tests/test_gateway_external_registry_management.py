@@ -808,3 +808,39 @@ def test_patch_request_model_accepts_http_transports_and_headers() -> None:
     assert request.transport == "streamable_http"
     assert request.headers == {"Authorization": "Bearer rotated"}
     assert PatchExternalServerRequest.model_validate({"transport": "sse"}).transport == "sse"
+
+
+@pytest.mark.asyncio
+async def test_gateway_external_registry_preserves_command_arguments_verbatim() -> None:
+    store = InMemoryExternalRegistryStore()
+    manager = _manager(store)
+
+    created = await manager.create_server(
+        _server(
+            id="stdio-args",
+            transport="stdio",
+            url=None,
+            command=["  python3  ", "-c", "", "  ", " --flag "],
+        )
+    )
+    assert created["server"]["command"] == ["python3", "-c", "", "  ", " --flag "]
+
+    patched_other = await manager.patch_server("stdio-args", {"name": "Updated Stdio"})
+    assert patched_other["server"]["command"] == ["python3", "-c", "", "  ", " --flag "]
+
+    patched_cmd = await manager.patch_server(
+        "stdio-args",
+        {"command": ["  node  ", "--sep", "", "\t"]},
+    )
+    assert patched_cmd["server"]["command"] == ["node", "--sep", "", "\t"]
+
+    draft = await manager.create_server(
+        _server(
+            id="stdio-draft",
+            transport="stdio",
+            url=None,
+            enabled=False,
+            command=["   ", "--keep-arg"],
+        )
+    )
+    assert draft["server"]["command"] == ["", "--keep-arg"]
