@@ -409,6 +409,7 @@ def _chat_connectors_enabled() -> bool:
 # Load configuration values from config
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
+from tldw_Server_API.app.core.config_sections.chat import parse_chat_integer
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
 import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
@@ -460,9 +461,11 @@ def _cfg_float(key: str, fallback: float) -> float:
 RECENCY_HALF_LIFE_DAYS: float = _cfg_float("half_life_days", 14.0)
 CHAT_BM25_WEIGHT: float = _cfg_float("w_bm25", 0.65)
 CHAT_RECENCY_WEIGHT: float = _cfg_float("w_recency", 0.35)
-ANALYTICS_MAX_RANGE_DAYS: int = int(_chat_config.get("analytics_max_range_days", 180))
-TREE_MESSAGE_CAP_DEFAULT: int = int(_chat_config.get("tree_message_cap_default", 200))
-TREE_MESSAGE_CAP_MAX: int = int(_chat_config.get("tree_message_cap_max", 500))
+ANALYTICS_MAX_RANGE_DAYS: int = _completion_settings.chat_limit("analytics_max_range_days", 180)
+TREE_MESSAGE_CAP_MAX: int = _completion_settings.chat_limit("tree_message_cap_max", 500)
+TREE_MESSAGE_CAP_DEFAULT: int = _completion_settings.chat_limit(
+    "tree_message_cap_default", 200, maximum=TREE_MESSAGE_CAP_MAX
+)
 
 
 # Chat-Commands feature toggles (env overrides take priority)
@@ -1717,12 +1720,18 @@ def _replace_conversation_keywords(
 
 _KNOWLEDGE_QA_SHARE_LINKS_SETTINGS_KEY = "knowledge_qa_share_links"
 _KNOWLEDGE_QA_SHARE_TOKEN_VERSION = 1
-_KNOWLEDGE_QA_SHARE_DEFAULT_TTL_SECONDS = max(
-    300, int(os.getenv("KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS", "604800"))
+_KNOWLEDGE_QA_SHARE_MAX_TTL_SECONDS = parse_chat_integer(
+    os.getenv("KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS"),
+    2592000,
+    minimum=300,
+    setting="KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS",
 )
-_KNOWLEDGE_QA_SHARE_MAX_TTL_SECONDS = max(
-    _KNOWLEDGE_QA_SHARE_DEFAULT_TTL_SECONDS,
-    int(os.getenv("KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS", "2592000")),
+_KNOWLEDGE_QA_SHARE_DEFAULT_TTL_SECONDS = parse_chat_integer(
+    os.getenv("KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS"),
+    604800,
+    minimum=300,
+    maximum=_KNOWLEDGE_QA_SHARE_MAX_TTL_SECONDS,
+    setting="KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS",
 )
 
 
