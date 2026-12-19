@@ -104,7 +104,7 @@ def _build_app_with_overrides(principal: AuthPrincipal) -> FastAPI:
             }
             return []
 
-        def get(self, schedule_id: str):
+        def get(self, schedule_id: str, *, user_id: int | None = None):
             self.calls["get"] = {"schedule_id": schedule_id}
             if schedule_id == getattr(self._schedule, "id", ""):
                 return self._schedule
@@ -242,7 +242,7 @@ async def test_scheduler_get_schedule_next_run_persist_failure_log_is_sanitized(
                 last_status=None,
             )
 
-        def get(self, schedule_id: str):
+        def get(self, schedule_id: str, *, user_id: int | None = None):
             if schedule_id == self._schedule.id:
                 return self._schedule
             return None
@@ -288,7 +288,7 @@ async def test_scheduler_get_schedule_cron_parse_failure_log_is_sanitized(monkey
                 last_status=None,
             )
 
-        def get(self, schedule_id: str):
+        def get(self, schedule_id: str, *, user_id: int | None = None):
             if schedule_id == self._schedule.id:
                 return self._schedule
             return None
