@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
@@ -12,6 +12,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+
+if TYPE_CHECKING:
+    from sqlglot import exp
 
 try:
     from loguru import logger
@@ -475,9 +478,21 @@ _POSTGRES_MEDIA_IDENTITY_INDEXES = {
 }
 
 
+def canonical_postgres_index(definition: str) -> exp.Expression:
+    """Compare index definitions without incidental PostgreSQL parentheses."""
+    from sqlglot import exp, parse_one
+
+    def undecorate(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Paren):
+            return node.this.transform(undecorate, copy=False)
+        return node
+
+    return parse_one(definition, read="postgres").transform(undecorate)
+
+
 def ensure_postgres_media_owner_identity(db: Any, conn: Any, *, validate_only: bool = False) -> None:
     """Migrate source identity atomically, or verify it without runtime DDL."""
-    from sqlglot import exp, parse_one
+    from sqlglot import exp
     from sqlglot.errors import ParseError
 
     backend = db.backend
@@ -501,19 +516,11 @@ def ensure_postgres_media_owner_identity(db: Any, conn: Any, *, validate_only: b
     ).rows
     by_name = {row["name"]: row for row in rows}
 
-    def canonical(definition: str) -> exp.Expression:
-        def undecorate(node: exp.Expression) -> exp.Expression:
-            if isinstance(node, exp.Paren):
-                return node.this.transform(undecorate, copy=False)
-            return node
-
-        return parse_one(definition, read="postgres").transform(undecorate)
-
     for row in rows:
         if row["indisunique"] is not True or row["name"] in _POSTGRES_MEDIA_IDENTITY_INDEXES:
             continue
         try:
-            keys = canonical(row["definition"]).this.args["params"].args["columns"]
+            keys = canonical_postgres_index(row["definition"]).this.args["params"].args["columns"]
             restricts_url = any(column.name.lower() == "url" for key in keys for column in key.find_all(exp.Column))
         except (ParseError, AttributeError, KeyError, TypeError, ValueError) as error:
             raise SchemaError("PostgreSQL source uniqueness requires schema-owner inspection") from error
@@ -527,7 +534,7 @@ def ensure_postgres_media_owner_identity(db: Any, conn: Any, *, validate_only: b
                 row is not None
                 and row["ready"] is True
                 and row["indisunique"] is True
-                and canonical(row["definition"]) == canonical(definition)
+                and canonical_postgres_index(row["definition"]) == canonical_postgres_index(definition)
             )
         except (ParseError, TypeError, ValueError):
             valid = False

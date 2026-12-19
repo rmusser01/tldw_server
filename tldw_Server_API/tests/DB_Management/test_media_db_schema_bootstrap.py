@@ -1595,6 +1595,10 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         raising=False,
     )
 
+    monkeypatch.setattr(
+        sqlite_helpers_module, "ensure_sqlite_template_names",
+        lambda value, connection: calls.append(("template_names", value, connection)),
+    )
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
     assert receipt_checks == [(db, conn)]
 
@@ -1607,6 +1611,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         "document_workspace",
         "visibility",
         "source_hash",
+        "template_names",
         "claim_vector_work",
         "claim_vector_work",
         "email_schema",
@@ -1622,9 +1627,10 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         ("visibility", conn),
         ("source_hash", conn),
     ]
-    assert "CREATE TABLE IF NOT EXISTS claim_vector_work" in calls[7][1]
-    assert "CREATE INDEX IF NOT EXISTS idx_claim_vector_work_chunk" in calls[8][1]
-    assert calls[9] == ("email_schema", conn)
+    assert calls[7] == ("template_names", db, conn)
+    assert "CREATE TABLE IF NOT EXISTS claim_vector_work" in calls[8][1]
+    assert "CREATE INDEX IF NOT EXISTS idx_claim_vector_work_chunk" in calls[9][1]
+    assert calls[10] == ("email_schema", conn)
 
 
 @pytest.mark.unit

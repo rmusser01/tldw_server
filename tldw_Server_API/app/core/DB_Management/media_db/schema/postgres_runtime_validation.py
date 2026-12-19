@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rl
     PostgresPolicy,
     postgres_policy_sets,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.template_names import ensure_postgres_template_names
 
 _REQUIRED_TABLES = set(_POSTGRES_REQUIRED_TABLES) | {
     "schema_version",
@@ -352,6 +353,7 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
     ensure_postgres_sync_log_contract(db, conn, validate_only=True)
     ensure_postgres_keyword_identity(db, conn, validate_only=True)
     ensure_postgres_media_owner_identity(db, conn, validate_only=True)
+    ensure_postgres_template_names(db, conn, validate_only=True)
     validate_postgres_annotation_replay_index(db, conn)
 
     for alias, table, columns in _FTS:
