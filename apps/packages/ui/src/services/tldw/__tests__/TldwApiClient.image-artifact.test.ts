@@ -18,7 +18,7 @@ vi.mock("@/utils/safe-storage", () => ({
   }
 }))
 
-import { TldwApiClient, TldwApiClientBase } from "../TldwApiClient"
+import { TldwApiClient } from "../TldwApiClient"
 import type { ScopedRequestOptions } from "../TldwApiClient"
 
 const scope: NonNullable<ScopedRequestOptions["requestScope"]> = {
@@ -38,7 +38,8 @@ beforeEach(() => {
   transport.request.mockReset()
 })
 
-describe.each([TldwApiClientBase, TldwApiClient])(
+// Image artifacts have one implementation, the media mixin; its base copy was removed.
+describe.each([TldwApiClient])(
   "runtime image artifact: %s",
   (Client) => {
     it("uses the captured request owner and signal through the actual public method", async () => {
