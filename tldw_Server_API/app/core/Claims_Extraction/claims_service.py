@@ -2059,7 +2059,8 @@ def update_claims_settings(
     with _CLAIMS_SETTINGS_LOCK:
         if payload.get("persist"):
             try:
-                setup_manager.update_config({"Claims": updates})
+                # Keep the runtime snapshot intact until we publish below.
+                setup_manager.update_config({"Claims": updates}, preserve_runtime_overrides=True)
             except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
                 raise HTTPException(status_code=500, detail="Failed to update claims settings") from exc
         settings.update(updates)
