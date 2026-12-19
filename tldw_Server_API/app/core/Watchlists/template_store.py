@@ -6,6 +6,7 @@ Raw Markdown/HTML and older sidecars remain readable until their next save.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -640,6 +641,38 @@ def _record(
         composer_sync_hash=sync_hash,
         composer_sync_status=status,
     )
+
+
+def _file_stamp(path: Path) -> tuple[int, int, int, int, int]:
+    """Detect replacements and same-size, in-place edits without reading the body."""
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@functools.lru_cache(maxsize=16)
+def _legacy_seed_files(directory: Path, directory_stamp: tuple[int, ...]) -> tuple[Path, ...]:
+    """Discover legacy inputs only when the directory changes."""
+    files = set()
+    for path in directory.iterdir():
+        if path.suffix.lower() in _SUPPORTED_SUFFIXES and path.is_file():
+            files.add(path)
+            metadata = path.with_suffix(".meta.json")
+            if metadata.is_file():
+                files.add(metadata)
+    return tuple(sorted(files))
+
+
+def seed_catalog_version() -> tuple[Any, ...]:
+    """Track atomic revision publications and mutable legacy files independently.
+
+    The store publishes immutable bodies by replacing the index, which changes
+    the directory stamp. Only raw Markdown/HTML and their legacy sidecars may
+    change in place without touching the directory.
+    """
+    _seed_defaults()
+    directory = _resolved_dir().resolve()
+    stamp = _file_stamp(directory)
+    return directory, stamp, tuple(_file_stamp(path) for path in _legacy_seed_files(directory, stamp))
 
 
 def list_templates() -> list[TemplateRecord]:

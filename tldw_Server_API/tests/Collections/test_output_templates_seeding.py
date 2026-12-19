@@ -1,12 +1,16 @@
 import json
-import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
 
 import pytest
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-
+from tldw_Server_API.app.core.Watchlists import template_store
 
 pytestmark = pytest.mark.unit
 
@@ -19,23 +23,11 @@ def seeded_db(tmp_path, monkeypatch):
     (template_dir / "seeded.meta.json").write_text(json.dumps({"description": "Seeded template"}), encoding="utf-8")
     monkeypatch.setenv("WATCHLIST_TEMPLATE_DIR", str(template_dir))
 
-    base_dir = Path.cwd() / "Databases" / "test_user_dbs_seed"
-    shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
-    prev_base_dir = settings.get("USER_DB_BASE_DIR")
-    settings.USER_DB_BASE_DIR = str(base_dir)
+    base_dir = tmp_path / "users"
+    monkeypatch.setattr(settings, "USER_DB_BASE_DIR", str(base_dir), raising=False)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base_dir))
-
-    try:
-        yield template_dir
-    finally:
-        if prev_base_dir is not None:
-            settings.USER_DB_BASE_DIR = prev_base_dir
-        else:
-            try:
-                del settings.USER_DB_BASE_DIR
-            except AttributeError:
-                pass
+    monkeypatch.setattr(template_store, "_defaults_seeded", True)
+    return template_dir
 
 
 def test_seed_watchlists_templates_into_outputs(seeded_db):
@@ -153,3 +145,112 @@ def test_seed_watchlists_templates_preserves_concurrent_owner_insert(seeded_db, 
     monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "true")
     reopened = CollectionsDatabase.for_user(user_id=906)
     assert reopened.get_output_template_by_name("seeded") == inserted[0]  # nosec B101
+
+
+def test_warm_sqlite_requests_skip_ddl_and_template_reads(seeded_db):
+    """The very next request should need only catalog and owner version checks."""
+    for index in range(20):
+        (seeded_db / f"more{index}.md").write_text(str(index), encoding="utf-8")
+    with CollectionsDatabase.for_user(907) as db:
+        backend = db.backend
+        with (
+            patch.object(backend, "execute", wraps=backend.execute) as queries,
+            patch.object(backend, "create_tables", wraps=backend.create_tables) as ddl,
+            patch.object(template_store, "list_templates", wraps=template_store.list_templates) as discover,
+            patch.object(template_store, "load_template", wraps=template_store.load_template) as load,
+        ):
+            for _ in range(2):
+                with CollectionsDatabase.for_user(907) as reopened:
+                    assert reopened.backend is backend
+                statements = [call.args[0].strip().upper() for call in queries.call_args_list]
+                ddl.assert_not_called()
+                assert not any(sql.startswith(("CREATE", "ALTER", "DROP")) for sql in statements)
+                assert len(statements) <= 7
+                assert sum("OUTPUT_TEMPLATES" in sql for sql in statements) <= 1
+                queries.reset_mock()
+            discover.assert_not_called()
+            load.assert_not_called()
+
+
+def test_concurrent_first_sqlite_opens_seed_and_migrate_once(seeded_db, tmp_path, monkeypatch):
+    """An absent file must participate in the same first-open lock as an existing file."""
+    config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "shared.db"))
+    start = Barrier(4)
+    create = CollectionsDatabase._create_schema_tables
+    migrations = []
+
+    def record(db):
+        migrations.append(db.user_id)
+        create(db)
+
+    def open_database(_):
+        backend = SQLiteBackend(config)
+        try:
+            start.wait(timeout=10)
+            db = CollectionsDatabase.from_backend("owner", backend)
+            return db.get_output_template_by_name("seeded").id
+        finally:
+            backend.get_pool().close_all()
+
+    monkeypatch.setattr(CollectionsDatabase, "_create_schema_tables", record)
+    with (
+        patch.object(template_store, "load_template", wraps=template_store.load_template) as load,
+        ThreadPoolExecutor(max_workers=4) as workers,
+    ):
+        assert len(set(workers.map(open_database, range(4)))) == 1
+    assert migrations == ["owner"]
+    assert load.call_count == 1
+
+
+def test_seeds_follow_replaced_databases_and_private_memory(seeded_db, tmp_path):
+    target = tmp_path / "replace.db"
+    for path in (str(target), str(target), ":memory:", ":memory:"):
+        backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=path))
+        try:
+            db = CollectionsDatabase.from_backend("owner", backend)
+            assert db.get_output_template_by_name("seeded").body == "Seeded {{ title }}"
+            db.create_media_collection(name="New database", kind="conference")
+            assert db.list_media_collections()[1] == 1
+        finally:
+            backend.get_pool().close_all()
+        if target.exists():
+            target.replace(tmp_path / "previous.db")
+
+
+def test_warm_owner_handles_seed_deletion_sidecar_and_published_revision(seeded_db):
+    """Keep the usual repair, file refresh and explicit refresh paths available."""
+    with CollectionsDatabase.for_user(908) as db:
+        original = db.get_output_template_by_name("seeded")
+        db.delete_output_template(original.id)
+    with CollectionsDatabase.for_user(908) as db:
+        assert db.get_output_template_by_name("seeded").body == original.body
+    (seeded_db / "seeded.meta.json").write_text('{"description":"New description"}', encoding="utf-8")
+    with CollectionsDatabase.for_user(908) as db:
+        assert db.get_output_template_by_name("seeded").description == "New description"
+    template_store.save_template("seeded", "md", "Revision two", overwrite=True)
+    with CollectionsDatabase.for_user(908) as db:
+        assert db.get_output_template_by_name("seeded").body == "Revision two"
+        template_store.save_template("seeded", "md", "Revision three", overwrite=True)
+        db.refresh_output_templates()
+        assert db.get_output_template_by_name("seeded").body == "Revision three"
+
+
+def test_request_reopens_managed_pool_after_file_replacement(seeded_db, tmp_path):
+    """Closing a request adapter leaves the factory-managed connection alive."""
+    with CollectionsDatabase.for_user(909) as db:
+        db.create_media_collection(name="Original", kind="conference")
+        path = Path(db.backend.config.sqlite_path)
+    replacement = tmp_path / "empty.db"
+    replacement.touch()
+    replacement.replace(path)
+    with CollectionsDatabase.for_user(909) as reopened:
+        assert reopened.list_media_collections() == ([], 0)
+        assert reopened.get_output_template_by_name("seeded").body == "Seeded {{ title }}"
+
+
+def test_transient_seed_read_error_is_retried_on_next_open(seeded_db):
+    with patch.object(template_store, "load_template", side_effect=OSError("unavailable")):
+        with CollectionsDatabase.for_user(910) as db, pytest.raises(KeyError):
+            db.get_output_template_by_name("seeded")
+    with CollectionsDatabase.for_user(910) as db:
+        assert db.get_output_template_by_name("seeded").body == "Seeded {{ title }}"
