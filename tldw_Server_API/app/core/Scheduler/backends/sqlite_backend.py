@@ -430,8 +430,9 @@ class SQLiteBackend(QueueBackend):
             try:
                 # Find next available task
                 cutoff = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-                cursor = await self._connection.execute("""
-                    SELECT * FROM tasks
+                cursor = await self._connection.execute(
+                    """
+                    SELECT * FROM tasks AS candidate
                     WHERE queue_name = ?2
                       AND status = 'queued'
                       AND (scheduled_at IS NULL OR (
@@ -441,13 +442,15 @@ class SQLiteBackend(QueueBackend):
                       AND (expires_at IS NULL OR scheduler_utc(expires_at) > ?1)
                       AND NOT EXISTS (
                           SELECT 1
-                          FROM json_each(COALESCE(depends_on, '[]')) AS deps
+                          FROM json_each(COALESCE(candidate.depends_on, '[]')) AS deps
                           LEFT JOIN tasks dep ON dep.id = deps.value
                           WHERE dep.id IS NULL OR dep.status != 'completed'
                       )
                     ORDER BY priority ASC, created_at ASC
                     LIMIT 1
-                """, (cutoff, queue_name))
+                """,
+                    (cutoff, queue_name),
+                )
                 row = await cursor.fetchone()
 
                 if not row:

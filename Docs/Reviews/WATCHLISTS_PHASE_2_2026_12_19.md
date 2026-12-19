@@ -22,3 +22,11 @@ R6-R gained verification. All previously verified cases stayed verified. The thr
 Nine repeat sessions included explicit approval. X1-I and X6-W navigated away before repeating Run now. R7-J retried email twice in a fixture with incomplete Activity data. These traces motivated separate navigation checks using valid run data.
 
 **Follow-up evidence.** Inspect the label in R6-R and keyboard access to scroll regions in R1-R and X4-D. Recheck narrow layouts R2-R, R6-L and X7-C. X12-D had a reload exception. Thirteen terminal screens were empty after the fixture blocked navigation outside Watchlists. Investigate these with real routing before assigning defects. Run a facilitated first-click study for alert creation. These numbers describe the base before this phase's edits.
+
+## Scheduled delivery on local SQLite
+
+An APScheduler tick found one article in a synthetic RSS source. SQLite initially let delivery start before its audio dependency finished. The corrected queue waits for the candidate’s prerequisites. A second failure occurred when eSpeak NG silently shortened a long intermediate WAV path. The final run used the original 214-byte path and no show name. The spoken text included “your briefing” and “1 tracked update.”
+
+FFmpeg produced a 19.174-second MP3 with 153,837 bytes. Audio persisted at 22:58:17.502 UTC and the mock file mailbox recorded one matching message at 22:58:18.364 UTC. The report download and audio metadata returned HTTP 200. There was one attempt per adapter. This run used a temporary owner, local composition and system speech. It did not contact SMTP, Chatbook or a hosted provider.
+
+The scheduler and Watchlists suite passed 138 tests with an existing live-ingestion skip. All 239 audio checks passed. No historical queue entries were changed.
