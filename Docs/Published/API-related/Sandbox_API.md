@@ -368,6 +368,16 @@ Response:
 
 ## Start a run (one‑shot or session)
 POST `/api/v1/sandbox/runs`
+
+With foreground execution, the HTTP response waits for the run result.
+With `SANDBOX_BACKGROUND_EXECUTION=true`, the service queues work and returns
+the run status. Reuse the same idempotency key and payload after a disconnect.
+
+Run, session and snapshot operations use bounded workers so health, status
+and cancellation requests can proceed while an operation is running. Cancelling
+an HTTP request does not stop a run that has already started. To request a stop,
+use `POST /api/v1/sandbox/runs/{run_id}/cancel`.
+
 Headers: `Idempotency-Key: <uuid>` (recommended)
 Body (1.0):
 ```
