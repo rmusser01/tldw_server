@@ -172,7 +172,7 @@ interface StepTypesActions {
 interface UIActions {
   setSelectedNodes: (nodeIds: string[]) => void
   setSelectedEdges: (edgeIds: string[]) => void
-  selectNode: (nodeId: string, addToSelection?: boolean) => void
+  selectNode: (nodeId: string, addToSelection?: boolean, openConfig?: boolean) => void
   deselectAll: () => void
   setActiveTool: (tool: EditorTool) => void
   setSidebarPanel: (panel: SidebarPanel) => void
@@ -698,7 +698,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
 
     setSelectedEdges: (edgeIds) => set({ selectedEdgeIds: edgeIds }),
 
-    selectNode: (nodeId, addToSelection = false) => {
+    selectNode: (nodeId, addToSelection = false, openConfig = true) => {
       set((state) => ({
         selectedNodeIds: addToSelection
           ? [...state.selectedNodeIds, nodeId]
@@ -708,7 +708,7 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
           const selected = node.id === nodeId || (addToSelection && Boolean(node.selected))
           return Boolean(node.selected) === selected ? node : { ...node, selected }
         }),
-        sidebarPanel: "config"
+        ...(openConfig ? { sidebarPanel: "config" as const } : {})
       }))
     },
 

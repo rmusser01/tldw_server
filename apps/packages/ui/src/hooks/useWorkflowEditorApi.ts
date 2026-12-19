@@ -209,7 +209,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     for (const step of steps) {
       const startedAt = timestamp(step.started_at)
       const completedAt = timestamp(step.ended_at)
-      nodeStates[step.step_id] = { nodeId: step.step_id, status: step.status === "succeeded" ? "success" : step.status as StepExecutionState["status"], startedAt, completedAt, durationMs: startedAt !== undefined && completedAt !== undefined ? completedAt - startedAt : undefined, error: typeof step.error === "string" ? step.error : undefined }
+      nodeStates[step.step_id] = { nodeId: step.step_id, status: step.status === "succeeded" ? "success" : step.status as StepExecutionState["status"], startedAt, completedAt, durationMs: startedAt !== undefined && completedAt !== undefined ? completedAt - startedAt : undefined, error: typeof step.error === "string" ? step.error : undefined, output: step.outputs, outputTruncated: step.outputs_truncated === true }
     }
     const waiting = (run.status === "waiting_human" || run.status === "waiting_approval") ? steps.find((step) => step.status === run.status) : undefined
     const outputs = run.outputs || null

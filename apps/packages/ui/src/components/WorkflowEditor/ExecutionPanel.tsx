@@ -33,6 +33,7 @@ import { Alert } from "@/components/ui/primitives"
 import type { StepExecutionStatus } from "@/types/workflow-editor"
 import type { WorkflowEditorApi } from "@/hooks/useWorkflowEditorApi"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
+import { RunOutput } from "./RunOutput"
 
 const { TextArea } = Input
 
@@ -101,6 +102,8 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   const pendingSubmission = useWorkflowEditorStore((s) => s.pendingRunSubmission)
   const status = useWorkflowEditorStore((s) => s.status)
   const nodeStates = useWorkflowEditorStore((s) => s.nodeStates)
+  const selectedNodeIds = useWorkflowEditorStore((s) => s.selectedNodeIds)
+  const selectNode = useWorkflowEditorStore((s) => s.selectNode)
   const pendingApproval = useWorkflowEditorStore((s) => s.pendingApproval)
   const error = useWorkflowEditorStore((s) => s.error)
   const startedAt = useWorkflowEditorStore((s) => s.startedAt)
@@ -149,6 +152,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   }, [startedAt, completedAt, now])
 
   // Build timeline items from node states
+  const selectedStepId = selectedNodeIds.length === 1 ? selectedNodeIds[0] : undefined
   const timelineItems = useMemo(() => {
     return nodes
       .filter((node) => nodeStates[node.id])
@@ -163,9 +167,14 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
           children: (
             <div className="flex items-center justify-between gap-2">
               <div>
-                <div className="font-medium text-sm">
+                <button
+                  type="button"
+                  aria-current={node.id === selectedStepId ? "true" : undefined}
+                  onClick={() => selectNode(node.id, false, false)}
+                  className={`text-left font-medium text-sm ${node.id === selectedStepId ? "underline" : ""}`}
+                >
                   {node.data.label}
-                </div>
+                </button>
                 {state.durationMs && (
                   <div className="text-xs text-text-subtle">
                     {(state.durationMs / 1000).toFixed(2)}s
@@ -182,7 +191,10 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
           )
         }
       })
-  }, [nodes, nodeStates])
+  }, [nodes, nodeStates, selectedStepId, selectNode])
+
+  const selectedNode = selectedStepId && nodeStates[selectedStepId] ? nodes.find((node) => node.id === selectedStepId) : undefined
+  const selectedState = selectedNode ? nodeStates[selectedNode.id] : undefined
 
   const handleStartRun = () => {
     void api?.run(inputJson)
@@ -313,7 +325,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-3">
         {api?.error && !hasSaveErrorSteps && <Alert variant="error" title="Workflow request failed" className="mb-3">{api.error}</Alert>}
-        {api?.output && <div className="mb-3"><h4 className="text-sm font-medium">Server output</h4><pre className="mt-2 whitespace-pre-wrap break-all rounded border border-border p-2 text-xs">{JSON.stringify(api.output, null, 2)}</pre></div>}
+        {status === "completed" && <div className="mb-3"><h4 className="text-sm font-medium">Result</h4><RunOutput value={api?.output ?? undefined} emptyText="The run returned no result." /></div>}
         {/* Error display */}
         {error && (
           <Alert
@@ -398,7 +410,19 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
 
         {/* Timeline */}
         {timelineItems.length > 0 ? (
-          <Timeline items={timelineItems} />
+          <>
+            <Timeline items={timelineItems} />
+            {selectedNode && selectedState && (
+              <div className="mt-2">
+                <h4 className="text-sm font-medium">Output of "{selectedNode.data.label}"</h4>
+                {selectedState.status === "waiting_human" || selectedState.status === "waiting_approval" ? (
+                  <p className="text-xs text-text-subtle">Waiting for a reviewer.</p>
+                ) : (
+                  <RunOutput key={selectedNode.id} value={selectedState.output} truncated={selectedState.outputTruncated} />
+                )}
+              </div>
+            )}
+          </>
         ) : (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}

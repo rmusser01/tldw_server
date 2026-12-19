@@ -140,6 +140,11 @@ export interface WorkflowRunStepSummary {
   status?: string
   attempt_count?: number
   latest_failure?: WorkflowFailureSummary | null
+  started_at?: string | null
+  ended_at?: string | null
+  error?: string | null
+  outputs?: unknown
+  outputs_truncated?: boolean
   [key: string]: unknown
 }
 
@@ -432,6 +437,8 @@ export interface StepExecutionState {
   tokensUsed?: number
   error?: string
   output?: unknown
+  /** The server left the output out because it was over its size limit. */
+  outputTruncated?: boolean
   streamingOutput?: string // For streaming prompt outputs
   artifacts?: StepArtifact[]
 }

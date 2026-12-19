@@ -133,7 +133,7 @@ export const getWorkflowRun = async (runId: string, options: WorkflowRequestOpti
 }
 
 export const getWorkflowRunSteps = async (runId: string, options: WorkflowRequestOptions): Promise<WorkflowRunStepSummary[]> => {
-  const result = z.object({ run_id: z.string(), steps: z.array(z.object({ step_id: z.string().min(1), status: runSchema.shape.status, started_at: z.string().nullable().optional(), ended_at: z.string().nullable().optional(), error: z.string().nullable().optional() }).passthrough()) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/steps`, method: "GET", ...scoped(options) }))
+  const result = z.object({ run_id: z.string(), steps: z.array(z.object({ step_id: z.string().min(1), status: runSchema.shape.status, started_at: z.string().nullable().optional(), ended_at: z.string().nullable().optional(), error: z.string().nullable().optional(), outputs: z.unknown().optional(), outputs_truncated: z.boolean().optional() }).passthrough()) }).parse(await bgRequest({ path: `/api/v1/workflows/runs/${encodeURIComponent(runId)}/steps`, method: "GET", ...scoped(options) }))
   if (result.run_id !== runId) throw new Error("Workflow steps belong to a different run.")
   return result.steps
 }

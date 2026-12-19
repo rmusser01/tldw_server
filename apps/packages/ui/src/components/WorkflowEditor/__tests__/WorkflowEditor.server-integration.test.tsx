@@ -143,6 +143,78 @@ describe("workflow editor server integration", () => {
     expect(dispatches[0]).toEqual(expect.objectContaining({ path: "/api/v1/workflows/17/run?mode=async", method: "POST", body: { inputs: { text: "hello" }, validation_mode: "block", idempotency_key: expect.any(String) }, headers: { "X-TLDW-Expected-User-ID": "1" }, servicePromptConfig: expect.objectContaining({ expectedUserId: "1" }) }))
   })
 
+  const startServerRun = async (run: Record<string, unknown>, steps: Record<string, unknown>[]) => {
+    const canvas = useWorkflowEditorStore.getState().saveWorkflow()
+    useWorkflowEditorStore.setState({ workflowId: "17", workflowVersion: 1, savedCanvasKey: workflowCanvasKey(canvas), isDirty: false })
+    const actualRun = { run_id: "server-run-44", workflow_id: 17, user_id: "1", definition_version: 1, inputs: { text: "hello" }, ...run }
+    io.request.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.endsWith("/run?mode=async")) return { ...actualRun, status: "queued", outputs: null }
+      if (path.endsWith("/steps")) return { run_id: actualRun.run_id, steps }
+      if (path.endsWith("/server-run-44")) return actualRun
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    render(<WorkflowEditor validateInputs={validateInputs} />)
+    const inputs = await screen.findByRole("textbox", { name: "Run inputs" })
+    fireEvent.change(inputs, { target: { value: '{"text":"hello"}' } })
+    const runButton = within(inputs.parentElement!.parentElement!).getByRole("button", { name: "Start run" })
+    await waitFor(() => expect(runButton).toBeEnabled())
+    fireEvent.click(runButton)
+  }
+
+  it("shows the output of the step selected in the timeline, and the run's result", async () => {
+    await startServerRun({ status: "succeeded", outputs: { text: "Clean: hello" } }, [
+      { step_id: "clean", status: "succeeded", outputs: { text: "hello" } },
+      { step_id: "render", status: "succeeded", outputs: { text: "Clean: hello" } }
+    ])
+    expect(await screen.findByRole("heading", { name: "Result" }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByText(/Clean: hello/)).toBeInTheDocument()
+    const timelineButton = await screen.findByRole("button", { name: "Text Clean" }, { timeout: 5000 })
+    fireEvent.click(timelineButton)
+    expect(await screen.findByRole("heading", { name: 'Output of "Text Clean"' })).toBeInTheDocument()
+    expect(screen.getByText(/"text": "hello"/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Text Clean" })).toHaveAttribute("aria-current", "true")
+    expect(useWorkflowEditorStore.getState().sidebarPanel).toBe("execution")
+    act(() => useWorkflowEditorStore.getState().setSelectedNodes(["render"]))
+    expect(await screen.findByRole("heading", { name: 'Output of "Template Render"' })).toBeInTheDocument()
+  })
+
+  it("shows no previous run's step output after Reset and a new run", async () => {
+    await startServerRun({ status: "succeeded", outputs: { text: "Clean: hello" } }, [
+      { step_id: "clean", status: "succeeded", outputs: { text: "hello" } }
+    ])
+    fireEvent.click(await screen.findByRole("button", { name: "Text Clean" }, { timeout: 5000 }))
+    expect(await screen.findByRole("heading", { name: 'Output of "Text Clean"' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }))
+    io.request.mockImplementation(async ({ path }: { path: string }) => {
+      const run = { run_id: "server-run-45", workflow_id: 17, user_id: "1", definition_version: 1, inputs: { text: "hello" }, status: "queued", outputs: null }
+      if (path.endsWith("/run?mode=async")) return run
+      if (path.endsWith("/steps")) return { run_id: "server-run-45", steps: [] }
+      if (path.endsWith("/server-run-45")) return run
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const start = await screen.findByRole("button", { name: "Start run" })
+    await waitFor(() => expect(start).toBeEnabled())
+    fireEvent.click(start)
+    await waitFor(() => expect(useWorkflowEditorStore.getState().runId).toBe("server-run-45"), { timeout: 5000 })
+    expect(screen.queryByRole("heading", { name: /^Output of/ })).not.toBeInTheDocument()
+  })
+
+  it("says a completed run returned no result", async () => {
+    await startServerRun({ status: "succeeded", outputs: null }, [{ step_id: "clean", status: "succeeded" }])
+    expect(await screen.findByRole("heading", { name: "Result" }, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByText("The run returned no result.")).toBeInTheDocument()
+  })
+
+  it("shows a waiting step as waiting, not its status object", async () => {
+    await startServerRun({ status: "waiting_human", outputs: null }, [
+      { step_id: "clean", status: "succeeded", outputs: { text: "hello" } },
+      { step_id: "render", status: "waiting_human", outputs: { __status__: "waiting_human" } }
+    ])
+    fireEvent.click(await screen.findByRole("button", { name: "Template Render" }, { timeout: 5000 }))
+    expect(await screen.findByText("Waiting for a reviewer.")).toBeInTheDocument()
+    expect(screen.queryByText(/__status__/)).not.toBeInTheDocument()
+  })
+
   it("does not mark newer graph edits clean when a Save acknowledgement arrives", async () => {
     let release: (value: unknown) => void = () => {}
     io.request.mockImplementation(async ({ path }: { path: string }) => path.endsWith("/preflight") ? { valid: true, errors: [], warnings: [] } : new Promise((resolve) => { release = resolve }))
