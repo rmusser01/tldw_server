@@ -16,7 +16,13 @@ from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import OUTPUT_REFUSAL_TEXT, content_filter_refusal
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
 from tldw_Server_API.app.core.testing import is_test_mode
-from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
+from tldw_Server_API.app.core.Workflows.adapters._common import (
+    extract_mcp_policy,
+    extract_openai_content,
+    extract_tool_scopes,
+    normalize_str_list,
+    tool_matches_allowlist,
+)
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.llm._config import (
     LLMCompareConfig,
@@ -242,6 +248,40 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     return out
 
 
+async def _dispatch_workflow_tool(name: str, arguments: dict[str, Any], call_id: str, context: dict[str, Any]) -> Any:
+    """Restrict the declared function to workflow policy before MCP authorization."""
+    from tldw_Server_API.app.core.MCP_unified import MCPRequest, get_mcp_server
+
+    owner = str(context.get("user_id") or "").strip()
+    policy = extract_mcp_policy(context)
+    allowed = normalize_str_list(policy.get("allowlist") or policy.get("allowed_tools"))
+    if not owner.isdecimal() or int(owner) <= 0 or not tool_matches_allowlist(name, allowed):
+        raise AdapterError("mcp_tool_not_allowed")
+    server = get_mcp_server()
+    if not server.initialized:
+        await server.initialize()
+    module = await server.module_registry.find_module_for_tool(name)
+    definition = await module.get_tool_def(name) if module is not None else None
+    if not definition:
+        raise AdapterError("tool_not_found")
+    scopes = normalize_str_list(policy.get("scopes") or policy.get("allow_scopes") or policy.get("capabilities"))
+    if "*" not in scopes and not set(extract_tool_scopes(definition)).issubset(scopes):
+        raise AdapterError("mcp_tool_scope_denied")
+
+    cancelled = context.get("is_cancelled")
+    if callable(cancelled) and cancelled():
+        raise AdapterError("workflow_cancelled")
+    request = MCPRequest(method="tools/call", params={"name": name, "arguments": arguments}, id=call_id)
+    response = await server.handle_http_request(
+        request,
+        user_id=owner,
+        metadata={"allowed_tools": [name], "workflow_run_id": context.get("run_id")},
+    )
+    if response is None or response.error or (isinstance(response.result, dict) and response.result.get("isError")):
+        raise AdapterError("tool_execution_error")
+    return response.result
+
+
 @registry.register(
     "llm_with_tools",
     category="llm",
@@ -251,101 +291,103 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     config_model=LLMWithToolsConfig,
 )
 async def run_llm_with_tools_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """LLM call that can invoke defined tools.
+    """Execute bounded rounds of declared tools and reserve one final text-only turn."""
+    from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
+    from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 
-    Config:
-      - prompt: str
-      - tools: list of tool definitions
-      - auto_execute: bool (default True)
-      - max_tool_calls: int (default 5)
-      - provider: str
-      - model: str
-      - system_message: str
-    Output: { "text": str, "tool_results": list, "iterations": int }
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    cancelled = context.get("is_cancelled")
+    if callable(cancelled) and cancelled():
         return {"__status__": "cancelled"}
-
-    prompt = config.get("prompt") or ""
-    if isinstance(prompt, str):
-        prompt = _tmpl(prompt, context) or prompt
-
-    if not prompt:
-        prev = context.get("prev") or context.get("last") or {}
-        prompt = prev.get("text") or prev.get("prompt") or "" if isinstance(prev, dict) else ""
-
-    tools = config.get("tools") or []
-    auto_execute = config.get("auto_execute", True)
-    max_tool_calls = int(config.get("max_tool_calls", 5))
-    provider = config.get("provider")
-    model = config.get("model")
-    system_message = config.get("system_message") or "You are a helpful assistant with access to tools."
-
     try:
-        from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
+        options = LLMWithToolsConfig.model_validate(config)
+        provider = options.provider or get_default_provider()
+        messages = list(options.messages or [])
+        if not messages:
+            prompt = options.prompt or ""
+            if prompt:
+                prompt = apply_template_to_string(prompt, context) or prompt
+            else:
+                prev = context.get("prev") or context.get("last") or {}
+                if isinstance(prev, dict):
+                    prompt = prev.get("text") or prev.get("prompt") or ""
+            messages.append({"role": "user", "content": prompt})
 
-        messages = [{"role": "user", "content": prompt}]
-        tool_results = []
-        final_response = None
-        iteration = 0
-
-        for _iteration in range(max_tool_calls + 1):
-            if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+        tools = [
+            {"type": "function", "function": tool.model_dump(include={"name", "description", "parameters"})}
+            for tool in options.tools
+        ]
+        declared = {tool.name for tool in options.tools}
+        choice = options.tool_choice
+        if isinstance(choice, dict):
+            selected = choice.get("function", {}).get("name")
+            if selected not in declared:
+                raise AdapterError("undeclared_tool_choice")
+            declared = {selected}
+        results = []
+        text = ""
+        iterations = 0
+        for turn in range(options.max_tool_rounds + 1):
+            if callable(cancelled) and cancelled():
                 return {"__status__": "cancelled"}
-
+            iterations += 1
+            final = turn == options.max_tool_rounds
             response = await perform_chat_api_call_async(
                 llm_surface="workflows.step",
-                messages=messages,
+                messages=list(messages),
                 api_provider=provider,
-                model=model,
-                system_message=system_message,
-                tools=tools if tools else None,
+                model=options.model,
+                system_message=options.system_message or "You are a helpful assistant with access to tools.",
+                tools=tools if tools and not final else None,
+                tool_choice=choice if tools and not final else None,
+                temperature=options.temperature,
+                max_tokens=options.max_tokens,
+                user=context.get("user_id"),
             )
-
-            # Check for tool calls in response
-            tool_calls = None
-            if isinstance(response, dict):
-                choices = response.get("choices", [])
-                if choices:
-                    message = choices[0].get("message", {})
-                    tool_calls = message.get("tool_calls")
-                    if not tool_calls:
-                        final_response = extract_openai_content(response)
-                        break
-
-            if not tool_calls or not auto_execute:
-                final_response = extract_openai_content(response)
+            if callable(cancelled) and cancelled():
+                return {"__status__": "cancelled"}
+            choices = response.get("choices") if isinstance(response, dict) else None
+            message = choices[0].get("message") if choices else None
+            if (
+                not isinstance(message, dict)
+                or not message.get("tool_calls")
+                or final
+                or not options.auto_execute
+                or choice == "none"
+            ):
+                text = extract_openai_content(response) or ""
                 break
 
-            # Execute tool calls
-            for tc in tool_calls:
-                tool_name = tc.get("function", {}).get("name")
-                tool_args_str = tc.get("function", {}).get("arguments", "{}")
+            messages.append({**message, "role": "assistant"})
+            for call in message["tool_calls"]:
+                if callable(cancelled) and cancelled():
+                    return {"__status__": "cancelled"}
+                function = call.get("function") or {}
+                name, call_id = function.get("name"), call.get("id")
                 try:
-                    tool_args = json.loads(tool_args_str)
-                except json.JSONDecodeError:
-                    tool_args = {}
+                    if (
+                        not call_id
+                        or not isinstance(name, str)
+                        or name not in declared
+                        or call.get("type", "function") != "function"
+                    ):
+                        raise AdapterError("undeclared_tool")
+                    arguments = json.loads(function.get("arguments", "{}"))
+                    if not isinstance(arguments, dict):
+                        raise AdapterError("invalid_tool_arguments")
+                    result = await _dispatch_workflow_tool(name, arguments, call_id, context)
+                    content = json.dumps(result, default=str)
+                    results.append({"tool": name, "result": result})
+                except Exception as exc:  # noqa: BLE001 -- expose only the stable tool error to the model
+                    logger.warning("Workflow tool failed ({})", type(exc).__name__)
+                    results.append({"tool": name, "error": "tool_execution_error"})
+                    content = "Error: tool_execution_error"
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
 
-                # Try to execute via MCP
-                try:
-                    from tldw_Server_API.app.core.MCP_unified.manager import get_mcp_manager
-                    manager = get_mcp_manager()
-                    result = await manager.execute_tool(tool_name, tool_args, context=None)
-                    tool_results.append({"tool": tool_name, "result": result})
+        return {"text": text, "tool_results": results, "iterations": iterations}
 
-                    messages.append({"role": "assistant", "content": None, "tool_calls": [tc]})
-                    messages.append({"role": "tool", "tool_call_id": tc.get("id"), "content": json.dumps(result, default=str)})
-                except (AdapterError, AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError):
-                    tool_results.append({"tool": tool_name, "error": "tool_execution_error"})
-                    messages.append({"role": "assistant", "content": None, "tool_calls": [tc]})
-                    messages.append({"role": "tool", "tool_call_id": tc.get("id"), "content": "Error: tool_execution_error"})
-
-        return {"text": final_response or "", "tool_results": tool_results, "iterations": iteration + 1}
-
-    except (AdapterError, AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError):
-        logger.exception("LLM with tools error")
+    except (AdapterError, AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.warning("Workflow model call failed ({})", type(exc).__name__)
         return {"error": "llm_with_tools_error", "text": "", "tool_results": []}
 
 

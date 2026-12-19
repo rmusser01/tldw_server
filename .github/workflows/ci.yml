@@ -1948,6 +1948,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_adapter_path_security.py
               tldw_Server_API/tests/Workflows/test_llm_adapter.py
+              tldw_Server_API/tests/Workflows/test_llm_tool_dispatch.py
               tldw_Server_API/tests/Workflows/test_stage3_chunkers_rag.py
               tldw_Server_API/tests/Workflows/test_tts_workflow_normalization.py
               tldw_Server_API/tests/Workflows/test_versions_idempotency.py
@@ -3714,6 +3715,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_adapter_path_security.py
               tldw_Server_API/tests/Workflows/test_llm_adapter.py
+              tldw_Server_API/tests/Workflows/test_llm_tool_dispatch.py
               tldw_Server_API/tests/Workflows/test_stage3_chunkers_rag.py
               tldw_Server_API/tests/Workflows/test_tts_workflow_normalization.py
               tldw_Server_API/tests/Workflows/test_versions_idempotency.py
@@ -5252,6 +5254,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_adapter_path_security.py
               tldw_Server_API/tests/Workflows/test_llm_adapter.py
+              tldw_Server_API/tests/Workflows/test_llm_tool_dispatch.py
               tldw_Server_API/tests/Workflows/test_stage3_chunkers_rag.py
               tldw_Server_API/tests/Workflows/test_tts_workflow_normalization.py
               tldw_Server_API/tests/Workflows/test_versions_idempotency.py
