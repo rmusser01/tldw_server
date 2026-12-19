@@ -125,7 +125,6 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
     get_research_workspace_output_job_status,
     submit_research_workspace_output_job,
 )
-from tldw_Server_API.app.core.Sandbox.store import get_store as get_sandbox_store
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import MAX_FILE_BYTES
 from tldw_Server_API.app.core.Workspaces.activity_index import WorkspaceActivityIndexService
@@ -195,7 +194,7 @@ JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
 
 def get_workspace_sandbox_volume_service() -> SandboxWorkspaceVolumeService:
     """Return the Sandbox-owned workspace-volume service for Workspace commands."""
-    return SandboxWorkspaceVolumeService(store=get_sandbox_store())
+    return SandboxWorkspaceVolumeService()
 
 
 def _user_id_for_workspace_scope(current_user: User) -> str:
@@ -2119,6 +2118,7 @@ async def attach_workspace_primary_root(
     body: WorkspacePrimaryRootAttachRequest,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    sandbox_volume_service: SandboxWorkspaceVolumeService = Depends(get_workspace_sandbox_volume_service),
 ) -> WorkspaceRootsResponse:
     """Attach or replace a workspace primary project root through the root-binding service."""
     try:
@@ -2128,6 +2128,7 @@ async def attach_workspace_primary_root(
             workspace_id=workspace_id,
             user_id=str(getattr(current_user, "id", "")),
             request=WorkspaceRootAttachRequest(**body.model_dump()),
+            sandbox_resolver=sandbox_volume_service,
         )
         workspace = _require_workspace(db, workspace_id)
         roots = db.workspace_store.list_workspace_project_roots(workspace_id)

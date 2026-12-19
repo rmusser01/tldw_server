@@ -14,7 +14,6 @@ from tldw_Server_API.app.services.workspace_file_inventory_jobs_worker import (
     handle_workspace_file_inventory_job,
 )
 
-
 pytestmark = pytest.mark.asyncio
 
 
@@ -295,3 +294,75 @@ def test_root_resolution_rejects_missing_and_symlink_roots_without_mutating_db(
     assert symlink_resolution.ok is False
     assert symlink_resolution.failure_code == "workspace_project_root_symlink"
     assert after_root["file_inventory_state"] == before_state
+
+
+@pytest.mark.parametrize(
+    "case", ["ready", "unknown", "owner", "workspace", "root", "unavailable", "unmounted", "offline"]
+)
+async def test_standard_worker_resolves_sandbox_registry(db, tmp_path, monkeypatch, case):
+    from tldw_Server_API.app.core.Sandbox import store
+    from tldw_Server_API.app.core.Sandbox.models import WorkspaceVolume, WorkspaceVolumeState
+    from tldw_Server_API.app.services import workspace_file_inventory_jobs_worker as worker
+
+    monkeypatch.setenv("SANDBOX_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("SANDBOX_STORE_DB_PATH", str(tmp_path / "sandbox.db"))
+    # Give this test a private mount prefix without changing the registry sanitizer.
+    monkeypatch.setattr(store, "_WORKSPACE_VOLUME_SAFE_MOUNT_PREFIXES", (str(tmp_path),))
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "notes.txt").write_text("notes", encoding="utf-8")
+    if case != "unknown":
+        store.get_store().put_workspace_volume(
+            WorkspaceVolume(
+                id="volume-1",
+                user_id="2" if case == "owner" else "1",
+                workspace_id="other" if case == "workspace" else "ws-1",
+                root_id="other" if case == "root" else "root-1",
+                state=WorkspaceVolumeState.unavailable if case == "unavailable" else WorkspaceVolumeState.ready,
+                mount_path=None if case == "unmounted" else str(project),
+            )
+        )
+    root = _workspace_with_sandbox_root(db)
+    policy = build_inventory_ignore_policy()
+    scan = _attached_scan(db, root, policy.fingerprint)
+    job = _job(root, scan, policy.fingerprint)
+    job["payload"].update({"owner_user_id": "2", "requested_by": "2", "user_id": "2"})
+    result = {}
+
+    async def open_owner_db(user_id, *, client_id):
+        assert user_id == 1
+        return db
+
+    class DispatchOne:
+        def __init__(self, manager, config):
+            pass
+
+        async def run(self, *, handler, cancel_check):
+            result.update(await handler(job))
+
+    if case == "offline":
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == project:
+                raise OSError("Mount became inaccessible")
+            return original_resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(worker, "_jobs_manager", object)
+    monkeypatch.setattr(worker, "WorkerSDK", DispatchOne)
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", open_owner_db)
+    await worker.run_workspace_file_inventory_jobs_worker()
+
+    assert str(project) not in str(result)
+    page = db.workspace_store.list_workspace_file_inventory_items("ws-1", include_ignored=True, limit=20)
+    if case == "ready":
+        assert result["state"] == "current", result
+        assert [item["relative_path"] for item in page["items"]] == ["notes.txt"]
+        assert result["items_written"] == 1
+    else:
+        assert result["state"] == "failed"
+        assert result["items_written"] == 0
+        assert not page["items"]
+        if case == "offline":
+            assert result["diagnostics"][0]["code"] == "workspace_project_root_unavailable"
