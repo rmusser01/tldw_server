@@ -1,10 +1,10 @@
-import asyncio
 import types
+
 import pytest
 
-from tldw_Server_API.app.core.RAG.rag_service.result_model import RAGResult
-from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
+from tldw_Server_API.app.core.RAG.rag_service.result_model import RAGResult
+from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
 
 class FakeRetriever:
@@ -82,7 +82,12 @@ async def test_abstention_ask_behavior(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_multi_turn_synthesis_happy_path(monkeypatch):
-    # Patch retriever and generator; disable reranking
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
+
+    critique = Mock(return_value="Add supporting evidence.")
+    monkeypatch.setattr(sgl, "analyze", critique)
     monkeypatch.setattr(up, "MultiDatabaseRetriever", FakeRetriever)
     monkeypatch.setattr(up, "AnswerGenerator", FakeAnswerGenerator)
 
@@ -98,6 +103,10 @@ async def test_multi_turn_synthesis_happy_path(monkeypatch):
         synthesis_refine_tokens=64,
         top_k=3,
     )
+    critique.assert_called_once()
+    prompt = critique.call_args.kwargs["input_data"]
+    assert "draft answer" in prompt and "First doc with content" in prompt
+
     # Expect refined answer and synthesis metadata
     ga = getattr(res, "generated_answer", None) or (res.get("generated_answer") if isinstance(res, dict) else None)
     md = getattr(res, "metadata", None) or (res.get("metadata") if isinstance(res, dict) else {})
@@ -291,3 +300,241 @@ async def test_structured_response_generation_uses_writer_transformed_context(mo
     assert captured["prompt_template"] == "base prompt\n\nSYSTEM::balanced::500"
     ga = getattr(res, "generated_answer", None) or (res.get("generated_answer") if isinstance(res, dict) else None)
     assert ga == "writer answer"
+
+
+_AURORA = "Aurora lights glow over the horizon."
+_WEATHER = "Clouds form above the mountains."
+_SECOND = "Aurora colors vary with altitude."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "contents", "selected"),
+    [
+        pytest.param(True, [_WEATHER], {}, id="all-rejected"),
+        pytest.param(True, [_WEATHER, f"{_AURORA} {_WEATHER}"], {1: _AURORA}, id="one-match"),
+        pytest.param(True, [_AURORA, _SECOND], {0: _AURORA, 1: _SECOND}, id="all-match"),
+        pytest.param(True, [], {}, id="no-input"),
+        pytest.param(False, [_WEATHER], {0: _WEATHER}, id="disabled"),
+    ],
+)
+async def test_pipeline_generates_and_cites_only_retained_strips(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, contents: list[str], selected: dict[int, str]
+) -> None:
+    """Strip selection constrains generated context, source diagnostics and both citation views."""
+    from unittest.mock import AsyncMock, Mock
+
+    documents = [
+        Document(
+            id=f"chunk-{i}",
+            content=content,
+            score=0.9 - 0.1 * i,
+            metadata={"title": f"Article {i}"},
+            source_document_id=f"source-{i}",
+            source_document_metadata={"title": f"Source title {i}"},
+            page_number=i + 1,
+        )
+        for i, content in enumerate(contents)
+    ]
+    retriever = Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=documents))
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(return_value=retriever))
+    contexts: list[str] = []
+
+    async def record_generation(*, context: str, **_kwargs: object) -> dict[str, str]:
+        contexts.append(context)
+        return {"answer": "Recorded."}
+
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=record_generation)))
+    result = await up.unified_rag_pipeline(
+        query="aurora",
+        sources=["media_db"],
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        include_retrieval_diagnostics=True,
+        enable_knowledge_strips=enabled,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+    )
+
+    metadata = result.metadata
+    assert contexts == (["\n\n".join(selected.values())] if selected else [])
+    if not selected:
+        assert result.generated_answer is None
+        assert metadata["answer_generation_skipped"] == "no_documents"
+    if enabled and contents:
+        assert metadata["knowledge_strips"]["resulting_docs"] == len(selected)
+        assert metadata["knowledge_strips"]["filtered_strips"] == len(selected)
+    else:
+        assert "knowledge_strips" not in metadata
+
+    ids = [f"chunk-{i}_filtered" if enabled else f"chunk-{i}" for i in selected]
+    assert [doc["id"] for doc in result.documents] == ids
+    assert metadata["documents_retrieved"] == len(selected)
+    assert metadata["source_status"]["media_db"]["count"] == len(selected)
+    assert [d["id"] for d in metadata.get("why_these_sources", {}).get("top_contexts", [])] == ids
+    assert list(metadata.get("inline_citations", {}).values()) == ids
+    assert metadata.get("citation_map", {}) == {f"source-{i}": [chunk] for i, chunk in zip(selected, ids, strict=True)}
+    assert [c["chunk_id"] for c in metadata.get("chunk_citations", [])] == ids
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids
+    assert [c["location"] for c in metadata.get("chunk_citations", [])] == [f"Page {i + 1}" for i in selected]
+    assert len(metadata.get("academic_citations", [])) == len(selected)
+    for i in selected:
+        assert any(f"Source title {i}" in citation for citation in metadata["academic_citations"])
+    if enabled:
+        assert _WEATHER not in repr(result.citations)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("matches", "diagnostics"),
+    [(False, True), (True, True), (True, False)],
+    ids=["retry-rejected", "retry-adopted", "retry-no-diagnostics"],
+)
+async def test_adaptive_rerun_keeps_strip_selection(
+    monkeypatch: pytest.MonkeyPatch, matches: bool, diagnostics: bool
+) -> None:
+    """Broader retrieval must not loosen the evidence policy on a low-confidence retry."""
+    from unittest.mock import AsyncMock, Mock
+
+    retry = "Aurora lights appear in the north."
+    initial = Document("initial", _AURORA, {}, score=1.0)
+    candidates = [Document("partial", _SECOND, {}, score=0.9)]
+    if matches:
+        candidates.extend(
+            [
+                Document("retry", f"{retry} {_WEATHER}", {}, score=0.8),
+                Document("extra", _AURORA, {}, score=0.7),
+            ]
+        )
+    retrievers = [
+        Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=documents))
+        for documents in ([initial], candidates)
+    ]
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(side_effect=retrievers))
+    monkeypatch.setattr(up, "multi_strategy_expansion", AsyncMock(return_value=[]))
+    contexts: list[str] = []
+
+    async def echo_context(*, context: str, **_kwargs: object) -> dict[str, str]:
+        contexts.append(context)
+        return {"answer": context}
+
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=echo_context)))
+    verification = [
+        types.SimpleNamespace(
+            fixed=False,
+            unsupported_ratio=ratio,
+            total_claims=1,
+            unsupported_count=int(ratio),
+            reason="test",
+            claims=None,
+            summary=None,
+        )
+        for ratio in (1.0, 0.0)
+    ]
+    verifier = Mock(verify_and_maybe_fix=AsyncMock(side_effect=verification))
+    monkeypatch.setattr(up, "PostGenerationVerifier", Mock(return_value=verifier))
+
+    result = await up.unified_rag_pipeline(
+        query="aurora lights",
+        sources=["media_db"],
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        include_retrieval_diagnostics=diagnostics,
+        enable_knowledge_strips=True,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+        max_strips=1,
+        enable_post_verification=True,
+        adaptive_rerun_on_low_confidence=True,
+    )
+
+    expected_id = "retry_filtered" if matches else "initial_filtered"
+    retrievers[1].retrieve.assert_awaited()
+    assert contexts == ([_AURORA, retry] if matches else [_AURORA])  # nosec B101 - pytest assertion
+    assert result.generated_answer == contexts[-1]  # nosec B101 - pytest assertion
+    assert result.metadata["adaptive_rerun"]["adopted"] is matches  # nosec B101 - pytest assertion
+    assert [doc["id"] for doc in result.documents] == [expected_id]  # nosec B101 - pytest assertion
+    assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == [expected_id]  # nosec B101 - pytest assertion
+    assert result.metadata["knowledge_strips"]["total_strips"] == (4 if matches else 1)  # nosec B101 - pytest assertion
+    assert result.metadata["knowledge_strips"]["filtered_strips"] == 1  # nosec B101 - pytest assertion
+    if diagnostics:
+        assert result.metadata["source_status"]["media_db"]["count"] == 1  # nosec B101 - pytest assertion
+    top = result.metadata.get("why_these_sources", {}).get("top_contexts", [])
+    assert [doc["id"] for doc in top] == ([expected_id] if diagnostics else [])  # nosec B101 - pytest assertion
+
+
+_NUMERIC = "Aurora lights appeared 99 times."
+_PARTIAL_NUMERIC = "Clouds appeared 99 times."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "limit", "supplement", "retained", "empty_reply"),
+    [
+        pytest.param(True, 2, _PARTIAL_NUMERIC, None, False, id="no-qualifying-supplement"),
+        pytest.param(True, 2, f"{_NUMERIC} {_WEATHER}", _NUMERIC, False, id="retained-supplement"),
+        pytest.param(True, 2, _NUMERIC, _NUMERIC, True, id="no-replacement-answer"),
+        pytest.param(True, 1, _NUMERIC, None, False, id="strip-limit"),
+        pytest.param(False, 2, _PARTIAL_NUMERIC, _PARTIAL_NUMERIC, False, id="disabled"),
+    ],
+)
+async def test_numeric_retry_obeys_strip_selection(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, limit: int, supplement: str, retained: str | None, empty_reply: bool
+) -> None:
+    """A targeted search for a missing number still has to qualify against the original query."""
+    from unittest.mock import AsyncMock, Mock
+
+    initial = Document("first", _AURORA, {}, score=1.0)
+    retry = Document("number", supplement, {}, score=0.8)
+    retrievers = [
+        Mock(retrievers={DataSource.MEDIA_DB: object()}, retrieve=AsyncMock(return_value=[document]))
+        for document in (initial, retry)
+    ]
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", Mock(side_effect=retrievers))
+    contexts: list[str] = []
+
+    async def answer(*, context: str, **_kwargs: object) -> dict[str, str]:
+        contexts.append(context)
+        return {"answer": "" if len(contexts) > 1 and empty_reply else _NUMERIC}
+
+    monkeypatch.setattr(up, "AnswerGenerator", Mock(return_value=Mock(generate=answer)))
+    result = await up.unified_rag_pipeline(
+        query="aurora lights",
+        sources=["media_db"],
+        media_db_path="media.db",
+        search_mode="fts",
+        enable_cache=False,
+        enable_reranking=False,
+        enable_generation=True,
+        enable_citations=True,
+        enable_chunk_citations=True,
+        include_retrieval_diagnostics=True,
+        enable_knowledge_strips=enabled,
+        strip_size_tokens=5,
+        strip_min_relevance=0.9,
+        max_strips=limit,
+        enable_numeric_fidelity=True,
+        numeric_fidelity_behavior="retry",
+    )
+
+    retrievers[1].retrieve.assert_awaited()
+    assert contexts == ([_AURORA, f"{_AURORA}\n\n{retained}"] if retained else [_AURORA])  # nosec B101 - pytest assertion
+    if enabled:
+        adopted = bool(retained) and not empty_reply
+        ids = ["first_filtered", "number_filtered"] if adopted else ["first_filtered"]
+        assert [doc["id"] for doc in result.documents] == ids  # nosec B101 - pytest assertion
+        assert result.metadata["knowledge_strips"]["resulting_docs"] == len(ids)  # nosec B101 - pytest assertion
+        assert result.metadata["knowledge_strips"]["filtered_strips"] == len(ids)  # nosec B101 - pytest assertion
+        numeric = result.metadata["numeric_fidelity"]
+        assert numeric["missing"] == ([] if adopted else ["99"])  # nosec B101 - pytest assertion
+        assert numeric.get("retry_docs_added", 0) == int(adopted)  # nosec B101 - pytest assertion
+        assert [c["chunk_id"] for c in result.citations if c["type"] == "chunk"] == ids  # nosec B101 - pytest assertion
+        assert [d["id"] for d in result.metadata["why_these_sources"]["top_contexts"]] == ids  # nosec B101 - pytest assertion
+        assert result.metadata["source_status"]["media_db"]["count"] == len(ids)  # nosec B101 - pytest assertion
