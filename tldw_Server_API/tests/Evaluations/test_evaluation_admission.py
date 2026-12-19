@@ -16,6 +16,7 @@ from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Evaluations import rate_limit_config_models as models
 from tldw_Server_API.app.core.Evaluations import user_rate_limiter as admission
 from tldw_Server_API.app.core.Evaluations.user_rate_limiter import RateLimitConfig, UserRateLimiter, UserTier
 
@@ -50,9 +51,9 @@ async def test_expiration_boundary_persists_configured_free_entitlement(limiter,
     clock.time.return_value = start.timestamp()
     monkeypatch.setattr(admission, "time", clock)
     free = RateLimitConfig(UserTier.FREE, 3, 4, 5, 6, 7)
-    configured = admission.get_rate_limit_config
-    monkeypatch.setattr(admission, "get_rate_limit_config", lambda tier: free if tier == "free" else configured(tier))
-    expires_at = start + timedelta(seconds=2)
+    configured = models.get_rate_limit_config
+    monkeypatch.setattr(models, "get_rate_limit_config", lambda tier: free if tier == "free" else configured(tier))
+    expires_at = start + timedelta(days=1)
     stored_expiry = (
         expires_at.replace(tzinfo=None)
         if offset_hours is None
@@ -66,6 +67,14 @@ async def test_expiration_boundary_persists_configured_free_entitlement(limiter,
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         for when, expected in ((start, custom), (expires_at, free), (expires_at + timedelta(seconds=61), free)):
+            if when == expires_at:
+                stored = models.encode_config(custom, stored_expiry)
+                assert stored.active(start.timestamp())
+                assert not stored.active(when.timestamp())
+                # The worker has its own clock. Persist an expired grant there too.
+                assert await limiter.upgrade_user_tier(
+                    "7", UserTier.CUSTOM, expires_at=start - timedelta(days=1), custom_limits=values
+                )
             clock.time.return_value = when.timestamp()
             summary = await limiter.get_usage_summary("7")
             assert summary["tier"] == expected.tier.value
@@ -86,20 +95,13 @@ async def test_expiry_reader_respects_concurrent_renewal(limiter, monkeypatch):
     past = datetime.now(timezone.utc) - timedelta(days=1)
     assert await limiter.upgrade_user_tier("7", UserTier.CUSTOM, expires_at=past)
     writer_reached = threading.Event()
-    connect = limiter._connect
+    ensure = limiter._gateway.ensure
 
-    def traced_connection(**kwargs):
-        conn = connect(**kwargs)
-        conn.set_trace_callback(
-            lambda sql: (
-                writer_reached.set()
-                if sql.lstrip().upper().startswith(("UPDATE USER_RATE_LIMITS", "BEGIN IMMEDIATE"))
-                else None
-            )
-        )
-        return conn
+    async def before_ensure(*args):
+        writer_reached.set()
+        return await ensure(*args)
 
-    monkeypatch.setattr(limiter, "_connect", traced_connection)
+    monkeypatch.setattr(limiter._gateway, "ensure", before_ensure)
     with closing(sqlite3.connect(limiter.db_path)) as renewing:
         renewing.execute(
             "UPDATE user_rate_limits SET expires_at = NULL, evaluations_per_minute = 73 WHERE user_id = '7'"
@@ -116,9 +118,10 @@ async def test_expiry_reader_respects_concurrent_renewal(limiter, monkeypatch):
 
 
 async def test_old_inflight_read_cannot_republish_after_upgrade(limiter, monkeypatch):
+    assert (await limiter._get_user_config("7")).tier is UserTier.FREE
     read_finished = asyncio.Event()
     release_reader = asyncio.Event()
-    run_db = limiter._run_db
+    run_db = limiter._gateway.read
 
     async def pause_first_read(work, **kwargs):
         result = await run_db(work, **kwargs)
@@ -127,7 +130,7 @@ async def test_old_inflight_read_cannot_republish_after_upgrade(limiter, monkeyp
             await release_reader.wait()
         return result
 
-    monkeypatch.setattr(limiter, "_run_db", pause_first_read)
+    monkeypatch.setattr(limiter._gateway, "read", pause_first_read)
     first = asyncio.create_task(limiter._get_user_config("7"))
     try:
         await asyncio.wait_for(read_finished.wait(), 5)
@@ -135,23 +138,24 @@ async def test_old_inflight_read_cannot_republish_after_upgrade(limiter, monkeyp
         assert await limiter.upgrade_user_tier(7, UserTier.PREMIUM)
     finally:
         release_reader.set()
-        await first
+        snapshot = await first
+    assert snapshot.tier is UserTier.FREE
     assert (await limiter.get_usage_summary("7"))["tier"] == "premium"
 
 
 async def test_committed_renewal_invalidates_cache_when_caller_is_cancelled(limiter, monkeypatch):
     assert (await limiter._get_user_config("7")).tier is UserTier.FREE
     committed = asyncio.Event()
-    run_db = limiter._run_db
+    run_db = limiter._gateway.write
 
-    async def pause_after_commit(work, **kwargs):
-        result = await run_db(work, **kwargs)
+    async def pause_after_commit(*args, **kwargs):
+        result = await run_db(*args, **kwargs)
         committed.set()
         await asyncio.Event().wait()
         return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(limiter, "_run_db", pause_after_commit)
+        patch.setattr(limiter._gateway, "write", pause_after_commit)
         renewal = asyncio.create_task(limiter.upgrade_user_tier("7", UserTier.PREMIUM))
         try:
             await asyncio.wait_for(committed.wait(), 5)
