@@ -8,6 +8,8 @@
  */
 
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
+import { Alert } from "@/components/ui/primitives"
+import { SafeRouterLink } from "@/components/Option/ResearchWorkspace/SafeRouterLink"
 import { useEffect, useCallback, useRef, useState, lazy, Suspense } from "react"
 import {
   Button,
@@ -37,7 +39,8 @@ import {
   AlertCircle,
   Plus,
   Trash2,
-  PanelLeft
+  PanelLeft,
+  Pencil
 } from "lucide-react"
 import type {
   SidebarPanel,
@@ -376,6 +379,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
               onPressEnter={handleNameEdit}
               size="small"
               autoFocus
+              aria-label="Workflow name"
               className="max-w-[180px]"
             />
           ) : (
@@ -384,9 +388,12 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
                 setEditName(workflowName)
                 setIsEditing(true)
               }}
-              className="text-sm font-medium text-text hover:text-primary truncate max-w-[180px]"
+              aria-label={`Rename workflow "${workflowName}"`}
+              title="Rename"
+              className="flex items-center gap-1 text-sm font-medium text-text hover:text-primary truncate max-w-[180px]"
             >
               {workflowName}
+              <Pencil className="w-3 h-3" aria-hidden="true" />
             </button>
           )}
           {hasUnsavedChanges && (
@@ -529,9 +536,22 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
         )}
 
         {/* Save button */}
-        <Tooltip title="Save (Ctrl/Cmd+S)">
+        <Tooltip
+          title={
+            api.connectionError
+              ? "Connect to the tldw server to save"
+              : !api.ready
+                ? "Connecting to the tldw server…"
+                : !hasUnsavedChanges
+                  ? "No unsaved changes"
+                  : "Save (Ctrl/Cmd+S)"
+          }
+        >
+          {/* antd's Tooltip replaces its child's aria-describedby, so the Button sits in a span. */}
+          <span className="inline-flex">
           <Button
             ref={saveButton}
+            aria-describedby={api.connectionError ? "workflow-connection-notice" : undefined}
             aria-keyshortcuts="Control+S Meta+S"
             type="primary"
             size="small"
@@ -542,6 +562,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
           >
             Save
           </Button>
+          </span>
         </Tooltip>
 
         {/* More menu */}
@@ -615,6 +636,13 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
           </Button>
         </div>
       </section>
+
+      {api.connectionError && (
+        <Alert variant="warning" title="Not connected to the tldw server" className="mx-3 my-2">
+          <span id="workflow-connection-notice">{api.connectionError} Save and Run stay off until the editor connects.</span>{" "}
+          <SafeRouterLink to="/settings/tldw">Open server settings</SafeRouterLink>
+        </Alert>
+      )}
 
       {/* The Run panel shows other errors itself; a save error needs this banner's Show buttons. */}
       {api.error && (sidebarPanel !== "execution" || saveErrorStepIds.length > 0) && (

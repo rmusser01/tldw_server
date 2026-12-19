@@ -67,6 +67,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const [ready, setReady] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [connectionError, setConnectionError] = useState<string | null>(null)
   const [output, setOutput] = useState<Record<string, unknown> | null>(null)
   const [definitions, setDefinitions] = useState<SavedWorkflowSummary[]>([])
 
@@ -106,6 +107,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     void loadServicePromptSnapshot([], { signal: controller.signal }).then((resolved) => {
       if (!mounted.current || controller.signal.aborted || resolved.scopeSignal.aborted || resolved.scopeInvalidatedSignal.aborted) { resolved.release(); return }
       snapshot = resolved
+      setConnectionError(null)
       const state = useWorkflowEditorStore.getState()
       if (state.ownerScopeKey && state.ownerScopeKey !== resolved.scopeKey) state.newWorkflow()
       useWorkflowEditorStore.setState({ ownerScopeKey: resolved.scopeKey })
@@ -125,7 +127,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         const id = readLastWorkflow(resolved.scopeKey)
         if (id !== null) void open(id)
       }
-    }).catch((failure) => { if (mounted.current && !controller.signal.aborted) showError(message(failure)) })
+    }).catch((failure) => { if (mounted.current && !controller.signal.aborted) setConnectionError(message(failure)) })
     const unsubscribe = useWorkflowEditorStore.subscribe((state, previous) => {
       if (state.viewRevision !== previous.viewRevision || (previous.runId && !state.runId)) {
         if (owner.current && !state.workflowId && state.viewRevision !== previous.viewRevision) {
@@ -400,7 +402,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     if (isCurrent() && currentRun(binding)) await refresh(binding)
   })
 
-  return { ready, pending, error, output, definitions, save, list, open, run, control, retry, review, inspect }
+  return { ready, pending, error, connectionError, output, definitions, save, list, open, run, control, retry, review, inspect }
 }
 
 export type WorkflowEditorApi = ReturnType<typeof useWorkflowEditorApi>

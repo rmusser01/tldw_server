@@ -59,6 +59,34 @@ afterEach(() => {
 })
 
 describe("workflow editor server integration", () => {
+  it("shows that the workflow name can be renamed", async () => {
+    render(<WorkflowEditor validateInputs={validateInputs} />)
+    const rename = await screen.findByRole("button", { name: 'Rename workflow "C12 text workflow"' })
+    expect(rename).toHaveTextContent("C12 text workflow")
+    expect(rename).toHaveAttribute("title", "Rename")
+    fireEvent.click(rename)
+    expect(await screen.findByRole("textbox", { name: "Workflow name" })).toBeInTheDocument()
+  })
+
+  it("links to server settings when the server is not configured and says why Save and Run are off", async () => {
+    const notConfigured = "tldw server is not configured. Open Settings → tldw server and set the server URL and API key."
+    io.loadOwner.mockRejectedValue(new Error(notConfigured))
+    render(<MemoryRouter><WorkflowEditor validateInputs={validateInputs} /></MemoryRouter>)
+    const alert = await screen.findByRole("alert", undefined, { timeout: 5000 })
+    expect(within(alert).getByText("Not connected to the tldw server")).toBeInTheDocument()
+    expect(alert).toHaveTextContent(notConfigured)
+    expect(alert).toHaveTextContent("Save and Run stay off until the editor connects.")
+    expect(within(alert).getByRole("link", { name: "Open server settings" })).toHaveAttribute("href", "/settings/tldw")
+    const notice = document.getElementById("workflow-connection-notice")
+    expect(notice).not.toBeNull()
+    expect(alert).toContainElement(notice)
+    expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-describedby", "workflow-connection-notice")
+    const reason = await screen.findByText("Connect to the tldw server to run workflows.")
+    expect(reason).toHaveAttribute("id", "workflow-run-disabled-reason")
+    expect(screen.getByRole("button", { name: "Start run" })).toHaveAttribute("aria-describedby", "workflow-run-disabled-reason")
+    expect(screen.getAllByText(notConfigured, { exact: false })).toHaveLength(1)
+  })
+
   it("saves a real private definition before acknowledging Save", async () => {
     render(<WorkflowEditor validateInputs={validateInputs} />)
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
@@ -605,7 +633,7 @@ describe("workflow editor server integration", () => {
       useWorkflowEditorStore.setState({ isDirty: false })
       editor()
       await waitFor(() => expect(screen.getByRole("button", { name: "Open saved workflow" })).toBeEnabled())
-      fireEvent.click(screen.getByRole("button", { name: "C12 text workflow" }))
+      fireEvent.click(screen.getByRole("button", { name: 'Rename workflow "C12 text workflow"' }))
       const name = screen.getByDisplayValue("C12 text workflow")
       fireEvent.change(name, { target: { value: "Renamed before Save" } })
       fireEvent.keyDown(name, { key: "s", ctrlKey: true })

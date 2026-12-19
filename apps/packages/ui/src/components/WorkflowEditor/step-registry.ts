@@ -319,6 +319,18 @@ export const BASE_STEP_REGISTRY: StepRegistry = {
     ],
     configSchema: [
       {
+        key: "instructions",
+        type: "textarea",
+        label: "Instructions for the reviewer",
+        description: "What the reviewer should check. Shown on the approval card."
+      },
+      {
+        key: "assigned_to_user_id",
+        type: "text",
+        label: "Approver (user ID, optional)",
+        description: "Leave empty to assign the person who starts the run."
+      },
+      {
         key: "promptMessage",
         type: "textarea",
         label: "Approval Prompt",

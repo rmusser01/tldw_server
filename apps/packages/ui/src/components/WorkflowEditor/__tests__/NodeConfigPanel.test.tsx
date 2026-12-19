@@ -84,6 +84,21 @@ afterEach(() => {
 })
 
 describe("NodeConfigPanel selectors", () => {
+  it("labels Human Approval's approver as optional and says who it defaults to", () => {
+    setupStore("wait_for_human", {
+      type: "object",
+      properties: { instructions: { type: "string" }, assigned_to_user_id: { type: "string" } }
+    })
+    vi.mocked(useWorkflowDynamicOptions).mockReturnValue({ optionsByKey: {}, loadingByKey: {} })
+
+    render(<NodeConfigPanel />)
+    expect(screen.getByText("Instructions for the reviewer")).toBeInTheDocument()
+    const approver = screen.getByText("Approver (user ID, optional)")
+    expect(approver).toBeInTheDocument()
+    expect(approver.parentElement?.querySelector(".text-danger")).toBeNull()
+    expect(screen.getByPlaceholderText("Leave empty to assign the person who starts the run.")).toBeInTheDocument()
+  })
+
   it("shows loading state for dynamic select options", async () => {
     const schema: WorkflowStepSchema = {
       type: "object",

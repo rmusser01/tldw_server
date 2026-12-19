@@ -93,7 +93,7 @@ describe("workflow editor unsaved work", () => {
       if (change === "view") act(() => initial.loadWorkflow(initial.saveWorkflow()))
       if (change === "unmount") unmount()
       if (change === "rename") {
-        fireEvent.click(screen.getByRole("button", { name: initial.workflowName }))
+        fireEvent.click(screen.getByRole("button", { name: `Rename workflow "${initial.workflowName}"` }))
         fireEvent.change(screen.getByDisplayValue(initial.workflowName), { target: { value: "Typing" } })
       }
       const before = useWorkflowEditorStore.getState()

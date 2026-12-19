@@ -254,6 +254,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
         {/* Control buttons */}
         {isIdle && <div className="mb-3"><label htmlFor="workflow-run-inputs" className="text-xs font-medium">Run inputs (JSON object)</label><TextArea id="workflow-run-inputs" aria-label="Run inputs" value={inputJson} onChange={(event) => setInputJson(event.target.value)} rows={4} className="font-mono" /></div>}
         {isIdle && pendingSubmission && <Alert variant="warning" title="Run submission has an unknown outcome" className="mb-3">Retry the original inputs to recover the same server run. Starting a new attempt may repeat work already accepted by the server.<Button size="small" disabled={api?.pending} onClick={async () => { if (await confirmDanger({ title: "Reset this submission?", content: "A new run may repeat work already accepted by the server.", okText: "Reset" })) resetExecution() }}>Reset pending submission</Button></Alert>}
+        {isIdle && api?.connectionError && <p id="workflow-run-disabled-reason" className="mb-2 text-xs text-text-muted">Connect to the tldw server to run workflows.</p>}
         <div className="flex items-center gap-2">
           {isIdle && (
             <Button
@@ -262,6 +263,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
               icon={<Play className="w-4 h-4" />}
               onClick={handleStartRun}
               disabled={!api?.ready || api.pending}
+              aria-describedby={api?.connectionError ? "workflow-run-disabled-reason" : undefined}
               className="flex-1"
             >
               Start run

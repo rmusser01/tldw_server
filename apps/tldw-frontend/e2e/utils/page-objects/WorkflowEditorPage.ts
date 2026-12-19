@@ -62,12 +62,12 @@ export class WorkflowEditorPage extends BasePage {
 
   /** Workflow name display (clickable to edit) */
   get workflowNameDisplay(): Locator {
-    return this.page.locator("button.text-sm.font-medium")
+    return this.page.getByRole("button", { name: /^Rename workflow/ })
   }
 
   /** Workflow name input (when editing) */
   get workflowNameInput(): Locator {
-    return this.page.locator(".min-w-\\[200px\\] input")
+    return this.page.getByRole("textbox", { name: "Workflow name" })
   }
 
   /** Dirty indicator (asterisk) */
