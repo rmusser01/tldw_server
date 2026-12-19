@@ -434,9 +434,10 @@ describe("workflow editor server integration", () => {
       seedFailed()
       let retried = false
       let reads = 0
+      const retryShownAtRead: boolean[] = []
       serve({ category: "runtime", retry_recommendation: "safe" }, ({ path, method }) => {
         if (method === "POST") { retried = true; return { ok: true, result: "applied" } }
-        if (retried && path.endsWith("/actual-failed")) { reads += 1; return reads === 1 ? failedRun : { ...failedRun, status: reads === 2 ? "running" : "succeeded", error: null, outputs: { text: "ok" }, ended_at: reads === 2 ? null : "2026-12-19T10:00:09Z" } }
+        if (retried && path.endsWith("/actual-failed")) { retryShownAtRead.push(screen.queryByRole("button", { name: "Retry failed step" }) !== null); reads += 1; return reads === 1 ? failedRun : { ...failedRun, status: reads === 2 ? "running" : "succeeded", error: null, outputs: { text: "ok" }, ended_at: reads === 2 ? null : "2026-12-19T10:00:09Z" } }
         return undefined
       })
       render(<WorkflowEditor validateInputs={validateInputs} />)
@@ -448,6 +449,10 @@ describe("workflow editor server integration", () => {
       expect(useWorkflowEditorStore.getState().runId).toBe("actual-failed")
       expect(posts().map((request) => request.path)).toEqual(["/api/v1/workflows/runs/actual-failed/retry"])
       expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
+      // The store resets at once, so Retry is gone while the held old failure is still being re-read.
+      // (The first read is issued in the same tick as the reset, before React has rendered it.)
+      expect(retryShownAtRead.length).toBeGreaterThanOrEqual(3)
+      expect(retryShownAtRead.slice(1).every((shown) => !shown)).toBe(true)
     }, 30_000)
 
     it("shows a refused retry as refused", async () => {
@@ -456,13 +461,28 @@ describe("workflow editor server integration", () => {
       render(<WorkflowEditor validateInputs={validateInputs} />)
       const retry = await screen.findByRole("button", { name: "Retry failed step" })
       await waitFor(() => expect(retry).toBeEnabled())
-      const stepReads = () => io.request.mock.calls.filter(([request]) => request.path.endsWith("/steps")).length
-      const before = stepReads()
       fireEvent.click(retry)
       expect(await screen.findByText("Retry refused: the run is no longer in a failed state.")).toBeInTheDocument()
       expect(screen.queryByText(/invalid_state/)).not.toBeInTheDocument()
       expect(useWorkflowEditorStore.getState().status).toBe("failed")
-      expect(stepReads()).toBe(before)
+    })
+
+    it("a refused retry shows the run's current status", async () => {
+      seedFailed()
+      let refused = false
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ path, method }) => {
+        if (method === "POST") { refused = true; return { ok: true, result: "invalid_state" } }
+        if (refused && path.endsWith("/actual-failed")) return { ...failedRun, status: "running", error: null, ended_at: null }
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      fireEvent.click(retry)
+      expect(await screen.findByText("Retry refused: the run is no longer in a failed state.")).toBeInTheDocument()
+      await waitFor(() => expect(useWorkflowEditorStore.getState().status).toBe("running"), { timeout: 5000 })
+      expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument()
     })
 
     it("asks before retrying a step whose retry needs review", async () => {

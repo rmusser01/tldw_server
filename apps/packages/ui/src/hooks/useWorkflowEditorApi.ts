@@ -377,7 +377,9 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     if (!binding || !currentRun(binding)) throw new Error("No current server run is connected.")
     stopPolling()
     retryWatch.current = { runId: binding.id, endedAt: lastEndedAt.current, until: Date.now() + 15_000 }
-    const result = await retryWorkflowRun(binding.id, options)
+    let result: Awaited<ReturnType<typeof retryWorkflowRun>>
+    try { result = await retryWorkflowRun(binding.id, options) }
+    catch (failure) { retryWatch.current = null; throw failure }
     if (!isCurrent() || !currentRun(binding)) return
     if (result === "applied" || result === "already_applied") {
       useWorkflowEditorStore.setState({ status: "queued", runInvestigation: null, runInvestigationError: null, error: null, completedAt: undefined })
@@ -385,6 +387,8 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       return
     }
     retryWatch.current = null
+    // The run is not failed any more: show what it is now, then the normal poll takes over.
+    if (result === "invalid_state") await refresh(binding)
     throw new Error(`Retry refused: ${result === "not_found" ? "the run no longer exists" : "the run is no longer in a failed state"}.`)
   })
 
