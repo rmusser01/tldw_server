@@ -2086,6 +2086,7 @@ jobs:
               tldw_Server_API/tests/sandbox/test_store_*.py
               tldw_Server_API/tests/sandbox/test_warm_*.py
               tldw_Server_API/tests/sandbox/test_workspace_*.py
+              tldw_Server_API/tests/sandbox/test_upload_short_writes.py
               tldw_Server_API/tests/sandbox/test_worktree_*.py
           - name: platform-sandbox-ws-streams
             paths: >-
@@ -3826,6 +3827,7 @@ jobs:
               tldw_Server_API/tests/sandbox/test_store_*.py
               tldw_Server_API/tests/sandbox/test_warm_*.py
               tldw_Server_API/tests/sandbox/test_workspace_*.py
+              tldw_Server_API/tests/sandbox/test_upload_short_writes.py
               tldw_Server_API/tests/sandbox/test_worktree_*.py
           - name: platform-sandbox-ws-streams
             paths: >-
@@ -5364,6 +5366,7 @@ jobs:
               tldw_Server_API/tests/sandbox/test_store_*.py
               tldw_Server_API/tests/sandbox/test_warm_*.py
               tldw_Server_API/tests/sandbox/test_workspace_*.py
+              tldw_Server_API/tests/sandbox/test_upload_short_writes.py
               tldw_Server_API/tests/sandbox/test_worktree_*.py
           - name: platform-sandbox-ws-streams
             paths: >-
