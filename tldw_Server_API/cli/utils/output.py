@@ -10,6 +10,7 @@ import sys
 from datetime import datetime
 from typing import Any, Optional
 
+import click
 from rich.console import Console
 from rich.json import JSON
 from rich.panel import Panel
@@ -21,45 +22,43 @@ from tabulate import tabulate
 
 # Global console instance
 console = Console()
+_stderr_console = Console(stderr=True)
+
+
+def _message_console() -> Console:
+    """Keep diagnostics separate when a Click command writes JSON to stdout."""
+    ctx = click.get_current_context(silent=True)
+    # The history export writes JSON to its required output_file, leaving stdout for messages.
+    if ctx and ctx.params.get("output_format") == "json" and "output_file" not in ctx.params:
+        return _stderr_console
+    return console
 
 
 def print_error(message: str, exit_code: Optional[int] = None):
     """Print error message in red and optionally exit."""
-    console.print(f"[bold red]Error:[/bold red] {message}")
+    _message_console().print(f"[bold red]Error:[/bold red] {message}")
     if exit_code is not None:
         sys.exit(exit_code)
 
 
 def print_success(message: str):
     """Print success message in green."""
-    console.print(f"[bold green]Success:[/bold green] {message}")
+    _message_console().print(f"[bold green]Success:[/bold green] {message}")
 
 
 def print_info(message: str):
     """Print info message in blue."""
-    console.print(f"[bold blue]Info:[/bold blue] {message}")
+    _message_console().print(f"[bold blue]Info:[/bold blue] {message}")
 
 
 def print_warning(message: str):
     """Print warning message in yellow."""
-    console.print(f"[bold yellow]Warning:[/bold yellow] {message}")
+    _message_console().print(f"[bold yellow]Warning:[/bold yellow] {message}")
 
 
-def print_json(data: Any, title: Optional[str] = None):
-    """Print data as formatted JSON."""
-    if title:
-        console.print(f"\n[bold]{title}[/bold]")
-
-    if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except json.JSONDecodeError:
-            console.print(data)
-            return
-
-    json_str = json.dumps(data, indent=2, default=str)
-    json_renderable = JSON(json_str)
-    console.print(json_renderable)
+def print_json(data: Any, title: Optional[str] = None) -> None:
+    """Write one JSON value without terminal styling. Accept legacy titles for compatibility."""
+    click.echo(json.dumps(data, indent=2, default=str, allow_nan=False))
 
 
 def print_table(data: list[dict[str, Any]], title: Optional[str] = None, format_style: str = "rich"):
@@ -205,7 +204,7 @@ def print_progress_bar(total: int, description: str = "Processing"):
         TextColumn("[bold blue]{task.description}"),
         BarColumn(),
         TaskProgressColumn(),
-        console=console
+        console=_message_console()
     )
 
 
@@ -266,7 +265,7 @@ def print_evaluation_results(results: dict[str, Any]):
     # Additional details
     if "details" in results:
         console.print("\n[bold]Details:[/bold]")
-        print_json(results["details"])
+        console.print(JSON(json.dumps(results["details"], indent=2, default=str)))
 
 
 def print_banner(title: str, subtitle: Optional[str] = None):

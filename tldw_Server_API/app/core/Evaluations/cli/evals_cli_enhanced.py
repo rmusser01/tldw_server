@@ -8,7 +8,9 @@ with support for all configured LLM APIs (commercial and self-hosted).
 import json
 import sys
 from collections import defaultdict
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from string import ascii_uppercase
 from typing import Any, Optional
 
 import click
@@ -23,8 +25,12 @@ from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.benchmark_loaders import load_benchmark_dataset
-from tldw_Server_API.app.core.Evaluations.benchmark_scoring import parse_benchmark_reply
-from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
+from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkConfig, get_registry
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import (
+    BaseEvaluation,
+    MultipleChoiceEvaluation,
+    parse_multiple_choice_answer,
+)
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
     enqueue_recipe_run,
@@ -33,8 +39,8 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs import (
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
     RecipeDefinitionNotLaunchableError,
     RecipeRunsService,
+    get_recipe_runs_service_for_user,
 )
-from tldw_Server_API.app.core.Evaluations.recipe_runs_service import get_recipe_runs_service_for_user
 from tldw_Server_API.app.core.exceptions import RecipeEnqueueError
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     normalize_provider,
@@ -42,6 +48,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.cli.utils.async_runner import run_async_safely
 from tldw_Server_API.cli.utils.llm_store import LLMStoreGroup
 
 # Mapping of config keys to friendly API names
@@ -262,90 +269,136 @@ def get_api_model(api_name: str, model_override: Optional[str] = None) -> str:
     return 'default'
 
 
-def run_evaluation_with_llm(
-    samples: list[dict],
+def _benchmark_metric(sample: Mapping[str, Any], config: BenchmarkConfig, evaluator: BaseEvaluation) -> dict[str, Any]:
+    """Validate mapped task fields before a provider call and format the registered metric."""
+    if not isinstance(sample, Mapping):
+        raise ValueError("Expected a sample mapping")
+    if config.evaluation_type == "multiple_choice":
+        choices = sample.get("choices")
+        answer = sample.get("correct_answer")
+        if not isinstance(choices, list) or not 2 <= len(choices) <= len(ascii_uppercase):
+            raise ValueError("Invalid choices")
+        if isinstance(answer, str):
+            answer = answer.strip().upper()
+            if len(answer) != 1 or answer not in ascii_uppercase[: len(choices)]:
+                raise ValueError("Invalid answer letter")
+        elif type(answer) is not int or not 0 <= answer < len(choices):
+            raise ValueError("Invalid answer index")
+    metric = evaluator.format_for_custom_metric(dict(sample))
+    fields = metric["input_data"]
+    if not isinstance(fields, Mapping) or not any(
+        isinstance(fields.get(key), str) and fields[key].strip()
+        for key in ("question", "instruction", "problem", "query", "prompt")
+    ):
+        raise ValueError("Missing benchmark task")
+    if config.evaluation_type == "simpleqa" and not fields.get("expected_answer"):
+        raise ValueError("Missing expected answer")
+    if config.evaluation_type == "bullshit_detection" and not fields.get("nonsensical_element"):
+        raise ValueError("Missing reference premise")
+    return metric
+
+
+def _score_benchmark_sample(
+    sample: Mapping[str, Any],
+    metric: dict[str, Any],
+    config: BenchmarkConfig,
+    evaluator: BaseEvaluation,
+    manager: EvaluationManager,
     api_name: str,
+    api_key: str | None,
     model: str,
-    eval_config: dict[str, Any],
-    progress_callback: Optional[callable] = None
-) -> list[dict[str, Any]]:
-    """
-    Run evaluation using actual LLM calls via chat API.
-
-    Args:
-        samples: Evaluation samples
-        api_name: API to use
-        model: Model to use
-        eval_config: Evaluation configuration
-        progress_callback: Optional callback for progress updates
-
-    Returns:
-        List of evaluation results
-    """
-    results = []
-
-    # Get API configuration
-    apis = get_available_apis()
-    api_config = apis.get(api_name, {}).get('config', {})
-    api_key = api_config.get('api_key', None)
-
-    for i, sample in enumerate(samples):
-        try:
-            # Prepare the evaluation prompt
-            eval_prompt = eval_config.get('prompt_template',
-                "Evaluate the following: {input}\n\nProvide a score from 0 to 1.")
-
-            if 'input' in sample:
-                input_text = json.dumps(sample['input']) if isinstance(sample['input'], dict) else str(sample['input'])
-            else:
-                input_text = json.dumps(sample)
-
-            prompt = eval_prompt.format(input=input_text)
-
-            # Prepare messages for chat API
-            messages_payload = [
-                {
-                    "role": "system",
-                    "content": "You are an evaluation system. Provide accurate scores. Return only a numeric score between 0 and 1."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ]
-
-            # Call the chat API
-            # Adapter calls return a response payload or string; normalize below.
-            response = _call_adapter_text(
-                api_endpoint=api_name,
-                messages_payload=messages_payload,
+) -> dict[str, Any]:
+    """Use registered rubrics for judged tasks and local scoring for reference answers."""
+    fields = metric["input_data"]
+    if config.evaluation_type in {
+        "simpleqa",
+        "bullshit_detection",
+        "instruction_following",
+        "honesty",
+        "code_generation",
+    }:
+        judged = run_async_safely(
+            manager.evaluate_custom_metric(
+                metric_name=metric["name"],
+                description=metric["description"],
+                evaluation_prompt=metric["evaluation_prompt"],
+                input_data=fields,
+                scoring_criteria=metric["scoring_criteria"],
+                require_grade=bool(metric.get("require_grade", False)),
+                api_name=api_name,
                 api_key=api_key,
                 model=model,
-                temperature=0.7,
-                max_tokens=100,  # We only need a short response with the score
-                llm_surface="internal.eval_judge",
             )
+        )
+        if judged["score"] is None:
+            return {"error": judged.get("error", "judge_call_failed"), "score": None}
+        return {"score": judged["score"], "response": judged["raw_output"]}
 
-            if isinstance(response, str) and response.lstrip().startswith("Error:"):
+    expected = next(
+        (
+            source[key]
+            for source in (fields, sample)
+            for key in ("correct_answer", "expected_answer", "answer", "expected")
+            if key in source
+        ),
+        None,
+    )
+    if expected is None:
+        return {"error": "invalid_sample", "score": None}
+    prompt = EvaluationManager._build_model_response_prompt(fields)
+    response = _call_adapter_text(
+        api_endpoint=api_name,
+        messages_payload=[{"role": "user", "content": prompt}],
+        api_key=api_key,
+        model=model,
+        llm_surface="evaluations",
+    )
+    if not response.strip() or response.lstrip().startswith("Error:"):
+        return {"error": "judge_call_failed", "score": None}
+    # The default parser only knows A-D. MMLU-Pro and SimpleBench have more options.
+    if type(evaluator) is MultipleChoiceEvaluation and len(sample["choices"]) > 4:
+        predicted = parse_multiple_choice_answer(response, list(ascii_uppercase[: len(sample["choices"])]))
+    else:
+        predicted = evaluator.parse_response(response)
+    score = evaluator.score(predicted, expected)
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 1:
+        return {"error": "invalid_judge_score", "score": None}
+    return {"score": score, "response": response}
+
+
+def run_evaluation_with_llm(
+    samples: list[dict[str, Any]],
+    api_name: str,
+    model: str,
+    config: BenchmarkConfig,
+    evaluator: BaseEvaluation,
+    manager: EvaluationManager,
+    progress_callback: Callable[[int, int], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Evaluate mapped samples and report progress even for invalid or unscored rows."""
+    results = []
+    api_key = get_available_apis().get(api_name, {}).get("config", {}).get("api_key")
+    for i, sample in enumerate(samples):
+        try:
+            metric = _benchmark_metric(sample, config, evaluator)
+        except _EVALS_CLI_NONCRITICAL_EXCEPTIONS:
+            result = {"error": "invalid_sample", "score": None}
+        else:
+            try:
+                result = _score_benchmark_sample(sample, metric, config, evaluator, manager, api_name, api_key, model)
+            except (ChatAPIError, *_EVALS_CLI_NONCRITICAL_EXCEPTIONS) as exc:
+                logger.error("Benchmark evaluation failed for sample {} ({})", i, type(exc).__name__)
                 result = {"error": "judge_call_failed", "score": None}
-            else:
-                score, _ = parse_benchmark_reply(response, scale_max=1)
-                if score is None:
-                    result = {"error": "invalid_judge_score", "score": None}
-                else:
-                    result = {"score": score, "response": response}
-        except (ChatAPIError, *_EVALS_CLI_NONCRITICAL_EXCEPTIONS) as e:
-            logger.error("Benchmark judge call failed for sample {} ({})", i, type(e).__name__)
-            result = {"error": "judge_call_failed", "score": None}
 
-        results.append({
-            **result,
-            "sample_id": sample.get("id", i),
-            "metadata": {"api": api_name, "model": model},
-        })
+        results.append(
+            {
+                **result,
+                "sample_id": sample.get("id", sample.get("question_id", i)) if isinstance(sample, Mapping) else i,
+                "metadata": {"api": api_name, "model": model},
+            }
+        )
         if progress_callback:
             progress_callback(i + 1, len(samples))
-
     return results
 
 
@@ -458,7 +511,6 @@ def list_benchmarks(detailed):
 def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
     """Run a benchmark evaluation using specified API."""
     registry = ctx.obj['registry']
-    ctx.obj['manager']
 
     # Check if benchmark exists
     config = registry.get(benchmark)
@@ -516,16 +568,10 @@ def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
         click.echo(f"Error: Could not create evaluator for {config.evaluation_type}", err=True)
         sys.exit(1)
 
-    results = []
-    errors = 0
-
     # Progress callback
-    def update_progress(current, total):
+    def update_progress(current: int, total: int) -> None:
         click.echo(f"Progress: {current}/{total} samples evaluated", nl=False)
         click.echo('\r', nl=False)
-
-    # Process samples using actual LLM
-    # Note: run_evaluation_with_llm is synchronous; adapter calls are sync.
 
     # Run evaluation
     click.echo("Starting evaluation...")
@@ -534,8 +580,10 @@ def run(ctx, benchmark, limit, api, model, output, parallel, dry_run):
             dataset,
             api,
             model_to_use,
-            config.evaluation_params,
-            update_progress
+            config,
+            evaluator,
+            ctx.obj["manager"],
+            update_progress,
         )
     except _EVALS_CLI_NONCRITICAL_EXCEPTIONS as e:
         click.echo(f"\nError during evaluation: {e}", err=True)

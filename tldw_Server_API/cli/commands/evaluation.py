@@ -302,7 +302,7 @@ def batch_eval(ctx, input_file, output, provider, model, api_key, parallel, outp
         # Save results if output file specified
         if output:
             _save_batch_results(results, output)
-            if show_progress:
+            if not cli_context.quiet:
                 print_success(f"Results saved to {output}")
 
         # Display summary
