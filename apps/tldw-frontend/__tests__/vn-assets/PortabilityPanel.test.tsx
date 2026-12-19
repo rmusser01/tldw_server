@@ -430,7 +430,9 @@ describe('PortabilityPanel', () => {
   });
 
   it('polls an import preview until it reaches a terminal status', async () => {
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, _timeout, ...args) => {
+    const schedule = globalThis.setTimeout;
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, delay, ...args) => {
+      if (delay !== 1000) return schedule(handler, delay, ...args);
       if (typeof handler === 'function') {
         queueMicrotask(() => handler(...args));
       }
@@ -496,7 +498,7 @@ describe('PortabilityPanel', () => {
         }
       });
 
-      expect(setTimeoutSpy).toHaveBeenCalledTimes(2);
+      expect(setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 1000)).toHaveLength(2);
       expect(mocks.getVNPackImportPreview).toHaveBeenCalledTimes(3);
       expect(screen.getByText('Preview status: completed')).toBeInTheDocument();
     } finally {

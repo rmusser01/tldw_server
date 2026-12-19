@@ -695,10 +695,28 @@ export const getCharacterPortraitFailureNotice = (error: unknown, translate: Req
   }
 }
 
-export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
-  formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
+export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
+  // Retrying an unconfirmed creation can duplicate a chat already saved on the server.
+  if (error instanceof Error && "code" in error) {
+    if (error.code === "chat_creation_unconfirmed") {
+      const summary = translate("playground:draftRecovery.creationUnconfirmed", {
+        defaultValue: "Server save unconfirmed"
+      })
+      const help = translate("playground:draftRecovery.creationHelp", {
+        defaultValue: "The server may have created this chat. Check your conversations before starting another."
+      })
+      return `${summary}. ${help}`
+    }
+    if (error.code === "chat_creation_recovery_unavailable") {
+      return translate("playground:draftRecovery.creationStorageUnavailable", {
+        defaultValue: "Creation recovery could not be read. Keep your draft and check retained drafts before starting again."
+      })
+    }
+  }
+  return formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
     defaultValue: "Could not complete the chat request."
   }), translate)
+}
 
 export const describeChatRequestScopeChange = (
   error: unknown,

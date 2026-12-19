@@ -4,11 +4,17 @@
 // engine level with the REAL @tanstack/react-virtual instance: a
 // 1,000-block transcript mounts a bounded window, and the streaming last
 // block is reachable at the window end.
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import React from "react"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { VirtualChatTimeline } from "../VirtualChatTimeline"
 
+// Record the real instance so the test can observe updates after React unmounts.
+vi.mock("@tanstack/react-virtual", async (original) => {
+  const actual = await original<typeof import("@tanstack/react-virtual")>()
+  return { ...actual, useVirtualizer: vi.fn(actual.useVirtualizer) }
+})
 
 const scrollDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -78,6 +84,7 @@ type Harness = {
   parent: HTMLElement
   renderedIndexes: Set<number>
   refreshMessages: () => void
+  unmount: () => void
 }
 
 const renderTimeline = (count = MESSAGE_COUNT): Harness => {
@@ -134,11 +141,29 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
   return {
     parent: page.getByTestId("timeline-parent"),
     renderedIndexes,
+    unmount: page.unmount,
     refreshMessages: () => page.rerender(<Case />)
   }
 }
 
 describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
+  it("retires the pending scroll reset when the transcript unmounts", () => {
+    vi.useFakeTimers()
+    try {
+      const hook = vi.mocked(useVirtualizer)
+      const { parent, unmount } = renderTimeline()
+      fireEvent.scroll(parent)
+      const instance = hook.mock.results.at(-1)!.value as ReturnType<typeof useVirtualizer>
+      expect(instance.isScrolling).toBe(true)
+      const changed = vi.spyOn(instance.options, "onChange")
+      unmount()
+      vi.advanceTimersByTime(instance.options.isScrollingResetDelay)
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("mounts a bounded window for a 1,000-block transcript", async () => {
     const { parent, renderedIndexes } = renderTimeline()
 
