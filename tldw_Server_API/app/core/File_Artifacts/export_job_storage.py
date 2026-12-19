@@ -16,9 +16,9 @@ from uuid import UUID
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
+from tldw_Server_API.app.core.Storage import generated_file_helpers
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 
 def install_export_file(destination: Path, *, content: bytes | None = None, source: Path | None = None) -> None:
@@ -55,7 +55,7 @@ def _checked_path(record: dict[str, Any], user_id: int) -> Path:
 
 
 async def registered_export(user_id: int, generation: str) -> dict[str, Any] | None:
-    service = await get_storage_service()
+    service = await generated_file_helpers.get_storage_service()
     repo = await service.get_generated_files_repo()
     row = await repo.get_file_by_uuid(generation)
     if row is not None:
@@ -99,7 +99,7 @@ async def abandon_job_export(
         # A legacy Job may have an invalid requested format and could never install these bytes.
         return
     relative = Path(folder) / filename
-    service = await get_storage_service()
+    service = await generated_file_helpers.get_storage_service()
     async with service.file_export_transaction(user_id) as (bound, repo):
         if not await asyncio.to_thread(handoffs.needs_retirement, generation):
             return
@@ -138,7 +138,7 @@ async def save_job_export(
     filename = job_filename(generation, export_format)
     relative = Path(folder) / filename
     destination = _contained_file(DatabasePaths.get_user_outputs_dir(user_id), relative)
-    service = await get_storage_service()
+    service = await generated_file_helpers.get_storage_service()
     async with service.file_export_transaction(user_id) as (bound, repo):
         record = await repo.get_file_by_uuid(generation)
         if record is not None:

@@ -1,5 +1,6 @@
 import json
 import shutil
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -13,16 +14,20 @@ from tldw_Server_API.app.api.v1.schemas.file_artifacts_schemas import (
 )
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportRef
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import (
     FileArtifactsError,
     FileArtifactsJobError,
     FileArtifactsValidationError,
 )
+from tldw_Server_API.app.core.File_Artifacts import export_job_storage
 from tldw_Server_API.app.core.File_Artifacts import file_artifacts_service as service_mod
 from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult
 from tldw_Server_API.app.core.File_Artifacts.adapters.data_table_adapter import DataTableAdapter
 from tldw_Server_API.app.core.File_Artifacts.adapters.xlsx_adapter import XlsxAdapter
 from tldw_Server_API.app.core.File_Artifacts.file_artifacts_service import FileArtifactsService
+from tldw_Server_API.app.core.Storage import generated_file_helpers
+from tldw_Server_API.app.services import storage_quota_service
 
 pytestmark = pytest.mark.unit
 
@@ -480,3 +485,43 @@ async def test_jobs_worker_keeps_validation_failures_terminal(monkeypatch: pytes
 
     assert exc_info.value.retryable is False
     assert str(exc_info.value) == "row_limit_exceeded"
+
+
+class _SeamReached(Exception):
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["registered", "abandon", "save", "reopen"])
+async def test_storage_lookups_use_the_core_storage_seam(monkeypatch, tmp_path, case):
+    """File_Artifacts finds the storage service through core.Storage, at call time."""
+
+    async def _raise():
+        raise _SeamReached
+
+    monkeypatch.setattr(generated_file_helpers, "get_storage_service", _raise)
+    # Inert singleton: a getter bound straight to services fails with AttributeError.
+    monkeypatch.setattr(storage_quota_service, "_storage_service", SimpleNamespace())
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _uid: tmp_path))
+    gen = str(uuid.uuid4())
+
+    calls = {
+        "registered": lambda: export_job_storage.registered_export(1, gen),
+        "abandon": lambda: export_job_storage.abandon_job_export(
+            1, gen, {"file_type": "data_table", "format": "csv"}, object()
+        ),
+        "save": lambda: export_job_storage.save_job_export(
+            user_id=1,
+            generation=gen,
+            file_id=1,
+            file_type="data_table",
+            export_format="csv",
+            content=b"x",
+            content_type="text/csv",
+            expires_at=None,
+            authorize=lambda: True,
+        ),
+        "reopen": lambda: FileArtifactsService(object(), user_id=1).reopen_admin_retry(object(), "lease"),
+    }
+    with pytest.raises(_SeamReached):
+        await calls[case]()
