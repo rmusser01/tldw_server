@@ -107,6 +107,12 @@ CREATE INDEX IF NOT EXISTS idx_wf_sched_user ON workflow_schedules(user_id);
 MANAGED_WATCHLIST_FIELDS = frozenset({"cron", "timezone", "enabled", "inputs", "inputs_json"})
 
 
+def _misfire_grace(row: dict[str, Any]) -> int:
+    """Only legacy rows with no value inherit the five-minute default."""
+    value = row.get("misfire_grace_sec")
+    return 300 if value is None else int(value)
+
+
 @dataclass
 class WorkflowSchedule:
     id: str
@@ -469,7 +475,7 @@ class WorkflowsSchedulerDB:
             dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
             validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
             require_online=bool(r.get("require_online") in (1, True, "1")),
-            concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
+            concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=_misfire_grace(r),
             coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0),
             acp_config_json=r.get("acp_config_json"),
             last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
@@ -508,7 +514,7 @@ class WorkflowsSchedulerDB:
                     dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
                     validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
                     require_online=bool(r.get("require_online") in (1, True, "1")),
-                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
+                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=_misfire_grace(r),
                     coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0),
                     acp_config_json=r.get("acp_config_json"),
                     last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
@@ -541,7 +547,7 @@ class WorkflowsSchedulerDB:
                     dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
                     validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
                     require_online=bool(r.get("require_online") in (1, True, "1")),
-                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
+                    concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=_misfire_grace(r),
                     coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0), acp_config_json=r.get("acp_config_json"),
                     last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
                     last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at"),

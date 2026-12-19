@@ -430,6 +430,12 @@ previous timer and schedule. Older schedules with no stored zone use
 `WORKFLOWS_SCHEDULER_TZ` (UTC by default).
 An edited disabled schedule has no next fire time until it is enabled.
 
+For both ACP and workflow schedules, `misfire_grace_sec` defaults to 300 seconds
+when omitted or stored as NULL. Set it to zero to allow only the scheduled
+delivery second, including any configured jitter. For example, a 12:00:00
+delivery can start at 12:00:00.900 but is missed at 12:00:01. Restart recovery
+uses the same cutoff. Positive grace periods allow the specified elapsed time.
+
 Schedule operator state:
 
 - `last_status="pending"` when a due run starts handoff to the Scheduler.
