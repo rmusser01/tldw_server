@@ -139,12 +139,7 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "MCP_HEALTHCHECK_DB_WRITE_TEST": (
         _NOT_A_SEAM,
-        (
-            "core/MCP_unified/modules/implementations/characters_module.py",
-            "core/MCP_unified/modules/implementations/chats_module.py",
-            "core/MCP_unified/modules/implementations/notes_module.py",
-            "core/MCP_unified/modules/implementations/prompts_module.py",
-        ),
+        ("core/MCP_unified/modules/health_probe.py",),
     ),
     "PROMPT_STUDIO_MAX_TEST_CASES": (_NOT_A_SEAM, ("api/v1/API_Deps/prompt_studio_deps.py",)),
     "CONTESTED": (_NOT_A_SEAM, ("core/Claims_Extraction/claims_engine.py",)),
