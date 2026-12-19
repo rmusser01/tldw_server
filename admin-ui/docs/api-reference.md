@@ -116,6 +116,8 @@ Disable MFA for a user.
 ### POST /admin/users/{userId}/mfa/require
 Set MFA requirement.
 
+With `require_mfa: true`, the user's password or SSO sign-in answers an MFA challenge that enrols an authenticator when the account has none, and `POST /auth/mfa/disable` is refused (403 `mfa_required_by_admin`). Existing sessions and API keys keep working.
+
 **Body:** `{ require_mfa: boolean, reason: string, admin_password?: string }`
 
 ### GET /users/me

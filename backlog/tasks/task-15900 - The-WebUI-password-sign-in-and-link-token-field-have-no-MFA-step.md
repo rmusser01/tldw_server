@@ -1,7 +1,7 @@
 ---
 id: TASK-15900
 title: The WebUI password sign-in and link-token field have no MFA step
-status: To Do
+status: In Progress
 labels:
 - authnz
 - webui
@@ -17,9 +17,9 @@ TldwAuth.login hands a 202 MFA challenge to publishLogin as a sign-in with no to
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Password sign-in in the WebUI asks for the code after a 202 challenge and completes it through /auth/mfa/login
+- [x] #1 Password sign-in in the WebUI asks for the code after a 202 challenge and completes it through /auth/mfa/login with CSRF on, also when the WebUI and the API are on different origins (done by TASK-15799 except the CSRF exemption).
 - [ ] #2 The Settings Magic link token field and onboarding ask for the code after 401 mfa_required, and the lock mail no longer needs to send an account with two-factor authentication away from the token field
-- [ ] #3 Password sign-in treats a failed MFA status lookup as emailed links do (503), not as MFA off
+- [x] #3 Password sign-in treats a failed MFA status lookup as emailed links do (503), not as MFA off
 - [ ] #4 The WebUI can turn two-factor authentication on (it asks for the current password) and off, or the user guide says where that is done
 <!-- AC:END -->
 
@@ -27,6 +27,7 @@ TldwAuth.login hands a 202 MFA challenge to publishLogin as a sign-in with no to
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Filed 2026-11-30 with the TASK-15680 pull request (the account-lock burn-down, server and security). ADR 104, "MFA on emailed links (TASK-15680)" and Known limits.
+PR B (AuthNZ MFA/SSO burn-down): #1 is TASK-15799 plus the CSRF exemption for /auth/mfa/login. #3 is the strict MFA-status read in three places (password sign-in, /auth/mfa/login, SSO callback) plus the MFA service singleton following the pool; the stale PostgreSQL message is fixed. #2 and #4 are left to PR C (the WebUI PR).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

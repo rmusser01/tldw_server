@@ -1,9 +1,12 @@
-"""Per-user limits on identity writes: wrong current passwords and self-service email changes (TASK-15641).
+"""Per-user limits on identity writes: wrong current passwords, self-service email changes and wrong MFA codes (TASK-15641, TASK-15901).
 
-Both are counted in the database on the caller's connection: the count commits or rolls back with the request
+All are counted in the database on the caller's connection: the count commits or rolls back with the request
 that made it, and it works on SQLite, where a request transaction holds the only write lock. A caller that
 counts a wrong password must therefore answer with a returned response, not a raise. The limits do not lock
-the account and do not touch sign-in.
+the account; the wrong-MFA-code limit also closes the code step of sign-in.
+
+The wrong-MFA-code limit is the exception to the raise rule: it is counted on sign-in's statement-autocommit
+connection, so its callers may raise after counting. It still does not lock the account.
 """
 
 from __future__ import annotations
@@ -18,9 +21,10 @@ from tldw_Server_API.app.core.AuthNZ.repos.rate_limits_repo import AuthnzRateLim
 
 WRONG_PASSWORD = "current_password"  # nosec B105 - the name of an attempt type, not a password
 EMAIL_CHANGE = "email_change"
+WRONG_MFA_CODE = "mfa_code"  # nosec B105 - the name of an attempt type
 
 # kind -> (uses, minutes): the window the uses are counted in, and the wait that starts with the last of them.
-_LIMITS = {WRONG_PASSWORD: (5, 15), EMAIL_CHANGE: (2, 24 * 60)}
+_LIMITS = {WRONG_PASSWORD: (5, 15), EMAIL_CHANGE: (2, 24 * 60), WRONG_MFA_CODE: (10, 15)}
 
 
 def _identifier(user_id: int) -> str:

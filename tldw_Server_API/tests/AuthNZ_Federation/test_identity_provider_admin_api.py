@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.federation import oidc_service as oidc_module
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import UNVERIFIED_EMAIL_WARNING
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     TrustedMembershipReason,
     TrustedMembershipWriteContext,
@@ -236,6 +237,7 @@ def test_identity_provider_dry_run_reports_email_link_action_when_policy_allows(
             "claims": {
                 "sub": "external-user-123",
                 "email": "alice@example.com",
+                "email_verified": True,
             },
         },
     )
@@ -248,6 +250,46 @@ def test_identity_provider_dry_run_reports_email_link_action_when_policy_allows(
     assert body["email_match_found"] is True
     assert body["mapping"]["subject"] == "external-user-123"
     assert body["mapping"]["email"] == "alice@example.com"
+
+
+def test_identity_provider_dry_run_reports_an_unverified_email(
+    admin_identity_client: TestClient,
+) -> None:
+    _create_local_user("alice", "alice@example.com")
+
+    response = admin_identity_client.post(
+        "/api/v1/admin/identity/providers/dry-run",
+        json={
+            "provider": {
+                "slug": "corp-dry-run-unverified",
+                "provider_type": "oidc",
+                "owner_scope_type": "global",
+                "enabled": False,
+                "issuer": "https://issuer.example.com",
+                "authorization_url": "https://issuer.example.com/oauth2/authorize",
+                "token_url": "https://issuer.example.com/oauth2/token",
+                "jwks_url": "https://issuer.example.com/.well-known/jwks.json",
+                "client_id": "client-123",
+                "claim_mapping": {
+                    "email": "email",
+                },
+                "provisioning_policy": {
+                    "allow_email_account_linking": True,
+                    "jit_create": False,
+                },
+            },
+            "claims": {
+                "sub": "external-user-123",
+                "email": "alice@example.com",
+            },
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["provisioning_action"] == "deny_unverified_email"
+    assert UNVERIFIED_EMAIL_WARNING in body["warnings"]
+    assert body["mapping"]["email_verified"] is None
 
 
 def test_identity_provider_dry_run_reports_email_collision_when_linking_disabled(
@@ -279,6 +321,7 @@ def test_identity_provider_dry_run_reports_email_collision_when_linking_disabled
             "claims": {
                 "sub": "external-user-456",
                 "email": "bob@example.com",
+                "email_verified": True,
             },
         },
     )
