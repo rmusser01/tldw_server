@@ -6372,10 +6372,6 @@ class SyncV2Service:
         if (
             size_bytes > self.settings.max_attachment_bytes
             or (self.settings.max_blob_bytes is not None and size_bytes > self.settings.max_blob_bytes)
-            or _ciphertext_exceeds_attachment_limit(
-                payload_ciphertext,
-                self.settings.max_attachment_bytes,
-            )
             or len(payload) != size_bytes
         ):
             raise SyncStoreError("Sync attachment payload exceeds the server size limit")
@@ -11680,15 +11676,6 @@ def _retention_apply_candidate_enabled(
     if candidate.candidate_type == "blob_gc":
         return apply_blob_gc
     return False
-
-
-def _ciphertext_exceeds_attachment_limit(
-    payload_ciphertext: str,
-    max_attachment_bytes: int,
-) -> bool:
-    """Return whether persisted ciphertext text exceeds the attachment cap."""
-
-    return len(payload_ciphertext.encode("utf-8")) > max_attachment_bytes
 
 
 def _attachment_ref_has_server_blob(availability: str) -> bool:

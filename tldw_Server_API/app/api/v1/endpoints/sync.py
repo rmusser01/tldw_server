@@ -3,9 +3,8 @@
 #
 # Imports
 import asyncio
-import json
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 #
 # 3rd-party imports
@@ -155,11 +154,11 @@ from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
 from .owned_workspace_sync import install as install_owned_workspaces
-from .research_quick_note_sync import install as install_quick_notes
-from .research_source_sync import install as install_research_sources
 from .personal_collections import install_exchange as install_personal_collections
 from .prompt_artifact_sync import install as install_prompt_artifacts
 from .reading_bookmark_sync import install as install_reading_bookmarks
+from .research_quick_note_sync import install as install_quick_notes
+from .research_source_sync import install as install_research_sources
 
 router = APIRouter(route_class=NotesPublicationRoute)
 
@@ -552,6 +551,7 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
             "invalid sync cursor" in lowered
             or "page_size" in lowered
             or "resolution envelope" in lowered
+            or "attachment payload size is invalid" in lowered
             or "payload exceeds" in lowered
             or "chunk" in lowered
             or "hash" in lowered
@@ -610,30 +610,35 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
     )
 
 
-async def _read_limited_sync_blob_chunk(raw_request: Request, *, max_bytes: int) -> bytes:
-    """Read a raw blob chunk without unbounded request-body buffering."""
+# One ASCII byte can occupy six JSON bytes as a Unicode escape. Reserve
+# another 64 KiB for the envelope, identifiers, metadata and whitespace.
+_ATTACHMENT_JSON_OVERHEAD_BYTES = 64 * 1024
 
+
+async def _read_limited_sync_body(
+    raw_request: Request, *, max_bytes: int, kind: Literal["blob chunk", "attachment payload"]
+) -> bytearray:
+    """Bound declared and streamed bytes before buffering an entire upload."""
+    too_large = f"Sync {kind} exceeds the server size limit"
     if max_bytes < 1:
-        raise SyncStoreError("Sync blob chunk exceeds the server size limit")
+        raise SyncStoreError(too_large)
     content_length = raw_request.headers.get("content-length")
     if content_length is not None:
         try:
             declared_size = int(content_length)
         except ValueError as exc:
-            raise SyncStoreError("Sync blob chunk size is invalid") from exc
+            raise SyncStoreError(f"Sync {kind} size is invalid") from exc
+        if declared_size < 0:
+            raise SyncStoreError(f"Sync {kind} size is invalid")
         if declared_size > max_bytes:
-            raise SyncStoreError("Sync blob chunk exceeds the server size limit")
+            raise SyncStoreError(too_large)
 
-    chunks: list[bytes] = []
-    total_size = 0
+    body = bytearray()
     async for chunk in raw_request.stream():
-        if not chunk:
-            continue
-        total_size += len(chunk)
-        if total_size > max_bytes:
-            raise SyncStoreError("Sync blob chunk exceeds the server size limit")
-        chunks.append(chunk)
-    return b"".join(chunks)
+        if len(body) + len(chunk) > max_bytes:
+            raise SyncStoreError(too_large)
+        body.extend(chunk)
+    return body
 
 
 def _parse_sync_key_rotation_commit_request(
@@ -2315,9 +2320,10 @@ async def upload_sync_v2_blob_chunk(
     service: SyncV2Service = Depends(get_sync_v2_service),
 ):
     try:
-        payload = await _read_limited_sync_blob_chunk(
+        payload = await _read_limited_sync_body(
             raw_request,
             max_bytes=service.settings.max_chunk_bytes,
+            kind="blob chunk",
         )
         chunk = await asyncio.to_thread(
             service.upload_blob_chunk,
@@ -2326,7 +2332,7 @@ async def upload_sync_v2_blob_chunk(
             upload_id=upload_id,
             chunk_index=chunk_index,
             offset_bytes=offset_bytes,
-            chunk_payload=payload,
+            chunk_payload=bytes(payload),
             chunk_hash=chunk_hash,
         )
         session = await asyncio.to_thread(
@@ -2441,8 +2447,16 @@ async def upload_sync_v2_attachment(
         )
 
     try:
-        request = SyncAttachmentUploadRequest.model_validate(await raw_request.json())
-    except (json.JSONDecodeError, ValidationError) as exc:
+        body = await _read_limited_sync_body(
+            raw_request,
+            max_bytes=6 * service.settings.max_attachment_bytes + _ATTACHMENT_JSON_OVERHEAD_BYTES,
+            kind="attachment payload",
+        )
+        request = await asyncio.to_thread(SyncAttachmentUploadRequest.model_validate_json, body)
+        del body
+    except SyncStoreError as exc:
+        raise _safe_sync_v2_http_error(exc, user_id=_sync_user_id(user)) from exc
+    except ValidationError as exc:
         logger.bind(error_type=type(exc).__name__).warning(
             "Sync v2 attachment request validation failed"
         )

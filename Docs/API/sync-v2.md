@@ -106,8 +106,18 @@ later restore hydration. The server validates that the authenticated user owns
 the dataset, that the requested domain is enrolled for that dataset, and that
 the payload is within the advertised `max_attachment_bytes` capability.
 
-Requests must use `client_private_v1`; plaintext/server-trusted attachment
-storage is rejected. The response returns only storage metadata:
+The server limits the entire JSON request body to
+`6 × max_attachment_bytes + 65,536` bytes, including metadata and whitespace.
+This allows six bytes per JSON Unicode escape plus 64 KiB of envelope overhead.
+The limit applies while streaming, even without a `Content-Length` header.
+An oversized body returns HTTP 413 with `sync_attachment_too_large`.
+Malformed JSON or invalid UTF-8 returns HTTP 422.
+
+Set `size_bytes` and `payload_hash` from the UTF-8 bytes of the decoded
+`payload_ciphertext` string. JSON escaping does not change the size or hash.
+Both the attachment limit and any configured blob size limit still apply.
+The endpoint accepts the `server_trusted_v1` policy (the default).
+The response returns only storage metadata:
 
 - `attachment_id`
 - `dataset_id`
