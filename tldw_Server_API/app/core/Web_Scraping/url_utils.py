@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from posixpath import splitext
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 _TRACKING_PARAMS: set[str] = {
@@ -10,9 +11,36 @@ _TRACKING_PARAMS: set[str] = {
 }
 
 
+def url_path_extension(url: str) -> str:
+    """Return the alphanumeric extension of the final URL path segment."""
+    try:
+        leaf = urlparse(url).path.rpartition("/")[2]
+        suffix = splitext(leaf)[1][1:]
+    except (TypeError, ValueError):
+        return ""
+    for index, character in enumerate(suffix):
+        if not character.isalnum():
+            return suffix[:index].lower()
+    return suffix.lower()
+
+
+def without_default_port(scheme: str, netloc: str) -> str:
+    """Compare HTTP(S) authorities without their optional default port."""
+    if scheme == "http":
+        return netloc.removesuffix(":80")
+    if scheme == "https":
+        return netloc.removesuffix(":443")
+    return netloc
+
+
+def is_tracking_parameter(key: str) -> bool:
+    """Apply the existing tracking exclusion policy to a decoded parameter name."""
+    return key in _TRACKING_PARAMS or key.startswith("utm_")
+
+
 def _strip_tracking_params(query_items: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     """Remove common tracking parameters and return a sorted, stable list."""
-    filtered = [(k, v) for (k, v) in query_items if k not in _TRACKING_PARAMS and not k.startswith("utm_")]
+    filtered = [(k, v) for (k, v) in query_items if not is_tracking_parameter(k)]
     # Sort for stability to avoid duplicates caused by param ordering
     filtered.sort(key=lambda kv: (kv[0], kv[1]))
     return filtered
@@ -35,7 +63,9 @@ def _normalize_path(path: str) -> str:
 
 
 def normalize_for_crawl(url: str, source: str) -> str:
-    """Return a canonicalized HTTP(S) URL for crawling and dedupe.
+    """Return the legacy canonical URL for collection and media dedupe.
+
+    Recursive crawling keeps resolved URLs and computes a separate frontier key.
 
     - Resolve relative URLs against `source`.
     - Lowercase scheme/host; strip fragments.
