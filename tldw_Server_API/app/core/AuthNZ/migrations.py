@@ -33,7 +33,11 @@ from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     create_sqlite_sessions_table,
     ensure_sqlite_session_last_activity,
 )
-from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import (
+    ADD_SQLITE_LATENCY_SAMPLES,
+    USAGE_ROLLUP_RETENTION_DDL,
+    needs_latency_samples,
+)
 from tldw_Server_API.app.core.DB_Management.migrations import Migration, MigrationManager, migration_foreign_keys
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import acquire_migration_lock
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime as _is_explicit_pytest_runtime
@@ -409,7 +413,7 @@ def rollback_003_drop_api_keys_table(conn: sqlite3.Connection) -> None:
     logger.info("Rollback 003: Dropped api_keys table")
 
 
-_PASSWORD_RESET_TOKENS_TABLE_SQL = """
+_RESET_TABLE_DDL = """
         CREATE TABLE IF NOT EXISTS password_reset_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
@@ -428,7 +432,7 @@ def migration_011_add_enhanced_auth_tables(conn: sqlite3.Connection) -> None:
     logger.info("Migration 011: START enhanced auth tables + uuid")
 
     # Password reset tokens table
-    conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
+    conn.execute(_RESET_TABLE_DDL)
     # Harmonize legacy column name 'token' -> ensure 'token_hash' exists
     try:
         cur = conn.execute("PRAGMA table_info(password_reset_tokens)")
@@ -6678,7 +6682,7 @@ def migration_110_rebuild_password_reset_tokens(conn: sqlite3.Connection) -> Non
     if "token_hash" not in {str(row[1]) for row in conn.execute("PRAGMA table_info(password_reset_tokens)")}:
         dropped = conn.execute("SELECT COUNT(*) FROM password_reset_tokens").fetchone()[0]
         conn.execute("DROP TABLE password_reset_tokens")
-        conn.execute(_PASSWORD_RESET_TOKENS_TABLE_SQL)
+        conn.execute(_RESET_TABLE_DDL)
         logger.info("Migration 110: rebuilt password_reset_tokens; dropped {} row(s) without token_hash", dropped)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id)")
@@ -7099,6 +7103,9 @@ def ensure_authnz_tables(db_path: Path) -> None:
         logger.debug("AuthNZ tables are up to date")
 
     with sqlite3.connect(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if needs_latency_samples({row[1] for row in conn.execute("PRAGMA table_info(usage_daily)")}):
+            conn.execute(ADD_SQLITE_LATENCY_SAMPLES)
         conn.execute(USAGE_ROLLUP_RETENTION_DDL)
         validate_sqlite_profile_version_readiness(conn)
         validate_sqlite_profile_candidate_schema(conn)

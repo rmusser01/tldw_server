@@ -105,10 +105,11 @@ def _daily_filter(
     )
 
 
-async def _daily_has_bytes(db: Any, pg: bool, report: str) -> bool:
+async def _daily_columns(db: Any, pg: bool, report: str) -> set[str]:
     """Pre-021 ledgers lack inbound byte accounting."""
-    if "bytes_in_total" in await report_columns(db, pg, "usage_daily"):
-        return True
+    available = await report_columns(db, pg, "usage_daily")
+    if "bytes_in_total" in available:
+        return available
     try:
         get_metrics_registry().increment(
             "app_warning_events_total",
@@ -116,7 +117,7 @@ async def _daily_has_bytes(db: Any, pg: bool, report: str) -> bool:
         )
     except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics increment failed for missing inbound bytes")
-    return False
+    return available
 
 
 async def _report_count(db: Any, pg: bool, sql: str, params: list[Any]) -> int:
@@ -144,7 +145,7 @@ async def fetch_usage_daily(
         return [], 0, True
     pg = _is_postgres_connection(db)
     where, params = _daily_filter(pg, org_ids, start, end, user_id)
-    has_in = await _daily_has_bytes(db, pg, "daily")
+    has_in = "bytes_in_total" in await _daily_columns(db, pg, "daily")
     inbound = "COALESCE(u.bytes_in_total,0)" if has_in else "NULL"
     total = await _report_count(db, pg, "SELECT COUNT(*) FROM usage_daily u" + where, params)  # nosec B608 - fixed projection and bound filters
     paging = f"LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}" if pg else "LIMIT ? OFFSET ?"
@@ -201,19 +202,23 @@ async def fetch_usage_top(
     metric: str,
     org_ids: list[int] | None,
 ) -> list[dict[str, Any]]:
+    """Weight daily means by timed requests, using request totals for legacy means."""
     if org_ids is not None and not org_ids:
         return []
-    pg = _is_postgres_connection(db)
-    where, params = _daily_filter(pg, org_ids, start, end)
-    has_in = await _daily_has_bytes(db, pg, "top")
-    inbound = "COALESCE(SUM(u.bytes_in_total),0)" if has_in else "NULL"
-    # A missing metric is null for every user. Break ties consistently by user ID.
     if metric not in {"requests", "bytes_total", "errors", "bytes_in_total"}:
         raise ValueError("Unsupported usage metric")
+    pg = _is_postgres_connection(db)
+    where, params = _daily_filter(pg, org_ids, start, end)
+    available = await _daily_columns(db, pg, "top")
+    inbound = "COALESCE(SUM(u.bytes_in_total),0)" if "bytes_in_total" in available else "NULL"
+    count = "COALESCE(u.latency_samples, u.requests)" if "latency_samples" in available else "u.requests"
+    # A missing mean contributes neither time nor weight, even on pre-upgrade days.
+    weight = f"CASE WHEN u.latency_avg_ms IS NOT NULL THEN {count} ELSE 0 END"
     bound = f"${len(params) + 1}" if pg else "?"
     sql = (
         "SELECT u.user_id, SUM(u.requests) AS requests, SUM(u.errors) AS errors, SUM(u.bytes_total) AS bytes_total, "  # nosec B608 - fixed projection and bound filters
-        f"{inbound} AS bytes_in_total, AVG(u.latency_avg_ms) AS latency_avg_ms "
+        f"{inbound} AS bytes_in_total, "
+        f"SUM(CAST(u.latency_avg_ms AS DOUBLE PRECISION) * {weight}) / NULLIF(SUM({weight}), 0) AS latency_avg_ms "
         f"FROM usage_daily u{where} GROUP BY u.user_id ORDER BY {metric} DESC, u.user_id ASC LIMIT {bound}"
     )
     columns = ("user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms")

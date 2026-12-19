@@ -18,7 +18,10 @@ from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_st
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     ensure_postgres_session_last_activity,
 )
-from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import (
+    ADD_POSTGRES_LATENCY_SAMPLES,
+    USAGE_ROLLUP_RETENTION_DDL,
+)
 from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
     apply_postgres_sharing_schema,
     postgres_sharing_schema_issues,
@@ -1979,6 +1982,7 @@ _CREATE_USAGE_TABLES = [
     ),
     ("CREATE INDEX IF NOT EXISTS idx_usage_daily_day_user ON usage_daily(day, user_id)", ()),
     ("ALTER TABLE usage_daily ADD COLUMN IF NOT EXISTS bytes_in_total BIGINT", ()),
+    (ADD_POSTGRES_LATENCY_SAMPLES, ()),
     # llm_usage_log + llm_usage_daily
     (
         """
