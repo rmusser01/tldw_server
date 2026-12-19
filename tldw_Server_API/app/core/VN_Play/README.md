@@ -31,7 +31,7 @@ VN_Play implements visual novel runtime behavior: save slots, scripted and gener
 - `gates.py` - runtime gate evaluation.
 - `branch_navigation.py` - choice and branch navigation helpers.
 - `generated_outputs.py` - generated-output persistence helpers.
-- `setup_options.py` - setup option resolution.
+- `setup_options.py` - setup option resolution. Each response computes readiness once per distinct pack, including off-page script references, and loads each pinned profile snapshot once. Import provenance stays on the visible pack selector. Policy and output-schema warnings remain specific to each script version.
 - `assets.py` - runtime asset resolution.
 - `constants.py` and `errors.py` - shared constants and error types.
 
