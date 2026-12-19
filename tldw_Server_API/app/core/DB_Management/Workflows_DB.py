@@ -2453,6 +2453,25 @@ class WorkflowsDatabase:
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
             pass
 
+    def fail_unsubmitted_run(self, run_id: str) -> None:
+        """Release a rejected workflow without overriding execution or cancellation."""
+        query = """
+            UPDATE workflow_runs
+            SET status = 'failed', status_reason = 'engine_submission_failed', ended_at = ?
+            WHERE run_id = ? AND status = 'queued'
+        """
+        params = (_utcnow_iso(), run_id)
+        if self.backend is not None and self._using_backend():
+            with self.backend.transaction() as conn:
+                self._execute_backend(query, params, connection=conn)
+            return
+        conn = self._acquire_sqlite()
+        try:
+            with conn:
+                conn.execute(query, params)
+        finally:
+            self._release_sqlite(conn)
+
     def claim_failed_run_retry(self, run_id: str, ended_at: str) -> bool:
         """Claim exactly the observed failure; stale or cancelled retries do no work."""
         query = """

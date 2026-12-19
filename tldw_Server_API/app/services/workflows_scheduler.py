@@ -59,6 +59,7 @@ from tldw_Server_API.app.core.Scheduler.handlers import (
 from tldw_Server_API.app.core.Scheduler.handlers import (
     workflows as _ensure_handlers,  # noqa: F401  # register workflow_run
 )
+from tldw_Server_API.app.core.Scheduler.recurring_skip import RecurringOverlap, RecurringSkip
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_with_status_cached
 from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
@@ -843,6 +844,7 @@ class _WFRecurringScheduler:
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
             task_id = await self._core_scheduler.submit(
+                recurring_skip=RecurringSkip(db, s.id) if (s.concurrency_mode or "skip").lower() == "skip" else None,
                 handler="acp_run",
                 payload=payload,
                 queue_name="acp",
@@ -853,6 +855,8 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, last_status="queued")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for ACP schedule {schedule_id}: {e}")
+        except RecurringOverlap:
+            await asyncio.to_thread(db.set_history, schedule_id, last_status="skipped_overlap")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled acp_run: {e}")
             try:
@@ -977,6 +981,7 @@ class _WFRecurringScheduler:
             if expected_cron is not None and not await self._may_submit_cron():
                 return False
             task_id = await self._core_scheduler.submit(
+                recurring_skip=RecurringSkip(db, s.id) if (s.concurrency_mode or "skip").lower() == "skip" else None,
                 handler=handler_name,
                 payload=payload,
                 queue_name=queue_name,
@@ -987,6 +992,8 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, last_status="queued")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for {schedule_id}: {e}")
+        except RecurringOverlap:
+            await asyncio.to_thread(db.set_history, schedule_id, last_status="skipped_overlap")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled workflow: {e}")
             try:

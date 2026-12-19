@@ -1908,6 +1908,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
+              tldw_Server_API/tests/Workflows/test_recurring_skip_lifetime.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
@@ -3674,6 +3675,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
+              tldw_Server_API/tests/Workflows/test_recurring_skip_lifetime.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
@@ -5212,6 +5214,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
+              tldw_Server_API/tests/Workflows/test_recurring_skip_lifetime.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
