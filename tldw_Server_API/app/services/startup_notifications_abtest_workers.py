@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -43,6 +44,13 @@ def provide_notifications_abtest_worker_specs(
     """Return declarative specs for notifications and embeddings A/B workers."""
 
     return (
+        stop_event_worker_spec(
+            name="monitoring_digest_task",
+            worker_service=_run_monitoring_digest_worker,
+            category="monitoring",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=_monitoring_digest_enabled,
+        ),
         WorkerSpec(
             name="jobs_notifications_bridge_task",
             task_name="jobs_notifications_bridge_task",
@@ -82,6 +90,33 @@ def _evals_abtest_jobs_worker_enabled() -> bool:
         os.getenv("EVALUATIONS_ABTEST_JOBS_WORKER_ENABLED", "false").lower() in _TRUTHY_ENV_VALUES
         or os.getenv("EVALS_ABTEST_JOBS_WORKER_ENABLED", "false").lower() in _TRUTHY_ENV_VALUES
     )
+
+
+def _monitoring_digest_enabled(context: WorkerLifecycleContext) -> bool:
+    from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
+
+    return not context.sidecar_mode and get_notification_service().digest_mode in ("hourly", "daily")
+
+
+async def _wait_for_digest_tick(stop_event: asyncio.Event, delay: float) -> None:
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=delay)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _run_monitoring_digest_worker(stop_event: asyncio.Event) -> None:
+    """Recover overdue deliveries at startup and retry failures on the next UTC minute."""
+    from tldw_Server_API.app.core.Monitoring import notification_service
+
+    service = notification_service.get_notification_service()
+    while not stop_event.is_set():
+        if service.enabled:
+            try:
+                await asyncio.to_thread(service.flush_digest, due_only=True)
+            except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
+                logger.warning("Monitoring digest flush failed ({})", type(exc).__name__)
+        await _wait_for_digest_tick(stop_event, 60 - notification_service.digest_time() % 60)
 
 
 async def _run_jobs_notifications_bridge_worker_service(stop_event: Any) -> None:
