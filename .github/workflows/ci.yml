@@ -1911,6 +1911,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
+              tldw_Server_API/tests/Workflows/test_voice_run_control.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
@@ -3677,6 +3678,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
+              tldw_Server_API/tests/Workflows/test_voice_run_control.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
@@ -5215,6 +5217,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
+              tldw_Server_API/tests/Workflows/test_voice_run_control.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
