@@ -70,6 +70,7 @@ from tldw_Server_API.app.core.Embeddings.media_embeddings import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -189,13 +190,6 @@ def _get_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
     # opening another account's database.
         return str(resolve_user_id_value(None, allow_none=False))
     return str(owner)
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _coerce_bool(value: Any) -> bool:

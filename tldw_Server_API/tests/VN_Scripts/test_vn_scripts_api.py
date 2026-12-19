@@ -935,10 +935,17 @@ def test_version_playtest_endpoint_uses_published_snapshot(
 ) -> None:
     asset_pack_id, slot_key = _create_asset_pack(chacha_dbs[42])
     script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    draft = _program(asset_pack_id, slot_key=slot_key)
+    draft["labels"] = {
+        "start": [{"op": "jump", "target": "middle"}],
+        "middle": [{"op": "jump", "target": "ending"}],
+        "ending": draft["labels"]["start"],
+    }
     client.put(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft",
-        json={"if_revision": 0, "draft": _program(asset_pack_id, slot_key=slot_key)},
+        json={"if_revision": 0, "draft": draft},
     )
+    draft_response = client.post(f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft/playtest", json={})
     publish_response = client.post(
         f"/api/v1/vn/vn-scripts/scripts/{script_id}/publish",
         json={
@@ -962,6 +969,13 @@ def test_version_playtest_endpoint_uses_published_snapshot(
     assert payload["version_id"] == version_id
     assert payload["validation_context_source"] == "published_version_snapshot"
     assert payload["runtime_ready"] is True
+    assert draft_response.status_code == 200
+    for report in (draft_response.json(), payload):
+        assert report["visited_labels"] == ["ending", "middle", "start"]
+        assert report["unvisited_labels"] == []
+        assert report["summary"]["visited_label_count"] == 3
+        assert report["summary"]["unvisited_label_count"] == 0
+        assert report["summary"]["execution_segments"] == 1
 
 
 def test_graph_preview_malformed_supplied_draft_shape_returns_vn_error(
