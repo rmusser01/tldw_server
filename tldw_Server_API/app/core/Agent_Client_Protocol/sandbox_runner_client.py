@@ -7,14 +7,15 @@ import json
 import os
 import socket
 import uuid
+import weakref
 from collections import defaultdict, deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig, load_acp_sandbox_config
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
@@ -22,12 +23,14 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     prepare_mcp_servers_for_session,
     redact_agent_output,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
+from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
-    ActivePrompt,
+    PERMISSION_TIMEOUT_SECONDS,
     ACPGovernanceCoordinator,
     ACPGovernanceDeniedError,
     ACPRuntimePolicySupportMixin,
-    PERMISSION_TIMEOUT_SECONDS,
+    ActivePrompt,
     PendingPermission,
     SessionWebSocketRegistry,
     _call_session_close_with_fallback,
@@ -36,15 +39,15 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     _publish_acp_bus_event,
     _resolve_runtime_permission_outcome,
 )
-from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
-from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError
 from tldw_Server_API.app.core.Agent_Client_Protocol.stream_client import ACPStreamClient
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Sandbox.models import RunSpec, RuntimeType, SessionSpec, TrustLevel
 from tldw_Server_API.app.core.Sandbox.policy import SandboxPolicy
-from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult, collect_runtime_preflights
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
+from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult, collect_runtime_preflights
 from tldw_Server_API.app.core.Sandbox.streams import get_hub
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.services.acp_runtime_policy_service import (
@@ -104,7 +107,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
     def __init__(self, config: ACPSandboxConfig | None = None) -> None:
         self.config = config or load_acp_sandbox_config()
         self._sessions: dict[str, SandboxSessionHandle] = {}
-        self._sessions_lock = asyncio.Lock()
+        self._session_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        self._worker_slots = asyncio.Semaphore(4)
+        self._opening: set[asyncio.Future[None]] = set()
+        self._stopping = False
         self._updates: dict[str, deque[dict[str, Any]]] = defaultdict(make_session_update_queue)
         self._agent_capabilities: dict[str, Any] = {}
         self._ws_registry: dict[str, SessionWebSocketRegistry] = {}
@@ -216,7 +222,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
 
     @property
     def is_running(self) -> bool:
-        return True
+        return not self._stopping
 
     @staticmethod
     def _safe_json_summary(payload: Any, *, max_chars: int = 1200) -> str:
@@ -394,15 +400,100 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         return payload
 
     async def start(self) -> None:
-        return
+        self._stopping = False
+
+    def _session_lock(self, session_id: str) -> asyncio.Lock:
+        """Serialize publication, restoration and teardown of one session only."""
+        return self._session_locks.setdefault(session_id, asyncio.Lock())
+
+    async def _blocking(
+        self,
+        operation: Callable[..., Any],
+        /,
+        *args: Any,
+        acquired: Callable[[Any], object] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Keep admission cancellable, then own the worker until its outcome is accounted for."""
+
+        async def invoke() -> Any:
+            value = await asyncio.to_thread(operation, *args, **kwargs)
+            if acquired is not None:
+                # Register rollback on the loop even when a caller cancelled during creation.
+                acquired(value)
+            return value
+
+        async with self._worker_slots:
+            if acquired is not None:
+                self._ensure_running()
+            return await await_cancellation_safe_cleanup(invoke())
+
+    async def _release_backend(self, operation: Callable[..., Any], identifier: str) -> None:
+        """Keep independent cleanup steps running when a backend operation fails."""
+        try:
+            await self._blocking(operation, identifier)
+        except Exception as exc:  # noqa: BLE001 - backend failures must not strand remaining resources
+            logger.warning("ACP sandbox cleanup failed ({})", type(exc).__name__)
+
+    def _ensure_running(self) -> None:
+        if self._stopping:
+            raise ACPResponseError("ACP sandbox runner is shutting down")
+
+    @contextlib.asynccontextmanager
+    async def _provisioning(self) -> AsyncIterator[contextlib.AsyncExitStack]:
+        """Track opens through shutdown and roll back unpublished resources in reverse order."""
+        self._ensure_running()
+        done = asyncio.get_running_loop().create_future()
+        self._opening.add(done)
+        rollback = contextlib.AsyncExitStack()
+        try:
+            yield rollback
+        except BaseException:
+            await await_cancellation_safe_cleanup(rollback.aclose())
+            raise
+        finally:
+            self._opening.remove(done)
+            done.set_result(None)
 
     async def shutdown(self) -> None:
-        async with self._sessions_lock:
-            sessions = list(self._sessions.values())
-        for sess in sessions:
-            await self.close_session(sess.session_id)
+        self._stopping = True
+        await await_cancellation_safe_cleanup(self._shutdown_sessions())
+
+    async def _shutdown_sessions(self) -> None:
+        await asyncio.gather(*self._opening)
+        for session_id in tuple(self._sessions):
+            await self.close_session(session_id)
         for session_id in tuple(self._ws_registry):
             await self._close_session_websockets(session_id)
+
+    async def _open_transport(self, run_id: str) -> tuple[ACPStreamClient, asyncio.Task[None]]:
+        """Keep stream subscription, dispatch and reader ownership on this loop."""
+        hub = get_hub()
+
+        async def send(data: bytes) -> None:
+            hub.push_stdin(run_id, data, required=True)
+
+        client = ACPStreamClient(send_bytes=send)
+        try:
+            client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))
+            client.set_request_handler(lambda msg: self._handle_request(msg, source_client=client))
+            queue = hub.subscribe_with_buffer(run_id)
+            reader = asyncio.create_task(self._reader_loop(run_id, queue, client))
+        except BaseException:
+            await await_cancellation_safe_cleanup(client.close())
+            raise
+        unsubscribe = getattr(hub, "unsubscribe", None)
+        if callable(unsubscribe):
+            reader.add_done_callback(lambda _: unsubscribe(run_id, queue))
+        return client, reader
+
+    @staticmethod
+    async def _stop_transport(client: ACPStreamClient, reader: asyncio.Task[None]) -> None:
+        """The reader owns client.close once started. Join it before stopping the run."""
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+        if reader.cancelled():  # A task cancelled before its first step never executes finally.
+            await client.close()
 
     def _validate_lima_strict_runtime_requirements(
         self,
@@ -515,18 +606,13 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         if not execute_enabled:
             raise ACPResponseError("SANDBOX_ENABLE_EXECUTION must be enabled for ACP sandbox sessions")
         runtime = self._configured_runtime()
-        self._validate_runtime_requirements(runtime)
-
         sandbox_service = _sandbox_default.sandbox_service
-
-        sandbox_session = None
-        status = None
         ssh_port: int | None = None
         ssh_key_priv: str | None = None
         ssh_key_pub: str | None = None
-        acp_session_id: str | None = None
 
-        try:
+        async with self._provisioning() as rollback:
+            await self._blocking(self._validate_runtime_requirements, runtime)
             # Create sandbox session
             sess_spec = SessionSpec(
                 runtime=runtime,
@@ -538,7 +624,13 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 workspace_group_id=workspace_group_id,
                 scope_snapshot_id=scope_snapshot_id,
             )
-            sandbox_session = sandbox_service.create_session(
+            sandbox_session = await self._blocking(
+                sandbox_service.create_session,
+                acquired=lambda session: rollback.push_async_callback(
+                    self._release_backend,
+                    sandbox_service.destroy_session,
+                    session.id,
+                ),
                 user_id=user_id,
                 spec=sess_spec,
                 spec_version="1.0",
@@ -554,8 +646,9 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             )
 
             if self.config.ssh_enabled:
-                ssh_key_priv, ssh_key_pub = self._generate_ssh_keypair()
+                ssh_key_priv, ssh_key_pub = await self._blocking(self._generate_ssh_keypair)
                 ssh_port = await self._allocate_ssh_port()
+                rollback.push_async_callback(self._release_ssh_port, ssh_port)
 
             merged_agent_env = {
                 **dict(self.config.agent_env or {}),
@@ -599,7 +692,11 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 scope_snapshot_id=scope_snapshot_id,
             )
 
-            status = sandbox_service.start_run_scaffold(
+            status = await self._blocking(
+                sandbox_service.start_run_scaffold,
+                acquired=lambda run: rollback.push_async_callback(
+                    self._release_backend, sandbox_service.cancel_run, run.id
+                ),
                 user_id=user_id,
                 spec=run_spec,
                 spec_version="1.0",
@@ -613,31 +710,9 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     "scope_snapshot_id": scope_snapshot_id,
                 },
             )
-        except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
-            if status is not None:
-                with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                    sandbox_service.cancel_run(status.id)
-            if sandbox_session is not None:
-                with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                    sandbox_service.destroy_session(sandbox_session.id)
-            if ssh_port is not None:
-                await self._release_ssh_port(ssh_port)
-            raise
-
-        hub = get_hub()
-        q = hub.subscribe_with_buffer(status.id)
-
-        async def _send_bytes(data: bytes) -> None:
-            hub.push_stdin(status.id, data, required=True)
-
-        client = ACPStreamClient(send_bytes=_send_bytes)
-        client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))
-        client.set_request_handler(lambda msg: self._handle_request(msg, source_client=client))
-
-        reader_task = asyncio.create_task(self._reader_loop(status.id, q, client))
-        session_registered = False
-
-        try:
+            self._ensure_running()
+            client, reader_task = await self._open_transport(status.id)
+            rollback.push_async_callback(self._stop_transport, client, reader_task)
             await client.start()
             init_result = await client.call(
                 "initialize",
@@ -654,7 +729,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     },
                 },
             )
-            self._agent_capabilities = init_result.result.get("agentCapabilities", {}) if init_result.result else {}
+            capabilities = init_result.result.get("agentCapabilities", {}) if init_result.result else {}
 
             # Always use container workspace root for ACP sessions
             session_new = await client.call(
@@ -669,7 +744,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             session_id = (session_new.result or {}).get("sessionId")
             if not session_id:
                 raise ACPResponseError("Missing sessionId in ACP sandbox response")
-            acp_session_id = str(session_id)
+            session_id = str(session_id)
 
             handle = SandboxSessionHandle(
                 session_id=session_id,
@@ -686,34 +761,24 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 ssh_host=self.config.ssh_host if self.config.ssh_enabled else None,
                 ssh_port=ssh_port if self.config.ssh_enabled else None,
                 ssh_private_key=ssh_key_priv if self.config.ssh_enabled else None,
-                agent_capabilities=self._agent_capabilities,
+                agent_capabilities=capabilities,
             )
 
-            async with self._sessions_lock:
+            async with self._session_lock(session_id):
+                if session_id in self._sessions:
+                    raise ACPResponseError("Duplicate ACP sandbox session ID")
+                try:
+                    await self._blocking(self._store_control_record, handle, required=True)
+                    self._ensure_running()
+                except BaseException:
+                    self._updates.pop(session_id, None)
+                    await await_cancellation_safe_cleanup(
+                        self._release_backend(self._delete_control_record, session_id)
+                    )
+                    raise
                 self._sessions[session_id] = handle
-
-            self._store_control_record(handle, required=True)
-            session_registered = True
+                self._agent_capabilities = capabilities
             return session_id
-        except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
-            with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                reader_task.cancel()
-            with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                await client.close()
-            if acp_session_id:
-                async with self._sessions_lock:
-                    self._sessions.pop(acp_session_id, None)
-                self._updates.pop(acp_session_id, None)
-                self._delete_control_record(acp_session_id)
-            with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                sandbox_service.cancel_run(status.id)
-            with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                sandbox_service.destroy_session(sandbox_session.id)
-            raise
-        finally:
-            if ssh_port is not None and not session_registered:
-                with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                    await self._release_ssh_port(ssh_port)
 
     async def prompt(
         self, session_id: str, prompt: list[dict[str, Any]], *,
@@ -865,8 +930,16 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         )
 
     async def close_session(self, session_id: str) -> None:
-        sess = await self._get_session(session_id, required=False)
-        control = self._load_control_record(session_id) if not sess else self._control_record_from_handle(sess)
+        async with self._session_lock(session_id):
+            await await_cancellation_safe_cleanup(self._close_session(session_id))
+
+    async def _close_session(self, session_id: str) -> None:
+        sess = self._sessions.get(session_id)
+        control = (
+            self._control_record_from_handle(sess)
+            if sess
+            else await self._blocking(self._load_control_record, session_id)
+        )
         if not sess and not control:
             return
         if sess:
@@ -875,13 +948,8 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 await self._retire_prompt_permissions(session_id, operation)
             with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
                 await _call_session_close_with_fallback(sess.client, session_id)
-            try:
-                if sess.reader_task:
-                    sess.reader_task.cancel()
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
-                pass
             with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                await sess.client.close()
+                await self._stop_transport(sess.client, sess.reader_task)
         run_id = str((control or {}).get("run_id") or "")
         sandbox_session_id = str((control or {}).get("sandbox_session_id") or "")
         ssh_port_raw = (control or {}).get("ssh_port")
@@ -889,24 +957,17 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             ssh_port = int(ssh_port_raw) if ssh_port_raw is not None else None
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
             ssh_port = None
-        try:
-            if run_id:
-                _sandbox_default.sandbox_service.cancel_run(run_id)
-        except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            if sandbox_session_id:
-                _sandbox_default.sandbox_service.destroy_session(sandbox_session_id)
-        except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
-            pass
+        if run_id:
+            await self._release_backend(_sandbox_default.sandbox_service.cancel_run, run_id)
+        if sandbox_session_id:
+            await self._release_backend(_sandbox_default.sandbox_service.destroy_session, sandbox_session_id)
         if ssh_port:
             await self._release_ssh_port(ssh_port)
-        async with self._sessions_lock:
-            self._sessions.pop(session_id, None)
+        self._sessions.pop(session_id, None)
         await self._close_session_websockets(session_id)
         self._updates.pop(session_id, None)
         self._clear_runtime_policy_session_state(session_id)
-        self._delete_control_record(session_id)
+        await self._release_backend(self._delete_control_record, session_id)
 
     def pop_updates(self, session_id: str, limit: int = 100) -> list[dict[str, Any]]:
         updates = []
@@ -1400,14 +1461,16 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"ACP sandbox reader loop error: {e}")
         finally:
-            await client.close()
+            with contextlib.suppress(asyncio.CancelledError):
+                await await_cancellation_safe_cleanup(client.close())
 
     async def _get_session_control_record(self, session_id: str) -> dict[str, Any] | None:
-        async with self._sessions_lock:
+        async with self._session_lock(session_id):
             sess = self._sessions.get(session_id)
-        if sess:
-            return self._control_record_from_handle(sess)
-        return self._load_control_record(session_id)
+            if sess:
+                return self._control_record_from_handle(sess)
+            row: dict[str, Any] | None = await self._blocking(self._load_control_record, session_id)
+            return row
 
     async def _attach_to_existing_session(self, control: dict[str, Any]) -> SandboxSessionHandle | None:
         session_id = str(control.get("id") or "")
@@ -1420,16 +1483,8 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
             return None
 
-        hub = get_hub()
-        q = hub.subscribe_with_buffer(run_id)
-
-        async def _send_bytes(data: bytes) -> None:
-            hub.push_stdin(run_id, data, required=True)
-
-        client = ACPStreamClient(send_bytes=_send_bytes)
-        client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))
-        client.set_request_handler(lambda msg: self._handle_request(msg, source_client=client))
-        reader_task = asyncio.create_task(self._reader_loop(run_id, q, client))
+        client, reader_task = await self._open_transport(run_id)
+        capabilities = self._agent_capabilities
         try:
             await client.start()
             with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
@@ -1450,12 +1505,12 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 )
                 caps = init_result.result.get("agentCapabilities", {}) if init_result.result else {}
                 if isinstance(caps, dict) and caps:
-                    self._agent_capabilities = caps
+                    capabilities = caps
+        except asyncio.CancelledError:
+            await await_cancellation_safe_cleanup(self._stop_transport(client, reader_task))
+            raise
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
-            with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                reader_task.cancel()
-            with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                await client.close()
+            await await_cancellation_safe_cleanup(self._stop_transport(client, reader_task))
             return None
 
         ssh_port_raw = control.get("ssh_port")
@@ -1463,9 +1518,6 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             ssh_port = int(ssh_port_raw) if ssh_port_raw is not None else None
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
             ssh_port = None
-        if ssh_port is not None:
-            async with self._ssh_ports_lock:
-                self._ssh_ports_in_use.add(ssh_port)
 
         return SandboxSessionHandle(
             session_id=session_id,
@@ -1478,49 +1530,42 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             ssh_host=(str(control.get("ssh_host")) if control.get("ssh_host") is not None else None),
             ssh_port=ssh_port,
             ssh_private_key=(
-                str(control.get("ssh_private_key"))
-                if control.get("ssh_private_key") is not None
-                else None
+                str(control.get("ssh_private_key")) if control.get("ssh_private_key") is not None else None
             ),
-            agent_capabilities=self._agent_capabilities,
+            agent_capabilities=capabilities,
             persona_id=(str(control.get("persona_id")) if control.get("persona_id") is not None else None),
             workspace_id=(str(control.get("workspace_id")) if control.get("workspace_id") is not None else None),
             workspace_group_id=(
-                str(control.get("workspace_group_id"))
-                if control.get("workspace_group_id") is not None
-                else None
+                str(control.get("workspace_group_id")) if control.get("workspace_group_id") is not None else None
             ),
             scope_snapshot_id=(
-                str(control.get("scope_snapshot_id"))
-                if control.get("scope_snapshot_id") is not None
-                else None
+                str(control.get("scope_snapshot_id")) if control.get("scope_snapshot_id") is not None else None
             ),
         )
 
     async def _get_session(self, session_id: str, required: bool = True) -> SandboxSessionHandle | None:
-        async with self._sessions_lock:
+        async with self._session_lock(session_id):
             sess = self._sessions.get(session_id)
-        if sess:
-            return sess
-
-        control = self._load_control_record(session_id)
-        if control:
-            restored = await self._attach_to_existing_session(control)
-            if restored is not None:
-                existing: SandboxSessionHandle | None = None
-                async with self._sessions_lock:
-                    existing = self._sessions.get(session_id)
-                    if existing is None:
+            if sess:
+                return sess
+            control = await self._blocking(self._load_control_record, session_id)
+            if control and not self._stopping:
+                async with self._provisioning() as rollback:
+                    restored = await self._attach_to_existing_session(control)
+                    if restored is not None:
+                        # Restoration owns only the local attachment, never the existing run.
+                        rollback.push_async_callback(self._stop_transport, restored.client, restored.reader_task)
+                        if restored.ssh_port is not None:
+                            async with self._ssh_ports_lock:
+                                if restored.ssh_port not in self._ssh_ports_in_use:
+                                    self._ssh_ports_in_use.add(restored.ssh_port)
+                                    rollback.push_async_callback(self._release_ssh_port, restored.ssh_port)
+                        await self._blocking(self._store_control_record, restored)
+                        self._ensure_running()
                         self._sessions[session_id] = restored
-                        existing = restored
-                if existing is not restored:
-                    with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                        restored.reader_task.cancel()
-                    with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
-                        await restored.client.close()
-                else:
-                    self._store_control_record(existing)
-                return existing
+                        if restored.agent_capabilities:
+                            self._agent_capabilities = restored.agent_capabilities
+                        return restored
 
         if required:
             raise ACPResponseError("Unknown session")
@@ -1564,7 +1609,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             for port in range(self.config.ssh_port_min, self.config.ssh_port_max + 1):
                 if port in self._ssh_ports_in_use:
                     continue
-                if not self._port_available(self.config.ssh_host, port):
+                if not await self._blocking(self._port_available, self.config.ssh_host, port):
                     continue
                 self._ssh_ports_in_use.add(port)
                 return port

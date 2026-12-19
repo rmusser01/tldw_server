@@ -56,6 +56,8 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 
 - Profile and runner discovery starts in `agent_registry.py` and `config.py`; endpoint handlers resolve the profile, call `get_runner_client()`, then delegate session creation, prompt sending, cancellation, fork, reconcile, or diagnostics to `runner_client.py`.
 - Local sessions are stdio process sessions. Sandboxed sessions are selected by runner configuration and routed through `sandbox_runner_client.py`, which owns sandbox lifecycle, SSH metadata, and bridge setup.
+- Each sandbox manager admits up to four synchronous lifecycle operations at a time to the event loop’s thread pool. Stream handling, port reservations and session publication stay on the loop. A session becomes visible after its control record is stored.
+- Cancellation while queued skips the operation. Once a worker starts, cancellation waits for its result so the manager can unwind acquired resources. Shutdown waits for pending opens to finish cleanup. A stalled backend can delay these waits. Failed restores release the local transport and keep the existing run and control record available for retry.
 - Session output is normalized into ACP event objects in `events.py`, published through `SessionEventBus`, and consumed by audit, checkpoint, metrics, replay, SSE, and WebSocket consumers under `consumers/`.
 - Scheduled ACP runs use the core Scheduler handler `app/core/Scheduler/handlers/acp.py`; keep that payload contract aligned with the endpoint run creation path.
 
