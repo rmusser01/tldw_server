@@ -299,8 +299,8 @@ def test_process_code_chunk_line_bounds_failure_log_is_sanitized(
     client_with_single_user,
     monkeypatch,
 ):
-    from tldw_Server_API.app.api.v1.endpoints.media import process_code as process_code_mod
     import tldw_Server_API.app.core.Chunking.chunker as chunker_mod
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import code_utils
 
     client, _ = client_with_single_user
     logger_stub = _LoggerStub()
@@ -336,7 +336,7 @@ def test_process_code_chunk_line_bounds_failure_log_is_sanitized(
         def chunk_text_with_metadata(self, *_args, **_kwargs):
             return [FakeChunkResult(text="console.log('hi');", metadata=FakeMetadata())]
 
-    monkeypatch.setattr(process_code_mod, "logger", logger_stub)
+    monkeypatch.setattr(code_utils, "logger", logger_stub)
     monkeypatch.setattr(chunker_mod, "Chunker", FakeChunker)
 
     files = [("files", ("script.js", b"console.log('hi');\n", "application/javascript"))]
