@@ -171,6 +171,7 @@ from .pg_migrations import (
     slides_archive_indexes_ready_pg,
     slides_archive_projection_ready_pg,
 )
+from .poller_claims import current_poller_claims
 from .resource_contracts import RESOURCE_METADATA_FIELDS, ResourceAdmission, ResourceAdmissionRequest, ResourceAttempt
 from .resource_policy import reject_resource_required, validate_resource_command
 from .tracing import job_span
@@ -7252,7 +7253,13 @@ class JobManager:
         conn = self._connect()
         acquired: dict[str, Any] | None = None
         cooperative_option = {"cooperative": True} if cooperative else {}
+        poller = current_poller_claims.get()
+        if poller is not None:
+            poller.begin()
         try:
+            # The gate may have closed during the earlier queue maintenance.
+            if JobManager._ACQUIRE_GATE_ENABLED:
+                return None
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
                     conn,
@@ -7363,6 +7370,8 @@ class JobManager:
                         pass
             return acquired
         finally:
+            if poller is not None:
+                poller.finish(self, worker_id, acquired)
             conn.close()
 
     def renew_job_lease(

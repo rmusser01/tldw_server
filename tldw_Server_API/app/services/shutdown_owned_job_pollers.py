@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from typing import Any
 
+import anyio
 from fastapi import FastAPI
 from loguru import logger
 
@@ -279,51 +280,47 @@ async def quiesce_owned_job_pollers_for_shutdown(
 ) -> None:
     """Optionally wait for active leases, then quiesce owned job pollers."""
     lease_wait_started = monotonic()
-    initial_active = 0
-    if wait_for_leases_sec > 0 and handles:
+    initial_active: int | None = 0
+    deadline = lease_wait_started + float(wait_for_leases_sec)
+
+    async def read_active() -> int | None:
+        """An unavailable count is unknown, unlike an observed idle queue."""
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return None
         try:
-            initial_active = max(int(count_active_processing()), 0)
-        except guard_exceptions:
-            initial_active = 0
-        if initial_active > 0:
-            deadline = monotonic() + float(wait_for_leases_sec)
-            active = initial_active
-            while active > 0:
-                remaining_sec = deadline - monotonic()
-                if remaining_sec <= 0:
-                    break
-                await asyncio_module.sleep(min(0.5, remaining_sec))
-                try:
-                    active = max(int(count_active_processing()), 0)
-                except guard_exceptions:
-                    active = 0
-            duration_ms = int((monotonic() - lease_wait_started) * 1000)
-            record_shutdown_timing_segment(
-                app,
-                "optional_lease_wait",
-                duration_ms,
-                skipped=False,
-                initial_active=initial_active,
-                wait_for_leases_sec=float(wait_for_leases_sec),
+            count = await asyncio.wait_for(
+                anyio.to_thread.run_sync(count_active_processing, limiter=probe_capacity, abandon_on_cancel=True),
+                timeout=remaining,
             )
-        else:
-            record_shutdown_timing_segment(
-                app,
-                "optional_lease_wait",
-                0,
-                skipped=True,
-                initial_active=0,
-                wait_for_leases_sec=float(wait_for_leases_sec),
-            )
-    else:
-        record_shutdown_timing_segment(
-            app,
-            "optional_lease_wait",
-            0,
-            skipped=True,
-            initial_active=0,
-            wait_for_leases_sec=float(wait_for_leases_sec),
-        )
+            return max(int(count), 0)
+        except asyncio.TimeoutError:
+            logger.warning("App Shutdown: local Jobs lease read reached the shutdown deadline")
+        except Exception as exc:  # noqa: BLE001 - diagnostics must not prevent cooperative stop.
+            logger.warning("App Shutdown: local Jobs lease count failed ({})", type(exc).__name__)
+        return None
+
+    if wait_for_leases_sec > 0 and handles:
+        # Request and Jobs workers may occupy both shared pools until we signal stop.
+        # Give this sequential probe one slot independent of either pool.
+        probe_capacity = anyio.CapacityLimiter(1)
+        initial_active = await read_active()
+        active = initial_active
+        while active:
+            remaining_sec = deadline - monotonic()
+            if remaining_sec <= 0:
+                break
+            await asyncio_module.sleep(min(0.5, remaining_sec))
+            active = await read_active()
+
+    record_shutdown_timing_segment(
+        app,
+        "optional_lease_wait",
+        int((monotonic() - lease_wait_started) * 1000) if initial_active != 0 else 0,
+        skipped=initial_active == 0,
+        initial_active=initial_active,
+        wait_for_leases_sec=float(wait_for_leases_sec),
+    )
 
     with timed_shutdown_segment(app, "job_poller_quiesce", poller_count=len(handles)):
         await stop_registered_job_pollers(app, handles)
