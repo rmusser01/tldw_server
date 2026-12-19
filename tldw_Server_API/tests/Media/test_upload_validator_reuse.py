@@ -1,5 +1,6 @@
 """Email and ebook requests reuse the configured native MIME detector."""
 
+from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +12,17 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Books import Book_Proce
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email import Email_Processing_Lib
 
 pytestmark = pytest.mark.integration
+
+
+def test_validator_fallback_tracks_configuration_and_respects_media_override(monkeypatch):
+    """A missing legacy export uses the current configured instance."""
+    exports = ModuleType("upload_exports")
+    original = validations_deps.file_validator_instance
+    configured = Mock()
+    monkeypatch.setattr(validations_deps, "file_validator_instance", configured)
+    assert validations_deps.resolve_media_file_validator(exports) is configured
+    monkeypatch.setattr(exports, "file_validator_instance", original, raising=False)
+    assert validations_deps.resolve_media_file_validator(exports) is original
 
 
 @pytest.fixture
