@@ -562,6 +562,8 @@ class ACPSessionStore:
         model: str | None = None,
         token_budget: int | None = None,
         auto_terminate_at_budget: bool = False,
+        *,
+        enforce_quota: bool = False,
     ) -> SessionRecord:
         d = self._db.register_session(
             session_id=session_id,
@@ -587,6 +589,7 @@ class ACPSessionStore:
             model=model,
             token_budget=token_budget,
             auto_terminate_at_budget=auto_terminate_at_budget,
+            enforce_quota=enforce_quota,
         )
         logger.debug("Registered ACP session {} for user {}", session_id, user_id)
         return self._dict_to_record(d)
