@@ -169,9 +169,7 @@
   "services/startup_mcp_validation.py": {"lines": 1, "predicates": 0, "reason": null},
   "services/startup_pre_core.py": {"lines": 5, "predicates": 0, "reason": null},
   "services/startup_recurring_schedulers.py": {"lines": 5, "predicates": 0, "reason": null},
-  "services/startup_service_tail.py": {"lines": 1, "predicates": 0, "reason": null},
   "services/startup_study_privilege_jobs_pollers.py": {"lines": 2, "predicates": 0, "reason": null},
-  "services/startup_tail_finalization.py": {"lines": 2, "predicates": 0, "reason": null},
   "services/startup_test_runtime_guard.py": {"lines": 4, "predicates": 0, "reason": null},
   "services/startup_worker_bootstrap.py": {"lines": 1, "predicates": 0, "reason": null},
   "services/worker_startup_policy.py": {"lines": 4, "predicates": 0, "reason": null}
