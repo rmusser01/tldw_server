@@ -27,6 +27,7 @@ const {
   const cyInstance = {
     on: vi.fn(),
     fit: vi.fn(),
+    minZoom: vi.fn(),
     destroy: vi.fn(),
     zoom: vi.fn(() => 1)
   }
@@ -331,6 +332,8 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
   }, 15000)
 
   it("has no core aria/name violations in the keyword picker modal state", async () => {
+    // Keep the lazy dialog host's import outside the picker lookup timeout.
+    await import("../NotesManagerOverlays")
     renderPage()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))

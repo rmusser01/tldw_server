@@ -44,10 +44,15 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
   vi.hoisted(() => {
     const handlers: Record<string, (event: CytoscapeTestEvent) => void> = {}
     let zoomLevel = 1
+    let minZoom = 0.2
     let panPosition = { x: 0, y: 0 }
     const instance = {
       on: vi.fn(),
       fit: vi.fn(),
+      minZoom: vi.fn((next?: number) => {
+        if (next !== undefined) minZoom = next
+        return minZoom
+      }),
       destroy: vi.fn(),
       zoom: vi.fn(),
       pan: vi.fn()
@@ -71,7 +76,7 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
     )
     instance.zoom.mockImplementation((next?: number) => {
       if (typeof next === "number") {
-        zoomLevel = next
+        zoomLevel = Math.max(minZoom, next)
         return instance
       }
       return zoomLevel
@@ -95,6 +100,7 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
       mockCyInstance: instance,
       resetCyState: () => {
         zoomLevel = 1
+        minZoom = 0.2
         panPosition = { x: 0, y: 0 }
         Object.keys(handlers).forEach((key) => delete handlers[key])
       }
@@ -333,6 +339,37 @@ describe("NotesGraphCanvas graph view", () => {
 
     unmount()
     expect(mockCyInstance.destroy).toHaveBeenCalled()
+  })
+
+  it("fits oversized layouts and restores the usual zoom floor when space allows", () => {
+    const ref = React.createRef<NotesGraphCanvasHandle>()
+    mockCyInstance.fit
+      .mockImplementationOnce(() => mockCyInstance.zoom(0.08))
+      .mockImplementationOnce(() => mockCyInstance.zoom(0.05))
+      .mockImplementationOnce(() => mockCyInstance.zoom(0.9))
+    render(
+      <NotesGraphCanvas
+        ref={ref}
+        graph={graph}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId="note:a"
+        visibleEdgeTypes={new Set(["manual"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+    expect(mockCyInstance.zoom()).toBe(0.08)
+    ref.current?.zoomOut()
+    expect(mockCyInstance.zoom()).toBe(0.08)
+    ref.current?.zoomIn()
+    expect(mockCyInstance.zoom()).toBeGreaterThan(0.08)
+    ref.current?.fit()
+    expect(mockCyInstance.zoom()).toBe(0.05)
+    ref.current?.fit()
+    expect(mockCyInstance.minZoom()).toBe(0.2)
+    expect(mockCyInstance.zoom()).toBe(0.9)
   })
 
   it("labels tag nodes and explains the node shapes (NL-14)", async () => {

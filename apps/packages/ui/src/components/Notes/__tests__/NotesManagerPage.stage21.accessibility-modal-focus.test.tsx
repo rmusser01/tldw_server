@@ -28,6 +28,7 @@ const {
   const cyInstance: Record<string, any> = {
     on: vi.fn(),
     fit: vi.fn(),
+    minZoom: vi.fn(),
     destroy: vi.fn(),
     zoom: vi.fn(() => 1)
   }
@@ -341,6 +342,8 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
   })
 
   it("closes keyword picker with Escape and restores focus to Browse tags trigger", async () => {
+    // Load the lazy dialog host before timing focus and dismissal, as in stage 20.
+    await import("../NotesManagerOverlays")
     renderPage()
 
     const browseButton = screen.getByRole("button", { name: "Browse tags" })

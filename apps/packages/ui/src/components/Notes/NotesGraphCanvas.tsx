@@ -19,6 +19,16 @@ import {
 
 cytoscape.use(dagre)
 
+const DEFAULT_MIN_ZOOM = 0.2
+
+const fitGraph = (cy: Core) => {
+  // Cytoscape clamps fit to minZoom. Let it measure the whole layout first,
+  // then prevent further zooming out past the overview on oversized graphs.
+  cy.minZoom(0.0001)
+  cy.fit(undefined, 40)
+  cy.minZoom(Math.min(DEFAULT_MIN_ZOOM, cy.zoom()))
+}
+
 export type NotesGraphCanvasHandle = {
   zoomIn: () => void
   zoomOut: () => void
@@ -129,9 +139,11 @@ const NotesGraphCanvas = React.forwardRef<
         },
         zoomOut: () => {
           const cy = cyRef.current
-          if (cy) cy.zoom(Math.max(0.2, cy.zoom() / 1.2))
+          if (cy) cy.zoom(cy.zoom() / 1.2)
         },
-        fit: () => cyRef.current?.fit(undefined, 40),
+        fit: () => {
+          if (cyRef.current) fitGraph(cyRef.current)
+        },
         focusNode: (nodeId) => {
           const cy = cyRef.current
           if (!cy) return
@@ -347,7 +359,7 @@ const NotesGraphCanvas = React.forwardRef<
           }
         ] as cytoscape.StylesheetJson,
         layout: layoutOptions(layout) as cytoscape.LayoutOptions,
-        minZoom: 0.2,
+        minZoom: DEFAULT_MIN_ZOOM,
         maxZoom: 2,
         wheelSensitivity: 0.2,
         boxSelectionEnabled: false,
@@ -383,7 +395,7 @@ const NotesGraphCanvas = React.forwardRef<
         event.target.removeClass("graph-label-hovered")
       )
       syncNodeState(cy)
-      cy.fit(undefined, 40)
+      fitGraph(cy)
       cyRef.current = cy
 
       return () => {
