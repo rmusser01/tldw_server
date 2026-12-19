@@ -426,12 +426,7 @@ class VNAssetGenerationWorker:
                         "parent_item_id": recipe.get("parent_item_id"),
                         "depth_kind": "prompted" if recipe.get("parent_item_id") else None,
                         "generation_job_id": _job_id(job),
-                        "source_prompt_snapshot": {
-                            key: recipe[key] for key in (
-                                "prompt", "negative_prompt", "token_estimates",
-                                "omitted_source_counts", "warnings",
-                            )
-                        },
+                        "source_prompt_snapshot": _prompt_snapshot(recipe),
                         "source_context_snapshot": {
                             "pack_id": pack_id, "slot_id": slot_id,
                             "batch_id": batch_id, "variant_index": variant_index,
@@ -1514,13 +1509,7 @@ class VNAssetGenerationWorker:
         if recipe.get("parent_item_id"):
             width, height = await asyncio.to_thread(depth_size, image.content, width, height)
 
-        prompt_snapshot = {
-            "prompt": recipe["prompt"],
-            "negative_prompt": recipe["negative_prompt"],
-            "token_estimates": recipe["token_estimates"],
-            "omitted_source_counts": recipe["omitted_source_counts"],
-            "warnings": recipe["warnings"],
-        }
+        prompt_snapshot = _prompt_snapshot(recipe)
         context_snapshot = {
             "pack_id": pack_id,
             "slot_id": slot_id,
@@ -2050,6 +2039,14 @@ def _local_model_state(config: Any) -> tuple[str, str | None]:
 
 def _path_digest(path: str | None) -> str | None:
     return sha256(path.encode("utf-8")).hexdigest() if path is not None else None
+
+
+def _prompt_snapshot(recipe: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the same frozen prompt fields when claiming and publishing a variant."""
+    return {
+        key: recipe[key]
+        for key in ("prompt", "negative_prompt", "token_estimates", "omitted_source_counts", "warnings")
+    }
 
 
 def _generation_shape(
