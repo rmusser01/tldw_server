@@ -1,5 +1,5 @@
 ---
-id: TASK-16562
+id: TASK-16564
 title: Resolve backend regressions in the dev to main 0.1.48 comparison
 status: In Progress
 labels:
@@ -27,6 +27,7 @@ No new ADR. Apply ADR-324 and keep release evidence and version changes on the p
 First cleanup batch brings the ACP, workspace, Drive, LSP and study repairs to dev with their tests, cleans obsolete suppressions and sorts imports. Version and release records stay on #5884. The Watchlists log-path regression reproduced separately, then all 48 Watchlists API tests passed. LSP tests passed 135 with 5 skips. Two architecture tests exceed inherited database ceilings. An independent measurement against origin/dev found identical counts.
 The requester explicitly waived the local Change summary for this dev cleanup. Full local comparison against main now passes Ruff (5,351 files) and mypy (2,180 files) and the suppression guard. Independent review identified stale endpoint import references used by tests. Notes auto-title reproduced AttributeError. Restore module identity for the two legacy imports and capture the other targets from their owning modules. Main also enforces architecture checks that exceed dev ceilings. Resolve these before refreshing #5884. Persona WebSocket, live API and suppression guard tests passed 230 cases.
 The isolated dev workflow passed 117 architecture tests and zero new Ruff or mypy findings across 946 and 755 files respectively with two missing stub packages supplied. Supported-version OpenAPI fingerprint and path union pass unchanged. The 229-case and 32-case reruns both pass. Prompt Studio completion now explicitly receives its provider success check. Remaining main-only architecture failures, PostgreSQL workspace checks, and the #5884 research workspace parity failure are tracked separately in the plan.
+Renumbered for #5890 because the earlier #5887 had already registered the previous ID. No change to the promotion scope or outstanding verification.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
