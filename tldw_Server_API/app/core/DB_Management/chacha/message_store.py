@@ -3075,6 +3075,79 @@ class MessageStore:
             logger.error("Database error fetching root messages for conversation {}: {}", conversation_id, e)
             raise
 
+    def get_message_tree_page(
+        self,
+        conversation_id: str,
+        *,
+        limit: int,
+        offset: int,
+        max_depth: int,
+        node_limit: int,
+    ) -> list[dict[str, Any]]:
+        """Select a depth-first page before fetching any message bodies.
+
+        Root pagination counts threads, while node_limit counts every displayed
+        message. One extra sibling ID detects truncation without fetching its
+        content. The parent index also lets leaves skip a separate child query.
+        """
+        selected: dict[str, bool] = {}
+
+        def visit(parent_id: str | None, depth: int) -> None:
+            remaining = node_limit - len(selected)
+            params: tuple[Any, ...]
+            if parent_id is None:
+                predicate = "m.parent_message_id IS NULL"
+                params = (conversation_id, min(limit, remaining), offset)
+            else:
+                predicate = "m.parent_message_id = ?"
+                params = (conversation_id, parent_id, remaining + 1, 0)
+            query = f"""
+                SELECT m.id, EXISTS (
+                    SELECT 1 FROM messages child
+                    WHERE child.parent_message_id = m.id
+                      AND child.conversation_id = m.conversation_id AND child.deleted = FALSE
+                ) AS has_children
+                FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                WHERE m.conversation_id = ? AND {predicate}
+                  AND m.deleted = FALSE AND c.deleted = FALSE
+                ORDER BY m.timestamp, m.last_modified, m.id
+                LIMIT ? OFFSET ?
+            """  # nosec B608
+            siblings = self._ctx.execute_query(query, params, read_only=True).fetchall()
+            for row in siblings:
+                if len(selected) >= node_limit:
+                    if parent_id is not None:
+                        selected[parent_id] = True
+                    break
+                message_id = self._row_value(row, "id")
+                selected[message_id] = False
+                if self._row_value(row, "has_children", 1):
+                    if depth >= max_depth or len(selected) >= node_limit:
+                        selected[message_id] = True
+                    else:
+                        visit(message_id, depth + 1)
+
+        visit(None, 1)
+        message_ids = list(selected)
+        records: dict[str, dict[str, Any]] = {}
+        # Bound the number of bind parameters even for custom caps above SQLite's limit.
+        for start in range(0, len(message_ids), 400):
+            batch = message_ids[start : start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            query = f"""
+                SELECT m.id, m.parent_message_id, m.sender, m.content, m.timestamp
+                FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                WHERE m.conversation_id = ? AND m.id IN ({placeholders})
+                  AND m.deleted = FALSE AND c.deleted = FALSE
+            """  # nosec B608
+            cursor = self._ctx.execute_query(query, (conversation_id, *batch), read_only=True)
+            for row in cursor.fetchall():
+                record = dict(row)
+                message_id = record["id"]
+                record["truncated"] = selected[message_id]
+                records[message_id] = record
+        return [records[mid] for mid in message_ids if mid in records]
+
     def get_messages_for_conversation_by_parent_ids(
         self,
         conversation_id: str,
