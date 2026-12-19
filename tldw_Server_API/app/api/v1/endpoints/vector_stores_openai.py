@@ -581,6 +581,8 @@ async def update_vector_store(
         stats = await adapter.get_collection_stats(store_id)
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
         raise HTTPException(404, detail="Vector store not found") from exc
+    if payload.metadata and {"embedding_model", "embedding_provider"} & payload.metadata.keys():
+        raise HTTPException(400, detail="Vector store embedding identity is read-only")
     saved = _catalog.details(uid, store_id)
     original = _projection(store_id, stats, saved)
     before = original["metadata"]
