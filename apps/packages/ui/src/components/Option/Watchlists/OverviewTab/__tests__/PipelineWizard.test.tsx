@@ -237,6 +237,21 @@ describe("PipelineWizard", () => {
     expect(inDialog().getByTestId("audio-provider-notice")).toBeInTheDocument()
   })
 
+  it.each([["", "Server default"], ["custom-speech", "custom-speech"]])(
+    "explains the requested provider and unknowns before enabling audio (%s)", (provider, label) => {
+      renderWizard({
+        initialStep: "briefing",
+        initialDraft: { ...sportscastDraft, audioEnabled: false, audioProvider: provider }
+      })
+      const audio = inDialog().getByRole("switch", { name: "Audio" })
+      expect(audio).not.toBeChecked()
+      expect(audio).toHaveAccessibleDescription(expect.stringContaining(label))
+      expect(audio).toHaveAccessibleDescription(/60 seconds/)
+      expect(audio).toHaveAccessibleDescription(/cost.*capacity.*location/i)
+      expect(audio).toHaveAccessibleDescription(/hosted providers/i)
+    }
+  )
+
   it("requires a successful current-draft audio test before activation", async () => {
     const props = renderWizard({ initialStep: "test", initialDraft: sportscastDraft })
     const activate = inDialog().getByRole("button", { name: "Activate schedule" })

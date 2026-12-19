@@ -1482,11 +1482,19 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             <div className="flex min-h-11 items-center justify-between gap-3 rounded-lg border border-border bg-surface p-3">
               <div>
                 <p className="m-0 font-medium text-text">{t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")}</p>
-                <p className="m-0 text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.fields.audioHelp", "Add a playable spoken version.")}</p>
+                <div id="pipeline-speech-details" className="space-y-1 break-words text-sm text-text-muted">
+                  <p className="m-0">{t("watchlists:overview.pipelineSetup.processing.beforeAudio",
+                    "Requested speech provider · {{provider}}. Samples run up to 60 seconds.", {
+                      provider: draft.audioProvider.trim() || t("watchlists:overview.pipelineSetup.processing.default", "Server default")
+                    })}</p>
+                  <p className="m-0">{t("watchlists:overview.pipelineSetup.processing.speechLimits",
+                    "Cost, available capacity and processing location are unknown. Hosted providers may receive report text.")}</p>
+                </div>
               </div>
               <Switch
                 className={TOUCH_TARGET_CLASS}
                 aria-label={t("watchlists:overview.pipelineSetup.fields.includeAudio", "Audio")}
+                aria-describedby="pipeline-speech-details"
                 checked={draft.audioEnabled}
                 onChange={(checked) => updateDraft({
                   audioEnabled: checked,
@@ -1497,7 +1505,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 })}
               />
             </div>
-            <AudioProviderNotice preserveContext />
+            <AudioProviderNotice preserveContext provider={draft.audioProvider.trim()} />
             {showEditorialAudioControls && (
               <>
                 <Radio.Group

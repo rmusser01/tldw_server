@@ -8,6 +8,7 @@ import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
 interface AudioProviderNoticeProps {
   /** Open settings in a new tab so unsaved wizard/form state is never lost. */
   preserveContext?: boolean
+  provider?: string
 }
 
 /**
@@ -15,11 +16,12 @@ interface AudioProviderNoticeProps {
  * An unknown state stays quiet: the sample test decides.
  */
 export const AudioProviderNotice: React.FC<AudioProviderNoticeProps> = ({
-  preserveContext = false
+  preserveContext = false,
+  provider
 }) => {
   const { t } = useTranslation(["watchlists"])
   const navigate = useNavigate()
-  const { ttsHealthState } = useTldwAudioStatus()
+  const { ttsHealthState } = useTldwAudioStatus({ ttsProvider: provider })
   if (ttsHealthState !== "unavailable" && ttsHealthState !== "unhealthy") return null
 
   const actionLabel = t("watchlists:audioProvider.action", "Open speech settings")

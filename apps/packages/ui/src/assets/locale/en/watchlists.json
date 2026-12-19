@@ -684,6 +684,8 @@
       "feedSearch": "Search feeds by name or URL",
       "feedCount": "{{visible}} of {{total}} feeds shown · {{count}} selected",
       "processing": {
+        "beforeAudio": "Requested speech provider · {{provider}}. Samples run up to 60 seconds.",
+        "speechLimits": "Cost, available capacity and processing location are unknown. Hosted providers may receive report text.",
         "text": "Template rendering uses {{template}} by name. Changes to the template can affect future reports. A language model may not be needed.",
         "audio": "Speech provider requested · {{provider}}. Model · {{model}}. Samples run up to 60 seconds. Turn off audio in Briefing for text only.",
         "default": "Server default",
