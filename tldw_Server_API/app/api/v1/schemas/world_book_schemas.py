@@ -17,8 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class WorldBookEntryBase(BaseModel):
     """Base schema for world book entries."""
-    keywords: list[str] = Field(..., min_length=1, description="Keywords to match")
-    content: str = Field(..., min_length=1, description="Content to inject when matched")
+
+    keywords: list[str] = Field(..., description="Stored keywords. Legacy blank keywords are ignored during matching.")
+    content: str = Field(..., description="Content to inject when matched. May be empty after editing.")
     group: Optional[str] = Field(
         None,
         max_length=120,
@@ -42,20 +43,23 @@ class WorldBookEntryBase(BaseModel):
 
 class WorldBookEntryCreate(WorldBookEntryBase):
     """Schema for creating a world book entry."""
-    pass
+
+    keywords: list[str] = Field(..., min_length=1, description="Nonblank keywords to match")
+    content: str = Field(..., min_length=1, description="Content to inject when matched")
 
 
 class WorldBookEntryUpdate(BaseModel):
     """Schema for updating a world book entry."""
-    keywords: Optional[list[str]] = Field(None, description="New keywords")
-    content: Optional[str] = Field(None, description="New content (empty string allowed; validated server-side)")
+
+    keywords: Optional[list[str]] = Field(None, description="Replacement list of one or more nonblank keywords")
+    content: Optional[str] = Field(None, description="Send an empty string to clear the content")
     group: Optional[str] = Field(None, max_length=120, description="New entry group/category label")
     appendable: Optional[bool] = Field(None, description="New appendable flag")
     recursive_scanning: Optional[bool] = Field(None, description="New recursive source flag")
     priority: Optional[int] = Field(None, description="New priority")
     enabled: Optional[bool] = Field(None, description="New enabled status")
     case_sensitive: Optional[bool] = Field(None, description="New case sensitivity")
-    regex_match: Optional[bool] = Field(None, description="New regex match setting")
+    regex_match: Optional[bool] = Field(None, description="Enabling regex validates the new or stored keywords")
     whole_word_match: Optional[bool] = Field(None, description="New whole word match setting")
     metadata: Optional[dict[str, Any]] = Field(None, description="New metadata")
 
