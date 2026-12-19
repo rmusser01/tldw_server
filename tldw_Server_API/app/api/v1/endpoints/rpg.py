@@ -8,14 +8,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
-from fastapi.security import HTTPAuthorizationCredentials
 from starlette.concurrency import run_in_threadpool
 
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
-import tldw_Server_API.app.core.AuthNZ.database as _database
 import tldw_Server_API.app.core.RAG.rag_service.database_retrievers as _database_retrievers
-import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -27,6 +23,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner, get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.rpg_answer import enforce_answer_mode_generation_controls
 from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
     RPGAuthoritySettingsReplaceRequest,
     RPGCampaignCreateRequest,
@@ -62,7 +59,6 @@ from tldw_Server_API.app.api.v1.schemas.rpg_schemas import (
     RPGSnapshotRebuildResponse,
     RPGSnapshotResponse,
 )
-from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -85,16 +81,6 @@ RPG_SESSIONS_READ = "rpg.sessions.read"
 RPG_SESSIONS_MANAGE = "rpg.sessions.manage"
 RPG_PROPOSALS_REVIEW = "rpg.proposals.review"
 MEDIA_READ = "media.read"
-CHAT_COMPLETIONS = "chat.completions"
-CHAT_CREATE_RATE_LIMIT = "chat.create"
-
-_answer_mode_permission_guard = RequirePermission(CHAT_COMPLETIONS)
-_answer_mode_scope_guard = TokenScopeGuard(
-    "any",
-    require_if_present=True,
-    endpoint_id=CHAT_COMPLETIONS,
-    count_as="call",
-)
 
 
 def _read_dependencies(*scopes: str) -> list[Any]:
@@ -112,25 +98,6 @@ def _write_dependencies(*scopes: str) -> list[Any]:
     """Build standard write dependency guards for RPG route scopes."""
 
     return _read_dependencies(*scopes)
-
-
-async def _enforce_answer_mode_generation_controls(
-    request: Request,
-    principal: AuthPrincipal,
-) -> None:
-    """Apply chat permission, token-scope, budget, and rate controls for answer mode."""
-
-    await _answer_mode_permission_guard(principal)
-    await _answer_mode_scope_guard(request, credentials=_bearer_credentials_from_request(request))
-    await _llm_budget_guard.enforce_llm_budget(request)
-    await _auth_deps.enforce_rbac_rate_limit(request, CHAT_CREATE_RATE_LIMIT, await _database.get_db_pool())
-
-
-def _bearer_credentials_from_request(request: Request) -> HTTPAuthorizationCredentials | None:
-    """Extract bearer credentials from a FastAPI request if present."""
-
-    token = bearer_credential(request.headers.get("Authorization"))
-    return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token) if token else None
 
 
 def _owner_user_id(current_user: User) -> int:
@@ -340,7 +307,7 @@ async def lookup_rules(
     """Run scoped rules lookup or answer mode for an RPG session."""
 
     if request.mode == "answer":
-        await _enforce_answer_mode_generation_controls(http_request, principal)
+        await enforce_answer_mode_generation_controls(http_request, principal)
     try:
         return RPGRulesLookupResponse.model_validate(
             jsonable_encoder(

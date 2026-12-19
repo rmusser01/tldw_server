@@ -13,7 +13,7 @@ import contextlib
 import ipaddress
 import os
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -25,11 +25,23 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.ip_allowlist as _ip_allowlist
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.settings as _settings
+import tldw_Server_API.app.core.AuthNZ.websocket_session_auth as _websocket_session_auth
+import tldw_Server_API.app.core.MCP_unified as _MCP_unified
+import tldw_Server_API.app.core.MCP_unified.auth.jwt_manager as _jwt_manager
+import tldw_Server_API.app.core.MCP_unified.server as _server
+import tldw_Server_API.app.core.Security.url_validation as _url_validation
+import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.API_Deps.mcp_deps import get_mcp_server_dep
+from tldw_Server_API.app.api.v1.API_Deps.rpg_answer import enforce_answer_mode_generation_controls
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import ToolCatalogResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE, SYSTEM_LOGS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -57,6 +69,7 @@ from tldw_Server_API.app.core.MCP_unified.monitoring.metrics import get_metrics_
 from tldw_Server_API.app.core.MCP_unified.protocol import _trusted_compat_claims_metadata
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
 from tldw_Server_API.app.core.MCP_unified.security.request_guards import enforce_http_security
+from tldw_Server_API.app.core.MCP_unified.transport.rpg_answer import rpg_answer_guard
 from tldw_Server_API.app.core.Security.standalone_html_request_guard import (
     match_standalone_request_route,
     standalone_request_validation_response,
@@ -66,17 +79,6 @@ from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     get_app_standalone_html_validation_pool,
 )
 from tldw_Server_API.app.services import admin_tool_catalog_service
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.ip_allowlist as _ip_allowlist
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
-import tldw_Server_API.app.core.AuthNZ.settings as _settings
-import tldw_Server_API.app.core.AuthNZ.websocket_session_auth as _websocket_session_auth
-import tldw_Server_API.app.core.MCP_unified as _MCP_unified
-import tldw_Server_API.app.core.MCP_unified.auth.jwt_manager as _jwt_manager
-import tldw_Server_API.app.core.MCP_unified.server as _server
-import tldw_Server_API.app.core.Security.url_validation as _url_validation
-import tldw_Server_API.app.core.testing as _testing
 
 _MCP_UNIFIED_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -369,6 +371,26 @@ class McpAuthContext:
             user=self.user,
             api_key_info=self.api_key_info,
         )
+
+
+@contextlib.contextmanager
+def _rpg_answer_controls(request: Request, auth: McpAuthContext) -> Iterator[None]:
+    """Bind the authenticated HTTP principal for each executed RPG answer."""
+    principal = auth.principal
+
+    async def authorize(user_id: str | None) -> None:
+        if principal is None or principal.user_id is None or str(principal.user_id) != user_id:
+            raise PermissionError("RPG answers require an authenticated principal")
+        try:
+            await enforce_answer_mode_generation_controls(request, principal)
+        except HTTPException as exc:
+            raise PermissionError("RPG answer generation denied") from exc
+
+    token = rpg_answer_guard.set(authorize)
+    try:
+        yield
+    finally:
+        rpg_answer_guard.reset(token)
 
 
 def _principal_to_token_data(principal: AuthPrincipal) -> Optional[TokenData]:
@@ -1022,13 +1044,14 @@ async def mcp_request(
     if safe_config:
         metadata["safe_config"] = safe_config
 
-    resp_obj = await server.handle_http_request(
-        request_plan.request,
-        client_id=client_id,
-        user_id=derived_user_id,
-        metadata=metadata or None,
-        server_auth_scope=auth.execution_scope,
-    )
+    with _rpg_answer_controls(http_request, auth):
+        resp_obj = await server.handle_http_request(
+            request_plan.request,
+            client_id=client_id,
+            user_id=derived_user_id,
+            metadata=metadata or None,
+            server_auth_scope=auth.execution_scope,
+        )
     if request_plan.is_notification:
         return Response(status_code=204)
     if resp_obj is None:
@@ -1128,13 +1151,14 @@ async def mcp_request_batch(
 
     server_responses: list[MCPResponse] = []
     if batch_plan.requests:
-        handled_responses = await server.handle_http_batch(
-            batch_plan.requests,
-            client_id=client_id,
-            user_id=derived_user_id,
-            metadata=metadata or None,
-            server_auth_scope=auth.execution_scope,
-        )
+        with _rpg_answer_controls(http_request, auth):
+            handled_responses = await server.handle_http_batch(
+                batch_plan.requests,
+                client_id=client_id,
+                user_id=derived_user_id,
+                metadata=metadata or None,
+                server_auth_scope=auth.execution_scope,
+            )
         if handled_responses:
             server_responses.extend(item for item in handled_responses if item.id is not None)
 
@@ -1481,12 +1505,13 @@ async def execute_tool(
 
     derived_user_id = _get_derived_user_id(user)
 
-    response = await server.handle_http_request(
-        mcp_request,
-        user_id=derived_user_id,
-        metadata=metadata or None,
-        server_auth_scope=auth.execution_scope,
-    )
+    with _rpg_answer_controls(http_request, auth):
+        response = await server.handle_http_request(
+            mcp_request,
+            user_id=derived_user_id,
+            metadata=metadata or None,
+            server_auth_scope=auth.execution_scope,
+        )
 
     if response is None:
         logger.error("MCP server returned no response for tools/call", tool=request.tool_name)
