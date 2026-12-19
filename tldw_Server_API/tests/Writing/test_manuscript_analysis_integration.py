@@ -760,3 +760,33 @@ def test_concurrent_manuscript_mutation_discards_obsolete_analysis(client, mutat
         response = request.result(timeout=20)
     assert response.status_code == 409, response.text
     assert client.get(f"{PREFIX}/projects/{project_id}/analyses").json()["total"] == 0
+
+
+@pytest.mark.parametrize("client", ["sqlite", "postgresql"], indirect=True)
+def test_partial_analysis_records_exact_coverage_per_prompt(client):
+    project, chapter, _ = _create_project_chapter_scene(client)
+    for index, text in enumerate(["A" * 9000, "BETWEEN", "B" * 4000, "HIDDEN_ENDING"], 1):
+        response = client.post(
+            f"{PREFIX}/chapters/{chapter}/scenes",
+            json={"title": str(index), "sort_order": index, "content_plain": text},
+        )
+        assert response.status_code == 201, response.text
+    provider = AsyncMock(
+        side_effect=[
+            _mock_llm_response(_pacing_json()),
+            _mock_llm_response(_plot_holes_json()),
+            _mock_llm_response(_consistency_json()),
+        ]
+    )
+    with patch(f"{_LLM_MODULE}.perform_chat_api_call_async", provider):
+        mixed = client.post(f"{PREFIX}/chapters/{chapter}/analyze", json={"analysis_types": ["pacing", "plot_holes"]})
+        whole = client.post(f"{PREFIX}/projects/{project}/analyze/consistency", json={})
+    assert mixed.status_code == whole.status_code == 200, (mixed.text, whole.text)
+    prompts = [call.kwargs["messages"][0]["content"] for call in provider.await_args_list]
+    assert ["BETWEEN" in prompt for prompt in prompts] == [False, True, True]
+    assert all("HIDDEN_ENDING" not in prompt for prompt in prompts)
+    saved = client.get(f"{PREFIX}/projects/{project}/analyses").json()["analyses"]
+    assert len(saved) == 3
+    for row in mixed.json() + whole.json() + saved:
+        expected = 8000 if row["analysis_type"] == "pacing" else 12000
+        assert row["result"]["coverage"] == {"partial": True, "text_prefix_chars": expected}
