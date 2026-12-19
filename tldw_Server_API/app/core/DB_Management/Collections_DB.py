@@ -6061,15 +6061,31 @@ class CollectionsDatabase:
             source += " AND COALESCE(NULLIF(h.color, ''), 'yellow') = ?"
             params.append(color)
         term = (q or "").strip().lower()
-        if term:
-            if self.backend_type == BackendType.SQLITE:
-                source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            else:
-                source += " AND STRPOS(LOWER(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            params.append(term)
-
         offset = (page - 1) * size
         with self._read_snapshot() as connection:
+            if term:
+                if self.backend_type == BackendType.SQLITE:
+                    source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
+                else:
+                    # PostgreSQL's C locale only lowers ASCII. Prefer the ICU root
+                    # locale, then a UTF-8 libc locale on builds without ICU.
+                    collations = self.backend.execute(
+                        """SELECT to_regcollation('pg_catalog."und-x-icu"') IS NOT NULL AS icu,
+                                  to_regcollation('pg_catalog."C.UTF-8"') IS NOT NULL AS c_utf8,
+                                  to_regcollation('pg_catalog."C.utf8"') IS NOT NULL AS c_utf8_linux""",
+                        connection=connection,
+                    ).first
+                    if collations is None:
+                        raise DatabaseError("Could not determine PostgreSQL highlight search collation")
+                    collation = ""
+                    if collations["icu"]:
+                        collation = ' COLLATE pg_catalog."und-x-icu"'
+                    elif collations["c_utf8"]:
+                        collation = ' COLLATE pg_catalog."C.UTF-8"'
+                    elif collations["c_utf8_linux"]:
+                        collation = ' COLLATE pg_catalog."C.utf8"'
+                    source += f" AND STRPOS(LOWER((h.quote || ' ' || COALESCE(h.note, '')){collation}), ?) > 0"
+                params.append(term)
             total = int(self.backend.execute("SELECT COUNT(*) " + source, tuple(params), connection=connection).scalar)
             if offset >= total:
                 return [], total
