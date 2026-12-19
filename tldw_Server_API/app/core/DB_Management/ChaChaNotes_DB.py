@@ -1335,8 +1335,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 103  # Join the Chat catalog after preserving both Sync outbox histories
-    _POSTGRES_SCHEMA_VERSION = 109
+    _CURRENT_SCHEMA_VERSION = 104  # Index Sync projections after the Chat catalog upgrade
+    _POSTGRES_SCHEMA_VERSION = 110
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3494,6 +3494,10 @@ class CharactersRAGDB:
                 script=False,
                 commit=True,
             )
+            if force and self._CURRENT_SCHEMA_VERSION >= 104:
+                from .chacha.migrations import sqlite_steps
+
+                self.execute_query(sqlite_steps.SYNC_MESSAGE_METADATA_INDEX, commit=True)
             self._message_metadata_table_ready = True
             return
 
@@ -3509,6 +3513,10 @@ class CharactersRAGDB:
                 """,
                 connection=connection,
             )
+            if force and self._POSTGRES_SCHEMA_VERSION >= 110:
+                from .chacha.migrations import postgres_steps
+
+                self.backend.execute(postgres_steps.SYNC_MESSAGE_METADATA_INDEX, connection=connection)
             self._message_metadata_table_ready = True
             return
 
