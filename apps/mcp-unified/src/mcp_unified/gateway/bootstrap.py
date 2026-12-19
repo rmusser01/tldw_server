@@ -13,7 +13,11 @@ from mcp_unified.policy_grants import PolicyGrantStore
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.profiles.presets import duplicate_builtin_preset
 from mcp_unified.profiles.resolver import AssignmentBackedProfileResolver
-from mcp_unified.profiles.store import InMemoryProfileAssignmentStore, InMemoryProfileStore
+from mcp_unified.profiles.store import (
+    InMemoryProfileAssignmentStore,
+    InMemoryProfileStore,
+    ProfileAlreadyExistsError,
+)
 
 from .external_runtime_adapter import ExternalRuntimeGatewayRuntime
 from .profile_runtime import ProfileAwareGatewayRuntime
@@ -72,28 +76,41 @@ async def bootstrap_profile_gateway(
         else InMemoryProfileAssignmentStore()
     )
     metadata = (
-        store_metadata
-        if store_metadata is not None
-        else GatewayProfileStoreMetadata(kind="memory", persistent=False)
+        store_metadata if store_metadata is not None else GatewayProfileStoreMetadata(kind="memory", persistent=False)
     )
     for profile in profiles or ():
-        await store.upsert_profile(_validate_profile(profile))
+        configured = _validate_profile(profile)
+        if configured.id == default_preset_id:
+            raise ValueError(
+                f"Cannot seed MCP profile preset '{default_preset_id}': "
+                f"profile id '{configured.id}' already exists in the configured profiles"
+            )
+        await store.upsert_profile(configured)
 
     seeded_profile_ids: tuple[str, ...] = ()
     resolved_default_profile_id = default_profile_id
     if default_preset_id is not None:
         resolved_default_profile_id = default_profile_id or default_preset_id
-        if await store.get_profile(default_preset_id) is not None:
-            raise ValueError(
-                f"Cannot seed MCP profile preset '{default_preset_id}': "
-                f"profile id '{default_preset_id}' already exists"
-            )
-        preset_profile = duplicate_builtin_preset(
-            default_preset_id,
-            profile_id=default_preset_id,
-        )
-        await store.upsert_profile(preset_profile)
-        seeded_profile_ids = (preset_profile.id,)
+        preset_profile = duplicate_builtin_preset(default_preset_id, profile_id=default_preset_id)
+        try:
+            await store.create_profile(preset_profile)
+        except ProfileAlreadyExistsError as exc:
+            # Another startup may have seeded this profile. Keep its edits even
+            # if the bundled preset has since moved to a newer version.
+            existing = await store.get_profile(default_preset_id)
+            if (
+                existing is None
+                or existing.preset_id != default_preset_id
+                or existing.provenance.get("source") != "builtin_preset"
+                or existing.provenance.get("preset_id") != default_preset_id
+                or existing.provenance.get("duplicated") is not True
+            ):
+                raise ValueError(
+                    f"Cannot seed MCP profile preset '{default_preset_id}': "
+                    f"profile id '{default_preset_id}' already exists without matching preset provenance"
+                ) from exc
+        else:
+            seeded_profile_ids = (preset_profile.id,)
 
     resolver = AssignmentBackedProfileResolver(
         store,
