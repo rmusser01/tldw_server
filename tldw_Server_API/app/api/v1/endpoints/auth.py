@@ -196,6 +196,7 @@ from tldw_Server_API.app.services.auth_service import (
 from tldw_Server_API.app.services.auth_service import (
     verify_user_email_once as _svc_verify_user_email_once,
 )
+from tldw_Server_API.app.services import admin_system_ops_service
 from tldw_Server_API.app.services.registration_service import RegistrationService
 from tldw_Server_API.app.services.storage_quota_service import resolved_storage_quota_mb
 import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
@@ -4019,6 +4020,9 @@ async def register(
             email=payload.email,
             password=payload.password,
             registration_code=payload.registration_code,
+            invitation_token=(
+                payload.invitation_token.get_secret_value() if payload.invitation_token is not None else None
+            ),
         )
 
         logger.info(f"New user registered: {user_info['username']} (ID: {user_info['user_id']})")
@@ -4038,6 +4042,10 @@ async def register(
                 api_key_value = key_result.get('key')
         except MandatoryAuditWriteError as exc:
             rollback_ok = await registration_service.rollback_user_registration(int(user_info["user_id"]))
+            if rollback_ok and payload.invitation_token is not None:
+                await asyncio.to_thread(
+                    admin_system_ops_service.release_registration_invitation, user_uuid=user_info["uuid"],
+                )
             logger.error(
                 "Mandatory audit write failed while auto-generating default API key for new user {} (rollback_ok={}): {}",
                 user_info["user_id"],

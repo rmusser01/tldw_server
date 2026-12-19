@@ -8,7 +8,7 @@ from uuid import UUID
 
 #
 # 3rd-party imports
-from pydantic import BaseModel, EmailStr, Field, SecretStr, field_validator
+from pydantic import AliasChoices, BaseModel, EmailStr, Field, SecretStr, field_validator
 
 #
 # Local imports
@@ -47,6 +47,11 @@ class RegisterRequest(BaseModel):
         ...,
         min_length=10,
         description="Password (min 10 chars, must include upper, lower, number, special)"
+    )
+    invitation_token: SecretStr | None = Field(
+        None,
+        validation_alias=AliasChoices("invitation_token", "token"),
+        description="One-time token from an administrator invitation link. Send instead of registration_code.",
     )
     registration_code: Optional[str] = Field(
         None,
