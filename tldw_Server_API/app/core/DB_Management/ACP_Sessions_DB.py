@@ -1359,6 +1359,11 @@ class ACPSessionsDB:
     # Message recording
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def message_bootstrap_ready(role: object, content: object) -> bool:
+        """Only nonblank roles and stored text can be replayed into a fork."""
+        return bool(str(role or "").strip()) and isinstance(content, str) and bool(content.strip())
+
     @classmethod
     def select_assistant_text(cls, result: dict[str, Any], assistant_text: str | None = None) -> str:
         """Choose legacy final content first, then exact captured native text."""
@@ -1398,10 +1403,12 @@ class ACPSessionsDB:
             next_idx: int = row[0] + 1 if row else 0
 
             inserted = 0
+            ready = True
             # Insert user messages from prompt
             for msg in prompt:
                 role = msg.get("role", "user")
                 content = self._normalize_text_content(msg.get("content")) or ""
+                ready = ready and self.message_bootstrap_ready(role, content)
                 conn.execute(
                     "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)"
                     " VALUES (?, ?, ?, ?, ?, ?)",
@@ -1412,6 +1419,7 @@ class ACPSessionsDB:
 
             # Insert assistant response
             assistant_text = self.select_assistant_text(result, assistant_text)
+            ready = ready and self.message_bootstrap_ready("assistant", assistant_text)
             conn.execute(
                 "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
@@ -1423,10 +1431,11 @@ class ACPSessionsDB:
             p_tokens, c_tokens, t_tokens = _reported_usage(result)
             _add_daily_usage(conn, session_id, now[:10], p_tokens, c_tokens, t_tokens)
 
-            # Update session counters
+            # A later valid exchange cannot repair an earlier gap in the transcript.
             conn.execute(
                 """
                 UPDATE sessions SET
+                    bootstrap_ready = CASE WHEN ? THEN bootstrap_ready ELSE 0 END,
                     message_count = message_count + ?,
                     prompt_tokens = prompt_tokens + ?,
                     completion_tokens = completion_tokens + ?,
@@ -1434,7 +1443,7 @@ class ACPSessionsDB:
                     last_activity_at = ?
                 WHERE session_id = ?
                 """,
-                (inserted, p_tokens, c_tokens, t_tokens, now, session_id),
+                (ready, inserted, p_tokens, c_tokens, t_tokens, now, session_id),
             )
             conn.commit()
         except Exception:
