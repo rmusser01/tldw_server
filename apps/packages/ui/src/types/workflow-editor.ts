@@ -465,6 +465,10 @@ export interface HumanApprovalRequest {
   nodeName: string
   promptMessage: string
   dataToReview: unknown
+  /** True when the server cut the data short. */
+  dataTruncated?: boolean
+  /** Names what the data is, e.g. `Output of "Log"` or "Run inputs". */
+  reviewLabel: string
   editableFields?: string[]
   allowEdit: boolean
   createdAt: number

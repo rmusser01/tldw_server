@@ -231,6 +231,100 @@ describe("workflow editor server integration", () => {
     expect(screen.queryByText(/__status__/)).not.toBeInTheDocument()
   })
 
+  describe("approval card", () => {
+    const approvalNodes = [
+      nodes[0],
+      { id: "greet", type: "step", position: { x: 200, y: 0 }, data: { label: "Log", stepType: "log", config: { message: "Hello" } } },
+      { id: "review", type: "step", position: { x: 400, y: 0 }, data: { label: "Review", stepType: "wait_for_human", config: { instructions: "Live canvas text" } } },
+      nodes[3]
+    ]
+    const approvalEdges = [
+      { id: "e1", source: "start", target: "greet", sourceHandle: "output", targetHandle: "input" },
+      { id: "e2", source: "greet", target: "review", sourceHandle: "output", targetHandle: "input" },
+      { id: "e3", source: "review", target: "end", sourceHandle: "output", targetHandle: "input" }
+    ]
+    const bothSteps = [
+      { step_id: "greet", status: "succeeded", outputs: { message: "Hello Ada" } },
+      { step_id: "review", status: "waiting_human", outputs: { __status__: "waiting_human", assigned_to: "1" } }
+    ]
+    const savedVersion = (reviewConfig: Record<string, unknown>) => ({
+      id: 17, name: "C12 text workflow", version: 1, is_active: true,
+      definition: { name: "C12 text workflow", version: 1, steps: [
+        { id: "greet", type: "log", config: { message: "Hello" } },
+        { id: "review", type: "wait_for_human", config: reviewConfig }
+      ] }
+    })
+    const startApproval = async (steps: Record<string, unknown>[], getVersion: () => unknown | Promise<unknown>) => {
+      useWorkflowEditorStore.setState({ nodes: structuredClone(approvalNodes), edges: structuredClone(approvalEdges) })
+      const canvas = useWorkflowEditorStore.getState().saveWorkflow()
+      useWorkflowEditorStore.setState({ workflowId: "17", workflowVersion: 1, savedCanvasKey: workflowCanvasKey(canvas), isDirty: false })
+      const actualRun = { run_id: "server-run-44", workflow_id: 17, user_id: "1", definition_version: 1, inputs: { text: "hello" }, status: "waiting_human", outputs: null }
+      io.request.mockImplementation(async ({ path, method }: { path: string; method?: string }) => {
+        if (path.endsWith("/run?mode=async")) return { ...actualRun, status: "queued" }
+        if (path.endsWith("/steps")) return { run_id: actualRun.run_id, steps }
+        if (path === "/api/v1/workflows/17") return getVersion()
+        if (path.endsWith("/approve") && method === "POST") return { ok: true }
+        if (path.endsWith("/server-run-44")) return actualRun
+        throw new Error(`Unexpected request: ${path}`)
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const inputs = await screen.findByRole("textbox", { name: "Run inputs" })
+      fireEvent.change(inputs, { target: { value: '{"text":"hello"}' } })
+      const runButton = within(inputs.parentElement!.parentElement!).getByRole("button", { name: "Start run" })
+      await waitFor(() => expect(runButton).toBeEnabled())
+      fireEvent.click(runButton)
+    }
+    const defaultText = "Check the output below. Approve to let the run continue, or reject it."
+    const fetchesOfVersion = () => io.request.mock.calls.filter(([call]) => call.path === "/api/v1/workflows/17" && call.method === "GET").length
+
+    it("shows the saved version's instructions and the previous step's output on the approval card", async () => {
+      await startApproval(bothSteps, () => savedVersion({ instructions: "Saved text: check the greeting is polite." }))
+      expect(await screen.findByText("Saved text: check the greeting is polite.", undefined, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.getByRole("heading", { name: 'Output of "Log"' })).toBeInTheDocument()
+      expect(screen.getByText(/Hello Ada/)).toBeInTheDocument()
+      expect(screen.queryByText(/__status__/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Live canvas text/)).not.toBeInTheDocument()
+    })
+
+    it("shows default instructions when the step has none", async () => {
+      await startApproval(bothSteps, () => savedVersion({}))
+      expect(await screen.findByText(defaultText, undefined, { timeout: 5000 })).toBeInTheDocument()
+    })
+
+    it("still offers Approve and Reject when the saved version cannot be read", async () => {
+      await startApproval(bothSteps, () => { throw new Error("gone") })
+      expect(await screen.findByText(defaultText, undefined, { timeout: 5000 })).toBeInTheDocument()
+      const approve = screen.getByRole("button", { name: /Approve/ })
+      expect(approve).toBeEnabled()
+      fireEvent.click(approve)
+      await waitFor(() => expect(io.request).toHaveBeenCalledWith(expect.objectContaining({ path: expect.stringMatching(/\/steps\/review\/approve$/), method: "POST" })))
+    })
+
+    it("labels the run inputs when the approval step runs first", async () => {
+      await startApproval([bothSteps[1]], () => savedVersion({}))
+      expect(await screen.findByRole("heading", { name: "Run inputs" }, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.getByText(/"text": "hello"/)).toBeInTheDocument()
+    })
+
+    it("fetches the saved version once while the run waits", async () => {
+      await startApproval(bothSteps, () => savedVersion({}))
+      await screen.findByText(defaultText, undefined, { timeout: 5000 })
+      const stepsRequests = () => io.request.mock.calls.filter(([call]) => call.path.endsWith("/steps")).length
+      await waitFor(() => expect(stepsRequests()).toBeGreaterThanOrEqual(2), { timeout: 5000 })
+      expect(fetchesOfVersion()).toBe(1)
+    })
+
+    it("drops a held approval fetch when the canvas is replaced", async () => {
+      let release: (value: unknown) => void = () => {}
+      await startApproval(bothSteps, () => new Promise((resolve) => { release = resolve }))
+      await waitFor(() => expect(fetchesOfVersion()).toBe(1), { timeout: 5000 })
+      act(() => useWorkflowEditorStore.getState().newWorkflow())
+      await act(async () => release(savedVersion({})))
+      expect(useWorkflowEditorStore.getState().runId).toBeNull()
+      expect(screen.queryByText(defaultText)).not.toBeInTheDocument()
+    })
+  })
+
   it("does not mark newer graph edits clean when a Save acknowledgement arrives", async () => {
     let release: (value: unknown) => void = () => {}
     io.request.mockImplementation(async ({ path }: { path: string }) => path.endsWith("/preflight") ? { valid: true, errors: [], warnings: [] } : new Promise((resolve) => { release = resolve }))

@@ -3,10 +3,11 @@ import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/service
 import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition, workflowCanvasKey, workflowInputSchema } from "@/services/workflow-editor-definition"
 import { controlWorkflowRun, getWorkflowDefinition, getWorkflowInvestigation, getWorkflowRun, getWorkflowRunSteps, listWorkflowDefinitions, preflightWorkflowDefinition, reviewWorkflowStep, runSavedWorkflow, saveWorkflowDefinition, type WorkflowRequestOptions } from "@/services/tldw/workflows"
 import { stepLabel, useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
-import type { SavedWorkflowSummary, ServerWorkflowRun, WorkflowInputValidator, WorkflowRunStepSummary, StepExecutionState } from "@/types/workflow-editor"
+import type { SavedWorkflowDefinition, SavedWorkflowSummary, ServerWorkflowRun, WorkflowInputValidator, WorkflowRunStepSummary, StepExecutionState } from "@/types/workflow-editor"
 
 const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed", "cancelled"].includes(status)
 const timestamp = (value: unknown): number | undefined => typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : undefined
+export const DEFAULT_APPROVAL_INSTRUCTIONS = "Check the output below. Approve to let the run continue, or reject it."
 const message = (error: unknown) => error instanceof Error ? error.message : "Workflow request failed."
 
 /** A failed save, with the canvas steps its message names and the content it failed on. */
@@ -58,6 +59,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   const operationController = useRef<AbortController | null>(null)
   const runBinding = useRef<{ id: string; view: number; workflowId: number; version: number; owner: ServicePromptSnapshot } | null>(null)
   const refreshRef = useRef<(binding: NonNullable<typeof runBinding.current>) => Promise<void>>(async () => {})
+  const savedVersion = useRef<{ runId: string; definition: SavedWorkflowDefinition | null } | null>(null)
   const failedSaveKey = useRef<string | null>(null)
   const [ready, setReady] = useState(false)
   const [pending, setPending] = useState(false)
@@ -188,7 +190,12 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         const [run, steps] = await Promise.all([getWorkflowRun(binding.id, options), getWorkflowRunSteps(binding.id, options)])
         if (!currentRun(binding)) return
         if (run.workflow_id !== binding.workflowId || run.definition_version !== binding.version) throw new Error("Workflow status belongs to a different saved version.")
-        project(run, steps)
+        let definition: SavedWorkflowDefinition | null = null
+        if (run.status === "waiting_human" || run.status === "waiting_approval") {
+          definition = await runDefinition(binding, binding.workflowId)
+          if (!currentRun(binding)) return
+        }
+        project(run, steps, definition)
         if (run.status === "failed") await inspect(binding)
         if (!terminal(run.status) && currentRun(binding)) pollTimer.current = setTimeout(() => void refresh(binding), 1500)
       } catch (failure) {
@@ -203,7 +210,16 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
   }
   refreshRef.current = refresh
 
-  const project = (run: ServerWorkflowRun, steps: WorkflowRunStepSummary[] = []) => {
+  /** The saved version this run executes, read once per run; a failed read is kept as null so polling never retries it. */
+  const runDefinition = async (binding: NonNullable<typeof runBinding.current>, workflowId: number): Promise<SavedWorkflowDefinition | null> => {
+    if (savedVersion.current?.runId === binding.id) return savedVersion.current.definition
+    let definition: SavedWorkflowDefinition | null = null
+    try { definition = await getWorkflowDefinition(workflowId, requestOptions(binding.owner)) } catch { /* the card falls back to the default text */ }
+    if (currentRun(binding)) savedVersion.current = { runId: binding.id, definition }
+    return definition
+  }
+
+  const project = (run: ServerWorkflowRun, steps: WorkflowRunStepSummary[] = [], definition: SavedWorkflowDefinition | null = null) => {
     const previous = useWorkflowEditorStore.getState()
     const nodeStates: Record<string, StepExecutionState> = {}
     for (const step of steps) {
@@ -211,7 +227,22 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       const completedAt = timestamp(step.ended_at)
       nodeStates[step.step_id] = { nodeId: step.step_id, status: step.status === "succeeded" ? "success" : step.status as StepExecutionState["status"], startedAt, completedAt, durationMs: startedAt !== undefined && completedAt !== undefined ? completedAt - startedAt : undefined, error: typeof step.error === "string" ? step.error : undefined, output: step.outputs, outputTruncated: step.outputs_truncated === true }
     }
-    const waiting = (run.status === "waiting_human" || run.status === "waiting_approval") ? steps.find((step) => step.status === run.status) : undefined
+    const waitingIndex = (run.status === "waiting_human" || run.status === "waiting_approval") ? steps.map((step) => step.status).lastIndexOf(run.status) : -1
+    const waiting = waitingIndex >= 0 ? steps[waitingIndex] : undefined
+    const reviewed = waitingIndex > 0 ? steps[waitingIndex - 1] : undefined
+    const approval = (() => {
+      if (!waiting) return null
+      const instructions = definition?.definition.steps.find((step) => step.id === waiting.step_id)?.config?.instructions
+      const label = (id: string, name?: string | null) => previous.nodes.find((node) => node.id === id)?.data.label || name || id
+      return {
+        id: waiting.step_id, nodeId: waiting.step_id, nodeName: waiting.name || waiting.step_id,
+        promptMessage: typeof instructions === "string" && instructions.trim() ? instructions.trim() : DEFAULT_APPROVAL_INSTRUCTIONS,
+        dataToReview: reviewed ? reviewed.outputs : run.inputs,
+        dataTruncated: reviewed ? reviewed.outputs_truncated === true : false,
+        reviewLabel: reviewed ? `Output of "${label(reviewed.step_id, reviewed.name)}"` : "Run inputs",
+        allowEdit: false, editableFields: [], createdAt: timestamp(waiting.started_at) || 0
+      }
+    })()
     const outputs = run.outputs || null
     useWorkflowEditorStore.setState({
       runId: run.run_id, status: run.status === "succeeded" ? "completed" : run.status,
@@ -220,7 +251,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       error: run.error || null,
       startedAt: timestamp(run.created_at) ?? timestamp(run.started_at) ?? steps.map((step) => timestamp(step.started_at)).filter((value): value is number => value !== undefined).sort((a, b) => a - b)[0] ?? previous.startedAt,
       completedAt: terminal(run.status) ? timestamp(run.ended_at) ?? steps.map((step) => timestamp(step.ended_at)).filter((value): value is number => value !== undefined).sort((a, b) => b - a)[0] : undefined,
-      pendingApproval: waiting ? { id: waiting.step_id, nodeId: waiting.step_id, nodeName: waiting.name || waiting.step_id, promptMessage: typeof outputs?.reason === "string" ? outputs.reason : "Review the server-provided step output before responding.", dataToReview: outputs, allowEdit: false, editableFields: [], createdAt: timestamp(waiting.started_at) || 0 } : null
+      pendingApproval: approval
     })
     setOutput(outputs)
   }

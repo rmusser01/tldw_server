@@ -377,7 +377,7 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
               <Hand className="w-5 h-5 text-warn shrink-0" />
               <div>
                 <div className="font-medium text-sm">
-                  Approval Required
+                  Approval required
                 </div>
                 <p className="text-xs text-text-muted mt-1">
                   {pendingApproval.promptMessage}
@@ -386,8 +386,9 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
             </div>
 
             {/* Data preview */}
-            <div className="mt-2 p-2 bg-surface rounded text-xs font-mono max-h-32 overflow-y-auto">
-              {JSON.stringify(pendingApproval.dataToReview, null, 2)}
+            <div className="mt-2">
+              <h4 className="text-xs font-medium">{pendingApproval.reviewLabel}</h4>
+              <RunOutput value={pendingApproval.dataToReview} truncated={pendingApproval.dataTruncated} />
             </div>
 
             <div className="flex items-center gap-2 mt-3">
