@@ -9485,7 +9485,7 @@ class CollectionsDatabase:
         last_status: str | None,
         disallow_statuses: tuple[str, ...] | None = None,
     ) -> bool:
-        """Attempt to claim a schedule run by updating run timestamps/status.
+        """Claim a run only if the schedule is still enabled and its slot matches.
 
         Params:
             schedule_id: Schedule identifier to claim.
@@ -9502,7 +9502,8 @@ class CollectionsDatabase:
             DatabaseError: Update failure.
         """
         fields = ["next_run_at = ?", "last_run_at = ?", "last_status = ?"]
-        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id]
+        enabled = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id, enabled]
         status_clause = ""
         status_params: list[Any] = []
         if disallow_statuses:
@@ -9512,13 +9513,13 @@ class CollectionsDatabase:
         if expected_next_run_at is None:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at IS NULL"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at IS NULL"
                 f"{status_clause}"
             )
         else:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at = ?"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at = ?"
                 f"{status_clause}"
             )
             params.append(expected_next_run_at)
