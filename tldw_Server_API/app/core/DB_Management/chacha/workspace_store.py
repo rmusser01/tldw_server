@@ -4514,24 +4514,25 @@ class WorkspaceStore:
     def update_workspace_source_selection(
         self, workspace_id: str, *, selected_ids: list[str] | None, expected_revision: str | None = None
     ) -> None:
-        """Batch-update selection: mark listed ids as selected, all others as unselected.
-
-        Bumps the version of every affected row so clients holding stale versions
-        will see a conflict on their next individual update.
-        """
+        """Select all sources for None, or just the listed IDs, versioning only changes."""
         with self._ctx.transaction() as conn:
             self._lock_source_workspace(conn, workspace_id)
             if expected_revision is not None:
                 self._assert_source_revision(conn, workspace_id, expected_revision)
-            conn.execute(
-                "UPDATE workspace_sources SET selected = ?, version = version + 1 WHERE workspace_id = ?",
-                (selected_ids is None, workspace_id),
-            )
             if selected_ids:
                 placeholders = ", ".join("?" for _ in selected_ids)
+                # Only mismatches are flipped. Bind the IDs once, even for a large set.
                 conn.execute(
-                    f"UPDATE workspace_sources SET selected = ?, version = version + 1 WHERE workspace_id = ? AND id IN ({placeholders})",  # nosec B608
-                    (True, workspace_id, *selected_ids),
+                    "UPDATE workspace_sources SET selected = NOT selected, version = version + 1 "  # nosec B608
+                    f"WHERE workspace_id = ? AND selected <> (id IN ({placeholders}))",
+                    (workspace_id, *selected_ids),
+                )
+            else:
+                select_all = selected_ids is None
+                conn.execute(
+                    "UPDATE workspace_sources SET selected = ?, version = version + 1 "
+                    "WHERE workspace_id = ? AND selected <> ?",
+                    (select_all, workspace_id, select_all),
                 )
             self.set_source_selection_mode(conn, workspace_id, explicit=selected_ids is not None)
 
@@ -4576,16 +4577,15 @@ class WorkspaceStore:
                 )
 
     def reorder_workspace_sources(self, workspace_id: str, ordered_ids: list[str]) -> None:
-        """Set position of sources based on list order.
-
-        Bumps the version of every reordered row for conflict detection.
-        """
+        """Update only moved sources, keeping the last supplied position for duplicate IDs."""
+        positions = {source_id: index for index, source_id in enumerate(ordered_ids)}
         with self._ctx.transaction() as conn:
             self._lock_source_workspace(conn, workspace_id)
-            for idx, source_id in enumerate(ordered_ids):
+            for source_id, position in positions.items():
                 conn.execute(
-                    "UPDATE workspace_sources SET position = ?, version = version + 1 WHERE workspace_id = ? AND id = ?",
-                    (idx, workspace_id, source_id),
+                    "UPDATE workspace_sources SET position = ?, version = version + 1 "
+                    "WHERE workspace_id = ? AND id = ? AND position <> ?",
+                    (position, workspace_id, source_id, position),
                 )
 
     @staticmethod
@@ -5237,6 +5237,17 @@ class WorkspaceStore:
         user_id: str | None = None,
     ) -> dict[str, Any]:
         """Create or restore a Workspace resource membership."""
+        row, _ = self.add_workspace_resource_membership_with_transition(workspace_id, data, user_id=user_id)
+        return row
+
+    def add_workspace_resource_membership_with_transition(
+        self,
+        workspace_id: str,
+        data: dict[str, Any],
+        *,
+        user_id: str | None = None,
+    ) -> tuple[dict[str, Any], Literal["created", "restored"] | None]:
+        """Return the row and this transaction's change, or None for an idempotent retry."""
         normalized_workspace_id = self._normalize_workspace_membership_required_string(
             workspace_id,
             "workspace_id",
@@ -5309,7 +5320,7 @@ class WorkspaceStore:
                             )
                             if restored is None:
                                 raise CharactersRAGDBError("Restored membership row could not be reloaded.")  # noqa: TRY003
-                            return restored
+                            return restored, "restored"
 
                         raced = self._get_workspace_resource_membership_with_conn(
                             conn,
@@ -5321,7 +5332,7 @@ class WorkspaceStore:
                         if raced is None or raced.get("deleted") in (True, 1):
                             raise CharactersRAGDBError("Restore race left membership unavailable.")  # noqa: TRY003
                         if self._workspace_membership_fields_match(raced, values):
-                            return raced
+                            return raced, None
                         raise ConflictError(
                             "Workspace resource membership already restored with different fields.",
                             entity="workspace_resource_memberships",
@@ -5329,7 +5340,7 @@ class WorkspaceStore:
                         )
 
                     if self._workspace_membership_fields_match(existing, values):
-                        return existing
+                        return existing, None
                     raise ConflictError(
                         "Workspace resource membership already exists with different fields.",
                         entity="workspace_resource_memberships",
@@ -5382,7 +5393,7 @@ class WorkspaceStore:
                 )
                 if created is None:
                     raise CharactersRAGDBError("Created membership row could not be reloaded.")  # noqa: TRY003
-                return created
+                return created, "created"
         except ConflictError:
             raise
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
@@ -5396,7 +5407,7 @@ class WorkspaceStore:
                 existing,
                 values,
             ):
-                return existing
+                return existing, None
             raise self._workspace_membership_write_error(exc) from exc
 
     def get_workspace_resource_membership(

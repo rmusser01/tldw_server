@@ -19,6 +19,34 @@ def migrated_workspace_db(pg_database_config: DatabaseConfig) -> CharactersRAGDB
     return CharactersRAGDB(db_path=":memory:", client_id="workspace-source-pg-test", backend=backend)
 
 
+def test_postgres_repeated_source_edits_preserve_unchanged_versions(
+    migrated_workspace_db: CharactersRAGDB,
+) -> None:
+    """Exercise native Boolean comparisons, revision checks and partial reorder on PostgreSQL."""
+    db = migrated_workspace_db
+    store = db.workspace_store
+    try:
+        store.upsert_workspace("ws", "Workspace")
+        for index, name in enumerate("abc"):
+            store.add_workspace_source(
+                "ws",
+                {"id": name, "media_id": index + 1, "title": name, "source_type": "video", "position": index},
+            )
+        store.update_workspace_source_selection("ws", selected_ids=["b", "c"])
+        store.reorder_workspace_sources("ws", ["b", "a"])
+        revision = store.get_workspace("ws")["source_revision"]
+        store.update_workspace_source_selection("ws", selected_ids=["c", "b"], expected_revision=revision)
+        store.reorder_workspace_sources("ws", ["b", "a"])
+        assert store.get_workspace("ws")["source_revision"] == revision
+        assert [(row["id"], row["version"]) for row in store.list_workspace_sources("ws")] == [
+            ("b", 2),
+            ("a", 3),
+            ("c", 1),
+        ]
+    finally:
+        db.close_all_connections()
+
+
 def test_postgres_workspace_source_review_schema_backfill_and_batch_transition(
     migrated_workspace_db: CharactersRAGDB,
 ) -> None:
