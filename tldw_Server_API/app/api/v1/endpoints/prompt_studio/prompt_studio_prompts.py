@@ -17,7 +17,6 @@ Security
 - Prompt length and content validated against SecurityConfig
 """
 
-import contextlib
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
@@ -58,6 +57,10 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import ExecuteProm
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.idempotency import (
+    IdempotencyConflict,
+    create_once,
+)
 from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
     parse_stored_prompt_definition,
     reject_recipe_runtime_values,
@@ -513,42 +516,35 @@ async def create_prompt(
             signature=signature,
         )
 
-        # Idempotency: if provided, return existing prompt for this key
-        user_id_str = str(user_context.get("user_id", "anonymous"))
-        if idempotency_key:
-            try:
-                existing_id = db.lookup_idempotency("prompt", idempotency_key, user_id_str)
-                if existing_id:
-                    existing = db.get_prompt(existing_id)
-                    if existing and int(existing.get("project_id") or -1) == int(prompt_data.project_id):
-                        return StandardResponse(success=True, data=PromptResponse(**existing))
-                    if existing:
-                        logger.warning(
-                            "Ignoring idempotency hit with mismatched project for key {} (user {}, requested project {})",
-                            idempotency_key,
-                            user_id_str,
-                            prompt_data.project_id,
-                        )
-            except Exception:
-                logger.debug("Prompt Studio checkpoint sync failed after prompt create")
+        def insert() -> dict[str, Any]:
+            return db.create_prompt(
+                project_id=prompt_data.project_id,
+                name=prompt_data.name,
+                signature_id=prompt_data.signature_id,
+                version_number=1,
+                system_prompt=normalized_prompt_fields["system_prompt"],
+                user_prompt=normalized_prompt_fields["user_prompt"],
+                prompt_format=normalized_prompt_fields["prompt_format"],
+                prompt_schema_version=normalized_prompt_fields["prompt_schema_version"],
+                prompt_definition=normalized_prompt_fields["prompt_definition"],
+                few_shot_examples=few_shot_payload,
+                modules_config=modules_payload,
+                parent_version_id=prompt_data.parent_version_id,
+                change_description=prompt_data.change_description,
+                client_id=user_context.get("client_id"),
+            )
 
-        prompt_record = db.create_prompt(
+        admission = create_once(
+            db,
+            "prompt",
+            key=idempotency_key,
+            actor=str(user_context.get("user_id", "anonymous")),
             project_id=prompt_data.project_id,
-            name=prompt_data.name,
-            signature_id=prompt_data.signature_id,
-            version_number=1,
-            system_prompt=normalized_prompt_fields["system_prompt"],
-            user_prompt=normalized_prompt_fields["user_prompt"],
-            prompt_format=normalized_prompt_fields["prompt_format"],
-            prompt_schema_version=normalized_prompt_fields["prompt_schema_version"],
-            prompt_definition=normalized_prompt_fields["prompt_definition"],
-            few_shot_examples=few_shot_payload,
-            modules_config=modules_payload,
-            parent_version_id=prompt_data.parent_version_id,
-            change_description=prompt_data.change_description,
-            client_id=user_context.get("client_id"),
+            create=insert,
         )
-
+        prompt_record = admission.record
+        if admission.replay:
+            return StandardResponse(success=True, data=PromptResponse(**prompt_record))
         if not prompt_record:
             raise DatabaseError("Prompt creation returned empty record")
 
@@ -558,16 +554,13 @@ async def create_prompt(
             prompt_record.get("id"),
         )
 
-        # Record idempotency mapping if provided
-        if idempotency_key and prompt_record.get("id"):
-            with contextlib.suppress(Exception):
-                db.record_idempotency("prompt", idempotency_key, int(prompt_record["id"]), user_id_str)
-
         return StandardResponse(
             success=True,
             data=PromptResponse(**prompt_record)
         )
 
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": "idempotency_conflict"}) from exc
     except ConflictError as e:
         raise map_db_error_to_http(
             e,

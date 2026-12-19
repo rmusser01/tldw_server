@@ -1378,14 +1378,10 @@ class PromptStudioDatabase:
 
     # Idempotency helpers (public facade)
     def lookup_idempotency(self, entity_type: str, key: str, user_id: Optional[str]) -> Optional[int]:
-        if hasattr(self._impl, "_idem_lookup"):
-            return self._impl._idem_lookup(entity_type, key, user_id)  # type: ignore[attr-defined]
-        return None
+        return self._impl._idem_lookup(entity_type, key, user_id)
 
     def record_idempotency(self, entity_type: str, key: str, entity_id: int, user_id: Optional[str]) -> None:
-        if hasattr(self._impl, "_idem_record"):
-            with suppress(_PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS):
-                self._impl._idem_record(entity_type, key, entity_id, user_id)  # type: ignore[attr-defined]
+        self._impl._idem_record(entity_type, key, entity_id, user_id)
 
     def update_project(
         self, project_id: int, updates: Optional[dict[str, Any]] = None, **fields: Any

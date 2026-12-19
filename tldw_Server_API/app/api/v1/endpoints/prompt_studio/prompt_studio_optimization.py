@@ -69,6 +69,11 @@ from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootst
     AdmissionConflict,
     summary_metrics,
 )
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.idempotency import (
+    IdempotencyConflict,
+    check_bootstrap_key,
+    create_once,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import InputError
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.Logging.log_context import (
@@ -96,6 +101,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import J
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
 from tldw_Server_API.app.core.testing import is_truthy
 
+_TERMINAL_OPTIMIZATION_STATUSES = frozenset({"completed", "cancelled", "failed"})
 _OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
     OSError,
     ValueError,
@@ -627,7 +633,11 @@ async def _bootstrap_submission(
             if not signature or signature.get("project_id") != project_id:
                 raise HTTPException(404, "Prompt signature unavailable")
         try:
+            if key:
+                check_bootstrap_key(db, project_id, actor, key)
             existing = repo.receipt(project_id, actor, key, digest)
+        except IdempotencyConflict as exc:
+            raise HTTPException(409, {"code": "idempotency_conflict"}) from exc
         except AdmissionConflict as exc:
             raise HTTPException(409, {"code": str(exc)}) from exc
         if existing:
@@ -666,7 +676,7 @@ def _dispatch_bootstrap(
     prompt_id = record["initial_prompt_id"]
     case_ids = record["test_case_ids"]
     config = record["optimization_config"]
-    if record.get("status") in {"completed", "cancelled", "failed"}:
+    if record.get("status") in _TERMINAL_OPTIMIZATION_STATUSES:
         return {"optimization": record, "job_id": job_id}
     if (
         not job_id
@@ -733,6 +743,8 @@ def _admit_ablation(
     repo = db.bootstrap
     if not repo.owns_cases(project_id, ids):
         raise HTTPException(404, "One or more test cases were not found in the prompt project")
+    if key:
+        check_bootstrap_key(db, project_id, actor, key)
     existing = repo.receipt(project_id, actor, key, digest)
     if existing:
         return existing
@@ -818,6 +830,8 @@ async def _ablation_submission(
             await _prompt_studio_deps.require_project_write_access(data.project_id, user_context=user_context, db=db)
             owner = _require_project_owner_user_id(db, data.project_id)
             record, job_id = _admit_ablation(db, data, actor, key, digest)
+    except IdempotencyConflict as exc:
+        raise HTTPException(409, {"code": "idempotency_conflict"}) from exc
     except (AdmissionConflict, ApprovalError) as exc:
         code = str(exc)
         status_code = {"experiment_too_large": 413, "preview_not_ready": 422}.get(code, 409)
@@ -1137,28 +1151,9 @@ async def create_optimization(
             else None
         )
 
-        # Idempotency: check existing optimization mapping for key
+        if not isinstance(idempotency_key, str):
+            idempotency_key = None
         user_id_str = str(user_context.get("user_id", "anonymous"))
-        if idempotency_key:
-            try:
-                existing_id = db.lookup_idempotency("optimization", idempotency_key, user_id_str)
-                if existing_id:
-                    with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
-                        _monitoring.prompt_studio_metrics.metrics_manager.increment(
-                            "prompt_studio.idempotency.hit_total", labels={"entity_type": "optimization"}
-                        )
-                    existing_opt = db.get_optimization(existing_id)
-                    if existing_opt and int(existing_opt.get("project_id") or -1) == int(project_id):
-                        return StandardResponse(success=True, data={"optimization": existing_opt, "job_id": None})
-                    if existing_opt:
-                        logger.warning(
-                            "Ignoring idempotency hit with mismatched project for key {} (user {}, requested project {})",
-                            idempotency_key,
-                            user_id_str,
-                            project_id,
-                        )
-            except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
-                pass
 
         # Per-strategy validation (lightweight)
         try:
@@ -1168,43 +1163,62 @@ async def create_optimization(
         except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS as _e:  # pragma: no cover - safety
             raise HTTPException(status_code=400, detail=str(_e)) from _e
 
-        optimization_record = db.create_optimization(
-            project_id=project_id,
-            name=optimization_data.name,
-            initial_prompt_id=optimization_data.initial_prompt_id,
-            optimizer_type=optimizer_type,
-            optimization_config=combined_config,
-            max_iterations=max_iters,
-            bootstrap_samples=bootstrap_samples,
-            status="pending",
-            client_id=db.client_id,
-        )
-        if optimization_data.test_case_ids is not None:
-            optimization_record = db.update_optimization(
-                optimization_record["id"],
-                {"test_case_ids": test_case_ids},
+        def insert() -> dict[str, Any]:
+            record = db.create_optimization(
+                project_id=project_id,
+                name=optimization_data.name,
+                initial_prompt_id=optimization_data.initial_prompt_id,
+                optimizer_type=optimizer_type,
+                optimization_config=combined_config,
+                max_iterations=max_iters,
+                bootstrap_samples=bootstrap_samples,
+                status="pending",
+                client_id=db.client_id,
             )
+            if optimization_data.test_case_ids is not None:
+                record = db.update_optimization(
+                    record["id"],
+                    {"test_case_ids": test_case_ids},
+                )
+            return record
 
-        # Record idempotency mapping
-        if idempotency_key and optimization_record.get("id"):
-            try:
-                db.record_idempotency("optimization", idempotency_key, int(optimization_record["id"]), user_id_str)
-                with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
-                    _monitoring.prompt_studio_metrics.metrics_manager.increment(
-                        "prompt_studio.idempotency.miss_total", labels={"entity_type": "optimization"}
-                    )
-            except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
-                pass
+        admission = create_once(
+            db,
+            "optimization",
+            key=idempotency_key,
+            actor=user_id_str,
+            project_id=project_id,
+            create=insert,
+        )
+        optimization_record = admission.record
+        if idempotency_key:
+            with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
+                event = "hit" if admission.replay else "miss"
+                _monitoring.prompt_studio_metrics.metrics_manager.increment(
+                    f"prompt_studio.idempotency.{event}_total", labels={"entity_type": "optimization"}
+                )
+            # Legacy mappings predate durable Jobs keys. A pending handoff can
+            # also be cancelled before a retry, without ever receiving a job ID.
+            if (
+                admission.job_id
+                or admission.legacy
+                or optimization_record.get("status") in _TERMINAL_OPTIMIZATION_STATUSES
+            ):
+                return StandardResponse(
+                    success=True, data={"optimization": optimization_record, "job_id": admission.job_id}
+                )
 
         req_id = ensure_request_id(request) if request is not None else None
         tp = ensure_traceparent(request) if request is not None else ""
         job_payload: dict[str, Any] = {
             "optimization_id": optimization_record["id"],
             "optimization_uuid": optimization_record["uuid"],
-            "optimizer_type": optimizer_type,
-            "test_case_ids": test_case_ids,
-            "optimization_config": combined_config,
-            "initial_prompt_id": optimization_data.initial_prompt_id,
+            "optimizer_type": optimization_record["optimizer_type"] if idempotency_key else optimizer_type,
+            "test_case_ids": optimization_record["test_case_ids"] if idempotency_key else test_case_ids,
+            "optimization_config": optimization_record["optimization_config"] if idempotency_key else combined_config,
+            "initial_prompt_id": optimization_record["initial_prompt_id"]
+            if idempotency_key
+            else optimization_data.initial_prompt_id,
             "project_id": project_id,
             "created_by": user_context.get("user_id"),
             "submitted_at": datetime.utcnow().isoformat(),
@@ -1212,18 +1226,34 @@ async def create_optimization(
         if req_id:
             job_payload["request_id"] = req_id
 
-        adapter = _jobs_adapter.PromptStudioJobsAdapter()
-        job = adapter.create_job(
-            user_id=project_owner_user_id,
-            job_type=JobType.OPTIMIZATION.value,
-            entity_id=optimization_record["id"],
-            payload=job_payload,
-            project_id=project_id,
-            priority=5,
-            max_retries=3,
-            request_id=req_id,
-            trace_id=tp,
+        dispatch: dict[str, Any] = (
+            {"idempotency_key": "studio-optimization:" + optimization_record["uuid"]} if idempotency_key else {}
         )
+        try:
+            adapter = _jobs_adapter.PromptStudioJobsAdapter()
+            job = adapter.create_job(
+                user_id=project_owner_user_id,
+                job_type=JobType.OPTIMIZATION.value,
+                entity_id=optimization_record["id"],
+                payload=job_payload,
+                project_id=project_id,
+                priority=5,
+                max_retries=3,
+                request_id=req_id,
+                trace_id=tp,
+                **dispatch,
+            )
+            identity = job.get("uuid") or job.get("id")
+            if idempotency_key:
+                if not identity:
+                    raise RuntimeError("No dispatch receipt")
+                db.bootstrap.acknowledge(optimization_record["id"], str(identity))
+        except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
+            if not idempotency_key:
+                raise
+            raise HTTPException(
+                503, {"code": "dispatch_pending", "optimization_id": optimization_record["id"]}
+            ) from None
         with log_context(request_id=req_id, traceparent=tp, ps_component="endpoint", ps_job_kind="optimization"):
             logger.info(
                 'User {} created optimization {}',
@@ -1233,11 +1263,13 @@ async def create_optimization(
 
         response_payload = {
             "optimization": optimization_record,
-            "job_id": str(job.get("uuid") or job.get("id")),
+            "job_id": str(identity),
         }
 
         return StandardResponse(success=True, data=response_payload)
 
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": "idempotency_conflict"}) from exc
     except DatabaseError as exc:
         logger.error("Database error creating optimization")
         raise map_db_error_to_http(exc, default_detail="Failed to create optimization") from exc
@@ -1460,7 +1492,7 @@ async def cancel_optimization(
             )
 
         status_value = optimization.get("status")
-        if status_value in {"completed", "failed", "cancelled"}:
+        if status_value in _TERMINAL_OPTIMIZATION_STATUSES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Cannot cancel optimization with status: {status_value}",
