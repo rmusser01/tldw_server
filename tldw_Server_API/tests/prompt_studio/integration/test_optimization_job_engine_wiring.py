@@ -5,6 +5,7 @@ import sqlite3
 import threading
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from starlette.requests import Request
@@ -32,6 +33,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connecti
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import (
+    MIPROOptimizer,
     OptimizationEngine,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import jobs_worker
@@ -653,6 +655,51 @@ async def test_endpoint_created_mcts_job_executes_via_worker_path_and_persists_t
     assert completed_data["optimization_id"] == optimization_id
     assert completed_data["status"] == "completed"
     assert optimization_runtime_boundary["completion_job_statuses"] == ["completed"]
+
+
+@pytest.mark.asyncio
+async def test_mcts_min_quality_prunes_before_rollout_and_preserves_public_scale(
+    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary
+) -> None:
+    """A validated 0.8 minimum rejects 2/10 and sends 9/10 to the evaluator."""
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    _label, db = prompt_studio_dual_backend_db
+    project, prompt, case = _seed_prompt_and_case(db)
+
+    # The runtime adapter proposes "8" first. The optimizer then adds its
+    # format-and-constraints variant. Score both in the scorer's native units.
+    async def quality(_self, *, system_text: str, **_kwargs: Any) -> float:
+        return 2.0 if system_text == "8" else 9.0
+
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
+    monkeypatch.setattr(mcts_optimizer_mod.PromptQualityScorer, "score_prompt_async", quality)
+    optimization_id, job_id, _body = await _create_optimization_via_endpoint(
+        db,
+        {
+            "project_id": project["id"],
+            "initial_prompt_id": prompt["id"],
+            "optimization_config": {
+                "optimizer_type": "mcts",
+                "max_iterations": 1,
+                "target_metric": "accuracy",
+                "strategy_params": {
+                    "mcts_simulations": 1,
+                    "mcts_max_depth": 1,
+                    "prompt_candidates_per_node": 2,
+                    "min_quality": 0.8,
+                    "feedback_enabled": False,
+                },
+            },
+            "test_case_ids": [case["id"]],
+            "name": "MCTS quality threshold",
+        },
+    )
+    await jobs_worker._handle_job(_get_job_by_id(job_id))
+    row = db.get_optimization(optimization_id)
+    metrics = row["final_metrics"]
+    assert "Ensure outputs strictly follow" in metrics["trace"]["top_candidates"][0]["system_preview"]
+    assert metrics["errors"]["prune_low_quality"] == 1
+    assert metrics["applied_params"]["min_quality"] == 0.8
 
 
 @pytest.mark.asyncio
@@ -1327,3 +1374,84 @@ async def test_measured_worker_stops_between_sides_under_live_authority(
     else:
         assert row["status"] == "failed"
         assert report["decision_reason"] == "access_revoked"
+
+
+async def _create_mipro_job(db, monkeypatch, prompt: dict, case: dict, metric: str) -> tuple[int, dict]:
+    """Queue one deterministic candidate while retaining the normal job processor and test runner."""
+    monkeypatch.setattr(MIPROOptimizer, "_generate_instruction_candidates", AsyncMock(return_value=["Candidate"]))
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", AsyncMock()
+    )
+    optimization_id, job_id, _ = await _create_optimization_via_endpoint(
+        db,
+        {
+            "project_id": prompt["project_id"],
+            "initial_prompt_id": prompt["id"],
+            "optimization_config": {"optimizer_type": "mipro", "max_iterations": 1, "target_metric": metric},
+            "test_case_ids": [case["id"]],
+            "name": "MIPRO runner scores",
+        },
+    )
+    return optimization_id, _get_job_by_id(job_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate_hits, final, improvement", [(9, 0.9, 70), (1, 0.2, 0)])
+async def test_mipro_worker_persists_runner_baseline_and_candidate_delta(
+    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary, candidate_hits, final, improvement
+):
+    """Exercise ordinary overlap scoring through the endpoint-created job on each backend."""
+    _, db = prompt_studio_dual_backend_db
+    project, prompt, case = _seed_prompt_and_case(db)
+    words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+    db.update_test_case(case["id"], {"expected_outputs": {"response": " ".join(words)}})
+    hits = iter([2, candidate_hits])
+
+    class Adapter:
+        def chat(self, request, *, timeout=None):
+            # Include a nonmatching token so the runner grades word overlap, not substring containment.
+            text = " ".join(words[: next(hits)]) + " extra"
+            return {"choices": [{"message": {"content": text}}]}
+
+    monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+    route_gateway_adapters(monkeypatch, lambda _provider: Adapter())
+    optimization_id, job = await _create_mipro_job(db, monkeypatch, prompt, case, "accuracy")
+    result = await jobs_worker._handle_job(job)
+    row = db.get_optimization(optimization_id)
+    assert row["status"] == "completed"
+    assert row["initial_metrics"]["score"] == pytest.approx(0.2)
+    assert row["final_metrics"]["score"] == pytest.approx(final)
+    assert row["improvement_percentage"] == pytest.approx(improvement)
+    assert (row["optimized_prompt_id"] == prompt["id"]) is (candidate_hits == 1)
+    assert result["iterations_completed"] == 1
+    runs = db.list_test_runs(project["id"])["test_runs"]
+    assert [run["scores"]["aggregate_score"] for run in runs] == pytest.approx([candidate_hits / 10, 0.2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metric", ["reward", "precision", "unknown"])
+async def test_mipro_worker_distinguishes_reward_from_unsupported_metrics(
+    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary, metric
+):
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import EvalResult
+
+    _, db = prompt_studio_dual_backend_db
+    _, prompt, case = _seed_prompt_and_case(db)
+    db.update_test_case(case["id"], {"expected_outputs": {"runner": "python"}})
+    monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
+    monkeypatch.setattr(
+        test_runner_mod.ProgramEvaluator,
+        "evaluate",
+        lambda *args, **kwargs: EvalResult(success=True, reward=7.5, metrics={}, return_code=0),
+    )
+    optimization_id, job = await _create_mipro_job(db, monkeypatch, prompt, case, metric)
+    if metric == "reward":
+        await jobs_worker._handle_job(job)
+        assert db.get_optimization(optimization_id)["final_metrics"]["score"] == 7.5
+    else:
+        with pytest.raises(jobs_worker.PromptStudioJobError) as caught:
+            await jobs_worker._handle_job(job)
+        assert caught.value.failure_code == "unsupported_metric"
+        assert not caught.value.retryable
+        assert db.get_optimization(optimization_id)["status"] == "failed"

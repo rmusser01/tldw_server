@@ -9,6 +9,8 @@ from typing import Any, ParamSpec
 
 from tldw_Server_API.app.core.LLM_Calls.provider_results import PROVIDER_STREAM_ERROR_MESSAGES
 
+from .types_common import UnsupportedMetricError
+
 P = ParamSpec("P")
 Failure = dict[str, str | int]
 
@@ -71,15 +73,10 @@ class CaseScores:
         if failures is not None:
             failures.append({"prompt_id": self.prompt_id, "test_case_id": case_id, "reason": reason})
 
-    def add(
-        self, case_id: int, result: dict[str, Any], metric: str = "aggregate_score", *, fallback: bool = False
-    ) -> None:
+    def add(self, case_id: int, result: dict[str, Any], metric: str = "aggregate_score") -> None:
         """Apply the case's grading contract before the strategy's ordinary metric selection."""
-        grading_mode = reviewed_grading_mode(result)
-        if grading_mode == "human_review":
+        if reviewed_grading_mode(result) == "human_review":
             return
-        if grading_mode == "exact_response" and metric == "accuracy":
-            metric = "aggregate_score"
         scores = result.get("scores")
         if not result.get("success"):
             actual = result.get("actual")
@@ -88,14 +85,17 @@ class CaseScores:
             reason = code if isinstance(code, str) and code in PROVIDER_STREAM_ERROR_MESSAGES else "case_failed"
             self.fail(case_id, reason)
             return
-        value = scores.get(metric) if isinstance(scores, Mapping) else None
-        if value is None and fallback and isinstance(scores, Mapping):
-            value = scores.get("aggregate_score")
-        elif isinstance(scores, Mapping) and metric not in scores and "aggregate_score" in scores:
-            # MIPRO historically gives successful aggregate-only runs zero for an absent named metric.
-            value = 0.0
+        if not isinstance(scores, Mapping):
+            self.fail(case_id, "invalid_score")
+            return
+        # The ordinary runner reports accuracy as aggregate_score. Preserve explicit grades, including zero.
+        if metric == "accuracy" and metric not in scores:
+            metric = "aggregate_score"
+        if metric not in scores and metric != "aggregate_score":
+            self.fail(case_id, "unsupported_metric")
+            raise UnsupportedMetricError()
         try:
-            score = float(value)
+            score = float(scores.get(metric))
         except (TypeError, ValueError, OverflowError):
             self.fail(case_id, "invalid_score")
             return

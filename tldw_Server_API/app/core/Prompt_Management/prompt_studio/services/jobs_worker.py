@@ -80,6 +80,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config impor
     apply_prompt_studio_quota_defaults,
     apply_prompt_studio_quota_policy,
 )
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import UnsupportedMetricError
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     capture_provider_override_call_snapshot,
@@ -671,6 +672,12 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
             "Prompt Studio job store temporarily unavailable",
             retryable=True,
             failure_code="job_store_unavailable",
+        )
+    if isinstance(exc, UnsupportedMetricError):
+        return PromptStudioJobError(
+            "The requested metric is unavailable for these test cases",
+            retryable=False,
+            failure_code="unsupported_metric",
         )
     if isinstance(exc, (ChatConfigurationError, ValueError)):
         return PromptStudioJobError(
