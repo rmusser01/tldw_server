@@ -787,32 +787,37 @@ async def _async_iter_sync_stream(
     stop_event = threading.Event()
     worker_released = threading.Event()
 
+    state_lock = threading.Lock()
+    pending_put: concurrent.futures.Future[None] | None = None
+    close_claimed = False
+
     def _queue_put(item: tuple[str, Any]) -> None:
-        if loop.is_closed():
-            return
-        try:
-            fut = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
-        except (RuntimeError, asyncio.InvalidStateError) as exc:
-            logger.debug("Failed to schedule sync stream enqueue error_type={}", type(exc).__name__)
-            return
-        while True:
+        nonlocal pending_put
+        with state_lock:
+            if loop.is_closed():
+                stop_event.set()
+            if stop_event.is_set():
+                return
+            put = queue.put(item)
             try:
-                fut.result(timeout=1.0)
-            except (concurrent.futures.TimeoutError, TimeoutError):
-                if stop_event.is_set() or loop.is_closed():
-                    try:
-                        fut.cancel()
-                    except (RuntimeError, asyncio.InvalidStateError) as cancel_err:
-                        logger.debug(
-                            "Failed to cancel sync stream enqueue error_type={}",
-                            type(cancel_err).__name__,
-                        )
+                pending_put = fut = asyncio.run_coroutine_threadsafe(put, loop)
+            except RuntimeError as exc:
+                put.close()
+                stop_event.set()
+                logger.debug("Stream queue unavailable error_type={}", type(exc).__name__)
+                return
+        try:
+            while not loop.is_closed():
+                try:
+                    fut.result(timeout=1.0)
                     return
-            except (RuntimeError, concurrent.futures.CancelledError) as exc:
-                logger.debug("Failed to enqueue sync stream chunk error_type={}", type(exc).__name__)
-                return
-            else:
-                return
+                except concurrent.futures.TimeoutError:
+                    continue
+        except concurrent.futures.CancelledError:
+            return
+        finally:
+            with state_lock:
+                pending_put = None
 
     def _safe_stream_failure(error: BaseException) -> SanitizedProviderStreamError:
         try:
@@ -824,28 +829,41 @@ async def _async_iter_sync_stream(
             )
             return sanitized_provider_stream_exception("provider_unavailable")
 
-    def _consume_stream() -> None:
-        failure: SanitizedProviderStreamError | None = None
-        try:
-            for chunk in stream:
-                if stop_event.is_set():
-                    break
-                _queue_put(("data", chunk))
-        except BaseException as exc:  # noqa: BLE001 - arbitrary adapters are untrusted
-            failure = _safe_stream_failure(exc)
-
+    def _close_once() -> SanitizedProviderStreamError | None:
+        nonlocal close_claimed
+        with state_lock:
+            if close_claimed:
+                return None
+            close_claimed = True
         try:
             close = getattr(stream, "close", None)
             if callable(close):
                 close()
         except BaseException as exc:  # noqa: BLE001 - close is an adapter boundary
-            if failure is None:
-                failure = _safe_stream_failure(exc)
             logger.debug(
                 "Exception while closing bridged sync stream stream_type={} error_type={}",
                 type(stream).__name__,
                 type(exc).__name__,
             )
+            return _safe_stream_failure(exc)
+        return None
+
+    def _consume_stream() -> None:
+        failure: SanitizedProviderStreamError | None = None
+        try:
+            iterator = iter(stream)
+            while not stop_event.is_set():
+                try:
+                    chunk = next(iterator)
+                except StopIteration:
+                    break
+                _queue_put(("data", chunk))
+        except BaseException as exc:  # noqa: BLE001 - arbitrary adapters are untrusted
+            failure = _safe_stream_failure(exc)
+
+        close_failure = _close_once()
+        if failure is None:
+            failure = close_failure
 
         try:
             if failure is not None:
@@ -873,6 +891,7 @@ async def _async_iter_sync_stream(
                     )
                 )
                 _queue_put(("done", None))
+
     try:
         start_bounded_stream_daemon(
             _worker,
@@ -903,13 +922,29 @@ async def _async_iter_sync_stream(
             elif kind == "done":
                 break
     finally:
-        # Never join or close synchronously on the event-loop thread. A provider
-        # may block forever in next() or close(); the daemon worker owns cleanup
-        # once it observes this signal and regains control.
-        stop_event.set()
+        # Interrupt a full queue immediately. Only a blocked reader needs a
+        # separate closer. A running Python generator must close on its own thread.
+        with state_lock:
+            stop_event.set()
+            put = pending_put
+            interrupt_read = put is None and not close_claimed and not inspect.isgenerator(stream)
+        if put is not None:
+            put.cancel()
+        close_released = None
+        if interrupt_read:
+            close_released = threading.Event()
+            try:
+                start_bounded_stream_cleanup_daemon(
+                    _close_once, name="sync-stream-interrupt", released_event=close_released
+                )
+            except DaemonCapacityError:
+                logger.debug("No cleanup slot available to interrupt sync stream read")
+                close_released = None
         deadline = time.monotonic() + STREAM_CLEANUP_TIMEOUT_SECONDS
-        while not worker_released.is_set() and time.monotonic() < deadline:
-            await asyncio.sleep(0)
+        while not worker_released.is_set() or (close_released is not None and not close_released.is_set()):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.001)
 
 
 async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
@@ -1130,7 +1165,9 @@ class StreamingResponseHandler:
         self.idle_timeout = idle_timeout
         self.heartbeat_interval = heartbeat_interval
         self.max_response_size = max_response_size
-        self.last_activity = time.time()
+        self.last_activity = time.monotonic()
+        self._idle_expired = False
+        self._upstream_finished = False
         self.is_cancelled = False
         self.full_response: list[str] = []
         self.provider_reasoning: list[str] | None = None
@@ -1273,11 +1310,15 @@ class StreamingResponseHandler:
 
     def update_activity(self):
         """Update the last activity timestamp."""
-        self.last_activity = time.time()
+        self.last_activity = time.monotonic()
+
+    def idle_remaining(self) -> float:
+        """Seconds to the next idle deadline, independent of wall-clock corrections."""
+        return max(0.0, self.last_activity + self.idle_timeout - time.monotonic())
 
     def is_timed_out(self) -> bool:
         """Check if the stream has timed out due to inactivity."""
-        return (time.time() - self.last_activity) > self.idle_timeout
+        return self.idle_remaining() == 0
 
     def cancel(self):
         """Mark the stream as cancelled."""
@@ -1823,7 +1864,7 @@ class StreamingResponseHandler:
             or self.function_call_accumulator
         )
 
-    async def heartbeat_generator(self) -> AsyncIterator[str]:
+    async def heartbeat_generator(self, *, enforce_timeout: bool = True) -> AsyncIterator[str]:
         """
         Generate heartbeat messages to keep the connection alive.
 
@@ -1832,7 +1873,9 @@ class StreamingResponseHandler:
         """
         while not self.is_cancelled and not self.error_occurred:
             await asyncio.sleep(self.heartbeat_interval)
-            if self.is_timed_out():
+            if enforce_timeout and self.is_timed_out():
+                self.error_occurred = True
+                self.provider_interrupted = True
                 logger.warning(f"Stream timeout for conversation {self.conversation_id}")
                 self.cancel()
                 payload = provider_stream_error_payload("provider_unavailable")
@@ -1866,6 +1909,16 @@ class StreamingResponseHandler:
         self.update_activity()
         payload = {"choices": [{"delta": {"content": text}}]}
         return sse_data(self._attach_stream_metadata(payload)), False
+
+    def _stream_end_frame(self) -> str:
+        """Report the final status and any saved reply ID."""
+        payload = {
+            "conversation_id": self.conversation_id,
+            "success": not self.error_occurred,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        self._attach_stream_metadata(payload)
+        return sse_event("stream_end", payload)
 
     def _build_done_payload(self) -> dict[str, Any]:
         """Build the owner acknowledgement after local settlement."""
@@ -2392,25 +2445,28 @@ class StreamingResponseHandler:
                             yield await canonical_provider_error(e)
                         break
                 else:
-                    if not self.error_occurred and (
-                        (
-                            self.openai_sse_seen
-                            and (
-                                not self.semantic_output_seen
-                                or not (self.valid_finish_received or self.upstream_done_received)
-                            )
+                    # Some providers translate cancellation to EOF.
+                    incomplete = (
+                        self.openai_sse_seen
+                        and (
+                            not self.semantic_output_seen
+                            or not (self.valid_finish_received or self.upstream_done_received)
                         )
-                        or (self.upstream_done_received and not self.semantic_output_seen)
-                    ):
+                    ) or (self.upstream_done_received and not self.semantic_output_seen)
+                    if not self.is_cancelled and not self.error_occurred and (self.is_timed_out() or incomplete):
                         yield await canonical_provider_error("provider_unavailable")
         except ModerationExecutionError:
             await close_upstream()
             yield self._moderation_error_frame()
         except asyncio.CancelledError:
-            # Client disconnected
-            logger.info(f"Client disconnected from stream for {self.conversation_id}")
-            self.cancel()
-            raise
+            if self._idle_expired and not self.is_cancelled:
+                # The watchdog interrupted a read. Keep normal provider-failure
+                # settlement, including the partial reply ID in stream_end.
+                yield await canonical_provider_error("provider_unavailable")
+            else:
+                logger.info(f"Client disconnected from stream for {self.conversation_id}")
+                self.cancel()
+                raise
         except GeneratorExit:
             # Generator is being closed; do not yield anything here
             logger.info(f"Stream generator closed for {self.conversation_id}")
@@ -2438,6 +2494,7 @@ class StreamingResponseHandler:
                 raise
 
         finally:
+            self._upstream_finished = True
             # Cleanup and final message
             try:
                 # A cancelled stream (client disconnect or stop request) is torn
@@ -2642,13 +2699,7 @@ class StreamingResponseHandler:
 
                 # Send stream end event (only when not cancelled)
                 if not self.is_cancelled:
-                    end_payload = {
-                        "conversation_id": self.conversation_id,
-                        "success": not self.error_occurred,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }
-                    self._attach_stream_metadata(end_payload)
-                    yield sse_event("stream_end", end_payload)
+                    yield self._stream_end_frame()
                 # Ensure final [DONE] sentinel for client compatibility (unless already sent).
                 # If upstream already sent [DONE], defer emission until after stream_end.
                 if not self.is_cancelled:
@@ -2768,12 +2819,12 @@ async def create_streaming_response_with_timeout(
             partial_save_callback=partial_save_callback,
         )
         heartbeats_enabled = isinstance(heartbeat_interval, (int, float)) and heartbeat_interval > 0
-        heartbeat_gen = handler.heartbeat_generator() if heartbeats_enabled else None
+        heartbeat_gen = handler.heartbeat_generator(enforce_timeout=False) if heartbeats_enabled else None
 
         stream_task: Optional[asyncio.Future[Any]] = None
         heartbeat_task: Optional[asyncio.Task[Any]] = None
 
-        def capacity_error_frame() -> str:
+        def unavailable_error_frame() -> str:
             handler.error_occurred = True
             payload = provider_stream_error_payload("provider_unavailable")
             handler._attach_stream_metadata(payload)
@@ -2791,18 +2842,13 @@ async def create_streaming_response_with_timeout(
                         "Capacity-rejected stream close failed error_type={}",
                         type(close_error).__name__,
                     )
-            if guarded_finalize is not None:
-                try:
-                    await guarded_finalize(
-                        success=False,
-                        cancelled=False,
-                        error=True,
-                    )
-                except _STREAMING_NONCRITICAL_EXCEPTIONS as finalize_error:
-                    logger.debug(
-                        "Capacity-rejected stream finalize failed error_type={}",
-                        type(finalize_error).__name__,
-                    )
+            await finalize_failure()
+
+        async def finalize_failure() -> None:
+            try:
+                await finalize_once(success=False, cancelled=False, error=True)
+            except _STREAMING_NONCRITICAL_EXCEPTIONS as finalize_error:
+                logger.debug("Stream failure finalization failed error_type={}", type(finalize_error).__name__)
 
         try:
             stream_task = create_bounded_stream_task(stream_gen.__anext__())
@@ -2819,7 +2865,32 @@ async def create_streaming_response_with_timeout(
                 wait_set = {t for t in (stream_task, heartbeat_task) if t is not None}
                 if not wait_set:
                     break
-                done, pending = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                # Heartbeats do not count as activity. Recheck the deadline
+                # after the wait because some provider chunks emit no output.
+                timeout = None if handler.error_occurred or handler._upstream_finished else handler.idle_remaining()
+                done, _ = await asyncio.wait(wait_set, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                if (
+                    stream_task is not None
+                    and not stream_task.done()
+                    and not handler.error_occurred
+                    and not handler._upstream_finished
+                    and handler.is_timed_out()
+                ):
+                    handler._idle_expired = True
+                    stream_task.cancel()
+                    done, _ = await asyncio.wait(
+                        {stream_task}, timeout=STREAM_TASK_CANCEL_DRAIN_SECONDS + STREAM_CLEANUP_TIMEOUT_SECONDS
+                    )
+                    if not done or stream_task.cancelled():
+                        # A resistant provider must not hold the response open.
+                        handler.provider_interrupted = True
+                        handler.cancel()
+                        error_frame = unavailable_error_frame()
+                        await finalize_failure()
+                        yield error_frame
+                        yield handler._stream_end_frame()
+                        yield sse_done()
+                        break
 
                 should_exit = False
                 for task in done:
@@ -2845,19 +2916,8 @@ async def create_streaming_response_with_timeout(
                         # Task was cancelled (likely due to shutdown); exit loop
                         should_exit = True
                     except StreamTaskCapacityError:
-                        error_frame = capacity_error_frame()
-                        if guarded_finalize is not None:
-                            try:
-                                await guarded_finalize(
-                                    success=False,
-                                    cancelled=False,
-                                    error=True,
-                                )
-                            except _STREAMING_NONCRITICAL_EXCEPTIONS as finalize_error:
-                                logger.debug(
-                                    "Capacity-exhausted stream finalize failed error_type={}",
-                                    type(finalize_error).__name__,
-                                )
+                        error_frame = unavailable_error_frame()
+                        await finalize_failure()
                         yield error_frame
                         should_exit = True
                     except _STREAMING_NONCRITICAL_EXCEPTIONS as e:
@@ -2896,7 +2956,7 @@ async def create_streaming_response_with_timeout(
         except StreamTaskCapacityError:
             if stream_task is None:
                 await close_and_finalize_initial_capacity_rejection()
-            yield capacity_error_frame()
+            yield unavailable_error_frame()
             if not handler.done_sent and not handler.is_cancelled:
                 yield sse_done()
                 handler.done_sent = True
@@ -2951,8 +3011,10 @@ async def create_streaming_response_with_timeout(
                         type(heartbeat_close_err).__name__,
                     )
 
-    async with contextlib.aclosing(stream_with_heartbeat()) as messages:
-        async for message in messages:
+    # Closing the response must run bridge cleanup before returning to the
+    # caller, even when the consumer stops at a yielded frame.
+    async with contextlib.aclosing(stream_with_heartbeat()) as response:
+        async for message in response:
             yield message
 
 
