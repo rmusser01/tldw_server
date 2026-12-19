@@ -5,12 +5,16 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.http_client import (
     DEFAULT_MAX_REDIRECTS,
+    _cookies_for_hop,
+    _is_cross_origin,
     _resolve_redirect_url,
+    _strip_sensitive_headers_for_cross_origin,
     _validate_egress_or_raise,
     create_client,
 )
@@ -197,18 +201,26 @@ def fetch_image_bytes(
     timeout: int | float,
     headers: dict[str, Any] | None = None,
     cookies: dict[str, Any] | None = None,
+    credential_origin: str | None = None,
+    validate_url: Callable[[str], None] | None = None,
     max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
+    """Check each download hop and scope credentials to their issuing origin."""
+    original_url = credential_origin or url
     current_url = url
     try:
         with create_client(timeout=timeout) as client:
             for _redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
+                if validate_url is not None:
+                    validate_url(current_url)
                 _validate_egress_or_raise(current_url)
                 with client.stream(
                     "GET",
                     current_url,
-                    headers=headers,
-                    cookies=cookies,
+                    headers=_strip_sensitive_headers_for_cross_origin(
+                        headers, original_url=original_url, target_url=current_url
+                    ),
+                    cookies=_cookies_for_hop(cookies, original_url=original_url, target_url=current_url),
                     timeout=timeout,
                     follow_redirects=False,
                 ) as response:
@@ -220,6 +232,9 @@ def fetch_image_bytes(
                         next_url = _resolve_redirect_url(str(getattr(response, "url", current_url)), str(location))
                         if not next_url:
                             raise ImageGenerationError("image fetch failed: invalid redirect")
+                        # A response cookie can cover sibling hosts or different ports.
+                        if _is_cross_origin(current_url, next_url):
+                            client.cookies.clear()
                         current_url = next_url
                         continue
                     if status >= 400:

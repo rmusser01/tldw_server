@@ -94,6 +94,7 @@ class ImageGenerationConfig:
     modelstudio_image_timeout_seconds: int
     modelstudio_image_allowed_extra_params: list[str]
     reference_image_supported_models: dict[str, list[str]] = field(default_factory=dict)
+    swarmui_result_origins: list[str] = field(default_factory=list)
 
 
 _config_cache: ImageGenerationConfig | None = None
@@ -258,6 +259,7 @@ def get_image_generation_config(*, reload: bool = False) -> ImageGenerationConfi
         swarmui_base_url=_get_config_value(section, "swarmui_base_url") or DEFAULT_SWARMUI_BASE_URL,
         swarmui_default_model=_get_config_value(section, "swarmui_default_model"),
         swarmui_swarm_token=_get_config_value(section, "swarmui_swarm_token"),
+        swarmui_result_origins=_parse_list(section.get("swarmui_result_origins")),
         swarmui_allowed_extra_params=_parse_list(section.get("swarmui_allowed_extra_params")),
         swarmui_timeout_seconds=_coerce_int(section.get("swarmui_timeout_seconds"), DEFAULT_SWARMUI_TIMEOUT_SECONDS),
         openrouter_image_base_url=_get_config_value(section, "openrouter_image_base_url")
