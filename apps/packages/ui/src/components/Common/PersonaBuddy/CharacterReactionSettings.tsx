@@ -224,7 +224,7 @@ function ReactionPanel({
         }}
       >
         <summary className="cursor-pointer text-text-muted">
-          {t("buddyReactions.title", "Buddy reactions")}
+          {t("buddyReactions.title", "Avatar reactions")}
         </summary>
         <div className="mt-2 flex flex-col items-start gap-2 rounded-lg border border-border p-3">
           <p>
@@ -237,7 +237,7 @@ function ReactionPanel({
             <p>
               {t(
                 "buddyReactions.attached",
-                "Your attached Buddy takes priority over a Persona link."
+                "Your attached avatar takes priority over a Persona link."
               )}
             </p>
           ) : linked ? (
@@ -267,7 +267,7 @@ function ReactionPanel({
                     {profiles?.length === 0
                       ? t(
                           "buddyReactions.empty",
-                          "No Persona with Buddy artwork"
+                          "No Persona with an avatar"
                         )
                       : t("buddyReactions.choose", "Choose Persona artwork")}
                   </option>
@@ -325,7 +325,7 @@ function ReactionPanel({
             <p role="alert">
               {t(
                 "buddyReactions.error",
-                "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+                "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
               )}
             </p>
           )}

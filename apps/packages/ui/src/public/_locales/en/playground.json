@@ -3,13 +3,13 @@
     "message": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat."
   },
   "buddyReactions_title": {
-    "message": "Buddy reactions"
+    "message": "Avatar reactions"
   },
   "buddyReactions_lifetime": {
     "message": "Only for this chat until you leave or reload."
   },
   "buddyReactions_attached": {
-    "message": "Your attached Buddy takes priority over a Persona link."
+    "message": "Your attached avatar takes priority over a Persona link."
   },
   "buddyReactions_unlink": {
     "message": "Unlink Persona"
@@ -18,7 +18,7 @@
     "message": "Persona artwork"
   },
   "buddyReactions_empty": {
-    "message": "No Persona with Buddy artwork"
+    "message": "No Persona with an avatar"
   },
   "buddyReactions_choose": {
     "message": "Choose Persona artwork"
@@ -36,7 +36,7 @@
     "message": "Use native streaming and share expressions"
   },
   "buddyReactions_error": {
-    "message": "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+    "message": "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
   },
   "requestedWorkspace_localWork": {
     "message": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry."
