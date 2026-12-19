@@ -1631,6 +1631,58 @@ class ConversationStore:
         Returns rows with keys ``bucket_date`` (``YYYY-MM-DD``), ``state``,
         ``topic_label`` and ``cnt``.
         """
+        query = self._grouped_conversation_counts_sql(group_expr) + (
+            " ORDER BY bucket_date, (topic_label IS NULL), topic_label, state"
+        )
+        params: tuple[Any, ...] = (client_id, start_date, end_date)
+        try:
+            cursor = self._ctx.execute_query(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+        except CharactersRAGDBError as exc:
+            logger.error("Database error grouping conversations for client_id {}: {}", client_id, exc)
+            raise
+
+    def get_conversation_analytics_page(
+        self,
+        *,
+        client_id: str,
+        start_date: str,
+        end_date: str,
+        group_expr: str,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return one ordered bucket page and the full bucket count in one snapshot."""
+        if limit < 1 or offset < 0:
+            raise InputError("Analytics requires a positive limit and non-negative offset")
+
+        grouped = self._grouped_conversation_counts_sql(group_expr)
+        # Match Python's code-point order even when PostgreSQL uses a locale.
+        collation = ' COLLATE "C"' if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        order = f"bucket_date, (topic_label IS NULL), topic_label{collation}, state{collation}"
+        # The count side always yields one row. A left join keeps its total
+        # available for empty ranges and offsets beyond the last bucket.
+        query = (
+            f"WITH grouped AS ({grouped}), "  # nosec B608 - internal SQL fragments only, all values bound
+            f"page AS (SELECT * FROM grouped ORDER BY {order} LIMIT ? OFFSET ?) "
+            "SELECT page.bucket_date, page.topic_label, page.state, page.cnt, totals.total "
+            "FROM (SELECT COUNT(*) AS total FROM grouped) totals "
+            f"LEFT JOIN page ON TRUE ORDER BY {order}"
+        )
+        # HTTP offsets are unbounded, but neither database can count or
+        # address more buckets than the maximum signed 64-bit integer.
+        params = (client_id, start_date, end_date, limit, min(offset, 2**63 - 1))
+        cursor = self._ctx.execute_query(query, params, read_only=True)
+        rows = [dict(row) for row in cursor.fetchall()]
+        total = int(rows[0]["total"])
+        if rows[0]["cnt"] is None:
+            return [], total
+        for row in rows:
+            del row["total"]
+        return rows, total
+
+    def _grouped_conversation_counts_sql(self, group_expr: str) -> str:
+        """Share owner, visibility and UTC grouping semantics across analytics reads."""
         if group_expr not in {"day", "week"}:
             raise InputError("group_expr must be 'day' or 'week'")  # noqa: TRY003
 
@@ -1663,25 +1715,15 @@ class ConversationStore:
             range_clause = f"datetime({eff_ts}) >= datetime(?) AND datetime({eff_ts}) <= datetime(?)"
             deleted_false = "0"
 
-        query = (
+        return (
             f"SELECT {bucket_expr} AS bucket_date, "  # nosec B608 - expressions are internal constants
             "COALESCE(NULLIF(c.state, ''), 'in-progress') AS state, "
             "c.topic_label AS topic_label, COUNT(*) AS cnt "
             "FROM conversations c "
             "WHERE c.client_id = ? AND c.deleted = " + deleted_false + " "
             f"AND {range_clause} "
-            "GROUP BY 1, 2, 3 "
-            "ORDER BY bucket_date, (topic_label IS NULL), COALESCE(topic_label, ''), state"
+            "GROUP BY 1, 2, 3"
         )
-        params: tuple[Any, ...] = (client_id, start_date, end_date)
-        try:
-            cursor = self._ctx.execute_query(query, params)
-            return [dict(row) for row in cursor.fetchall()]
-        except CharactersRAGDBError as exc:
-            logger.error(
-                "Database error grouping conversations for client_id {}: {}", client_id, exc
-            )
-            raise
 
     def assign_cluster_to_conversations(
         self,

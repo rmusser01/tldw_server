@@ -3081,42 +3081,29 @@ async def get_chat_analytics(
                 detail=f"Date range exceeds maximum of {ANALYTICS_MAX_RANGE_DAYS} days",
             )
 
-        # SQL GROUP BY aggregation (TASK-13516): the endpoint no longer
-        # materializes every conversation row in the range; bucketing keys
-        # mirror the previous Python implementation exactly.
-        grouped_rows = db.count_conversations_grouped(
-            client_id=str(current_user.id),
-            start_date=start_dt.isoformat(),
-            end_date=end_dt.isoformat(),
-            group_expr=bucket_granularity,
-        )
-
-        buckets: dict[tuple[datetime, str | None, str], int] = {}
-        for row in grouped_rows:
-            bucket_start = datetime.combine(
-                date.fromisoformat(str(row.get("bucket_date"))),
-                datetime.min.time(),
-                tzinfo=timezone.utc,
+        grouped_rows, total = await await_owned_worker(
+            asyncio.to_thread(
+                db.conversation_store.get_conversation_analytics_page,
+                client_id=str(current_user.id),
+                start_date=start_dt.isoformat(),
+                end_date=end_dt.isoformat(),
+                group_expr=bucket_granularity,
+                limit=limit,
+                offset=offset,
             )
-            state_val = row.get("state") or "in-progress"
-            topic_val = row.get("topic_label")
-            key = (bucket_start, topic_val, state_val)
-            buckets[key] = buckets.get(key, 0) + int(row.get("cnt") or 0)
-
-        sorted_keys = sorted(
-            buckets.keys(),
-            key=lambda k: (k[0], k[1] is None, k[1] or "", k[2]),
         )
-        total = len(sorted_keys)
-        page_keys = sorted_keys[offset: offset + limit]
         bucket_items = [
             ChatAnalyticsBucket(
-                bucket_start=key[0],
-                topic_label=key[1],
-                state=key[2],
-                count=buckets[key],
+                bucket_start=datetime.combine(
+                    date.fromisoformat(row["bucket_date"]),
+                    datetime.min.time(),
+                    tzinfo=timezone.utc,
+                ),
+                topic_label=row["topic_label"],
+                state=row["state"],
+                count=row["cnt"],
             )
-            for key in page_keys
+            for row in grouped_rows
         ]
 
         pagination = ChatAnalyticsPagination(
