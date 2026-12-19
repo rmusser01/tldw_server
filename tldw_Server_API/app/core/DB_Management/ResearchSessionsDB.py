@@ -893,6 +893,36 @@ class ResearchSessionsDB:
             ).fetchall()
         return [run for row in rows if (run := self._chat_linked_run_from_row(row)) is not None]
 
+    def reserve_chat_handoff(self, handoff: ResearchChatHandoffRow, *, chat_available: bool) -> str:
+        """Pin one channel before a cross-database write, including across worker restarts."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                UPDATE research_chat_handoffs
+                SET handoff_status = ?, updated_at = ?
+                WHERE session_id = ? AND owner_user_id = ? AND chat_id = ? AND handoff_status = 'pending'
+                RETURNING handoff_status
+                """,
+                (
+                    "pending_chat" if chat_available else "pending_notification",
+                    _utc_now(),
+                    handoff.session_id,
+                    handoff.owner_user_id,
+                    handoff.chat_id,
+                ),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """
+                    SELECT handoff_status FROM research_chat_handoffs
+                    WHERE session_id = ? AND owner_user_id = ? AND chat_id = ?
+                    """,
+                    (handoff.session_id, handoff.owner_user_id, handoff.chat_id),
+                ).fetchone()
+            if row is None:
+                raise KeyError(handoff.session_id)
+            return str(row["handoff_status"])
+
     def mark_chat_handoff_chat_inserted(
         self,
         session_id: str,
@@ -906,7 +936,7 @@ class ResearchSessionsDB:
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, delivered_chat_message_id = ?, last_error = NULL,
                     updated_at = ?, delivered_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending_chat'
                 """,
                 (
                     "chat_inserted",
@@ -934,7 +964,7 @@ class ResearchSessionsDB:
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, delivered_notification_id = ?, last_error = NULL,
                     updated_at = ?, delivered_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending_notification'
                 """,
                 (
                     "notification_only",
@@ -956,7 +986,7 @@ class ResearchSessionsDB:
                 """
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, last_error = ?, updated_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending'
                 """,
                 (
                     "failed",
