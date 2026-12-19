@@ -1125,9 +1125,8 @@ def test_character_chat_step_load_test_mode(client_with_wf: TestClient):
     assert "history" in out
 
 
-def test_evaluations_missing_action(client_with_wf: TestClient):
-    """Test evaluations adapter returns error when action is missing."""
-    client = client_with_wf
+def _run_evaluation_step(client: TestClient, config: dict[str, str]) -> dict:
+    """Submit a saved evaluation workflow and return its step output."""
     definition = {
         "name": "eval-no-action",
         "version": 1,
@@ -1135,7 +1134,7 @@ def test_evaluations_missing_action(client_with_wf: TestClient):
             {
                 "id": "e1",
                 "type": "evaluations",
-                "config": {"response": "test"}
+                "config": config,
             }
         ],
     }
@@ -1143,8 +1142,22 @@ def test_evaluations_missing_action(client_with_wf: TestClient):
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
     data = _wait_terminal(client, run_id)
     assert data["status"] == "succeeded"
-    out = data.get("outputs") or {}
-    assert "missing_action" in (out.get("error") or "")
+    return data["outputs"]
+
+
+def test_evaluations_omitted_action_defaults_to_geval(client_with_wf: TestClient) -> None:
+    """A response alone selects the default G-Eval adapter."""
+    out = _run_evaluation_step(client_with_wf, {"response": "test"})
+    assert out["evaluation_id"] == "test-eval-geval"
+    assert out["simulated"] is True
+    assert "error" not in out
+
+
+def test_evaluations_blank_action_returns_error(client_with_wf: TestClient) -> None:
+    """An explicit whitespace action must not silently run G-Eval."""
+    out = _run_evaluation_step(client_with_wf, {"response": "test", "action": "   "})
+    assert out["error"] == "missing_action"
+    assert "evaluation_id" not in out
 
 
 def test_claims_extract_missing_action(client_with_wf: TestClient):
