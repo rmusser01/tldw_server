@@ -3378,6 +3378,8 @@
     "model": "Provider and model",
     "choose": "Choose a model",
     "question": "What do you want to follow?",
+    "compound": "Suggestions can match only one phrase. For combined conditions or exclusions, enter a Regex rule manually and test it against recent updates.",
+    "literal": "Use one phrase. Only the words you apply will be checked.",
     "send": "Send question",
     "failed": "No usable suggestion. Try a simpler question or type a phrase yourself.",
     "review": "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving.",

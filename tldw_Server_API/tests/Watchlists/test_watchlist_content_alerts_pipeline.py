@@ -610,3 +610,39 @@ def test_history_retention_under_concurrent_postgres_writes(pg_restricted_backen
     for owner, expected in [(882, 5), (883, 0), (None, 0)]:
         with scoped_context(user_id=owner):
             assert len(pg_restricted_backend.execute("SELECT run_id FROM watchlist_alert_evaluations").rows) == expected
+
+
+@pytest.mark.parametrize(
+    "title, tags, eligible, matched",
+    [
+        ("Cedar release", ["advisory"], 1, 1),
+        ("Release for Cedar", ["advisory"], 1, 1),
+        ("Cedar release postponed", ["advisory"], 1, 0),
+        ("Cedar update", ["advisory"], 1, 0),
+        ("Cedar release", ["sports"], 0, 0),
+    ],
+)
+def test_compound_rule_trial_matches_live_scope_and_exclusions(tmp_path, title, tags, eligible, matched):
+    """Trial and active rules must agree on both source selection and the combined text."""
+    from tldw_Server_API.app.core.Watchlists.content_alerts import preview_content_alert_rule
+
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, item = _seed_item(db, title=title, source_tags=tags)
+    options = {
+        "watchlist_id": watchlist.id,
+        "rule_kind": "regex",
+        "match_mode": "regex",
+        "pattern": r"^(?=[\s\S]*cedar)(?=[\s\S]*release)(?![\s\S]*postponed).+",
+        "source_constraints": {"source_tags": ["advisory"]},
+    }
+    trial = preview_content_alert_rule(db, **options)
+    assert (trial["checked"], trial["eligible"], trial["matched"]) == (1, eligible, matched)
+    assert db.list_content_alerts(watchlist.id)[1] == 0
+    db.create_content_alert_rule(name="Cedar releases", **options)
+    counts = EvaluationCounts()
+    created = evaluate_content_alert_rules_for_item(
+        db, watchlist_id=watchlist.id, item=item, counts=counts, notifier=_FailingNotifier()
+    )
+    assert counts.checks == eligible
+    assert len(created) == counts.matches == matched
+    assert counts.errors == 0

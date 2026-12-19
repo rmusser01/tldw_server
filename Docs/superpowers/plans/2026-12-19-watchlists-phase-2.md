@@ -27,7 +27,7 @@ Keep external recipients and production accounts out of test runs. Record test d
 ## Stage 3 · Validate workflows
 
 - [x] 5. Reuse watchlists-items.spec.ts and watchlists-demo-readiness.spec.ts to check keyboard navigation, dialogs, viewport changes and accessible names in Chromium and WebKit. Track physical keyboard and screen reader checks explicitly.
-- [ ] 6. Compare preview_content_alert_rule against evaluate_content_alert_rules_for_item with positive, excluded and mixed source examples. Inspect AlertsTab/RuleAssistant.tsx for unsupported clauses. Test that suggestions require explicit review.
+- [x] 6. Compare preview_content_alert_rule against evaluate_content_alert_rules_for_item with positive, excluded and mixed source examples. Inspect AlertsTab/RuleAssistant.tsx for unsupported clauses. Test that suggestions require explicit review.
 - [ ] 7. In test_watchlist_reports_evidence.py and the report API suite verify rendered citations, excluded items, snapshot membership and changed source material. Record reproducibility limits.
 
 ## Stage 4 · Explain tradeoffs
