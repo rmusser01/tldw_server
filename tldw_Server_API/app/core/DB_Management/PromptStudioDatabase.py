@@ -1727,6 +1727,10 @@ class PromptStudioDatabase:
         """Read a saved execution snapshot with its original prompt version."""
         return TestRunsRepository(self._impl).get(run_id)
 
+    def get_report_runs(self, project_id: int, run_ids: list[int]) -> list[dict[str, Any]]:
+        """Read the stored runs referenced by an evaluation in this project."""
+        return TestRunsRepository(self._impl).for_report(project_id, run_ids)
+
     def list_test_runs(self, project_id: int, *, page: int = 1, per_page: int = 20) -> dict[str, Any]:
         """Read a bounded, stable project history page without executing tests."""
         return TestRunsRepository(self._impl).list(project_id, page=page, per_page=per_page)
