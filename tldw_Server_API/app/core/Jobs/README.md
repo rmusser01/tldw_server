@@ -64,6 +64,9 @@ quotas, metrics, events, audit hooks, and worker SDK utilities.
 - SQLite and Postgres schemas are maintained in `migrations.py`, `pg_migrations.py`, and `pg_util.py`; persisted fields need both backends and migration tests.
 - Job payloads are durable JSON contracts across API processes, workers, and deployments. Keep payloads small, version-tolerant, and owned by the module that enqueues them.
 - Idempotency is enforced with persisted keys, and completion/failure can use lease or completion tokens for repeated finalize attempts.
+- Chatbook import and export jobs use a digest of the business ID scoped by owner, domain and job type. The queue UUID is the fallback for old payloads without a business ID. Both database backends add the indexes during schema setup.
+- Status pages read only the newest queue attempt per requested business ID. Cancellation targets all queued or processing attempts. Staging cleanup keeps the file while another import for that ID is active. An unreadable active legacy import defers orphan cleanup for its owner until the identity can be resolved.
+- The first lookup repairs unindexed rows for that owner and job type in pages of 128 up to the initial high-water mark. It preserves activity timestamps. Unreadable encrypted rows remain eligible for a later retry. Replacing a payload recomputes its derived key in the same transaction. Cancellation checks the owner and business key again under the row lock so a reassigned job stays active.
 
 ### Security And Operations
 

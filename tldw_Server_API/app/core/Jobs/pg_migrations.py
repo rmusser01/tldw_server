@@ -307,6 +307,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 -- Existing tables retain their old columns when CREATE TABLE IF NOT EXISTS is replayed.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS study_anchor_key TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS chatbook_job_key TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_lookup
   ON jobs(domain, queue, status, available_at, priority, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -333,8 +334,8 @@ FOR EACH ROW EXECUTE FUNCTION set_jobs_updated_at();
 CREATE OR REPLACE FUNCTION preserve_study_anchor_job_activity()
 RETURNS TRIGGER AS $$
 BEGIN
-  IF (to_jsonb(NEW) - ARRAY['study_anchor_key', 'updated_at']) =
-     (to_jsonb(OLD) - ARRAY['study_anchor_key', 'updated_at']) THEN
+  IF (to_jsonb(NEW) - ARRAY['study_anchor_key', 'chatbook_job_key', 'updated_at']) =
+     (to_jsonb(OLD) - ARRAY['study_anchor_key', 'chatbook_job_key', 'updated_at']) THEN
     NEW.updated_at := OLD.updated_at;
   END IF;
   RETURN NEW;
@@ -342,8 +343,9 @@ END;
 $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS zzz_jobs_study_anchor_activity ON jobs;
 CREATE TRIGGER zzz_jobs_study_anchor_activity
-BEFORE UPDATE OF study_anchor_key ON jobs
-FOR EACH ROW WHEN (OLD.study_anchor_key IS DISTINCT FROM NEW.study_anchor_key)
+BEFORE UPDATE OF study_anchor_key, chatbook_job_key ON jobs
+FOR EACH ROW WHEN (OLD.study_anchor_key IS DISTINCT FROM NEW.study_anchor_key
+                   OR OLD.chatbook_job_key IS DISTINCT FROM NEW.chatbook_job_key)
 EXECUTE FUNCTION preserve_study_anchor_job_activity();
 
 -- Append-only outbox for job events (CDC)
@@ -1654,11 +1656,15 @@ def _install_jobs_schema_pg(dsn: str) -> None:
     with _jobs_schema_session(dsn) as conn:
         with conn.transaction(), conn.cursor() as cur:
             _configure_pg_archive_migration_session(cur)
+            from tldw_Server_API.app.core.DB_Management import jobs_chatbook_lookup
+
             from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
 
             cur.execute(JOBS_POSTGRES_DDL)
             cur.execute(INDEX_SQL)
             cur.execute(CANDIDATE_INDEX_SQL)
+            cur.execute(jobs_chatbook_lookup.INDEX_SQL)
+            cur.execute(jobs_chatbook_lookup.LEGACY_INDEX_SQL)
             # Additional objects: queue controls, attachments, SLA policies
             cur.execute(
                 """

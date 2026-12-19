@@ -5465,6 +5465,8 @@ class JobManager:
         if not isinstance(payload, dict):
             raise ValueError("Job payload must be an object")  # noqa: TRY003
 
+        from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import stored_chatbook_key
+
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -5512,10 +5514,11 @@ class JobManager:
                         from .study_anchors import stored_anchor_key
 
                         key = stored_anchor_key(row["domain"], row["job_type"], serialized)
+                        business_key = stored_chatbook_key(row["domain"], row["job_type"], serialized, row["uuid"] or row["id"])
                         cur.execute(
-                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, "
+                            "UPDATE jobs SET payload = %s::jsonb, study_anchor_key = %s, chatbook_job_key = %s, "
                             f"updated_at = NOW() WHERE {where_sql}",  # nosec B608
-                            (serialized, key, *guards),
+                            (serialized, key, business_key, *guards),
                         )
                         return cur.rowcount == 1
 
@@ -5561,10 +5564,11 @@ class JobManager:
                 from .study_anchors import stored_anchor_key
 
                 key = stored_anchor_key(row["domain"], row["job_type"], serialized)
+                business_key = stored_chatbook_key(row["domain"], row["job_type"], serialized, row["uuid"] or row["id"])
                 cursor = conn.execute(
-                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, updated_at = DATETIME('now') "
+                    "UPDATE jobs SET payload = ?, study_anchor_key = ?, chatbook_job_key = ?, updated_at = DATETIME('now') "
                     f"WHERE {where_sql}",  # nosec B608
-                    (serialized, key, *guards),
+                    (serialized, key, business_key, *guards),
                 )
                 return cursor.rowcount == 1
         finally:
@@ -6337,6 +6341,20 @@ class JobManager:
                 return out
         finally:
             conn.close()
+
+    def chatbook_jobs(
+        self, *, owner: str, job_type: str, business_ids: set[str], active_only: bool = False
+    ) -> list[dict[str, Any]]:
+        """Resolve Chatbook business IDs to queue identities in the caller's scope."""
+        from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import chatbook_jobs
+
+        return chatbook_jobs(self, owner=owner, job_type=job_type, business_ids=business_ids, active_only=active_only)
+
+    def chatbook_import_in_use(self, *, owner: str, business_id: str) -> bool:
+        """Check for outstanding readers before retiring staged Chatbook data."""
+        from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import chatbook_import_in_use
+
+        return chatbook_import_in_use(self, owner=owner, business_id=business_id)
 
     def study_anchor_status_jobs(
         self, *, owner: str | None, queue: str, anchor_type: str, anchor_id: int,
@@ -9487,6 +9505,8 @@ class JobManager:
         expected_uuid: str | None = None,
         expected_domain: str | None = None,
         expected_job_type: str | None = None,
+        expected_chatbook_id: str | None = None,
+        expected_owner_user_id: str | None = None,
         cascade_dependents: bool = True,
         queued_only: bool = False,
         on_queued_cancel: Callable[[], None] | None = None,
@@ -9526,6 +9546,14 @@ class JobManager:
             if expected_job_type is not None:
                 clauses.append(f"job_type = {placeholder}")
                 values.append(str(expected_job_type))
+            if expected_owner_user_id is not None:
+                clauses.append(f"owner_user_id = {placeholder}")
+                values.append(str(expected_owner_user_id))
+            if expected_chatbook_id is not None:
+                from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import chatbook_job_digest
+
+                clauses.append(f"chatbook_job_key = {placeholder}")
+                values.append(chatbook_job_digest(expected_chatbook_id))
             if queued_only:
                 clauses.append("status = 'queued'")
             return " AND ".join(clauses), values
@@ -9885,7 +9913,7 @@ class JobManager:
 
         placeholder = "%s" if self.backend == "postgres" else "?"
         query = (
-            f"SELECT * FROM jobs{where_clause} "
+            f"SELECT * FROM jobs{where_clause} "  # nosec B608 - internal prune predicates with bound values
             f"AND domain={placeholder} AND queue={placeholder} "
             f"AND job_type={placeholder} AND status IN "
             "('completed','failed','cancelled','quarantined') ORDER BY id"

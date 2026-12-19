@@ -11,6 +11,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.jobs_chatbook_lookup import stored_chatbook_key
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import count_recent_job_admissions
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AdmissionRejectionReason,
@@ -308,6 +309,10 @@ def _insert_job(
     if key is not None:
         cur.execute("UPDATE jobs SET study_anchor_key = %s WHERE id = %s", (key, job["id"]))
         job["study_anchor_key"] = key
+    chatbook_key = stored_chatbook_key(command.domain, command.job_type, command.payload, uuid_value)
+    if chatbook_key is not None:
+        cur.execute("UPDATE jobs SET chatbook_job_key = %s WHERE id = %s", (chatbook_key, job["id"]))
+        job["chatbook_job_key"] = chatbook_key
     return job
 
 
