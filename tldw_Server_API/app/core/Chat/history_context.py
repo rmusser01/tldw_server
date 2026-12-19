@@ -938,17 +938,15 @@ async def build_context_and_messages(
                 raise _fastapi.HTTPException(status_code=409, detail="User-turn identity conflicts with conversation history.") from exc
         elif continuation_spec:
             from_message_id, mode, assistant_prefill = continuation_spec
-            resolved_hist, continuation_metadata = await _resolve_tldw_continuation_history(
+            raw_hist, continuation_metadata = await _resolve_tldw_continuation_history(
                 chat_db=chat_db,
                 loop=loop,
                 conversation_id=conv_id,
                 from_message_id=from_message_id,
                 mode=mode,
-                history_limit=(history_limit if history_limit > 0 else _MAX_HISTORY_MESSAGES),
+                history_limit=history_limit,
                 history_order=history_order,
             )
-            if history_limit > 0:
-                raw_hist = resolved_hist
             continuation_metadata["anchor_message_id"] = from_message_id
         elif history_limit > 0:
             raw_hist = await asyncio.to_thread(partial(chat_db.get_messages_for_conversation,
@@ -1426,7 +1424,6 @@ async def build_context_and_messages(
 from tldw_Server_API.app.core.Chat.chat_service import (  # noqa: E402
     _CHAT_NONCRITICAL_EXCEPTIONS,
     _DEFAULT_ASSISTANT_SYSTEM_PROMPT,
-    _MAX_HISTORY_MESSAGES,
     _attach_saved_moonshot_reasoning,
     _extract_system_messages,
     _extract_tldw_continuation_spec,

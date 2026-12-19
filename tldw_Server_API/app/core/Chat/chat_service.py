@@ -3233,75 +3233,56 @@ async def _resolve_tldw_continuation_history(
     history_limit: int,
     history_order: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Resolve continuation anchor/chain and return history records + metadata."""
-    anchor_record = await asyncio.to_thread(chat_db.get_message_by_id, from_message_id)
-    if not anchor_record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor message was not found.",
-        )
-    if str(anchor_record.get("conversation_id") or "") != str(conversation_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Continuation anchor does not belong to the requested conversation.",
-        )
+    """Resolve the requested branch on one worker, including tip validation."""
 
-    if mode == "append":
-        latest_message = await asyncio.to_thread(chat_db.get_latest_message_for_conversation,
-            conversation_id,
-        )
-        latest_id = str((latest_message or {}).get("id") or "")
-        if latest_id != from_message_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    "Append continuation requires the anchor to be the latest "
-                    "message in the conversation."
-                ),
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+    from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+
+    def load_chain() -> list[dict[str, Any]]:
+        store = getattr(chat_db, "message_store", None)
+        if store is not None and hasattr(store, "get_continuation_window"):
+            records: list[dict[str, Any]] = store.get_continuation_window(
+                conversation_id, from_message_id, history_limit, require_tip=mode == "append"
             )
+            return records
 
-    chain_reversed: list[dict[str, Any]] = []
-    visited_ids: set[str] = set()
-    current_record = anchor_record
-    # Parent links are chronological, so the final slice keeps the most recent
-    # `history_limit` records; walking further would only fetch records the
-    # slice discards. Bound the walk to that many fetches.
-    max_chain_records = history_limit if history_limit > 0 else 0
-    while current_record:
-        message_id = str(current_record.get("id") or "")
-        if not message_id:
-            break
-        if message_id in visited_ids:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Detected a cycle while resolving continuation ancestry.",
-            )
-        visited_ids.add(message_id)
-        chain_reversed.append(current_record)
-        if len(chain_reversed) >= max_chain_records:
-            break
+        # Legacy adapters expose only whole-message lookups. Keep their read
+        # budget bounded by the selected window, with one required anchor check.
+        chain: list[dict[str, Any]] = []
+        visited: set[str] = set()
+        current_id = from_message_id
+        while current_id and len(chain) < max(1, history_limit):
+            if current_id in visited:
+                raise ConflictError("Detected a cycle while resolving continuation ancestry.")
+            visited.add(current_id)
+            record = chat_db.get_message_by_id(current_id)
+            if not record:
+                if not chain:
+                    raise NotFoundError("Continuation anchor message was not found.")
+                break
+            if str(record.get("conversation_id") or "") != str(conversation_id):
+                if not chain:
+                    raise NotFoundError("Continuation anchor does not belong to the requested conversation.")
+                raise ConflictError("Continuation parent chain crossed conversation boundary.")
+            if not chain and mode == "append":
+                latest = chat_db.get_latest_message_for_conversation(conversation_id)
+                if str((latest or {}).get("id") or "") != from_message_id:
+                    raise ConflictError(
+                        "Append continuation requires the anchor to be the latest message in the conversation."
+                    )
+            chain.append(record)
+            parent = record.get("parent_message_id")
+            current_id = parent.strip() if isinstance(parent, str) else ""
+        return chain if history_limit > 0 else []
 
-        parent_id_raw = current_record.get("parent_message_id")
-        parent_id = parent_id_raw.strip() if isinstance(parent_id_raw, str) else ""
-        if not parent_id:
-            break
-        parent_record = await asyncio.to_thread(chat_db.get_message_by_id, parent_id)
-        if not parent_record:
-            break
-        if str(parent_record.get("conversation_id") or "") != str(conversation_id):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Continuation parent chain crossed conversation boundary.",
-            )
-        current_record = parent_record
-
-    ordered_chain = list(reversed(chain_reversed))
-    if history_limit > 0:
-        ordered_chain = ordered_chain[-history_limit:]
-    else:
-        ordered_chain = []
-    if history_order == "desc":
-        ordered_chain = list(reversed(ordered_chain))
+    try:
+        ordered_chain = await asyncio.to_thread(load_chain)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if history_order != "desc":
+        ordered_chain.reverse()
 
     metadata = {
         "applied": True,
