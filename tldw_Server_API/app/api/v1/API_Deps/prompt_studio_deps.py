@@ -38,7 +38,7 @@ SERVER_CLIENT_ID = settings.get("SERVER_CLIENT_ID", "prompt_studio_server")
 MAX_CACHED_INSTANCES = settings.get("MAX_CACHED_PROMPT_STUDIO_DB_INSTANCES", 20)
 _db_instances_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_INSTANCES)
 _db_lock = threading.Lock()
-_PromptStudioCacheKey = tuple[str, str, str]
+_PromptStudioCacheKey = tuple[str, str, str, str]
 _active_db_leases: dict[_PromptStudioCacheKey, int] = {}
 _pending_db_close: dict[_PromptStudioCacheKey, list[PromptStudioDatabase]] = {}
 _request_connection_leases = threading.local()
@@ -115,7 +115,8 @@ def _resolve_prompt_studio_db_cache_identity(
         else:
             backend_signature = f"{backend.backend_type.value}:{id(backend)}"
 
-    return db_path, backend, (str(db_path), backend_signature, str(client_id))
+    # A shared PostgreSQL store can resolve multiple owners to the same path.
+    return db_path, backend, (str(user_id), str(db_path), backend_signature, str(client_id))
 
 
 def _close_prompt_studio_db(db_instance: PromptStudioDatabase) -> None:
@@ -156,9 +157,7 @@ def _get_or_create_prompt_studio_db_locked(
     """Get or create one DB while the caller holds ``_db_lock``."""
     if cache_key in _db_instances_cache:
         logger.debug("Using cached PromptStudioDatabase for user {}", user_id)
-        cached_instance = _db_instances_cache[cache_key]
-        cached_instance.user_id = str(user_id)
-        return cached_instance, []
+        return _db_instances_cache[cache_key], []
 
     try:
         db_instance = create_prompt_studio_database(

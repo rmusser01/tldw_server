@@ -33,7 +33,7 @@ class _PromptDb:
     client_id = "quota-refusal"
 
     def get_prompt(self, prompt_id: int) -> dict[str, Any]:
-        return {"id": prompt_id, "deleted": False, "system_prompt": "Answer.", "user_prompt": "Q: {question}"}
+        return {"id": prompt_id, "project_id": 7, "deleted": False, "system_prompt": "Answer.", "user_prompt": "Q: {question}"}
 
 
 @pytest.mark.asyncio

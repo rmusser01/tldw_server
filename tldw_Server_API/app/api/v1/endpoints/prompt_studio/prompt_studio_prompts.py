@@ -846,6 +846,7 @@ async def execute_prompt_simple(
 
         maybe = executor.execute(
             prompt_id,
+            expected_project_id=project_id,
             inputs=inputs,
             provider=provider,
             model=model,
@@ -858,6 +859,8 @@ async def execute_prompt_simple(
         import inspect as _inspect
 
         result = await maybe if _inspect.isawaitable(maybe) else maybe
+        if isinstance(result, dict) and result.get("error_code") == "prompt_not_found":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Prompt {prompt_id} not found")
         if (isinstance(result, dict) and result.get("success") is False
                 and result.get("error_code") == "missing_required_variable"):
             raise_detached_error(
