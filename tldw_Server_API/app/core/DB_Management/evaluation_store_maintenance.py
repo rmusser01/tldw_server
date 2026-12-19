@@ -1,8 +1,35 @@
 """Offline inspection and retention for explicitly selected evaluation SQLite stores."""
 
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
+
+
+def has_evaluation_accounting(db_path: Path, user_id: str) -> bool:
+    """Require a persisted owner entitlement or usage row before CLI accounting operations."""
+    try:
+        mode = db_path.stat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError("Expected an evaluation database file")
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user_rate_limits', 'daily_usage')"
+            )
+        }
+        if (
+            "user_rate_limits" in tables
+            and conn.execute("SELECT 1 FROM user_rate_limits WHERE user_id = ?", (user_id,)).fetchone()
+        ):
+            return True
+        return (
+            "daily_usage" in tables
+            and conn.execute("SELECT 1 FROM daily_usage WHERE user_id = ? LIMIT 1", (user_id,)).fetchone() is not None
+        )
 
 
 def evaluation_store_status(db_path: Path) -> dict[str, str | int]:

@@ -6,6 +6,7 @@ for all evaluation system components.
 """
 
 import asyncio
+import sqlite3
 import sys
 from typing import Any
 
@@ -198,14 +199,13 @@ def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dic
         # Use per-user limiter bound to single-user ID for health checks
         _uid = _DP.get_single_user_id()
         _limiter = get_user_rate_limiter_for_user(_uid)
-        # Simple health check - try to get user stats in that DB
-        _limiter.get_user_stats('health_check_user')
+        asyncio.run(_limiter.get_usage_summary(str(_uid), provision=False))
         health_data['components']['rate_limiting'] = {
             'status': 'ok',
             'message': 'Rate limiting service operational'
         }
 
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
+    except (*_HEALTH_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as e:
         logger.error(f"Rate limiting health check failed: {e}")
         health_data['components']['rate_limiting'] = {
             'status': 'error',
