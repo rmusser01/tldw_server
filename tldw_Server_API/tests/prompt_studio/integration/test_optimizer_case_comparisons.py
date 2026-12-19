@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import prompt_studio_deps
 from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_optimization as routes
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import HyperparameterOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
@@ -95,7 +96,7 @@ async def test_mipro_common_cases_are_accounted_in_durable_api_result(prompt_stu
     app.include_router(routes.router)
     app.dependency_overrides[routes.get_prompt_studio_db] = lambda: db
     app.dependency_overrides[routes.get_prompt_studio_user] = lambda: {"user_id": "unit"}
-    monkeypatch.setattr(routes._prompt_studio_deps, "require_project_access", AsyncMock())
+    monkeypatch.setattr(prompt_studio_deps, "require_project_access", AsyncMock())
     path = next(route.path for route in routes.router.routes if route.name == "get_optimization")
     with TestClient(app) as client:
         response = client.get(path.replace("{optimization_id}", str(opt_id)))
