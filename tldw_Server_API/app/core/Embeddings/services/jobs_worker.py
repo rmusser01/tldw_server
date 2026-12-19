@@ -62,11 +62,16 @@ from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.content_payload import is_collection_item
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import (
-    FALLBACK_EMBEDDING_MODEL,
+    FALLBACK_EMBEDDING_MODEL as FALLBACK_EMBEDDING_MODEL,
+)
+from tldw_Server_API.app.core.Embeddings.media_embeddings import (
+    InvalidEmbeddingBatch,
+    MediaEmbeddingBatch,
     _allow_zero_embeddings_for_media,
     _resolve_model_provider,
     chunk_media_content,
     generate_embeddings_for_media,
+    generate_media_embedding_batch,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
@@ -702,28 +707,16 @@ def _map_priority(embedding_priority: int | None) -> int:
     return max(1, min(10, int(raw / 10)))
 
 
-def _normalize_embeddings(embeddings: Any) -> list[list[float]]:
-    if not embeddings:
-        return []
-    if hasattr(embeddings[0], "tolist"):
-        return [emb.tolist() for emb in embeddings]
-    return embeddings
-
-
-def _validate_embeddings_result(embeddings: Any, expected_count: int) -> str | None:
-    if not embeddings:
-        return "Embedding service returned no embeddings"
-    if len(embeddings) != expected_count:
-        return f"Embedding service returned {len(embeddings)} embeddings for {expected_count} chunks"
-    for emb in embeddings:
-        if emb is None:
-            return "Embedding service returned empty embedding vectors"
-        try:
-            if len(emb) == 0:
-                return "Embedding service returned empty embedding vectors"
-        except TypeError:
-            return "Embedding service returned invalid embedding vectors"
-    return None
+async def _generate_job_embeddings(texts: list[str], *, provider: str, model: str, user_id: str) -> MediaEmbeddingBatch:
+    """Map the final provider failure or malformed batch to the existing job retry policy."""
+    try:
+        return await generate_media_embedding_batch(texts, provider=provider, model=model, user_id=user_id)
+    except InvalidEmbeddingBatch as exc:
+        raise EmbeddingsJobError(str(exc), retryable=False) from exc
+    except EmbeddingsJobError:
+        raise
+    except Exception as exc:
+        raise _embedding_failure_job_error(exc) from exc
 
 
 def _resolve_config_version(
@@ -967,60 +960,23 @@ async def _handle_embedding_job(
     if not chunk_texts:
         raise EmbeddingsJobError("No chunk text available to embed", retryable=False)
 
-    request_metadata = {"user_id": str(user_id)}
-    try:
-        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
-            create_embeddings_batch_async,
-        )
-
-        embeddings = await create_embeddings_batch_async(
-            texts=chunk_texts,
-            provider=embedding_provider,
-            model_id=embedding_model,
-            metadata=request_metadata,
-        )
-        validation_error = _validate_embeddings_result(embeddings, len(chunk_texts))
-        if validation_error:
-            raise EmbeddingsJobError(validation_error, retryable=False)
-    except EmbeddingsJobError:
-        raise
-    except Exception as exc:
-        if embedding_model != FALLBACK_EMBEDDING_MODEL:
-            logger.warning(f"Failed with {embedding_model}, trying fallback {FALLBACK_EMBEDDING_MODEL}")
-            try:
-                embeddings = await create_embeddings_batch_async(
-                    texts=chunk_texts,
-                    provider="huggingface",
-                    model_id=FALLBACK_EMBEDDING_MODEL,
-                    metadata=request_metadata,
-                )
-            except Exception as fallback_exc:
-                raise _embedding_failure_job_error(fallback_exc) from fallback_exc
-            validation_error = _validate_embeddings_result(embeddings, len(chunk_texts))
-            if validation_error:
-                raise EmbeddingsJobError(validation_error, retryable=False) from exc
-            embedding_model = FALLBACK_EMBEDDING_MODEL
-            embedding_provider = "huggingface"
-        else:
-            raise _embedding_failure_job_error(exc) from exc
-
-    embeddings_list = _normalize_embeddings(embeddings)
-    payload_to_store = {
-        "embeddings": embeddings_list,
-        "embedding_model": embedding_model,
-        "embedding_provider": embedding_provider,
-        "embedding_count": len(embeddings_list),
+    batch = await _generate_job_embeddings(
+        chunk_texts, provider=embedding_provider, model=embedding_model, user_id=user_id
+    )
+    result = {
+        "embedding_model": batch.model,
+        "embedding_provider": batch.provider,
+        "embedding_count": len(batch.vectors),
     }
+    payload_to_store = {"embeddings": batch.vectors, **result}
     if checkpoint := _chunk_checkpoint(chunks):
         payload_to_store["_chunk_checkpoint"] = checkpoint
     _write_json(embeddings_path, payload_to_store)
     return {
+        **result,
         "embeddings_path": str(embeddings_path),
         "chunks_path": str(chunks_path),
-        "embedding_count": len(embeddings_list),
         "total_chunks": len(chunk_texts),
-        "embedding_model": embedding_model,
-        "embedding_provider": embedding_provider,
     }
 
 
@@ -1237,8 +1193,8 @@ async def _handle_content_job(
     payload_result = {
         "embedding_count": result.get("embedding_count"),
         "chunks_processed": result.get("chunks_processed"),
-        "embedding_model": embedding_model,
-        "embedding_provider": embedding_provider,
+        "embedding_model": result.get("embedding_model") or embedding_model,
+        "embedding_provider": result.get("embedding_provider") or embedding_provider,
     }
     return payload_result
 
@@ -1307,47 +1263,13 @@ async def _handle_custom_content_job(
             }
             return result
 
-    request_metadata = {"user_id": str(user_id)}
-    try:
-        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
-            create_embeddings_batch_async,
-        )
-
-        embeddings = await create_embeddings_batch_async(
-            texts=[str(raw_content)],
-            provider=embedding_provider,
-            model_id=embedding_model,
-            metadata=request_metadata,
-        )
-        validation_error = _validate_embeddings_result(embeddings, 1)
-        if validation_error:
-            raise EmbeddingsJobError(validation_error, retryable=False)
-    except EmbeddingsJobError:
-        raise
-    except Exception as exc:
-        if embedding_model != FALLBACK_EMBEDDING_MODEL:
-            logger.warning(f"Failed with {embedding_model}, trying fallback {FALLBACK_EMBEDDING_MODEL}")
-            try:
-                embeddings = await create_embeddings_batch_async(
-                    texts=[str(raw_content)],
-                    provider="huggingface",
-                    model_id=FALLBACK_EMBEDDING_MODEL,
-                    metadata=request_metadata,
-                )
-            except Exception as fallback_exc:
-                raise _embedding_failure_job_error(fallback_exc) from fallback_exc
-            validation_error = _validate_embeddings_result(embeddings, 1)
-            if validation_error:
-                raise EmbeddingsJobError(validation_error, retryable=False) from exc
-            embedding_model = FALLBACK_EMBEDDING_MODEL
-            embedding_provider = "huggingface"
-        else:
-            raise _embedding_failure_job_error(exc) from exc
-
-    embeddings_list = _normalize_embeddings(embeddings)
+    texts = [str(raw_content)]
+    batch = await _generate_job_embeddings(
+        texts, provider=embedding_provider, model=embedding_model, user_id=user_id
+    )
     metadata = dict(meta)
-    metadata["embedding_model"] = embedding_model
-    metadata["embedding_provider"] = embedding_provider
+    metadata["embedding_model"] = batch.model
+    metadata["embedding_provider"] = batch.provider
 
     manager = ChromaDBManager(
         user_id=str(user_id),
@@ -1355,11 +1277,11 @@ async def _handle_custom_content_job(
     )
     manager.store_in_chroma(
         collection_name=str(collection_name),
-        texts=[str(raw_content)],
-        embeddings=embeddings_list,
+        texts=texts,
+        embeddings=batch.vectors,
         ids=[str(document_id)],
         metadatas=[metadata],
-        embedding_model_id_for_dim_check=embedding_model,
+        embedding_model_id_for_dim_check=batch.model,
     )
 
     try:
@@ -1368,10 +1290,10 @@ async def _handle_custom_content_job(
         logger.warning(f"Failed to invalidate RAG caches for custom content (user={user_id}): {exc}")
 
     result = {
-        "embedding_count": len(embeddings_list),
-        "chunks_processed": len(embeddings_list),
-        "embedding_model": embedding_model,
-        "embedding_provider": embedding_provider,
+        "embedding_count": len(batch.vectors),
+        "chunks_processed": len(batch.vectors),
+        "embedding_model": batch.model,
+        "embedding_provider": batch.provider,
     }
     return result
 
