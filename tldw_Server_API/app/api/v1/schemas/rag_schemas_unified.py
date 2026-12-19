@@ -84,7 +84,9 @@ class ImplicitFeedbackEvent(BaseModel):
         description="Ordered doc ids visible when the event happened"
     )
     corpus: Optional[str] = Field(default=None, description="Corpus/namespace if set in the request")
-    user_id: Optional[str] = Field(default=None, description="User id if available")
+    user_id: Optional[str] = Field(
+        default=None, description="Ignored for authenticated requests: the event is recorded for the signed-in user"
+    )
     session_id: Optional[str] = Field(default=None, description="Browser session id if available")
     conversation_id: Optional[str] = Field(default=None, description="Conversation id if available")
     message_id: Optional[str] = Field(default=None, description="Message id if available")
