@@ -51,6 +51,12 @@ from tldw_Server_API.app.core.External_Sources.policy import (
     get_default_policy_from_env,
 )
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.exceptions import (
+    ConnectorJobConflict,
+    ConnectorJobQuotaExceeded,
+    ConnectorServiceError,
+    ConnectorSourceNotFound,
+)
 from tldw_Server_API.app.core.http_client import RetryPolicy as _RetryPolicy
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.testing import env_flag_enabled
@@ -357,6 +363,7 @@ async def _queue_source_job(
     qpr = org_policy.get("quotas_per_role") or {}
     limits = qpr.get(role) or {}
     max_jobs = int(limits.get("max_jobs_per_day") or 0)
+    replay_only = False
     if max_jobs > 0:
         try:
             today_count = count_jobs_fn(user_id)
@@ -366,13 +373,23 @@ async def _queue_source_job(
                 status_code=HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Daily import quota check failed",
             ) from exc
-        if today_count >= max_jobs:
-            raise HTTPException(status_code=429, detail="Daily import quota reached for your role")
+        replay_only = today_count >= max_jobs
     rid = ensure_request_id(request) if request is not None else None
     tp = ensure_traceparent(request) if request is not None else ""
-    job = await _connectors_service.create_import_job(user_id, source_id, request_id=rid, job_type=job_type)
+    try:
+        job = await _connectors_service.create_import_job(
+            user_id, source_id, request_id=rid, job_type=job_type, replay_only=replay_only
+        )
+    except ConnectorJobQuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail="Daily import quota reached for your role") from exc
+    except ConnectorSourceNotFound as exc:
+        raise HTTPException(status_code=404, detail="Source not found") from exc
+    except ConnectorJobConflict as exc:
+        raise HTTPException(status_code=409, detail="Source job reservation changed") from exc
+    except ConnectorServiceError as exc:
+        raise HTTPException(status_code=503, detail="Connector job admission unavailable") from exc
     get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="connectors", traceparent=tp).info(
-        "Queued connectors job: type=%s job_id=%s source_id=%s", job_type, job.get("id"), source_id
+        "Resolved connectors job: type=%s job_id=%s source_id=%s", job_type, job.get("id"), source_id
     )
     return ImportJob(**job)
 

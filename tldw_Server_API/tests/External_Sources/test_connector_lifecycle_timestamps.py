@@ -46,6 +46,8 @@ async def sync_lifecycle(db):
     assert (await svc.reserve_source_sync_job(db, **fields))["active_job_id"] == "first"
     started = await svc.start_source_sync_job(db, **fields)
     assert started["last_sync_started_at"] == started["active_job_started_at"]
+    repeated = await svc.reserve_source_sync_job(db, **fields)
+    assert repeated["active_job_started_at"] == started["active_job_started_at"]
     assert abs(datetime.now(timezone.utc) - utc_value(started["active_job_started_at"])) < timedelta(minutes=2)
     stale = await svc.finish_source_sync_job(db, source_id=72, job_id="other", outcome="success")
     assert stale["active_job_id"] == "first"

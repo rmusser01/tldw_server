@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -19,8 +20,17 @@ from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
+from tldw_Server_API.app.core.exceptions import (
+    ConnectorJobConflict,
+    ConnectorJobQuotaExceeded,
+    ConnectorServiceError,
+    ConnectorSourceNotFound,
+    TransactionPassthroughError,
+)
 from tldw_Server_API.app.core.testing import is_production_like_env
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -330,10 +340,15 @@ def connector_job_counts(job: dict[str, Any]) -> dict[str, int]:
 
 def _format_connectors_job(job: dict[str, Any], *, source_id: int, default_type: str) -> dict[str, Any]:
     return {
-        "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
+        "id": str(job["id"]),
         "source_id": source_id,
         "type": str(job.get("job_type") or default_type),
-        "status": str(job.get("status") or "queued"),
+        "status": {
+            "processing": "running",
+            "completed": "succeeded",
+            "quarantined": "failed",
+            "cancelled": "canceled",
+        }.get(job["status"], job["status"]),
         "progress_pct": _coerce_int(job.get("progress_percent") or job.get("progress_pct") or 0),
         "counts": connector_job_counts(job),
     }
@@ -1228,26 +1243,24 @@ async def reserve_source_sync_job(
             SET active_job_id = $1,
                 active_job_started_at = NULL
             WHERE source_id = $2
-              AND (active_job_id IS NULL OR active_job_id = $1)
+              AND active_job_id IS NULL
             RETURNING *
             """,
             str(job_id),
             source_id,
         )
         return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-    cur = await db.execute(
+    await db.execute(
         """
         UPDATE external_source_sync_state
         SET active_job_id = ?,
             active_job_started_at = NULL
         WHERE source_id = ?
-          AND (active_job_id IS NULL OR active_job_id = ?)
+          AND active_job_id IS NULL
         """,
-        (str(job_id), source_id, str(job_id)),
+        (str(job_id), source_id),
     )
     await getattr(db, "commit", lambda: None)()
-    if getattr(cur, "rowcount", 0) == 0:
-        return await get_source_sync_state(db, source_id=source_id) or {}
     return await get_source_sync_state(db, source_id=source_id) or {}
 
 
@@ -2488,80 +2501,160 @@ async def update_source(db, user_id: int, source_id: int, *, enabled: bool | Non
     return _source_row(r2)
 
 
+def _read_source_job(jm: JobManager, job_id: int, *, user_id: int, source_id: int) -> dict[str, Any] | None:
+    """Resolve a source reservation only within its owner and source."""
+    job = jm.get_job(job_id, owner_user_id=str(user_id))
+    if job is None:
+        return None
+    payload = _json_object(job.get("payload"))
+    if (
+        job.get("domain") != "connectors"
+        or str(job.get("owner_user_id")) != str(user_id)
+        or str(payload.get("user_id")) != str(user_id)
+        or str(payload.get("source_id")) != str(source_id)
+    ):
+        raise ConnectorJobConflict("Inconsistent source reservation")
+    return job
+
+
+def _admit_source_job(
+    jm: JobManager,
+    *,
+    user_id: int,
+    source_id: int,
+    request_id: str | None,
+    job_type: str,
+    active: dict[str, Any] | None,
+    replay_only: bool,
+) -> dict[str, Any]:
+    """Resolve a lost Jobs reply by the same scoped key used for atomic admission."""
+    payload: dict[str, Any] = {"source_id": source_id, "user_id": user_id}
+    key = None
+    if request_id:
+        payload["request_id"] = request_id
+        key = f"connectors-source:{source_id}:job:{job_type}:request:{request_id}"
+    scope: dict[str, Any] = {
+        "domain": "connectors",
+        "queue": "default",
+        "job_type": job_type,
+        "owner_user_id": str(user_id),
+        "idempotency_key": key,
+    }
+    if active and key and all(active.get(field) == value for field, value in scope.items()):
+        return active
+    if replay_only or active:
+        # A committed insert may have consumed the last quota slot or lost the
+        # source to another request. Reconcile it without admitting new work.
+        admitted = jm.get_job_or_archived_by_idempotency_key(**scope) if key else None
+        if not admitted or admitted.get("archived"):
+            if active and not replay_only:
+                return active
+            raise ConnectorJobQuotaExceeded("Daily import quota reached")
+    else:
+        try:
+            admitted = jm.create_job(**scope, payload=payload, request_id=request_id, priority=5)
+        except Exception:
+            if not key:
+                raise
+            recovered = jm.get_job_or_archived_by_idempotency_key(**scope)
+            if not recovered or recovered.get("archived"):
+                raise
+            admitted = recovered
+    # No UUID-only acknowledgements. The status route reads the numeric Jobs ID.
+    row = _read_source_job(jm, int(admitted["id"]), user_id=user_id, source_id=source_id)
+    if not row or row.get("uuid") != admitted.get("uuid") or row.get("job_type") != job_type:
+        raise ConnectorJobConflict("Job identity changed during admission")
+    return row
+
+
+async def _reserve_admitted_job(pool: DatabasePool, source_id: int, job_id: str) -> str:
+    """Reconcile an ambiguous source commit without issuing a second Jobs insert."""
+    try:
+        async with pool.transaction() as db:
+            state = await reserve_source_sync_job(db, source_id=source_id, job_id=job_id)
+    except Exception:
+        async with pool.transaction() as db:
+            state = await get_source_sync_state(db, source_id=source_id)
+        if not (state or {}).get("active_job_id"):
+            raise
+    winner = str((state or {}).get("active_job_id") or "").strip()
+    if not winner:
+        raise ConnectorJobConflict("Source has no active reservation")
+    return winner
+
+
 async def create_import_job(
     user_id: int,
     source_id: int,
     *,
     request_id: str | None = None,
     job_type: str = "import",
+    replay_only: bool = False,
 ) -> dict[str, Any]:
-    """Create a generic job in the core Jobs manager for connector import.
-
-    Scaffold behavior: creates a job with payload but does not perform ingestion.
-    """
+    """Admit connector work or return a verified job already serving this source."""
     try:
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.Jobs.manager import JobManager
 
         pool = await get_db_pool()
-        jm = JobManager()
+        jm = await asyncio.to_thread(JobManager)
+        active = None
         async with pool.transaction() as db:
-            src = await get_source_by_id(db, user_id, source_id)
-            if not src:
-                raise ValueError("source not found or not owned by user")  # noqa: TRY003
-            sync_state = await get_source_sync_state(db, source_id=source_id)
-            active_job_id = str((sync_state or {}).get("active_job_id") or "").strip() or None
-            if active_job_id:
-                active_job = None
-                with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                    active_job = jm.get_job(int(active_job_id))
-                if _job_is_active(active_job):
-                    return _format_connectors_job(active_job or {}, source_id=source_id, default_type=job_type)
-                await finish_source_sync_job(
-                    db,
-                    source_id=source_id,
-                    job_id=active_job_id,
-                    outcome="cleared",
+            if not await get_source_by_id(db, user_id, source_id):
+                raise ConnectorSourceNotFound("Source not found")
+            state = await get_source_sync_state(db, source_id=source_id)
+            active_id = str((state or {}).get("active_job_id") or "").strip()
+            if active_id:
+                active = await asyncio.to_thread(
+                    _read_source_job, jm, int(active_id), user_id=user_id, source_id=source_id
                 )
+                if not _job_is_active(active):
+                    await finish_source_sync_job(db, source_id=source_id, job_id=active_id, outcome="cleared")
+                    active = None
 
-        payload = {
-            "source_id": source_id,
-            "user_id": user_id,
-        }
-        if request_id:
-            payload["request_id"] = request_id
-        idempotency_key = (
-            f"connectors-source:{source_id}:job:{job_type}:request:{request_id}"
-            if request_id
-            else None
-        )
-        job = jm.create_job(
-            domain="connectors",
-            queue="default",
-            job_type=job_type,
-            owner_user_id=str(user_id),
-            payload=payload,
-            priority=5,
+        job = await asyncio.to_thread(
+            _admit_source_job,
+            jm,
+            user_id=user_id,
+            source_id=source_id,
             request_id=request_id,
-            idempotency_key=idempotency_key,
+            job_type=job_type,
+            active=active,
+            replay_only=replay_only,
         )
-        job_id = job.get("id") or job.get("job_id") or job.get("uuid")
-        async with pool.transaction() as db:
-            sync_state = await reserve_source_sync_job(
-                db,
-                source_id=source_id,
-                job_id=str(job_id),
-            )
-            reserved_job_id = str((sync_state or {}).get("active_job_id") or "").strip() or None
-            if reserved_job_id and reserved_job_id != str(job_id):
-                with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                    jm.cancel_job(int(job_id), reason="superseded_by_active_source_job")
-                active_job = None
-                with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                    active_job = jm.get_job(int(reserved_job_id))
-                if _job_is_active(active_job):
-                    return _format_connectors_job(active_job or {}, source_id=source_id, default_type=job_type)
+        if active and (active["uuid"] == job["uuid"] or not _job_is_active(job)):
+            return _format_connectors_job(active, source_id=source_id, default_type=job_type)
+        # An idempotent replay can already be terminal. Never put it back in the worker's slot.
+        if _job_is_active(job):
+            job_id = str(job["id"])
+            winner = await _reserve_admitted_job(pool, source_id, job_id)
+            if winner != job_id:
+                cancelled = await asyncio.to_thread(
+                    jm.cancel_job,
+                    int(job_id),
+                    reason="superseded_by_active_source_job",
+                    expected_uuid=job["uuid"],
+                    expected_domain="connectors",
+                    expected_job_type=job_type,
+                    queued_only=True,
+                )
+                if not cancelled or not winner.isdecimal():
+                    raise ConnectorJobConflict("Concurrent source reservation")
+            # A worker can start or finish between the Jobs insert and the source commit.
+            current = await asyncio.to_thread(_read_source_job, jm, int(winner), user_id=user_id, source_id=source_id)
+            if not current or (winner == job_id and current["uuid"] != job["uuid"]):
+                raise ConnectorJobConflict("Source reservation changed")
+            if not _job_is_active(current):
+                if winner != job_id:
+                    raise ConnectorJobConflict("Source reservation changed")
+                # A worker may already have released this slot or handed it to a successor.
+                with contextlib.suppress(SourceSyncReservationLost):
+                    async with pool.transaction() as db:
+                        await release_source_sync_reservation(db, source_id=source_id, job_id=job_id)
+            job = current
         return _format_connectors_job(job, source_id=source_id, default_type=job_type)
-    except _CONNECTORS_NONCRITICAL_EXCEPTIONS as exc:
+    except ConnectorServiceError:
+        raise
+    except Exception as exc:
         logger.warning("Failed to create connectors job via JobManager")
         raise ConnectorServiceError("Failed to create connectors job") from exc
