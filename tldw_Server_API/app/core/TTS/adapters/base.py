@@ -119,7 +119,7 @@ class TTSRequest:
     style: Optional[str] = None
     voice_reference: Optional[bytes] = None  # For voice cloning
     ssml: bool = False
-    stream: bool = True
+    stream: bool = cast(bool, _TTS_REQUEST_UNSET)
     # Optional provider/model hints for adapter selection
     provider: Optional[str] = None
     model: Optional[str] = None
@@ -172,6 +172,11 @@ class TTSRequest:
                     supplied_fields.add(name)
         else:
             supplied_fields = set(self.supplied_fields)
+        # Keep the shared streaming default while letting compatibility adapters
+        # distinguish an omitted mode from an explicit streaming request.
+        self.stream_supplied = self.stream is not _TTS_REQUEST_UNSET
+        if not self.stream_supplied:
+            self.stream = True
         if self.voice is _TTS_REQUEST_UNSET:
             self.voice = None
         if self.speed is _TTS_REQUEST_UNSET:

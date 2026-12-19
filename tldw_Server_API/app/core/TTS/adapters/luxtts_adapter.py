@@ -8,6 +8,7 @@ import importlib
 import sys
 import tempfile
 from collections.abc import AsyncGenerator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Optional
 
@@ -272,7 +273,6 @@ class LuxTTSAdapter(TTSAdapter):
         extras = request.extra_params if isinstance(request.extra_params, dict) else {}
         voice_bytes = self._extract_voice_reference(request.voice_reference)
         voice_bytes = await self._prepare_voice_reference(voice_bytes, extras)
-        voice_path = self._write_temp_audio(voice_bytes)
 
         prompt_duration = self._coerce_float(
             extras.get("prompt_duration")
@@ -294,7 +294,9 @@ class LuxTTSAdapter(TTSAdapter):
         return_smooth = parse_bool(extras.get("return_smooth"), default=self.return_smooth)
 
         try:
-            async with hold_tts_engine(self._engine_lock) as run:
+            cleanup = ExitStack()
+            async with hold_tts_engine(self._engine_lock, close=cleanup.close) as run:
+                voice_path = await run(self._write_temp_audio, voice_bytes, cleanup)
                 encode_dict = await run(
                     engine.encode_prompt,
                     voice_path,
@@ -359,6 +361,8 @@ class LuxTTSAdapter(TTSAdapter):
                     "return_smooth": return_smooth,
                 },
             )
+        except TTSInvalidVoiceReferenceError:
+            raise
         except Exception as exc:
             logger.error(
                 "LuxTTS generation failed; exception_type={}",
@@ -369,8 +373,6 @@ class LuxTTSAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
                 details={"error": str(exc)},
             ) from exc
-        finally:
-            Path(voice_path).unlink(missing_ok=True)
 
     async def _cleanup_resources(self) -> None:
         self._engine = None
@@ -478,13 +480,15 @@ class LuxTTSAdapter(TTSAdapter):
             )
         return prepared
 
-    def _write_temp_audio(self, audio_bytes: bytes) -> str:
+    def _write_temp_audio(self, audio_bytes: bytes, cleanup: ExitStack) -> str:
+        """Register removal with the engine owner before writing the prompt."""
         try:
             with tempfile.NamedTemporaryFile(
                 suffix=".wav",
                 delete=False,
                 prefix="lux_tts_voice_",
             ) as tmp:
+                cleanup.callback(Path(tmp.name).unlink, missing_ok=True)
                 tmp.write(audio_bytes)
                 return tmp.name
         except Exception as exc:
