@@ -1480,6 +1480,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_original_file_replacement.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_retained_upload_staging.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py
           - name: media-ingestion-new-unit-mediawiki
