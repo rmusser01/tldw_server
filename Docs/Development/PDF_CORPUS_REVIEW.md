@@ -4,6 +4,8 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
+For the [scope and budget review](PDF_SCOPE_AND_BUDGET_REVIEW.md), use `BANK=Helper_Scripts/Evals/configs/pdf_scope_10.v1.json` in place of the first bank assignment below. Supply lakes.pdf, citrus.pdf, health.pdf, pilots.pdf and retail.pdf in their own directory. Check each file against the [bank](../../Helper_Scripts/Evals/configs/pdf_scope_10.v1.json) since other panels can reuse filenames. This panel is now a regression set. Check that the cited row includes its group label and that each definition belongs to the same table.
+
 For the [table and comparison review](PDF_EVIDENCE_BOUNDARIES_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_boundaries_10.v1.json` in place of the first bank assignment below. Supply milk.pdf, survey.pdf, lighting.pdf, storm.pdf and food.pdf. This panel is now a regression set. Compare the last rows and each referenced note with the actual passages sent to the writer.
 
 The [claim preservation review](PDF_CLAIM_PRESERVATION_REVIEW.md) used [pdf_coverage_10.v1.json](../../Helper_Scripts/Evals/configs/pdf_coverage_10.v1.json). For a regression run replace the first `BANK` assignment below with `BANK=Helper_Scripts/Evals/configs/pdf_coverage_10.v1.json` and use honey.pdf, health.pdf, wind.pdf, water.pdf and schools.pdf. For a new held-out run choose other documents before searching. Include at least one row near a table boundary and a qualification outside the main paragraph. Check actual rows, units and footnotes in the citable passages. A match in an attribution excerpt alone cannot support a factual claim.
@@ -95,6 +97,8 @@ The two commands below perform real retrieval and paid planning. Each short ques
 python -m Helper_Scripts.Evals.pdf_corpus outlines --config "$WORK/mandate-planner.json" --out "$WORK/mandate-outlines" --execute
 python -m Helper_Scripts.Evals.pdf_corpus outlines --bank "$BANK" --pdf-dir "$PDF_DIR" --settings "$WORK/planner.json" --bindings "$WORK/bindings.json" --out "$WORK/panel-outlines" --execute
 ```
+
+To reproduce the scope and budget review, copy the `models`, `verification` and timeout settings from the corresponding [Mandate configurations](MANDATE_15_REVIEW.md#start-a-new-trial). Set `brief_pipeline` at the top level of each corpus settings file. Use the Luna settings for both outline preparations. Check the DeepSeek settings for an explicit `max_tokens` of 128000 before executing.
 
 Keep the planning journals private. Do not edit the selected spans after reading answers. If preparation stops, inspect the operation journal for dispatched requests before starting another directory. Use the exported records from one successful preparation for **every** writer. For example, using jq with one config and one settings file per model,
 

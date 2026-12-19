@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [scope and budget review](PDF_SCOPE_AND_BUDGET_REVIEW.md) records the latest Mandate regression, shared outlines, DeepSeek allowance and a separate trial on five new PDFs. Its scorecard keeps all 150 first attempts.
+
 The [table and comparison review](PDF_EVIDENCE_BOUNDARIES_REVIEW.md) records three runs per writer on six PDFs. It separates missing evidence from errors in scope, citation support and output length.
 
 The [panel](../../Helper_Scripts/Evals/configs/mandate_15.v1.json) carries the original questions, page fingerprints, expected facts and **frozen, assistant-reviewed grades** for NotebookLM and Luna. The prior Luna run used `e56cabec342`. The file contains no original responses. This familiar panel measures regressions. It cannot establish general superiority, validate new NotebookLM behavior or substitute for independent review.
@@ -29,6 +31,12 @@ Record the server and runner commit with `git rev-parse HEAD`. Use the same chec
   "models": [{"key": "openai-gpt-6-luna", "provider": "openai", "model": "gpt-6-luna", "max_tokens": 16384, "reasoning_effort": "medium"}],
   "verification": {"provider": "openai", "model": "gpt-6-luna", "required": true}
 }
+```
+
+To reproduce the [shared outline trial](PDF_CORPUS_REVIEW.md#compare-writers-on-one-fixed-outline), enable `qa.brief_pipeline` and set `api.timeout_seconds` to 1500. Keep the Luna configuration for planning and verification. For the DeepSeek writer, copy the file and replace only the `models` array with the one below. Each writer needs its own run directory. The allowance is an explicit output ceiling for the evaluator. It leaves the server default and Luna budget unchanged.
+
+```json
+[{"key": "deepseek-flash", "provider": "deepseek", "model": "deepseek-flash", "max_tokens": 128000}]
 ```
 
 Run from the repository root with fresh output paths. The first command validates the plan offline. The second spends provider credits. A nonzero result can reflect failed checks. Preserve first attempts and inspect the ledger before retrying.
