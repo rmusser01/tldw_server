@@ -62,7 +62,14 @@ Prometheus Scrape
 Nightly Quality Evaluations
 - Enable scheduler: `RAG_QUALITY_EVAL_ENABLED=true` (interval via `RAG_QUALITY_EVAL_INTERVAL_SEC`).
 - Dataset: `Docs/Deployment/Monitoring/Evals/nightly_rag_eval.jsonl` (override with `RAG_QUALITY_EVAL_DATASET`).
-- Metrics: `rag_eval_faithfulness_score{dataset=...}`, `rag_eval_coverage_score{dataset=...}`, `rag_eval_last_run_timestamp{dataset=...}`.
+
+The scheduler reads up to 50 valid queries per pass. All gauges use the `dataset` label.
+
+- `rag_eval_last_attempt_timestamp` records the latest pass, including an empty dataset or a pass with no measurements. `rag_eval_attempted_queries` counts queries submitted and `rag_eval_failed_queries` counts exceptions.
+- `rag_eval_faithfulness_samples` counts answers with a measured unsupported ratio. A measured zero contributes a score of 1. Missing answers and unavailable verification contribute no score. Only a pass with samples updates `rag_eval_faithfulness_score` and `rag_eval_last_run_timestamp`.
+- `rag_eval_coverage_samples` counts measured citation coverage independently. `rag_eval_coverage_score` updates when this count is positive.
+
+Both timestamps are Unix seconds. Check the sample counts before interpreting a score, since the previous average remains visible when a pass has no samples.
 
 ## Reverse Proxy Heartbeats (SSE)
 
