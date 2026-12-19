@@ -167,7 +167,7 @@ def project_notes_provenance(
     cursors: list[int] = []
     for member in pair:
         if member.object_id is None or member.server_cursor is None or not member.payload_hash:
-            return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed")
+            return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed", product_unchanged=True)
         cursors.append(member.server_cursor)
         state = store.get_object_state(member.dataset_id, member.domain, member.object_id)
         if core._is_already_materialized(member, state):
@@ -205,6 +205,7 @@ def project_notes_provenance(
         ):
             raise SyncMaterializationContractError()
         guarded_mutation.require_identity("notes.note", guarded_parent.object_id)
+    commit_started = False
     try:
         with note_db.savepoint_transaction() if guarded_parent is not None else note_db.transaction() as conn:
             if guarded_parent is not None:
@@ -242,6 +243,8 @@ def project_notes_provenance(
                     )
             if guarded_parent is not None and guarded_mutation.after is not None:
                 guarded_mutation.after(conn, guarded_parent.object_id)
+            # A failure while leaving the context can be a lost acknowledgement after COMMIT.
+            commit_started = True
     except ResearchNoteMembershipConflict:
         store.mark_envelope_apply_status(
             guarded_parent.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed"
@@ -254,9 +257,10 @@ def project_notes_provenance(
                 apply_error_code=exc.error_code, apply_error_message="Note already exists.",
             )
         return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
-    except Exception as exc:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
+    except Exception as exc:  # noqa: BLE001 - never expose product payload bytes.
         if (
-            isinstance(exc, ConflictError)
+            not commit_started
+            and isinstance(exc, ConflictError)
             and member.domain == "notes.note"
             and member.object_id is not None
             and member.device_id == "server-origin"
@@ -284,7 +288,9 @@ def project_notes_provenance(
                 apply_error_code="notes_provenance_projection_failed",
                 apply_error_message="Notes provenance product projection failed",
             )
-        return MaterializationResult(status="failed", error_code="notes_provenance_projection_failed")
+        return MaterializationResult(
+            status="failed", error_code="notes_provenance_projection_failed", product_unchanged=not commit_started,
+        )
     try:
         for _, projected_state in pending:
             store.upsert_object_state(projected_state)
