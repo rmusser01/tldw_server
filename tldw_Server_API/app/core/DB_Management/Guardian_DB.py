@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -383,6 +385,44 @@ class ActivationRun:
 
 # ── Database class ───────────────────────────────────────────
 
+_FileStamp = tuple[int, int, int, int, int]
+_SCHEMA_LOCK = threading.Lock()
+
+
+def _file_stamp(path: str) -> _FileStamp | None:
+    """Track replacement, truncation and changes to a database or its WAL."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _schema_signature(conn: sqlite3.Connection) -> bytes:
+    """Compare actual SQLite definitions, including uncheckpointed schema changes."""
+    digest = hashlib.sha256()
+    for (sql,) in conn.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name"):
+        digest.update(sql.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.digest()
+
+
+@dataclass
+class _SchemaReadiness:
+    """Metadata only. Each GuardianDB retains its own connections and data lock."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    main: _FileStamp | None = None
+    wal: _FileStamp | None = None
+    signature: bytes | None = None
+
+
+@lru_cache(maxsize=4096)
+def _schema_readiness(process_id: int, trusted_path: str) -> _SchemaReadiness:
+    """Bound per-owner bookkeeping and start cold in a new process."""
+    return _SchemaReadiness()
+
+
 class GuardianDB:
     def __init__(self, db_path: str) -> None:
         if db_path == ":memory:":
@@ -395,8 +435,50 @@ class GuardianDB:
             self.db_path = str(resolved_db_path)
         self._lock = threading.RLock()
         self._invite_conn: sqlite3.Connection | None = None
+        if self.db_path == ":memory:":
+            self._ensure_schema()
+            self._migrate_schema()
+            return
+
+        # Serialize cache misses too, including when the file does not yet exist.
+        with _SCHEMA_LOCK:
+            state = _schema_readiness(os.getpid(), self.db_path)
+        with state.lock:
+            self._initialize_storage(state)
+
+    def _initialize_storage(self, state: _SchemaReadiness) -> None:
+        """Skip unchanged stores and distinguish ordinary writes from schema changes."""
+        main = _file_stamp(self.db_path)
+        wal_path = self.db_path + "-wal"
+        wal = _file_stamp(wal_path)
+        if main and state.main and main[:2] == state.main[:2] and state.signature is not None:
+            if (main, wal) == (state.main, state.wal):
+                return
+            # An ordinary write changes file timestamps. Check the catalog through
+            # SQLite so WAL-only repairs and same-inode restores remain visible.
+            with closing(self._connect()) as conn:
+                if _schema_signature(conn) == state.signature:
+                    state.main, state.wal = main, wal
+                    return
+
+        # Never publish readiness after failed or partially applied migrations.
+        state.signature = None
         self._ensure_schema()
-        self._migrate_schema()
+        original = main or _file_stamp(self.db_path)
+        signature = self._migrate_schema()
+        current = _file_stamp(self.db_path)
+        if original is None or current is None or current[:2] != original[:2]:
+            raise sqlite3.OperationalError("Guardian database changed during initialization")
+        if signature is None:
+            return
+        # Sample both stamps before verifying the migrated catalog. A concurrent
+        # schema change must not pair fresh stamps with an obsolete signature.
+        current_wal = _file_stamp(wal_path)
+        with closing(self._connect()) as conn:
+            if _schema_signature(conn) != signature:
+                raise sqlite3.OperationalError("Guardian schema changed during initialization")
+        state.main, state.wal = current, current_wal
+        state.signature = signature
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
@@ -688,8 +770,9 @@ class GuardianDB:
             finally:
                 conn.close()
 
-    def _migrate_schema(self) -> None:
-        """Add columns introduced after the initial schema, if missing."""
+    def _migrate_schema(self) -> bytes | None:
+        """Return the current schema signature only after all repairs succeed."""
+        complete = True
         migrations = [
             ("supervised_policies", "governance_policy_id", "TEXT"),
             ("self_monitoring_rules", "governance_policy_id", "TEXT"),
@@ -719,6 +802,7 @@ class GuardianDB:
                             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
                             logger.debug(f"Migrated: added {table}.{column} ({col_type})")
                     except _GUARDIAN_NONCRITICAL_EXCEPTIONS as e:
+                        complete = False
                         logger.warning(
                             f"Guardian DB migration error for {table}.{column} (non-critical): {e}"
                         )
@@ -757,6 +841,7 @@ class GuardianDB:
                 conn.execute("PRAGMA foreign_keys = OFF")
                 conn.execute("PRAGMA legacy_alter_table = ON")
                 self._migrate_guardrail_plan_drafts_table(conn)
+                return _schema_signature(conn) if complete else None
             finally:
                 conn.close()
 
