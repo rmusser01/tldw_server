@@ -7,6 +7,7 @@ This is the primary entry point for the chunking module.
 import copy
 import hashlib
 import json
+import secrets
 import threading
 import unicodedata
 from collections import OrderedDict
@@ -331,6 +332,8 @@ class Chunker:
         self._strategy_lock = threading.RLock()
         self._thread_local = threading.local()
 
+        # Cache identifiers are private to this LRU, even for identical short prompts.
+        self._cache_secret = secrets.token_bytes(32)
         # Cache for processed results - using LRU cache
         self._cache = (
             LRUCache(max_size=self.config.cache_size, copy_on_access=getattr(self.config, 'cache_copy_on_access', True))
@@ -837,22 +840,17 @@ class Chunker:
             return "media"
         return raw
 
-    @staticmethod
-    def _canonicalize_value(value: Any) -> Any:
-        """Canonicalize nested structures for stable hashing."""
+    def _cache_digest(self, value: Any) -> str:
+        """Hash a structured context without keeping its serialized fields in the cache."""
+        # Unknown objects can share a redacted string representation.
         try:
-            if value is None or isinstance(value, (str, int, float, bool)):
-                return value
-            if isinstance(value, (list, tuple)):
-                return [Chunker._canonicalize_value(v) for v in value]
-            if isinstance(value, dict):
-                return {
-                    str(k): Chunker._canonicalize_value(value[k])
-                    for k in sorted(value.keys(), key=lambda x: str(x))
-                }
-            return str(value)
+            encoded = json.dumps(
+                value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8", "surrogatepass")
         except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-            return str(value)
+            # A cyclic or otherwise unrepresentable context is never safe to reuse.
+            return secrets.token_hex(32)
+        return hashlib.blake2b(encoded, key=self._cache_secret, digest_size=32).hexdigest()
 
     def _get_effective_llm_hooks(self) -> tuple[Any, Any]:
         """Return per-call LLM overrides if present, else defaults."""
@@ -867,31 +865,54 @@ class Chunker:
                 cfg = o_cfg
         return func, cfg
 
+    def _provider_credentials_signature(self, handle: Any) -> Any:
+        """Hash inspectable credential handle fields or fail closed for opaque handles."""
+        if handle is None or isinstance(handle, (str, int, float, bool)):
+            return handle
+        if isinstance(handle, dict):
+            return self._cache_digest(handle)
+        missing = object()
+        credential_fields: dict[str, Any] = {}
+        for attr in (
+            "provider",
+            "api_key",
+            "trusted_endpoint",
+            "endpoint_provenance",
+            "auth_source",
+            "credential_source",
+            "app_config",
+        ):
+            value = getattr(handle, attr, missing)
+            if value is not missing:
+                credential_fields[attr] = value
+        if "provider" in credential_fields and "api_key" in credential_fields:
+            endpoint = credential_fields.get("trusted_endpoint")
+            if endpoint is not None and not isinstance(endpoint, str):
+                # Only a server-issued endpoint has a known, stable transport identity.
+                from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import TrustedProviderEndpoint
+
+                if not isinstance(endpoint, TrustedProviderEndpoint):
+                    return secrets.token_hex(32)
+                scope = endpoint.scope
+                credential_fields["trusted_endpoint"] = (endpoint.base_url, scope.scheme, scope.host, scope.port)
+            return self._cache_digest((type(handle).__qualname__, credential_fields))
+        # A provider name alone cannot distinguish accounts.
+        return secrets.token_hex(32)
+
     def _get_llm_signature(self, *, llm_call_func: Any = _LLM_UNSET, llm_config: Any = _LLM_UNSET) -> str:
         """Produce a stable signature for the current LLM hook/config."""
         func = getattr(self, "llm_call_func", None) if llm_call_func is _LLM_UNSET else llm_call_func
-        if func is None:
-            func_sig = "llm_fn:none"
-        else:
-            try:
-                module = getattr(func, "__module__", "unknown")
-                name = getattr(func, "__qualname__", getattr(func, "__name__", "callable"))
-                func_sig = f"llm_fn:{module}.{name}:{id(func)}"
-            except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-                func_sig = f"llm_fn:repr:{repr(func)}"
         cfg = getattr(self, "llm_config", None) if llm_config is _LLM_UNSET else llm_config
-        if isinstance(cfg, dict):
-            try:
-                cfg_sig = json.dumps(
-                    self._canonicalize_value(cfg),
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
-            except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-                cfg_sig = str(sorted(cfg.items()))
+        # Provider handles intentionally share a redacted repr. Hash their
+        # transport/credential identity fields without retaining them, and fail
+        # closed for unknown opaque handles so GC address reuse never collides.
+        if isinstance(cfg, dict) and "provider_credentials" in cfg:
+            handle_sig = self._provider_credentials_signature(cfg["provider_credentials"])
+            cfg_for_digest: Any = {k: v for k, v in cfg.items() if k != "provider_credentials"}
         else:
-            cfg_sig = str(cfg)
-        return f"{func_sig}|llm_cfg:{cfg_sig}"
+            handle_sig = None
+            cfg_for_digest = cfg
+        return self._cache_digest((id(func), handle_sig, cfg_for_digest))
 
     def _get_cache_key(self, text: str, method: str, max_size: int,
                       overlap: int, language: str, options: dict, *,
@@ -910,21 +931,8 @@ class Chunker:
         Returns:
             Cache key string
         """
-        # Use a stable cryptographic hash to avoid large keys and ensure determinism
-        try:
-            text_hash = hashlib.sha256(text.encode('utf-8', 'ignore')).hexdigest()[:16]
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-            # Fallback to builtin hash within process
-            text_hash = str(hash(text))
-        try:
-            options_str = json.dumps(
-                self._canonicalize_value(dict(options or {})),
-                ensure_ascii=False,
-                sort_keys=True,
-            )
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-            options_str = str(sorted((options or {}).items()))
-        return f"{text_hash}:{method}:{max_size}:{overlap}:{language}:{options_str}:{llm_signature}"
+        text_hash = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+        return self._cache_digest((text_hash, method, max_size, overlap, language, options, llm_signature))
 
     def clear_cache(self):
         """Clear the chunk cache."""
