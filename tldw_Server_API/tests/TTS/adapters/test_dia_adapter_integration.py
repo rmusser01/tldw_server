@@ -28,25 +28,23 @@ from tldw_Server_API.app.core.TTS.adapters.base import (
 #
 # Helper Functions
 
-def check_dia_model_exists():
-
-    """Check if Dia model is available"""
-    # Check for model files or API access
-    model_paths = [
-        os.path.expanduser("~/.cache/huggingface/hub/models--nari-labs--dia"),
-        "./models/dia",
-        os.path.expanduser("~/models/dia")
-    ]
-
-    for path in model_paths:
-        if os.path.exists(path):
+def check_dia_model_exists() -> tuple[bool, str | None]:
+    """Prefer local weights and resolve the installer cache by repo ID."""
+    for path in ("./models/dia", os.path.expanduser("~/models/dia")):
+        if os.path.isfile(os.path.join(path, "config.json")):
             return True, path
 
-    # Check if HuggingFace token is available for private model
+    repo_id = "nari-labs/Dia-1.6B-0626"
     if os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_TOKEN"):
-        return True, "nari-labs/dia"
-
+        return True, repo_id
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:
+        return False, None
+    if isinstance(try_to_load_from_cache(repo_id, "config.json"), str):
+        return True, repo_id
     return False, None
+
 
 def get_compute_capability():
 
