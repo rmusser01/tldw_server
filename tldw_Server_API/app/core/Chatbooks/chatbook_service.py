@@ -129,6 +129,7 @@ from .openwebui_hydration import (
     MAX_PREVIEW_WARNING_ITEMS,
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
+    extract_registered_openwebui_original,
     hydrate_image_reference,
     iter_openwebui_import_metadata,
     register_non_image_reference,
@@ -4052,6 +4053,16 @@ class ChatbookService:
         storage_root = self._openwebui_attachment_storage_root()
         run_dedupe_cache: dict[tuple[str, str], int] = {}
 
+        processed_files = 0
+
+        def process_original(**kwargs: Any) -> str:
+            """Count successful extractions in this run independently of persisted completion."""
+            nonlocal processed_files
+            outcome = extract_registered_openwebui_original(storage_root=storage_root, **kwargs)
+            if outcome == "completed":
+                processed_files += 1
+            return outcome
+
         items: list[dict[str, Any]] = []
         warnings: list[str] = []
         resolved_files = 0
@@ -4147,6 +4158,7 @@ class ChatbookService:
                         storage_root=storage_root,
                         job_id=job_id,
                         process_supported_files=bool(process_supported_files),
+                        processing_hook=process_original,
                         run_dedupe_cache=run_dedupe_cache,
                     )
                 items.append(self._openwebui_hydration_item_to_dict(item))
@@ -4156,6 +4168,7 @@ class ChatbookService:
             resolved_files=resolved_files,
             image_files=image_files,
             media_files=media_files,
+            processed_files=processed_files,
         )
         item_warnings = [
             f"{item.get('file_id') or 'unknown'}:{item.get('warning_code')}"
@@ -4299,6 +4312,7 @@ class ChatbookService:
         resolved_files: int,
         image_files: int,
         media_files: int,
+        processed_files: int,
     ) -> dict[str, int]:
         """Build final hydration execution counts."""
         statuses = [str(item.get("status") or "") for item in items]
@@ -4329,7 +4343,7 @@ class ChatbookService:
             "hydrated_images": statuses.count("hydrated_image"),
             "registered_media_files": statuses.count("registered_media"),
             "already_hydrated": statuses.count("already_hydrated") + statuses.count("already_registered_media"),
-            "processed_files": sum(1 for item in items if item.get("processing_status") == "completed"),
+            "processed_files": processed_files,
             "warning_count": 0,
         }
 

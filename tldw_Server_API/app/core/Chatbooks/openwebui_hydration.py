@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from loguru import logger
 
@@ -465,6 +465,62 @@ def hydrate_image_reference(
     )
 
 
+def extract_registered_openwebui_original(
+    *,
+    media_db: Any,
+    media_id: int,
+    media_file_id: str,
+    storage_path: str,
+    owner_user_id: int,
+    storage_root: Path,
+) -> str:
+    """Extract the owned original once and replace only an OpenWebUI placeholder."""
+    from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_version
+    from tldw_Server_API.app.core.Ingestion_Sources.local_directory import extract_local_media_text
+
+    media = media_db.get_media_by_id(media_id)
+    if not media or str(media.get("owner_user_id")) != str(owner_user_id):
+        raise ValueError("OpenWebUI media is unavailable")
+    version = get_document_version(media_db, media_id, include_content=False) or {}
+    # Another message (or a failed message metadata write) can refer to this same original.
+    version_uuid = str(uuid5(NAMESPACE_URL, f"openwebui:original:{media_file_id}"))
+    if version.get("uuid") == version_uuid:
+        return "already_processed"
+    metadata = json.loads(version.get("safe_metadata") or "{}")
+    if metadata.get("source") != "openwebui" or media.get("content") != _openwebui_placeholder_content(
+        source_file_id=metadata.get("source_file_id"),
+        filename=metadata.get("filename"),
+        mime_type=metadata.get("mime_type"),
+        checksum=metadata.get("sha256"),
+    ):
+        return "skipped"
+
+    root = storage_root.resolve()
+    original = resolve_safe_local_path(root / storage_path, root)
+    if original is None or original.parent != root / str(owner_user_id) / "media" / str(media_id):
+        raise ValueError("Invalid OpenWebUI original path")
+    text = extract_local_media_text(original, base_dir=original.parent)
+    if text is None:
+        return "skipped"
+    if not text.strip():
+        raise ValueError("OpenWebUI original yielded no text")
+    with media_db.transaction():
+        current = media_db.get_media_by_id(media_id)
+        current_file = media_db.get_media_file(media_id, "original")
+        if (
+            not current or current["version"] != media["version"]
+            or not current_file or current_file["uuid"] != media_file_id
+        ):
+            raise ValueError("OpenWebUI registration changed during processing")
+        media_db.apply_synced_document_content_update(
+            media_id=media_id,
+            content=text,
+            safe_metadata=version["safe_metadata"],
+            version_uuid=version_uuid,
+        )
+    return "completed"
+
+
 def register_non_image_reference(
     chacha_db: Any,
     media_db: Any,
@@ -518,17 +574,20 @@ def _register_staged_original(
 ) -> OpenWebUIHydrationPreviewItem:
     """Register the captured original or reuse an existing owned file."""
     source_key = _source_key_for_digest(reference, checksum)
-    existing_item = _existing_hydration_item(chacha_db.get_message_metadata(message_id) or {}, source_key)
-    if existing_item is not None and existing_item.get("media_id") is not None:
-        media_id = int(existing_item["media_id"])
+    existing_item = _existing_hydration_item(chacha_db.get_message_metadata(message_id) or {}, source_key) or {}
+    existing_media_id = existing_item.get("media_id")
+    if existing_media_id is not None and (
+        not process_supported_files or processing_hook is None or existing_item.get("processing_status") == "completed"
+    ):
+        registered_id = int(existing_media_id)
         registered_checksum = _coerce_optional_text(existing_item.get("checksum"))
         if registered_checksum is None:
             try:
-                media_file = media_db.get_media_file(media_id, "original") or {}
+                media_file = media_db.get_media_file(registered_id, "original") or {}
             except DatabaseError:
                 return _media_result_item(
                     reference, "media_registration_failed", job_id=job_id, source_key=source_key,
-                    media_id=media_id, warning_code="media_registration_failed",
+                    media_id=registered_id, warning_code="media_registration_failed",
                 )
             if media_file.get("uuid") == existing_item.get("media_file_id"):
                 registered_checksum = _coerce_optional_text(media_file.get("checksum"))
@@ -537,7 +596,7 @@ def _register_staged_original(
             "already_registered_media",
             job_id=job_id,
             source_key=source_key,
-            media_id=media_id,
+            media_id=registered_id,
             media_file_id=_coerce_optional_text(existing_item.get("media_file_id")),
             checksum=registered_checksum,
             storage_path=_coerce_optional_text(existing_item.get("storage_path")),
@@ -569,67 +628,55 @@ def _register_staged_original(
         job_id=job_id,
     )
 
-    media_id = _deduped_media_id_from_run_cache(
+    media_id = existing_media_id or _deduped_media_id_from_run_cache(
         owner_user_id=owner_user_id,
         source_file_id=source_file_id,
         checksum=checksum,
         run_dedupe_cache=run_dedupe_cache,
     )
-    try:
-        if media_id is None:
-            media_id, _, _ = media_db.add_media_with_keywords(
-                url=media_url,
-                title=filename,
-                media_type=_media_type_for_file(resolved_file, mime_type, filename),
-                content=placeholder_content,
-                keywords=["openwebui", "attachment"],
-                safe_metadata=json.dumps(safe_metadata, sort_keys=True),
-                source_hash=checksum,
-                visibility="personal",
-                owner_user_id=owner_user_id,
-            )
-    except Exception:
-        return _media_result_item(
-            reference,
-            "media_registration_failed",
-            job_id=job_id,
-            source_key=source_key,
-            checksum=checksum,
-            mime_type=mime_type,
-            warning_code="media_registration_failed",
-        )
-    if media_id is None:
-        return _media_result_item(
-            reference,
-            "media_registration_failed",
-            job_id=job_id,
-            source_key=source_key,
-            checksum=checksum,
-            mime_type=mime_type,
-        )
-    media_id = int(media_id)
-
     storage_path = None
-    media_file_id = None
     copied_path = None
     try:
-        media_file = media_db.get_media_file(media_id, "original")
-        status = "already_registered_media" if media_file else "registered_media"
-        if media_file:
-            media_file_id = str(media_file["uuid"])
-            storage_path = str(media_file["storage_path"])
-            checksum = _coerce_optional_text(media_file.get("checksum"))
-        else:
-            storage_path = _copy_openwebui_attachment_to_storage(
-                staged=staged,
-                storage_root=storage_root,
-                owner_user_id=owner_user_id,
-                media_id=media_id,
-                filename=filename,
-            )
-            copied_path = Path(storage_root).expanduser().resolve() / storage_path
-            media_file_id = str(
-                media_db.insert_media_file(
+        # Both repository writes join this transaction. Never delete a deduplicated
+        # parent on failure or roll back registration for a later processor error.
+        with media_db.transaction():
+            if media_id is None:
+                media_id, _, _ = media_db.add_media_with_keywords(
+                    url=media_url,
+                    title=filename,
+                    media_type=_media_type_for_file(resolved_file, mime_type, filename),
+                    content=placeholder_content,
+                    keywords=["openwebui", "attachment"],
+                    safe_metadata=json.dumps(safe_metadata, sort_keys=True),
+                    source_hash=checksum,
+                    visibility="personal",
+                    owner_user_id=owner_user_id,
+                    touch_existing=False,
+                )
+            if media_id is None:
+                raise DatabaseError("OpenWebUI registration returned no media ID")
+            media_id = int(media_id)
+            media_file = media_db.get_media_file(media_id, "original")
+            if existing_media_id is not None and (
+                not media_file or media_file["uuid"] != existing_item.get("media_file_id")
+            ):
+                raise DatabaseError("Registered OpenWebUI original is unavailable")
+            status = "already_registered_media" if media_file else "registered_media"
+            if media_file:
+                media_file_id = str(media_file["uuid"])
+                storage_path = str(media_file["storage_path"])
+                checksum = _coerce_optional_text(media_file.get("checksum"))
+                mime_type = _coerce_optional_text(media_file.get("mime_type")) or mime_type
+            else:
+                storage_path = _copy_openwebui_attachment_to_storage(
+                    staged=staged,
+                    storage_root=storage_root,
+                    owner_user_id=owner_user_id,
+                    media_id=media_id,
+                    filename=filename,
+                )
+                copied_path = storage_root / storage_path
+                media_file_id = media_db.insert_media_file(
                     media_id=media_id,
                     file_type="original",
                     storage_path=storage_path,
@@ -638,9 +685,10 @@ def _register_staged_original(
                     mime_type=mime_type,
                     checksum=checksum,
                 )
-            )
+                if not media_file_id:
+                    raise DatabaseError("OpenWebUI registration returned no file ID")
     except Exception:
-        if copied_path is not None and media_file_id is None:
+        if copied_path is not None:
             try:
                 copied_path.unlink(missing_ok=True)
             except OSError:
@@ -666,14 +714,14 @@ def _register_staged_original(
             processing_status = "not_configured"
         else:
             try:
-                processing_hook(
+                outcome = processing_hook(
                     media_db=media_db,
                     media_id=media_id,
                     media_file_id=media_file_id,
                     storage_path=storage_path,
                     owner_user_id=owner_user_id,
                 )
-                processing_status = "completed"
+                processing_status = "skipped" if outcome == "skipped" else "completed"
             except Exception:
                 processing_status = "failed"
                 warning_code = "processing_failed"
@@ -691,7 +739,7 @@ def _register_staged_original(
         "job_id": job_id,
         "processing_status": processing_status,
     }
-    if warning_code is not None:
+    if warning_code is not None or existing_item.get("warning_code"):
         item_update["warning_code"] = warning_code
     try:
         metadata_saved = merge_openwebui_message_hydration_metadata(
@@ -1010,18 +1058,20 @@ def _copy_openwebui_attachment_to_storage(
     if target_path is None:
         raise ValueError("OpenWebUI attachment storage path is unsafe.")
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    target_handle = open_safe_local_path(target_path, root, mode="xb")
+    partial_path = target_path.with_name(f".{storage_name}.part")
+    target_handle = open_safe_local_path(partial_path, root, mode="xb")
     if target_handle is None:
         raise ValueError("OpenWebUI attachment storage path is unsafe.")
     try:
         with target_handle:
             shutil.copyfileobj(staged, target_handle, length=1024 * 1024)
+        partial_path.replace(target_path)
     except Exception:
         try:
-            target_path.unlink(missing_ok=True)
+            partial_path.unlink(missing_ok=True)
         except OSError:
             logger.opt(exception=True).warning(
-                "Failed to remove partial OpenWebUI original {}", target_path,
+                "Failed to remove partial OpenWebUI original {}", partial_path,
             )
         raise
     return str(relative_path)
