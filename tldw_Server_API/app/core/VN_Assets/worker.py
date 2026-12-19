@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLo
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
 from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
+from tldw_Server_API.app.core.VN_Assets.cast import slot_actor
 from tldw_Server_API.app.core.VN_Assets.concurrency import BackendGenerationLease, get_default_backend_generation_gate
 from tldw_Server_API.app.core.VN_Assets.derived import depth_size
 from tldw_Server_API.app.core.VN_Assets.jobs import (
@@ -385,7 +386,8 @@ class VNAssetGenerationWorker:
                     slot_id=slot_id, variant_index=variant_index,
                 )
         elif batch.get("recipe_json") is None:
-            character = self.repo.get_character(int(pack["primary_character_id"]))
+            _, character_id = slot_actor(pack, slot)
+            character = self.repo.get_character(character_id)
             if character is None:
                 raise ValueError("primary_character_not_found")
 
@@ -427,6 +429,7 @@ class VNAssetGenerationWorker:
                             "batch_id": batch_id, "variant_index": variant_index,
                             "slot_key": recipe["slot_key"],
                             "primary_character_id": recipe["primary_character_id"],
+                            **{key: recipe[key] for key in ("member_key", "character_id") if key in recipe},
                         },
                     },
                 ))
@@ -1421,6 +1424,12 @@ class VNAssetGenerationWorker:
             backend = self._resolve_backend(recipe.get("requested_backend"))
             model = _first_text(recipe.get("model"))
             metadata_model = model
+        if pack.get("cast_json") and slot["asset_type"] == "sprite":
+            member, character_id = slot_actor(pack, slot)
+            if recipe.get("member_key") != member or recipe.get("character_id") != character_id:
+                raise ValueError("invalid_cast_recipe")
+            if await self.repo.run_pack_operation(self.repo.get_character, character_id) is None:
+                raise ValueError("cast_character_not_found")
         labels = dict(recipe["labels"])
         width = _positive_int(recipe.get("width"))
         height = _positive_int(recipe.get("height"))
@@ -1510,6 +1519,7 @@ class VNAssetGenerationWorker:
             "batch_id": batch_id,
             "variant_index": variant_index,
             "primary_character_id": recipe["primary_character_id"],
+            **{key: recipe[key] for key in ("member_key", "character_id") if key in recipe},
         }
         if int(batch.get("recipe_version") or 0) == 0:
             fingerprint = legacy_delivery_fingerprint(job)
@@ -2133,6 +2143,7 @@ def authored_variant_recipe(
         "extra_params": extra_params,
         "seed": slot["seeds"][variant_index],
         **({"parent_item_id": slot["parent_item_id"]} if slot.get("parent_item_id") else {}),
+        **({"member_key": slot["member_key"], "character_id": slot["character_id"]} if slot.get("member_key") else {}),
         "labels": dict(slot["labels"]),
         "asset_type": slot["asset_type"], "slot_key": slot["slot_key"],
         "primary_character_id": recipe["primary_character_id"],
