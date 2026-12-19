@@ -37,9 +37,11 @@ ensure_numpy_compatibility()
 # Import local config helpers
 from tldw_Server_API.app.core.config import get_stt_config
 from tldw_Server_API.app.core.exceptions import (
+    CancelCheckError,
     STTExecutionPlanError,
     STTExecutionUnsupportedError,
     STTTranscriptionError,
+    TranscriptionCancelled,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     SttActualExecution,
@@ -883,7 +885,7 @@ def transcribe_with_canary(
         try:
             transcriptions = model.transcribe([audio_np], batch_size=1, **lang_kwargs)
             return _finish(_extract_result(transcriptions))
-        except STTTranscriptionError:
+        except (STTTranscriptionError, TranscriptionCancelled, CancelCheckError):
             raise
         except _NEMO_NONCRITICAL_EXCEPTIONS as direct_err:
             if execution_plan is not None:
@@ -905,7 +907,13 @@ def transcribe_with_canary(
 
         return _finish(_extract_result(transcriptions))
 
-    except (STTExecutionPlanError, STTExecutionUnsupportedError, STTTranscriptionError):
+    except (
+        STTExecutionPlanError,
+        STTExecutionUnsupportedError,
+        STTTranscriptionError,
+        TranscriptionCancelled,
+        CancelCheckError,
+    ):
         raise
     except Exception as e:
         if execution_plan is not None:
@@ -1012,6 +1020,8 @@ def transcribe_with_parakeet(
             audio_np, model_sample_rate = _prepare_numpy_audio_for_nemo(audio_source, sample_rate)
             try:
                 transcriptions = model.transcribe(audio_np, **chunk_options)
+            except (TranscriptionCancelled, CancelCheckError):
+                raise
             except _NEMO_NONCRITICAL_EXCEPTIONS as direct_err:
                 if execution_plan is not None:
                     raise STTTranscriptionError(
@@ -1054,7 +1064,13 @@ def transcribe_with_parakeet(
             actual_execution=loaded_runtime.actual_execution,
         )
 
-    except (STTExecutionPlanError, STTExecutionUnsupportedError, STTTranscriptionError):
+    except (
+        STTExecutionPlanError,
+        STTExecutionUnsupportedError,
+        STTTranscriptionError,
+        TranscriptionCancelled,
+        CancelCheckError,
+    ):
         raise
     except Exception as e:
         if execution_plan is not None:
