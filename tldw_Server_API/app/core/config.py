@@ -5086,6 +5086,19 @@ def _build_and_log_configs(
             'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
             'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
             'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
+            # Keep blank limits distinct from an explicit zero. The STT helper
+            # applies environment overrides, numeric coercion and defaults.
+            'disable_transcript_cache': _get_bool('STT-Settings', 'disable_transcript_cache', False),
+            'disable_transcript_cache_pruning': _get_bool('STT-Settings', 'disable_transcript_cache_pruning', False),
+            'transcript_cache_max_files_per_source': config_parser_object.get(
+                'STT-Settings', 'transcript_cache_max_files_per_source', fallback=''
+            ),
+            'transcript_cache_max_age_days': config_parser_object.get(
+                'STT-Settings', 'transcript_cache_max_age_days', fallback=''
+            ),
+            'transcript_cache_max_total_mb': config_parser_object.get(
+                'STT-Settings', 'transcript_cache_max_total_mb', fallback=''
+            ),
             # Custom vocabulary settings
             'custom_vocab_terms_file': stt_custom_vocab_terms_file,
             'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,

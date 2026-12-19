@@ -1,6 +1,7 @@
-import importlib
+import importlib.util
 import json
 import os
+import wave
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,13 @@ def test_coerce_float_supports_default_fallback():
     assert atlib._coerce_float("not-a-number") is None
 
 
+def _write_conversion_output(path: str) -> None:
+    """Simulate a complete FFmpeg conversion with one PCM16 frame."""
+    with wave.open(path, "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(2))
+
+
 @pytest.mark.unit
 def test_convert_to_wav_includes_duration(monkeypatch, tmp_path):
     input_file = tmp_path / "input.mp3"
@@ -58,8 +66,7 @@ def test_convert_to_wav_includes_duration(monkeypatch, tmp_path):
 
         # Simulate ffmpeg writing the output file during the conversion command
         if "-i" in cmd and cmd:
-            output_target = Path(cmd[-1])
-            output_target.write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
 
         return Result()
 
@@ -121,7 +128,9 @@ def test_convert_to_wav_accepts_base_alias_but_rejects_upload_symlink(monkeypatc
     monkeypatch.setattr(atlib, "_ALLOWED_MEDIA_BASE_DIRS", [tmp_path.resolve()])
 
     audio = base / "sample.wav"
-    audio.write_bytes(b"RIFF")
+    with wave.open(str(audio), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(32000))
     assert Path(convert_to_wav(str(alias / audio.name), base_dir=alias)) == audio
 
     upload_link = base / "linked.wav"
@@ -154,6 +163,8 @@ def test_convert_to_wav_respects_ffmpeg_path(monkeypatch, tmp_path):
             stdout = ""
             stderr = ""
 
+        if "-i" in cmd:
+            _write_conversion_output(cmd[-1])
         return Result()
 
     monkeypatch.setenv("FFMPEG_PATH", str(ffmpeg_path))
@@ -168,7 +179,7 @@ def test_convert_to_wav_respects_ffmpeg_path(monkeypatch, tmp_path):
 
     output_path = convert_to_wav(str(input_file), overwrite=True)
 
-    assert Path(output_path).name == "input.wav"
+    assert Path(output_path).suffix == ".wav" and Path(output_path) != input_file.with_suffix(".wav")
     # First call is version check, second is conversion
     assert commands[0][0] == str(ffmpeg_path)
     assert commands[1][0] == str(ffmpeg_path)
@@ -196,8 +207,7 @@ def test_convert_to_wav_avoids_redundant_version_checks(monkeypatch, tmp_path):
 
         # Simulate ffmpeg writing the output file during the conversion command
         if "-i" in cmd and cmd:
-            output_target = Path(cmd[-1])
-            output_target.write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
 
         return Result()
 
@@ -246,8 +256,7 @@ def test_convert_to_wav_can_skip_prevalidation(monkeypatch, tmp_path):
 
         # Simulate ffmpeg writing the output file during the conversion command
         if "-i" in cmd and cmd:
-            output_target = Path(cmd[-1])
-            output_target.write_bytes(b"RIFF")
+            _write_conversion_output(cmd[-1])
 
         return Result()
 
@@ -285,12 +294,13 @@ def test_audio_transcription_lib_processing_choice_safe_when_config_missing(monk
     should safely default to 'cpu'.
     """
     import tldw_Server_API.app.core.config as core_config
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
 
-    # Force load_and_log_configs used by the STT module to return None
-    monkeypatch.setattr(core_config, "load_and_log_configs", lambda: None, raising=True)
-
-    reloaded = importlib.reload(atlib)
+    # Exercise import-time defaults without replacing the shared STT module's device.
+    monkeypatch.delenv("PROCESSING_CHOICE", raising=False)
+    monkeypatch.setattr(core_config, "load_and_log_configs", lambda: None)
+    spec = importlib.util.spec_from_file_location(atlib.__name__, atlib.__file__)
+    reloaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reloaded)
 
     assert hasattr(reloaded, "processing_choice")
     assert reloaded.processing_choice == "cpu"
@@ -346,8 +356,7 @@ def test_perform_transcription_regenerates_on_invalid_cache(monkeypatch, tmp_pat
     model_name = "fake-model"
     cache_dir = temp_root / atlib.TRANSCRIPT_CACHE_DIR_NAME
     cache_dir.mkdir(parents=True, exist_ok=True)
-    model_name_sanitized = atlib._sanitize_transcription_model_name(model_name)
-    cache_path = cache_dir / f"{audio_file.stem}-transcription_model-{model_name_sanitized}.segments.json"
+    cache_path = cache_dir / f"{audio_file.stem}-transcription_model-{model_name}.segments.json"
     cache_path.write_text("not valid json")
 
     regenerated = [{"Text": "regen"}]
