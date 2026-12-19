@@ -61,11 +61,12 @@ def test_in_operator_uses_any_and_empty_list_is_not_fastpathed():
     assert " = ANY(" in where_sql1
     assert params1 == ["media_id", ["1", "3"]]
 
-    # Empty list → falls back to equality with '[]' string (matches nothing)
+    # An empty list matches nothing, even if a row contains the literal text '[]'.
     where_sql2, params2 = adapter._build_where_from_filter({"media_id": {"$in": []}})
     assert " = ANY(" not in where_sql2
     assert " IN " not in where_sql2
-    assert params2 == ["media_id", "[]"]
+    assert "FALSE" in where_sql2
+    assert params2 == []
 
 
 @pytest.mark.unit

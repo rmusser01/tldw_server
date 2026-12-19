@@ -206,6 +206,13 @@ class PGVectorAdapter(VectorStoreAdapter):
             )
         return "(metadata->>%s)", [key]
 
+    def _page_order(self, order_by: str | None, order_dir: str) -> tuple[str, list[Any]]:
+        """Give each row a unique position, keeping metadata keys in the parameter list."""
+        expression, params = self._metadata_order_expression(order_by)
+        direction = "ASC" if str(order_dir).lower() == "asc" else "DESC"
+        suffix = f", id {direction}" if params else ""
+        return f"{expression} {direction}{suffix}", params
+
     @staticmethod
     def _normalize_collection_pattern(pattern: str) -> str:
         """Normalize a collection glob into sanitized collection-name space."""
@@ -454,6 +461,9 @@ class PGVectorAdapter(VectorStoreAdapter):
         else:
             # No-op when filter is empty
             return 0
+        if not where_sql.strip():
+            raise ValueError("Deletion requires a metadata predicate")
+
         def _run(pool, single, ef):
             ctx = pool if pool is not None else single
             with ctx as conn:
@@ -495,61 +505,54 @@ class PGVectorAdapter(VectorStoreAdapter):
             import json as _json
             return ' WHERE metadata @> %s', [_json.dumps(filt)]
 
-        # Fallback: build explicit predicates (supports $and/$or and operators)
-        def handle_node(node) -> tuple[list[str], list[Any]]:
-            if not isinstance(node, dict):
-                return [], []
-            local_clauses: list[str] = []
-            local_params: list[Any] = []
-            for k, v in node.items():
-                if k == '$and' and isinstance(v, list):
-                    sub_parts = [handle_node(x) for x in v]
-                    sub_sql = [f"({ ' AND '.join(p[0]) })" for p in sub_parts if p[0]]
-                    sub_params_and: list[Any] = []
-                    for p in sub_parts:
-                        sub_params_and.extend(p[1])
-                    if sub_sql:
-                        local_clauses.append(' AND '.join(sub_sql))
-                        local_params.extend(sub_params_and)
-                elif k == '$or' and isinstance(v, list):
-                    sub_parts = [handle_node(x) for x in v]
-                    sub_sql = [f"({ ' AND '.join(p[0]) })" for p in sub_parts if p[0]]
-                    sub_params_or: list[Any] = []
-                    for p in sub_parts:
-                        sub_params_or.extend(p[1])
-                    if sub_sql:
-                        local_clauses.append(' OR '.join(sub_sql))
-                        local_params.extend(sub_params_or)
-                else:
-                    field = str(k)
-                    if isinstance(v, dict):
-                        for op, val in v.items():
-                            if op in ('$eq', 'eq'):
-                                local_clauses.append("(metadata->>%s) = %s")
-                                local_params.extend([field, str(val)])
-                            elif op in ('$neq', 'neq'):
-                                local_clauses.append("(metadata->>%s) <> %s")
-                                local_params.extend([field, str(val)])
-                            elif op in ('$in', 'in') and isinstance(val, (list, tuple)) and val:
-                                # Use ANY(array) to safely parametrize lists
-                                local_clauses.append("(metadata->>%s) = ANY(%s)")
-                                local_params.extend([field, list(map(str, val))])
-                            elif op in ('$gt', '$gte', '$lt', '$lte'):
-                                cmp = {'$gt': '>', '$gte': '>=', '$lt': '<', '$lte': '<='}[op]
-                                local_clauses.append(f"(metadata->>%s)::numeric {cmp} %s")
-                                local_params.extend([field, float(val)])
-                            else:
-                                local_clauses.append("(metadata->>%s) = %s")
-                                local_params.extend([field, str(val)])
-                    else:
-                        local_clauses.append("(metadata->>%s) = %s")
-                        local_params.extend([field, str(v)])
-            return local_clauses, local_params
+        # Every nonempty node produces a predicate. Dropping just one invalid
+        # child could silently broaden a sibling condition in a filtered delete.
+        params: list[Any] = []
 
-        clauses, params = handle_node(filt)
-        if clauses:
-            return ' WHERE ' + ' AND '.join(clauses), params
-        return '', []
+        def scalar(value: Any) -> str:
+            if not isinstance(value, (str, int, float)):
+                raise ValueError("Expected a scalar metadata value")
+            return str(value).lower() if isinstance(value, bool) else str(value)
+
+        def comparison(field: str, operator: str, value: Any) -> str:
+            if operator in ("$in", "in"):
+                if not isinstance(value, (list, tuple)):
+                    raise ValueError("Expected a list for metadata membership")
+                if not value:
+                    return "FALSE"
+                params.extend((field, [scalar(item) for item in value]))
+                return "(metadata->>%s) = ANY(%s)"
+            if operator in ("$eq", "eq", "$neq", "neq"):
+                params.extend((field, scalar(value)))
+                return "(metadata->>%s) = %s" if operator in ("$eq", "eq") else "(metadata->>%s) <> %s"
+            numeric = {"$gt": ">", "$gte": ">=", "$lt": "<", "$lte": "<="}
+            if operator not in numeric:
+                raise ValueError("Unsupported metadata comparison")
+            params.extend((field, float(scalar(value))))
+            return f"(metadata->>%s)::numeric {numeric[operator]} %s"
+
+        def predicate(node: Any) -> str:
+            if not isinstance(node, dict) or not node:
+                raise ValueError("Expected a nonempty metadata filter object")
+            clauses = []
+            for key, value in node.items():
+                if key in ("$and", "$or"):
+                    if not isinstance(value, list) or not value:
+                        raise ValueError("Expected a nonempty list of metadata filters")
+                    joiner = " AND " if key == "$and" else " OR "
+                    children = joiner.join(predicate(child) for child in value)
+                    clauses.append(f"({children})")
+                elif not isinstance(key, str) or key.startswith("$"):
+                    raise ValueError("Unsupported metadata filter field")
+                elif isinstance(value, dict):
+                    if not value:
+                        raise ValueError("Empty metadata comparison")
+                    clauses.extend(comparison(key, op, arg) for op, arg in value.items())
+                else:
+                    clauses.append(comparison(key, "$eq", value))
+            return "(" + " AND ".join(clauses) + ")"
+
+        return " WHERE " + predicate(filt), params
 
     async def list_vectors_paginated(self, collection_name: str, limit: int, offset: int, filter: Optional[dict[str, Any]] = None, order_by: Optional[str] = None, order_dir: str = 'asc') -> dict[str, Any]:
         tbl = self._sanitize_collection(collection_name)
@@ -557,10 +560,9 @@ class PGVectorAdapter(VectorStoreAdapter):
             where_sql, params = self._build_where_from_filter(filter)
         else:
             where_sql, params = '', []
-        ob, order_params = self._metadata_order_expression(order_by)
-        odir = 'ASC' if str(order_dir).lower() == 'asc' else 'DESC'
+        order, order_params = self._page_order(order_by, order_dir)
         rows = await self._query(
-            f"SELECT id, content, metadata FROM {tbl}{where_sql} ORDER BY {ob} {odir} LIMIT %s OFFSET %s",  # nosec B608
+            f"SELECT id, content, metadata FROM {tbl}{where_sql} ORDER BY {order} LIMIT %s OFFSET %s",  # nosec B608
             tuple(params + order_params + [int(limit), int(offset)]),
         )
         items = []
@@ -584,10 +586,9 @@ class PGVectorAdapter(VectorStoreAdapter):
             where_sql, params = self._build_where_from_filter(filter)
         else:
             where_sql, params = '', []
-        ob, order_params = self._metadata_order_expression(order_by)
-        odir = 'ASC' if str(order_dir).lower() == 'asc' else 'DESC'
+        order, order_params = self._page_order(order_by, order_dir)
         rows = await self._query(
-            f"SELECT id, content, metadata, embedding FROM {tbl}{where_sql} ORDER BY {ob} {odir} LIMIT %s OFFSET %s",  # nosec B608
+            f"SELECT id, content, metadata, embedding FROM {tbl}{where_sql} ORDER BY {order} LIMIT %s OFFSET %s",  # nosec B608
             tuple(params + order_params + [int(limit), int(offset)]),
         )
         items = []
