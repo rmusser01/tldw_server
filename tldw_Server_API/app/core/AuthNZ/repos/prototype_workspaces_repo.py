@@ -148,7 +148,7 @@ class PrototypeWorkspacesRepo:
                 )
         except TransactionError as exc:
             cause = exc.__cause__
-            if isinstance(cause, (RuntimeError, ValueError)):
+            if isinstance(cause, (RuntimeError, ValueError, PermissionError)):
                 raise cause from exc
             raise
 
@@ -162,6 +162,27 @@ class PrototypeWorkspacesRepo:
             yield repo
 
     _row_to_dict = staticmethod(row_dict)
+
+    @asynccontextmanager
+    async def promotion_transaction(
+        self, workspace_id: str, request_id: str | None
+    ) -> AsyncIterator[PrototypeWorkspacesRepo]:
+        """Serialize final reviews in workspace then request order.
+
+        SQLite already takes the write lock with BEGIN IMMEDIATE. PostgreSQL
+        needs row locks before checking the canonical pointer and request.
+        """
+        async with self.transaction() as writer:
+            if writer._is_postgres_backend():
+                await writer.db_pool.fetchone(
+                    "SELECT id FROM prototype_workspaces WHERE id = ? FOR UPDATE", (workspace_id,)
+                )
+                if request_id:
+                    await writer.db_pool.fetchone(
+                        "SELECT id FROM prototype_promotion_requests WHERE id = ? AND prototype_workspace_id = ? FOR UPDATE",
+                        (request_id, workspace_id),
+                    )
+            yield writer
 
     @staticmethod
     def _new_id(prefix: str) -> str:
@@ -428,17 +449,18 @@ class PrototypeWorkspacesRepo:
             (snapshot_id,),
         )
 
-    async def get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
-        row = await self.db_pool.fetchone(
-            """
+    async def get_snapshot(self, snapshot_id: str, *, for_share: bool = False) -> dict[str, Any] | None:
+        """Optionally hold the snapshot stable for the rest of a promotion transaction."""
+        query = """
             SELECT id, prototype_workspace_id, parent_snapshot_id, created_from_session_id,
                    author_user_id, author_shared_actor_id, storage_ref, diff_summary_json,
                    prompt_summary, preview_health_json, created_at
             FROM prototype_snapshots
             WHERE id = ?
-            """,
-            (snapshot_id,),
-        )
+            """
+        if for_share and self._is_postgres_backend():
+            query += " FOR SHARE"
+        row = await self.db_pool.fetchone(query, (snapshot_id,))
         return self._normalize_snapshot_row(self._row_to_dict(row) if row else None)
 
     async def list_snapshots_for_workspace(self, prototype_workspace_id: str) -> list[dict[str, Any]]:

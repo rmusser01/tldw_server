@@ -201,6 +201,16 @@ async def test_transaction_bound_postgres_repo_converts_question_mark_placeholde
     assert "?" not in query
     assert params == ("pws_sql_review",)
 
+    async with repo.promotion_transaction("pws_sql_review", "request") as writer:
+        await writer.get_snapshot("candidate", for_share=True)
+
+    locked = pool.conn.fetchrow_calls[1:]
+    assert [args for _, args in locked] == [("pws_sql_review",), ("request", "pws_sql_review"), ("candidate",)]
+    assert all(query.rstrip().endswith("FOR UPDATE") for query, _ in locked[:2])
+    assert "FROM prototype_snapshots" in locked[2][0]
+    assert locked[2][0].rstrip().endswith("FOR SHARE")
+    assert all("?" not in query for query, _ in locked)
+
 
 @pytest.mark.asyncio
 async def test_transaction_preserves_wrapped_domain_exception() -> None:

@@ -112,6 +112,8 @@ Common support cases:
 - `promotion_validation_failed`: validation failed without advancing canonical or last-known-good pointers. Retry only when the response marks `retryable = true`.
 - rejected request: review `status`, `reviewed_by_user_id`, and `review_notes` to explain owner intent without inspecting runtime internals.
 
+A publish job records the canonical snapshot at submission. After validation the reviewer checks that snapshot again and confirms the request is still pending. A competing decision on the same request returns a conflict. A different candidate that advanced the canonical snapshot makes the older review stale. The preview handle, workspace pointers and review decision commit together. If a write fails, the previous preview stays active and the pending review can be retried.
+
 Never manually update canonical snapshot pointers to bypass validation. If an approved promotion does not advance canonical state, correlate the `publish_validate_and_promote` job and workspace `publish_validation_status`.
 
 ## Quotas, Rate Limits, And Cleanup
