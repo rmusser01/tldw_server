@@ -16,7 +16,7 @@ Keep external recipients and production accounts out of test runs. Record test d
 
 ## Stage 1 · Establish evidence
 
-- [ ] 1. Repeat the 96 original cases on dev at 5c79c5e4dd4. Validate sessions.jsonl and manifest.json with tools.ux_eval.report from the frozen protocol. Require identical protocol and unique session IDs. Compare submitted requests, action failures, duplicate writes and axe nodes against 394d76138b.
+- [x] 1. Repeat the 96 original cases on dev at 5c79c5e4dd4. Validate sessions.jsonl and manifest.json with tools.ux_eval.report from the frozen protocol. Require identical protocol and unique session IDs. Compare submitted requests, action failures, duplicate writes and axe nodes against 394d76138b.
 - [ ] 2. Exercise core/Scheduler/handlers/watchlists.py and core/Watchlists/briefing_fulfillment.py in a temporary owner store. Check persisted run status, downloaded report, playable speech and captured delivery. Run the scheduler, pipeline and delivery suites in tldw_Server_API/tests/Watchlists. Record every simulated boundary.
 
 ## Stage 2 · Protect writes and expose results
