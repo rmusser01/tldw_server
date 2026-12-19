@@ -1504,3 +1504,126 @@ async def test_revert_dictionary_version_restores_included_dictionary_ids(
     )
     reverted = await chat_endpoints.get_chat_dictionary(composed_dictionary.id, db=chacha_db)
     assert reverted.included_dictionary_ids == [base_dictionary.id]
+
+
+@pytest.mark.parametrize(("cooldown", "delay"), [(0, 0), (60, 0), (60, 120)])
+def test_dictionary_cooldown_across_requests(dictionary_processor, monkeypatch, cooldown, delay):
+    """One owner's entry cooldown spans chat IDs and expires at the exact boundary."""
+    from tldw_Server_API.app.core.Character_Chat import chat_dictionary
+
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    service, client = dictionary_processor
+    root = service.create_dictionary("Clock")
+    entry = service.add_entry(root, "seed", "red leaf", timed_effects={"cooldown": cooldown, "delay": delay})
+    created = datetime.datetime.fromisoformat(str(service.get_entry(entry)["created_at"]))
+    instant = created if created.tzinfo else created.replace(tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr(chat_dictionary, "datetime", Clock)
+
+    def process(chat_id, **kwargs):
+        result = process_dictionaries(client, text="seed", dictionary_ids=[root], chat_id=chat_id, **kwargs)
+        return result["processed_text"], result["replacements"]
+
+    accepted = ("red leaf", 1)
+    blocked = ("seed", 0)
+    if delay:
+        assert process("first") == blocked  # nosec B101
+        instant += datetime.timedelta(seconds=delay)
+    assert process("first", token_budget=1) == blocked  # nosec B101
+    assert process("first") == accepted  # nosec B101
+    assert process("first") == (blocked if cooldown else accepted)  # nosec B101
+    instant += datetime.timedelta(seconds=59, microseconds=999999)
+    assert process("second") == (blocked if cooldown else accepted)  # nosec B101
+    instant += datetime.timedelta(microseconds=1)
+    assert process("first") == accepted  # nosec B101
+    assert service.get_entry(entry)["usage_count"] == (2 if cooldown else 4)  # nosec B101
+
+
+def test_contending_dictionary_replacements_have_one_winner(chacha_db, monkeypatch):
+    """Make both readers compute a candidate before either can persist it."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictionaryEntry
+
+    services = [ChatDictionaryService(chacha_db) for _ in range(2)]
+    root = services[0].create_dictionary("Shared")
+    entry = services[0].add_entry(root, "hello", "hi", timed_effects={"cooldown": 60})
+    barrier = Barrier(2)
+    apply = ChatDictionaryEntry.apply_replacement
+
+    def race(self, text):
+        result = apply(self, text)
+        barrier.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(ChatDictionaryEntry, "apply_replacement", race)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        replies = list(executor.map(lambda s: s.process_text("hello", root, chat_id="same"), services))
+    assert sorted(replies) == ["hello", "hi"]  # nosec B101
+    used = services[0].get_entry(entry)
+    assert used and used["usage_count"] == 1  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["global", "includes", "explicit"])
+async def test_dictionary_processing_batches_reads_including_setup(chacha_db, mode):
+    """Twenty dictionaries use one catalog read and a bounded entry batch."""
+    service = ChatDictionaryService(chacha_db)
+    ids = [service.create_dictionary(f"Member {i:02}") for i in range(20)]
+    service.add_entry(ids[0], "seed", "wrong", group="other")
+    service.add_entry(ids[0], "seed", "wrong", group="chosen", enabled=False)
+    for i, dictionary_id in enumerate(ids):
+        service.add_entry(dictionary_id, "seed" if i == 0 else f"[{i}]", f"[{i + 1}]", group="chosen")
+
+    request = {"text": "seed", "group": "chosen", "max_iterations": 1}
+    if mode == "includes":
+        service.update_dictionary(ids[-1], included_dictionary_ids=ids[:-1], update_included_dictionary_ids=True)
+        request["dictionary_id"] = ids[-1]
+    elif mode == "explicit":
+        request["dictionary_ids"] = [ids[1], ids[0], *ids[2:]]
+
+    statements: list[str] = []
+    conn = chacha_db.get_connection()
+    conn.set_trace_callback(statements.append)
+    try:
+        response = await chat_dictionary_endpoints.process_text_with_dictionaries(
+            ProcessTextRequest.model_validate(request),
+            db=chacha_db,
+        )
+    finally:
+        conn.set_trace_callback(None)
+    reads = [
+        sql
+        for sql in statements
+        if sql.strip().upper().startswith("SELECT")
+        and ("FROM chat_dictionaries" in sql or "FROM dictionary_entries" in sql)
+    ]
+    assert 1 <= len(reads) < 5, reads  # nosec B101
+    assert not any("UPDATE dictionary_entries SET sort_order" in sql for sql in statements)  # nosec B101
+    assert response.processed_text == ("[1]" if mode == "explicit" else "[20]")  # nosec B101
+    assert response.replacements == (1 if mode == "explicit" else 20)  # nosec B101
+    for dictionary_id in ids:
+        record = service.get_dictionary(dictionary_id)
+        assert record and record["usage_count"] == 1  # nosec B101
+
+
+def test_ordered_shared_include_retains_usage_and_active_cooldown(chacha_db):
+    """Later passes reuse row data but must see earlier accepted triggers."""
+    service = ChatDictionaryService(chacha_db)
+    shared = service.create_dictionary("Shared include")
+    service.add_entry(shared, "seed", "red leaf", timed_effects={"cooldown": 60})
+    first = service.create_dictionary("First parent", included_dictionary_ids=[shared])
+    service.add_entry(first, "red leaf", "seed")
+    last = service.create_dictionary("Last parent", included_dictionary_ids=[shared], default_token_budget=1)
+    service.add_entry(last, "seed", "green")
+    batch = service.prepare_processing([first, last], None)
+    text = service.process_text("seed", first, max_iterations=1, batch=batch)
+    assert isinstance(text, str) and text == "seed"  # nosec B101
+    result = service.process_text(text, last, max_iterations=1, batch=batch, reject_over_budget=True)
+    assert result == "green"  # nosec B101
+    usage = service.get_dictionary(shared)
+    assert usage and usage["usage_count"] == 2  # nosec B101
