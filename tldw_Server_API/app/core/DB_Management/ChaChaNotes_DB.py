@@ -1085,6 +1085,10 @@ class CharactersRAGDB:
             include_studio_summary: bool = False,
         ) -> dict[str, Any] | None: ...
 
+        def get_notes_by_ids(
+            self, note_ids: list[str], include_deleted: bool = False
+        ) -> list[dict[str, Any]]: ...
+
         def update_note(
             self,
             note_id: str,
