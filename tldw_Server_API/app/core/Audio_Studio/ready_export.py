@@ -92,11 +92,14 @@ def _provenance(project_settings: dict[str, Any], row: AudioStudioReadySection) 
 
 
 def build_ready_export_review(
-    collections_db: CollectionsDatabase, project_row_id: int, omitted_section_ids: list[str],
+    collections_db: CollectionsDatabase,
+    project_row_id: int,
+    omitted_section_ids: list[str],
 ) -> ReadyExportReview:
     """Project the review from one ordered snapshot without reading audio files."""
     project, rows = collections_db.get_audio_studio_ready_snapshot(
-        project_row_id, allow_new_project=section_editor_enabled(),
+        project_row_id,
+        allow_new_project=section_editor_enabled(),
     )
     omitted = set(omitted_section_ids)
     if omitted - {row.section.section_id for row in rows}:
@@ -106,7 +109,7 @@ def build_ready_export_review(
 
     settings = _settings(project.settings_json)
     sections = []
-    identity = []
+    included_inputs = []
     for row in rows:
         artifact = row.ready
         section = ReadyExportSection(
@@ -123,22 +126,33 @@ def build_ready_export_review(
             eligible=artifact is not None,
         )
         sections.append(section)
-        entry = {"section_id": section.section_id, "title": section.title, "included": section.included}
         if section.included:
-            entry.update(
-                audio_state_version=section.audio_state_version, edit_id=section.edit_id,
-                artifact_id=section.ready_artifact_id, sha256=section.content_hash,
-                artifact_type=section.artifact_type, source_revision_id=section.source_revision_id,
-                provenance=section.provenance,
+            # A reorder can rewrite every section revision. Compare the included
+            # content in playback order, independent of absolute positions.
+            included_inputs.append(
+                {
+                    "audio": section.model_dump(mode="json"),
+                    "body_text": row.section.body_text,
+                    "speaker_id": row.section.speaker_id,
+                    "settings": _object(row.section.settings_json),
+                }
             )
-        identity.append(entry)
-    included = [section for section in sections if section.included]
+    review_id = _digest(
+        {
+            "project_id": project.project_id,
+            "workflow": project.workflow,
+            "title": project.title,
+            "settings": _object(project.settings_json),
+            "omitted_section_ids": sorted(omitted),
+            "sections": included_inputs,
+        }
+    )
     return ReadyExportReview(
         project_id=project.project_id,
         project_revision_id=project.current_revision_id,
-        review_id=_digest([project.project_id, project.current_revision_id, identity]),
+        review_id=review_id,
         sections=sections,
-        can_queue=bool(included) and all(section.eligible for section in included),
+        can_queue=bool(included_inputs) and all(section.eligible for section in sections if section.included),
     )
 
 
