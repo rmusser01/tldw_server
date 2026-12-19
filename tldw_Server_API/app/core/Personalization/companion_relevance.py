@@ -7,9 +7,9 @@ from typing import Any, Callable
 
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
-_MAX_CARD_CANDIDATES = 12
-_MAX_GOAL_CANDIDATES = 12
-_MAX_ACTIVITY_CANDIDATES = 18
+MAX_CARD_CANDIDATES = 12
+MAX_GOAL_CANDIDATES = 12
+MAX_ACTIVITY_CANDIDATES = 18
 
 
 def _normalize_text(value: Any) -> str:
@@ -123,9 +123,9 @@ def rank_companion_candidates(
     safe_max_cards = max(0, int(max_cards))
     safe_max_goals = max(0, int(max_goals))
     safe_max_activities = max(0, int(max_activities))
-    bounded_cards = list(cards[:_MAX_CARD_CANDIDATES])
-    bounded_goals = list(goals[:_MAX_GOAL_CANDIDATES])
-    bounded_activities = list(activity_rows[:_MAX_ACTIVITY_CANDIDATES])
+    bounded_cards = list(cards[:MAX_CARD_CANDIDATES])
+    bounded_goals = list(goals[:MAX_GOAL_CANDIDATES])
+    bounded_activities = list(activity_rows[:MAX_ACTIVITY_CANDIDATES])
     query_tokens = _tokenize(query)
 
     if not query_tokens:
@@ -181,5 +181,8 @@ def rank_companion_candidates(
 
 
 __all__ = [
+    "MAX_ACTIVITY_CANDIDATES",
+    "MAX_CARD_CANDIDATES",
+    "MAX_GOAL_CANDIDATES",
     "rank_companion_candidates",
 ]
