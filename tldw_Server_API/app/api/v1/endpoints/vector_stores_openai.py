@@ -19,7 +19,7 @@ from fastapi import status as http_status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_request_user,
@@ -164,6 +164,51 @@ def _as_int(val: Any | None) -> int | None:
         return None
 
 
+def _write_limit(key: str, default: int) -> int:
+    """Read a positive vector-store ceiling, falling back to a bounded default."""
+    import os
+
+    name = f"VECTOR_STORE_MAX_{key}"
+    try:
+        raw = os.getenv(name)
+        limit = int(raw if raw is not None else settings.get(name, default))
+    except (ValueError, TypeError, OverflowError):
+        return default
+    return limit if limit > 0 else default
+
+
+def _check_write_shape(width: int | None, records: int = 0) -> None:
+    """Check declarations, raw vectors and the resolved matrix before allocation."""
+    if width is None:
+        return
+    if width > _write_limit("DIMENSIONS", 8192):
+        raise HTTPException(413, detail="Vector dimension exceeds the configured limit")
+    if records * width > _write_limit("VALUES", 2_097_152):
+        raise HTTPException(413, detail="Vector write exceeds the configured value limit")
+
+
+async def _embed_write_texts(
+    texts: list[str], provider: str, model_id: str, user: User, dim: int,
+) -> list[list[float]]:
+    """Keep one provider response live at a time and retain only the rows for the final write."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import MAX_BATCH_SIZE
+
+    if MAX_BATCH_SIZE <= 0:
+        raise HTTPException(503, detail="Invalid embedding batch size")
+    rows: list[list[float]] = []
+    for start in range(0, len(texts), MAX_BATCH_SIZE):
+        inputs = texts[start:start + MAX_BATCH_SIZE]
+        batch = await _embed_texts(inputs, provider, model_id, user)
+        if not isinstance(batch, list) or len(batch) != len(inputs):
+            raise HTTPException(502, detail="Embedding provider returned an invalid vector batch")
+        for vector in batch:
+            if len(vector) != dim:
+                raise HTTPException(422, detail=f"Auto-embedded vector length {len(vector)} != store dimension {dim}")
+        rows.extend(batch)
+        del batch
+    return rows
+
+
 # ==========================
 # Helpers: policy + token limits
 # ==========================
@@ -273,6 +318,41 @@ class VectorRecord(BaseModel):
 class UpsertVectorsRequest(BaseModel):
     records: list[VectorRecord] = Field(..., description="Vectors to upsert.")
 
+    @field_validator("records", mode="before")
+    @classmethod
+    def check_write_bounds(cls, records: Any) -> Any:
+        """Reject oversized JSON before Pydantic copies and converts the numeric rows."""
+        if not isinstance(records, (list, tuple)):
+            return records
+        if len(records) > _write_limit("RECORDS", 2048):
+            raise HTTPException(413, detail="Too many vector records")
+        text_limit = _write_limit("TEXT_CHARS", 2_097_152)
+        characters = 0
+        width = 0
+        for record in records:
+            if isinstance(record, dict):
+                values, content = record.get("values"), record.get("content")
+            elif isinstance(record, VectorRecord):
+                values, content = record.values, record.content
+            else:
+                continue  # Leave malformed records to normal schema validation.
+            if isinstance(values, (list, tuple)):
+                width = max(width, len(values))
+            if isinstance(content, str):
+                characters += len(content)
+                if characters > text_limit:
+                    raise HTTPException(413, detail="Vector write exceeds the configured text limit")
+        # Raw vectors and generated rows must share one width in the destination.
+        _check_write_shape(width, len(records))
+        return records
+
+    def check_registered_shape(self, width: int | None) -> None:
+        """Do not charge the generic empty-store width against a smaller explicit first write."""
+        if width == 1536 and any(record.values is not None for record in self.records):
+            # The raw width was checked before parsing. Recheck the resolved width after stats.
+            return
+        _check_write_shape(width, len(self.records))
+
 
 class VectorItem(BaseModel):
     id: str = Field(..., description="Vector ID.")
@@ -339,6 +419,7 @@ async def create_vector_store(
 ):
     if payload.dimensions <= 0:
         raise HTTPException(400, detail="dimensions must be > 0")
+    _check_write_shape(payload.dimensions)
 
     store_id = _vs_id()
     created = _now_ts()
@@ -686,6 +767,7 @@ async def upsert_vectors(
 
     # Resolve known store dimension from in-memory registry first
     registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
+    payload.check_registered_shape(registry_dim)
 
     # Initialize adapter preferring the known/store dimension when available
     adapter = await _get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
@@ -749,41 +831,24 @@ async def upsert_vectors(
     else:
         dim = 1536
 
+    _check_write_shape(dim, len(payload.records))
+
     # Ensure adapter config matches the resolved dimension
     if getattr(adapter, 'config', None) and getattr(adapter.config, 'embedding_dim', None) != dim:
         adapter = await _get_adapter_for_user(current_user, dim)
         await adapter.initialize()
 
-    # Prepare buffers
-    ids: list[str] = []
-    vectors: list[list[float]] = []
-    documents: list[str] = []
-    metadatas: list[dict[str, Any]] = []
-
-    # Support content->embed via local embedding pipeline if needed
     texts_to_embed: list[str] = []
-    text_indices: list[int] = []
-
-    for idx, rec in enumerate(payload.records):
-        rid = rec.id or f"vec_{uuid.uuid4().hex[:24]}"
-        ids.append(rid)
-        # Ensure non-empty metadata dict per record
-        meta = rec.metadata if rec.metadata and isinstance(rec.metadata, dict) and len(rec.metadata) > 0 else {"source": "api"}
-        metadatas.append(meta)
-        if rec.values is not None:
-            if len(rec.values) != dim:
-                raise HTTPException(400, detail=f"Vector length {len(rec.values)} != expected {dim}")
-            vectors.append(rec.values)
-            documents.append(rec.content or "")
-        elif rec.content:
-            texts_to_embed.append(rec.content)
-            text_indices.append(idx)
-            # placeholder; will fill after embedding
-            vectors.append([0.0] * dim)
-            documents.append(rec.content)
+    for record in payload.records:
+        if record.values is not None:
+            if len(record.values) != dim:
+                raise HTTPException(400, detail=f"Vector length {len(record.values)} != expected {dim}")
+        elif record.content:
+            texts_to_embed.append(record.content)
         else:
             raise HTTPException(400, detail="Each record requires 'values' or 'content'")
 
+    embedded: list[list[float]] = []
     if texts_to_embed:
         # Build app config for embedding create using default settings
         embedding_settings = settings.get("EMBEDDING_CONFIG", {})
@@ -828,18 +893,19 @@ async def upsert_vectors(
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
         try:
-            embedded = await _embed_texts(texts_to_embed, provider, model_id, current_user)
+            embedded = await _embed_write_texts(texts_to_embed, provider, model_id, current_user, dim)
         except HTTPException:
             raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for vectors upsert: {e}")
             raise HTTPException(500, detail="Failed to generate embeddings for provided content") from e
-        # Assign back to vectors at corresponding indices
-        for i, vec in zip(text_indices, embedded):
-            if len(vec) != dim:
-                raise HTTPException(status_code=422, detail=f"Auto-embedded vector length {len(vec)} != store dimension {dim}")
-            vectors[i] = vec
 
+    # The provider batch is complete and rectangular. Consume exactly one row per text.
+    generated = iter(embedded)
+    vectors = [record.values if record.values is not None else next(generated) for record in payload.records]
+    ids = [record.id or f"vec_{uuid.uuid4().hex[:24]}" for record in payload.records]
+    documents = [record.content or "" for record in payload.records]
+    metadatas = [record.metadata or {"source": "api"} for record in payload.records]
     await adapter.upsert_vectors(store_id, ids=ids, vectors=vectors, documents=documents, metadatas=metadatas)
     return {"upserted": len(ids), "ids": ids}
 
@@ -1431,6 +1497,7 @@ async def upsert_vectors_batch(
     payload: UpsertVectorsRequest = Body(...),
     current_user: User = Depends(get_request_user)
 ):
+    payload.check_registered_shape(_as_int(_STORE_DIMENSIONS.get(store_id)))
     batch_id = f"vsb_{uuid.uuid4().hex[:20]}"
     # Stamp the owner: _BATCH_STATUS is a process-global dict keyed by batch id
     # alone, and the status endpoint reads it before falling back to the
