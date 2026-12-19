@@ -89,7 +89,9 @@ def _prepare_character_data_for_db_storage(
 
                     try:
                         with Image.open(io.BytesIO(image_bytes)) as img:
-                            has_alpha = "A" in img.getbands()
+                            # Indexed PNGs and color keys can encode alpha only in metadata.
+                            # Palette index zero is a valid transparent value.
+                            has_alpha = "A" in img.getbands() or "transparency" in img.info
                             if has_alpha and img.mode != "RGBA":
                                 img = img.convert("RGBA")
                             elif not has_alpha and img.mode not in ["RGB", "L"]:
