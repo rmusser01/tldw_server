@@ -131,6 +131,34 @@ async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool)
     ]
 
 
+async def publish_drive_watch(
+    db: Any,
+    *,
+    is_postgres: bool,
+    source_id: int,
+    job_id: str,
+    expected: str,
+    channel_id: str,
+    expires_at: Any,
+    metadata: str,
+) -> bool:
+    """Compare and swap only the reserved Drive watch within the caller's transaction."""
+    sql = """
+        UPDATE external_source_sync_state
+        SET webhook_status = 'active', webhook_subscription_id = $1,
+            webhook_expires_at = $2, webhook_metadata = $3, last_error = NULL
+        WHERE source_id = $4 AND active_job_id = $5 AND webhook_subscription_id = $6
+          AND webhook_status = 'active'
+          AND EXISTS (SELECT 1 FROM external_sources WHERE id = $4 AND provider = 'drive')
+        RETURNING source_id
+    """
+    params = (channel_id, expires_at, metadata, source_id, job_id, expected)
+    if is_postgres:
+        return await db.fetchval(sql, *params) is not None
+    cursor = await db.execute(sql.replace("$", "?"), params)
+    return await cursor.fetchone() is not None
+
+
 async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
     if is_postgres:
         await db.execute(
