@@ -188,12 +188,15 @@ def _referenced_note(
     if not references:
         return None
 
-    matches: list[tuple[int, int]] = []
-    for page in pages:
-        numbers = references.get(page["page_number"])
-        if not numbers:
+    # Reference pages are inserted in retrieval order. A different page may
+    # have a locally relevant note too, but cannot disambiguate this page.
+    by_number = {p["page_number"]: p for p in pages}
+    for page_number, numbers in references.items():
+        page = by_number.get(page_number)
+        if not page:
             continue
-        local = " ".join(d.content for d in docs[:-1] if d.page_number == page["page_number"])
+        matches: list[tuple[int, int]] = []
+        local = " ".join(d.content for d in docs[:-1] if d.page_number == page_number)
         needed = terms - _context_terms(local)
         if not needed:
             continue
@@ -220,7 +223,9 @@ def _referenced_note(
             detail = _context_terms(content[start:end])
             if needed & detail and last_terms <= detail:
                 matches.append((start, end))
-    return matches[0] if len(matches) == 1 else None
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
 
 
 def _missing_paragraph(

@@ -773,3 +773,20 @@ async def test_note_uses_redundant_slot_and_ignores_term_on_another_page():
     hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
                            finish_pdf_sentences=True, query="Explain overnight ferry services and weekend rates.")
     assert [hit.content for hit in hits] == [main, "Overnight freight schedule.", note, "Weekend rates."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_note_competition_respects_reference_rank_not_physical_page_order(reverse):
+    """A lower ranked page cannot veto the unique definition of a leading hit."""
+    left = "Orchard survey.<sup>3</sup>"
+    right = "Orchard deliveries.<sup>6</sup>"
+    first = "3 Regional rates vary."
+    second = "6 Winter loads travel by rail."
+    text = (left + "\n\n" + first + "\n\n").ljust(95) + (right + "\n\n" + second + "\n\n").ljust(95)
+    docs = [seed(text, 0, len(left)), seed(text, 95, 95 + len(right))]
+    if reverse:
+        docs.reverse()
+    hits, _ = await expand([*docs, docs[0]], OwnedParentReader(text), enable_parent_expansion=False,
+                           verify_locations=True, finish_pdf_sentences=True, query="Compare regional winter shipments")
+    assert hits[-1].content == (second if reverse else first)
