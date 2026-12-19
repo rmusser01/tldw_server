@@ -598,10 +598,30 @@ ACP_RUNNER_ENV='HOME=/abs/path,PYTHONUNBUFFERED=1'
 ACP_RUNNER_CWD=/abs/path/to/runner/dir
 ACP_RUNNER_STARTUP_TIMEOUT_MS=10000
 ACP_SESSION_TTL_SECONDS=86400
+ACP_MAX_CONCURRENT_SESSIONS_PER_USER=5
 ACP_MAX_SESSION_DURATION_SECONDS=14400
 ACP_SESSION_RETENTION_DAYS=30
 ACP_AUDIT_RETENTION_DAYS=30
 ```
+
+### Session capacity
+
+Every worker that provisions ACP sessions must use the same ACP sessions SQLite
+file and `ACP_MAX_CONCURRENT_SESSIONS_PER_USER` setting. Upgrade the API and
+Scheduler workers together. The slot table first appears in schema 21.
+
+The per-user count includes active sessions and pending allocations across
+workspaces and personas. A dispatch with an automatic reviewer reserves two
+slots before it changes the task. Session creation, forks and dispatches return
+HTTP 429 with `quota_exceeded` when the requested slots do not fit. A store
+failure during admission returns HTTP 503. Workflow stages reuse an existing
+session without taking another slot. One-shot Scheduler runs hold a slot until
+runner cleanup.
+
+An allocation that fails releases its slots. Workers renew pending leases every
+100 seconds. An abandoned lease stops counting after five minutes without a
+renewal. A late registration cannot consume an expired lease. If a provider
+cannot close an unregistered session, check the runner logs for orphaned work.
 
 ### Workspace Roots And Session Environment
 
