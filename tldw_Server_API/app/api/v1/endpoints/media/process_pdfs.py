@@ -50,11 +50,9 @@ from tldw_Server_API.app.api.v1.schemas.media_request_models import ProcessPDFsF
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     apply_chunking_template_if_any,
-    async_resolve_chunking_for_result,
-    attach_chunking_plan_to_result,
     resolve_chunking_options_and_plan,
-    uses_hierarchical_chunking,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.result_chunking import BatchResultChunker
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
     first_saved_filename,
@@ -218,7 +216,7 @@ async def process_pdfs_endpoint(
 
             for info in saved_files:
                 local_path = Path(info["path"])
-                input_ref = info["original_filename"]
+                input_ref = info.get("original_filename") or info.get("input_ref") or local_path.name
                 items.append(
                     ProcessItem(
                         input_ref=input_ref,
@@ -321,48 +319,25 @@ async def process_pdfs_endpoint(
         else:
             chunk_options_dict = None
 
+        batch_chunker = BatchResultChunker(form_data, "pdf", chunk_options_dict, chunking_plan)
+
         async def _pdf_batch_processor(process_items: list[ProcessItem]) -> list[dict[str, Any]]:
             results: list[dict[str, Any]] = []
             for item in process_items:
                 original_ref = item.input_ref
 
                 try:
-                    file_bytes = item.local_path.read_bytes()
-                except Exception as read_err:
-                    logger.error(
-                        "Failed to read prepared PDF file {} from {}: {}",
-                        original_ref,
-                        item.local_path,
-                        read_err,
-                    )
-                    error_detail = "Failed to read prepared file"
-                    normalized_err = normalise_pdf_result(
-                        {
-                            "status": "Error",
-                            "error": error_detail,
-                            "processing_source": str(item.local_path),
-                        },
-                        original_ref=original_ref,
-                    )
-                    results.append(normalized_err)
-                    continue
-
-                try:
                     raw = await media_mod.pdf_lib.process_pdf_task(
-                        file_bytes=file_bytes,
+                        file_bytes=None,
+                        prepared_path=item.local_path,
+                        base_dir=temp_dir_path,
+                        batch_chunker=batch_chunker,
                         filename=original_ref,
                         parser=str(form_data.pdf_parsing_engine or "pymupdf4llm"),
                         title_override=form_data.title,
                         author_override=form_data.author,
                         keywords=form_data.keywords,
-                        perform_chunking=form_data.perform_chunking or None,
-                        chunk_method=((chunk_options_dict or {}).get("method") if form_data.perform_chunking else None),
-                        max_chunk_size=(
-                            (chunk_options_dict or {}).get("max_size") if form_data.perform_chunking else None
-                        ),
-                        chunk_overlap=(
-                            (chunk_options_dict or {}).get("overlap") if form_data.perform_chunking else None
-                        ),
+                        perform_chunking=form_data.perform_chunking,
                         perform_analysis=form_data.perform_analysis,
                         api_name=form_data.api_name,
                         # api_key is resolved from server-side config only
@@ -392,7 +367,7 @@ async def process_pdfs_endpoint(
                             {
                                 "status": "Error",
                                 "error": f"Unexpected return type: {type(raw).__name__}",
-                                "processing_source": str(item.local_path),
+                                "processing_source": original_ref,
                             },
                             original_ref=original_ref,
                         )
@@ -409,7 +384,7 @@ async def process_pdfs_endpoint(
                         {
                             "status": "Error",
                             "error": error_detail,
-                            "processing_source": str(item.local_path),
+                            "processing_source": original_ref,
                         },
                         original_ref=original_ref,
                     )
@@ -443,70 +418,10 @@ async def process_pdfs_endpoint(
         errors_count,
     )
 
-    # Optional template/hierarchical re-chunking of results (best-effort).
+    # Content-only adapters may omit chunks. Never replace a worker's final evidence.
     try:
         if form_data.perform_chunking and chunk_options_dict:
-            logger.info(
-                "Re-chunking /process-pdfs results with options: {}",
-                chunk_options_dict,
-            )
-            from tldw_Server_API.app.core.Chunking import (  # type: ignore
-                improved_chunking_process as _improved_chunking_process,
-            )
-            from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                Chunker as _Chunker,
-            )
-
-            ck: _Chunker | None = None
-            batch_auto_chunk_options = chunk_options_dict
-            batch_auto_chunking_plan = chunking_plan
-            batch_llm_chunking_resolved = False
-
-            for res in batch.get("results", []):
-                if not isinstance(res, dict):
-                    continue
-                status_value = str(res.get("status", "")).lower()
-                if status_value not in {"success", "warning"}:
-                    continue
-                text = res.get("content")
-                if not isinstance(text, str) or not text.strip():
-                    attach_chunking_plan_to_result(res, chunking_plan)
-                    continue
-
-                result_chunk_options, result_chunking_plan = await async_resolve_chunking_for_result(
-                    form_data,
-                    res,
-                    media_type="pdf",
-                    default_chunk_options=batch_auto_chunk_options,
-                    default_chunking_plan=batch_auto_chunking_plan,
-                    allow_llm_assist=not batch_llm_chunking_resolved,
-                )
-                attach_chunking_plan_to_result(res, result_chunking_plan)
-                if getattr(form_data, "auto_chunking_use_llm", False) and result_chunking_plan:
-                    batch_auto_chunk_options = result_chunk_options
-                    batch_auto_chunking_plan = result_chunking_plan
-                    batch_llm_chunking_resolved = True
-                if not result_chunk_options:
-                    continue
-
-                if uses_hierarchical_chunking(result_chunk_options):
-                    ck = ck or _Chunker()
-                    chunks = ck.chunk_text_hierarchical_flat(
-                        text,
-                        method=result_chunk_options.get("method") or "sentences",
-                        max_size=result_chunk_options.get("max_size") or 500,
-                        overlap=result_chunk_options.get("overlap") or 200,
-                        language=result_chunk_options.get("language"),
-                        template=(
-                            result_chunk_options.get("hierarchical_template")
-                            if isinstance(result_chunk_options.get("hierarchical_template"), dict)
-                            else None
-                        ),
-                    )
-                else:
-                    chunks = _improved_chunking_process(text, result_chunk_options)
-
-                res["chunks"] = chunks
+            await batch_chunker.apply(batch.get("results", []))
     except Exception:
         # Never fail the endpoint due to re-chunking issues.
         logger.debug("PDF process endpoint rechunking failed; returning original result")

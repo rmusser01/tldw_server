@@ -651,12 +651,12 @@ def test_pdfs_process_sanitizes_prepared_file_read_failure(
 ):
     client, _ = client_with_single_user
 
-    from tldw_Server_API.app.api.v1.endpoints.media import process_pdfs as process_pdfs_mod
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import input_sourcing
 
-    def _fail_read_bytes(_self):
-        raise RuntimeError("prepared read failed at /private/cache/paper.pdf")
+    async def _missing_file(files, *, temp_dir, **kwargs):
+        return [{"original_filename": files[0].filename, "path": temp_dir / "missing.pdf"}], []
 
-    monkeypatch.setattr(process_pdfs_mod.Path, "read_bytes", _fail_read_bytes)
+    monkeypatch.setattr(input_sourcing, "save_uploaded_files", _missing_file)
 
     files = [
         ("files", ("paper.pdf", b"%PDF-1.4\n", "application/pdf")),
@@ -672,8 +672,8 @@ def test_pdfs_process_sanitizes_prepared_file_read_failure(
     result = payload["results"][0]
     assert result["status"] == "Error"
     assert result["error"] == "Failed to read prepared file"
-    assert "prepared read failed" not in response.text
-    assert "/private/cache/paper.pdf" not in response.text
+    assert result["input_ref"] == "paper.pdf"
+    assert "missing.pdf" not in response.text
 
 
 def test_audios_process_usage_event_failure_log_is_sanitized(
