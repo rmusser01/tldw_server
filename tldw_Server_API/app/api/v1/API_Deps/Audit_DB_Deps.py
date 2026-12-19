@@ -8,8 +8,8 @@ import contextlib
 import threading
 import time
 import weakref
-from collections import OrderedDict
-from dataclasses import dataclass, field
+from collections import Counter, OrderedDict
+from dataclasses import InitVar, dataclass, field
 from typing import Any, Callable, Optional, Union
 
 from fastapi import Depends, HTTPException, status
@@ -476,7 +476,10 @@ if _HAS_CACHETOOLS:
         def pop_no_callback(self, key, default=None):
             """Pop without triggering eviction callback (for manual shutdown)."""
             if key in self:
-                return Cache.pop(self, key)
+                # Cache.pop dispatches back through our eviction hook.
+                value = self[key]
+                super().__delitem__(key)
+                return value
             return default
 
 
@@ -514,22 +517,54 @@ def _build_cache() -> Any:
     )
 
 
+_CacheKey = Optional[Union[int, str]]
+
+
+@dataclass
+class _Initialization:
+    """One owner-loop construction and its cross-loop cleanup completion signal."""
+
+    task: asyncio.Task[UnifiedAuditService]
+    finished: concurrent.futures.Future[None] = field(default_factory=concurrent.futures.Future)
+    shutdown: bool = False
+    timed_out: bool = False
+    cleanup: asyncio.Task[None] | None = None
+
+    def cancel(self) -> None:
+        """Request cancellation only once, so a second shutdown cannot interrupt stop()."""
+        if not self.task.done() and not self.task.cancelling() and self.cleanup is None:
+            self.task.cancel()
+
+
 @dataclass
 class _LoopState:
-    """Per-event-loop cache and initialization state."""
+    """Keep idle state from retaining the weak registry key."""
+
     cache: Any
-    loop: Optional[asyncio.AbstractEventLoop] = None
-    cache_lock: threading.Lock = field(default_factory=threading.Lock)
-    init_lock: threading.Lock = field(default_factory=threading.Lock)
-    initializing_users: set[Optional[Union[int, str]]] = field(default_factory=set)
-    initializing_events: dict[Optional[Union[int, str]], asyncio.Event] = field(default_factory=dict)
-    shutting_down_keys: set[Optional[Union[int, str]]] = field(default_factory=set)
+    loop: InitVar[asyncio.AbstractEventLoop]
+    loop_ref: weakref.ReferenceType[asyncio.AbstractEventLoop] = field(init=False)
+    initializing_users: dict[_CacheKey, _Initialization] = field(default_factory=dict)
+    initializing_events: dict[_CacheKey, asyncio.Event] = field(default_factory=dict)
+
+    def __post_init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop_ref = weakref.ref(loop)
 
 
-_STATE_LOCK = threading.Lock()
+# Registry lookup, reservation, publication and shutdown removal must be atomic
+# across loops. Never hold this lock across an await.
+_STATE_LOCK = threading.RLock()
 _STATE_BY_LOOP: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopState]" = weakref.WeakKeyDictionary()
-_GLOBAL_AUDIT_SHUTDOWN_LOCK = threading.Lock()
 _GLOBAL_AUDIT_SHUTDOWN_COUNT = 0
+_SHUTTING_DOWN_KEYS: Counter[_CacheKey] = Counter()
+
+
+def _retire_if_empty(state: _LoopState) -> None:
+    """Remove only this exact registration while holding _STATE_LOCK."""
+    if state.initializing_users or state.initializing_events or state.cache.keys():
+        return
+    loop = state.loop_ref()
+    if loop is not None and _STATE_BY_LOOP.get(loop) is state:
+        del _STATE_BY_LOOP[loop]
 
 
 def _state_for_loop() -> _LoopState:
@@ -551,9 +586,8 @@ def _all_loop_states() -> list[_LoopState]:
 
 def _signal_initializing_event(state: _LoopState, event: asyncio.Event) -> None:
     """Wake audit initialization waiters on the event loop that owns the event."""
-    owner_loop = state.loop
+    owner_loop = state.loop_ref()
     if owner_loop is None:
-        event.set()
         return
 
     try:
@@ -574,32 +608,28 @@ def _signal_initializing_event(state: _LoopState, event: asyncio.Event) -> None:
         logger.debug("Failed to signal audit init waiter on owner loop: {}", exc)
 
 
-def _begin_global_audit_shutdown() -> None:
-    global _GLOBAL_AUDIT_SHUTDOWN_COUNT
-    with _GLOBAL_AUDIT_SHUTDOWN_LOCK:
-        _GLOBAL_AUDIT_SHUTDOWN_COUNT += 1
+def _check_admission(key: _CacheKey) -> None:
+    """Reject requests racing a shutdown, including on a newly created loop."""
+    if _GLOBAL_AUDIT_SHUTDOWN_COUNT:
+        raise ServiceInitializationError(f"Audit service initialization aborted during global shutdown for user {key}")
+    if _SHUTTING_DOWN_KEYS[key]:
+        raise ServiceInitializationError(f"Audit service initialization aborted during shutdown for user {key}")
 
 
-def _end_global_audit_shutdown() -> None:
-    global _GLOBAL_AUDIT_SHUTDOWN_COUNT
-    with _GLOBAL_AUDIT_SHUTDOWN_LOCK:
-        _GLOBAL_AUDIT_SHUTDOWN_COUNT = max(0, _GLOBAL_AUDIT_SHUTDOWN_COUNT - 1)
+async def _initialize_service(service: UnifiedAuditService) -> None:
+    """Own the partial service until initialization succeeds."""
+    try:
+        await service.initialize()
+    except BaseException:
+        # A timeout or shutdown may arrive while handling an earlier failure.
+        cleanup = asyncio.create_task(_stop_audit_service_instance(service, label="incomplete initialization"))
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            await cleanup
+            raise
+        raise
 
-
-def _is_global_audit_shutdown_in_progress() -> bool:
-    with _GLOBAL_AUDIT_SHUTDOWN_LOCK:
-        return _GLOBAL_AUDIT_SHUTDOWN_COUNT > 0
-
-
-def _raise_if_global_audit_shutdown_in_progress(user_id: Optional[Union[int, str]]) -> None:
-    if _is_global_audit_shutdown_in_progress():
-        msg = f"Audit service initialization aborted during global shutdown for user {user_id}"
-        logger.warning(msg)
-        raise ServiceInitializationError(msg)
-
-#######################################################################################################################
-
-# --- Helper Functions ---
 
 async def _create_audit_service_for_user(user_id: Union[int, str]) -> UnifiedAuditService:
     """
@@ -631,7 +661,7 @@ async def _create_audit_service_for_user(user_id: Union[int, str]) -> UnifiedAud
     )
 
     # Initialize the service (creates database, starts background tasks)
-    await service.initialize()
+    await _initialize_service(service)
 
     logger.info(f"Audit service initialized successfully for user {user_id}")
     return service
@@ -656,142 +686,107 @@ async def _create_default_audit_service() -> UnifiedAuditService:
         buffer_size=_settings_int("AUDIT_BUFFER_SIZE", 100, min_value=1, max_value=100000),
         flush_interval=_settings_float("AUDIT_FLUSH_INTERVAL", 5.0, min_value=0.1, max_value=3600.0),
     )
-    await service.initialize()
+    await _initialize_service(service)
     logger.info("Default audit service initialized successfully.")
     return service
 
 
-async def _get_or_create_audit_service_for_key(user_id: Optional[Union[int, str]]) -> UnifiedAuditService:
-    """Internal helper to get or create a cached audit service for a cache key."""
-    storage_mode = _resolve_audit_storage_mode()
-    cache_key = None if storage_mode == "shared" else user_id
-    _raise_if_global_audit_shutdown_in_progress(user_id)
-    state = _state_for_loop()
-    service_instance: Optional[UnifiedAuditService] = None
+def _finish_initialization(state: _LoopState, key: _CacheKey) -> None:
+    """Release the reservation only after publication or disposal."""
+    with _STATE_LOCK:
+        pending = state.initializing_users.pop(key)
+        event = state.initializing_events.pop(key, None)
+        if event:
+            _signal_initializing_event(state, event)
+        _retire_if_empty(state)
+        pending.finished.set_result(None)
 
-    # Check cache
-    with state.cache_lock:
-        service_instance = state.cache.get(cache_key)
 
-    if service_instance:
-        _mark_service_used(service_instance)
-        logger.debug(f"Using cached audit service instance for user_id: {user_id}")
-        return service_instance
+async def _discard_initialization(state: _LoopState, key: _CacheKey, pending: _Initialization) -> None:
+    """Keep ownership of a late result even when the requesting task has gone away."""
+    try:
+        try:
+            service = await pending.task
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.warning("Discarded audit initialization failed ({})", type(exc).__name__)
+            return
+        await _stop_audit_service_instance(service, label="unpublished initialization")
+    finally:
+        _finish_initialization(state, key)
 
-    key_label = "shared" if storage_mode == "shared" else "default" if user_id is None else f"user_id {user_id}"
-    logger.info(f"No cached audit service found for {key_label}. Initializing.")
 
-    init_timeout_s = _settings_float("AUDIT_INIT_TIMEOUT_SECONDS", 30.0, min_value=0.1, max_value=300.0)
-    deadline = time.monotonic() + init_timeout_s
-
-    # Check if another task is already initializing this service
-    wait_event: Optional[asyncio.Event] = None
-    should_initialize = False
+async def _get_or_create_audit_service_for_key(user_id: _CacheKey) -> UnifiedAuditService:
+    """Share one initialization per loop/key with one deadline per requesting task."""
+    key = None if _resolve_audit_storage_mode() == "shared" else user_id
+    loop = asyncio.get_running_loop()
+    deadline = None
+    timeout_message = f"Timeout waiting for audit service initialization for user {user_id}"
+    shutdown_message = f"Audit service initialization aborted during shutdown for user {user_id}"
 
     while True:
-        with state.init_lock:
-            _raise_if_global_audit_shutdown_in_progress(user_id)
-            if cache_key in state.shutting_down_keys:
-                msg = f"Audit service initialization aborted during shutdown for user {user_id}"
-                logger.warning(msg)
-                raise ServiceInitializationError(msg)
-            if cache_key in state.initializing_users:
-                if cache_key not in state.initializing_events:
-                    state.initializing_events[cache_key] = asyncio.Event()
-                wait_event = state.initializing_events[cache_key]
-                should_initialize = False
-            else:
-                state.initializing_users.add(cache_key)
-                should_initialize = True
-                wait_event = None
-
-        if should_initialize:
-            break
-
-        if wait_event is None:
-            msg = f"Missing wait event for audit service initialization (user {user_id})"
-            logger.warning(msg)
-            raise ServiceInitializationError(msg)
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            msg = f"Timeout waiting for audit service initialization for user {user_id}"
-            logger.warning(msg)
-            raise ServiceInitializationTimeoutError(msg)
-
-        try:
-            await asyncio.wait_for(wait_event.wait(), timeout=remaining)
-        except asyncio.TimeoutError as exc:
-            msg = f"Timeout waiting for audit service initialization for user {user_id}"
-            logger.warning(msg)
-            raise ServiceInitializationTimeoutError(msg) from exc
-
-        # Check cache again after waiting
-        with state.cache_lock:
-            service_instance = state.cache.get(cache_key)
-            if service_instance:
-                _mark_service_used(service_instance)
-                return service_instance
-
-    if should_initialize:
-        try:
-            # Double-check cache in case another request created it
-            with state.cache_lock:
-                service_instance = state.cache.get(cache_key)
-                if service_instance:
-                    _mark_service_used(service_instance)
-                    logger.debug(f"Audit service for user {user_id} created concurrently.")
-                    return service_instance
-
-            if storage_mode == "shared" or user_id is None:
-                service_instance = await _create_default_audit_service()
-            else:
-                service_instance = await _create_audit_service_for_user(user_id)
-
-            # Store in cache
-            with state.init_lock:
-                _raise_if_global_audit_shutdown_in_progress(user_id)
-                if cache_key in state.shutting_down_keys:
-                    msg = f"Audit service initialization aborted during shutdown for user {user_id}"
-                    logger.warning(msg)
-                    raise ServiceInitializationError(msg)
-            with state.cache_lock:
-                state.cache[cache_key] = service_instance
-
-            _mark_service_used(service_instance)
-            logger.info(f"Audit service created and cached successfully for user {user_id}")
-
-        except Exception as e:
-            logger.error(
-                "Failed to initialize audit service for user {} ({})",
-                user_id,
-                type(e).__name__,
-            )
-            raise
-        finally:
-            # Clean up initialization tracking and signal waiters
-            with state.init_lock:
-                state.initializing_users.discard(cache_key)
-                event = state.initializing_events.pop(cache_key, None)
-                if event:
-                    _signal_initializing_event(state, event)
-                should_clear_shutdown_key = (
-                    cache_key in state.shutting_down_keys
-                    and cache_key not in state.initializing_users
+        with _STATE_LOCK:
+            _check_admission(key)
+            state = _state_for_loop()
+            cached_service: UnifiedAuditService | None = state.cache.get(key)
+            if cached_service is not None:
+                _mark_service_used(cached_service)
+                return cached_service
+            if deadline is None:
+                deadline = loop.time() + _settings_float(
+                    "AUDIT_INIT_TIMEOUT_SECONDS", 30.0, min_value=0.1, max_value=300.0
                 )
-            if should_clear_shutdown_key:
-                with state.cache_lock:
-                    has_cached_service = cache_key in state.cache
-                if not has_cached_service:
-                    with state.init_lock:
-                        if cache_key not in state.initializing_users:
-                            state.shutting_down_keys.discard(cache_key)
+            pending = state.initializing_users.get(key)
+            if pending is None:
+                create = _create_default_audit_service() if key is None else _create_audit_service_for_user(key)
+                pending = _Initialization(loop.create_task(create))
+                state.initializing_users[key] = pending
+                break
+            if pending.shutdown:
+                raise ServiceInitializationError(shutdown_message)
+            # A fresh retry may wait for disposal. Existing waiters share the winner's failure.
+            retry = pending.timed_out
+            event = state.initializing_events.setdefault(key, asyncio.Event())
+        try:
+            async with asyncio.timeout_at(deadline):
+                await event.wait()
+        except TimeoutError as exc:
+            raise ServiceInitializationTimeoutError(timeout_message) from exc
+        if pending.shutdown:
+            raise ServiceInitializationError(shutdown_message)
+        if (pending.timed_out and not retry) or loop.time() >= deadline:
+            raise ServiceInitializationTimeoutError(timeout_message)
 
-    if service_instance is None:
-        # Defensive: should not happen, but avoid returning None.
-        raise ServiceInitializationError(f"Could not initialize audit service for user {user_id}")
-
-    return service_instance
+    published = False
+    try:
+        # wait_for would wait indefinitely for a factory that delays cancellation.
+        done, _ = await asyncio.wait({pending.task}, timeout=deadline - loop.time())
+        with _STATE_LOCK:
+            if pending.shutdown:
+                raise ServiceInitializationError(shutdown_message)
+            _check_admission(key)
+            if not done or loop.time() >= deadline:
+                pending.timed_out = True
+                timeout_event = state.initializing_events.pop(key, None)
+                if timeout_event is not None:
+                    _signal_initializing_event(state, timeout_event)
+                raise ServiceInitializationTimeoutError(timeout_message)
+            service = pending.task.result()
+            state.cache[key] = service
+            published = True
+            _mark_service_used(service)
+            return service
+    except Exception as exc:
+        logger.error("Failed to initialize audit service for user {} ({})", user_id, type(exc).__name__)
+        raise
+    finally:
+        task = pending.task
+        if published or (task.done() and (task.cancelled() or task.exception() is not None)):
+            _finish_initialization(state, key)
+        else:
+            pending.cancel()
+            pending.cleanup = loop.create_task(_discard_initialization(state, key, pending))
 
 
 async def get_or_create_audit_service_for_user_id(user_id: int) -> UnifiedAuditService:
@@ -884,70 +879,83 @@ async def get_audit_service_for_user(
 
 # --- Cleanup Functions ---
 
-async def shutdown_user_audit_service(user_id: int) -> AuditShutdownSummary:
-    """
-    Shutdown audit service for a specific user.
 
-    Args:
-        user_id: The user's ID
-    """
-    services: list[UnifiedAuditService] = []
-    errors: list[str] = []
-    requested = 0
-    stopped = 0
-
-    cache_keys = _shutdown_cache_keys(user_id)
-    states = list(_all_loop_states())
-    try:
-        for state in states:
-            waiters: list[asyncio.Event] = []
-            with state.init_lock:
-                for cache_key in cache_keys:
-                    state.shutting_down_keys.add(cache_key)
-                    event = state.initializing_events.get(cache_key)
-                    if event is not None:
-                        waiters.append(event)
-            for event in waiters:
+def _take_for_shutdown(
+    states: list[_LoopState], keys: list[_CacheKey] | None = None
+) -> tuple[list[UnifiedAuditService], list[concurrent.futures.Future[None]]]:
+    """Detach cached services and revoke publication rights in one critical section."""
+    services = []
+    completions = []
+    for state in states:
+        selected = (
+            keys
+            if keys is not None
+            else (set(state.cache.keys()) | set(state.initializing_users) | set(state.initializing_events))
+        )
+        for key in selected:
+            pending = state.initializing_users.get(key)
+            if pending is not None:
+                pending.shutdown = True
+                completions.append(pending.finished)
+                pending.task.get_loop().call_soon_threadsafe(pending.cancel)
+            event = state.initializing_events.pop(key, None)
+            if event is not None:
                 _signal_initializing_event(state, event)
+            pop = getattr(state.cache, "pop_no_callback", state.cache.pop)
+            service = pop(key, None)
+            if service is not None:
+                services.append(service)
+    return services, completions
 
-            with state.cache_lock:
-                for cache_key in cache_keys:
-                    existing = state.cache.get(cache_key)
-                    if existing:
-                        pop_no_cb = getattr(state.cache, "pop_no_callback", None)
-                        service = pop_no_cb(cache_key, None) if callable(pop_no_cb) else state.cache.pop(cache_key, None)
-                        if service:
-                            services.append(service)
 
-        if not services:
-            return AuditShutdownSummary()
+async def _drain_initializations(completions: list[concurrent.futures.Future[None]], timeout: float) -> None:
+    """Bound shutdown without cancelling owner-loop cleanup on timeout."""
+    if completions:
+        _, pending = await asyncio.wait([asyncio.wrap_future(f) for f in completions], timeout=timeout or None)
+        if pending:
+            raise TimeoutError("Audit initialization cleanup timed out")
 
-        requested = len(services)
+
+async def shutdown_user_audit_service(user_id: int) -> AuditShutdownSummary:
+    """Stop cached and initializing audit services for a specific user."""
+    errors: list[str] = []
+    stopped = 0
+    timeouts = 0
+    keys = _shutdown_cache_keys(user_id)
+    states = []
+    try:
+        with _STATE_LOCK:
+            _SHUTTING_DOWN_KEYS.update(keys)
+            states = _all_loop_states()
+            services, completions = _take_for_shutdown(states, keys)
         for service in services:
-            stopped_ok, _, error_message, _exc = await _stop_audit_service_instance(
-                service,
-                label=f"user {user_id}",
-            )
+            stopped_ok, _, error_message, _exc = await _stop_audit_service_instance(service, label=f"user {user_id}")
             if stopped_ok:
                 stopped += 1
-                logger.info(f"Shut down audit service for user {user_id}")
             elif error_message:
                 errors.append(error_message)
-
+        if completions:
+            timeout = _settings_float("AUDIT_SHUTDOWN_TIMEOUT_SECONDS", 10.0, min_value=0.0, max_value=300.0)
+            try:
+                await _drain_initializations(completions, timeout)
+            except TimeoutError as exc:
+                timeouts += 1
+                errors.append(str(exc))
         return AuditShutdownSummary(
-            requested=requested,
+            requested=len(services),
             stopped=stopped,
-            timeout_count=0,
-            error_count=len(errors),
+            timeout_count=timeouts,
+            error_count=len(errors) - timeouts,
             errors=tuple(errors),
         )
     finally:
-        for state in states:
-            with state.init_lock:
-                for cache_key in cache_keys:
-                    if cache_key not in state.initializing_users:
-                        state.shutting_down_keys.discard(cache_key)
-                        state.initializing_events.pop(cache_key, None)
+        with _STATE_LOCK:
+            for key in keys:
+                _SHUTTING_DOWN_KEYS[key] -= 1
+                if not _SHUTTING_DOWN_KEYS[key]:
+                    del _SHUTTING_DOWN_KEYS[key]
+            for state in states:
+                _retire_if_empty(state)
 
 
 async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditShutdownSummary:
@@ -955,8 +963,6 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
     Shutdown all cached audit service instances.
     Useful for application shutdown.
     """
-    services: list[UnifiedAuditService] = []
-    total_instances = 0
     shutdown_timeout_s = 0.0
     timeout_count = 0
     error_count = 0
@@ -964,33 +970,14 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
     errors: list[str] = []
     first_exception: BaseException | None = None
 
-    _begin_global_audit_shutdown()
-    states = list(_all_loop_states())
-    per_state_shutdown_keys: list[tuple[_LoopState, set[Optional[Union[int, str]]]]] = []
+    global _GLOBAL_AUDIT_SHUTDOWN_COUNT
+    states = []
     try:
-        for state in states:
-            waiters: list[asyncio.Event] = []
-            with state.init_lock:
-                shutdown_keys = set(state.initializing_users) | set(state.initializing_events.keys())
-            with state.cache_lock:
-                cache_keys = list(state.cache.keys())
-                total_instances += len(cache_keys)
-                shutdown_keys.update(cache_keys)
-                for key in cache_keys:
-                    pop_no_cb = getattr(state.cache, "pop_no_callback", None)
-                    service = pop_no_cb(key, None) if callable(pop_no_cb) else state.cache.pop(key, None)
-                    if service:
-                        services.append(service)
-            with state.init_lock:
-                state.shutting_down_keys.update(shutdown_keys)
-                for key in shutdown_keys:
-                    event = state.initializing_events.get(key)
-                    if event is not None:
-                        waiters.append(event)
-            for event in waiters:
-                _signal_initializing_event(state, event)
-            per_state_shutdown_keys.append((state, shutdown_keys))
-
+        with _STATE_LOCK:
+            _GLOBAL_AUDIT_SHUTDOWN_COUNT += 1
+            states = _all_loop_states()
+            services, completions = _take_for_shutdown(states)
+        total_instances = len(services)
         logger.info(f"Shutting down audit services for {total_instances} instances...")
 
         def _service_label(service: UnifiedAuditService) -> str:
@@ -1001,7 +988,7 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
             stops_pending = any(not future.done() for future in _scheduled_stop_futures)
         # Settings load only when something waits on the timeout: test teardowns run an empty shutdown
         # while a test's config-loader stub is still patched in (TASK-13400).
-        if services or stops_pending:
+        if services or stops_pending or completions:
             shutdown_timeout_s = _settings_float("AUDIT_SHUTDOWN_TIMEOUT_SECONDS", 10.0, min_value=0.0, max_value=300.0)
         if services:
             stop_tasks = [
@@ -1030,6 +1017,14 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
                         errors.append(error_message)
                     if first_exception is None:
                         first_exception = exc
+
+        try:
+            await _drain_initializations(completions, shutdown_timeout_s)
+        except TimeoutError as exc:
+            timeout_count += 1
+            errors.append(str(exc))
+            if first_exception is None:
+                first_exception = exc
 
         try:
             if services or stops_pending:
@@ -1064,13 +1059,11 @@ async def shutdown_all_audit_services(*, raise_on_error: bool = True) -> AuditSh
             first_exception=first_exception,
         )
     finally:
-        for state, shutdown_keys in per_state_shutdown_keys:
-            with state.init_lock:
-                for key in shutdown_keys:
-                    if key not in state.initializing_users:
-                        state.shutting_down_keys.discard(key)
-                        state.initializing_events.pop(key, None)
-        _end_global_audit_shutdown()
+        with _STATE_LOCK:
+            for state in states:
+                _retire_if_empty(state)
+            _GLOBAL_AUDIT_SHUTDOWN_COUNT -= 1
+
 
 # Example of how to register for shutdown event in FastAPI:
 # from fastapi import FastAPI
