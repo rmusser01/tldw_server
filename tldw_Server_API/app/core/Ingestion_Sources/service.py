@@ -20,6 +20,9 @@ from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
     reserve_schedule_occurrence as _reserve_schedule_occurrence,
 )
+from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+    shared_source_media_ids as _shared_source_media_ids,
+)
 from tldw_Server_API.app.core.exceptions import (
     IngestionSourceSchemaError,
     IngestionSourceValidationError,
@@ -109,6 +112,7 @@ def _with_service_connection(function):
 
 
 source_belongs_to_user = _with_service_connection(ingestion_source_belongs_to_user)
+shared_source_media_ids = _with_service_connection(_shared_source_media_ids)
 get_schedule_occurrence = _with_service_connection(_get_schedule_occurrence)
 reserve_schedule_occurrence = _with_service_connection(_reserve_schedule_occurrence)
 
