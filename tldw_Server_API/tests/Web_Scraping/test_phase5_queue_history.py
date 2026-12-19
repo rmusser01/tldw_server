@@ -7,7 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Web_Scraping.jobs.models import QueueLimits
 from tldw_Server_API.app.core.Web_Scraping.jobs.queue import ProcessLocalJobQueue
-from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, turn
+from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, timed_out_page, turn
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -178,12 +178,12 @@ async def test_public_diagnostics_safe_while_failed_attempt_waits_for_retry_drai
     await q.start()
     future = await q.add_job(job())
     attempt = await executor.started.get()
-    attempt.result.set_result(page(error="Cookie: private-retry-cookie"))
+    attempt.result.set_result(timed_out_page("Cookie: private-retry-cookie"))
     # Await the queue-owned execution reaching its physical-drain wait.
     while q._entries["job"].job.error is None:
         await turn()
     try:
-        assert q.get_job("job").error == "source_extraction_failed"
+        assert q.get_job("job").error == "extraction_timeout"
         assert "private-retry-cookie" not in json.dumps(q.get_job("job").to_dict())
     finally:
         await q.stop()

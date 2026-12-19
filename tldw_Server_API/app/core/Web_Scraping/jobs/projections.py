@@ -66,6 +66,17 @@ _PROGRESS_FIELDS = frozenset(
 )
 
 
+def article_failure_code(article: Mapping[str, Any]) -> str:
+    """Classify failed attempts by structured signals, never provider messages."""
+    if article.get("policy_reason") or article.get("error_code") == "source_access_denied":
+        return "source_access_denied"
+    if article.get("is_duplicate") is True:
+        return "duplicate_content"
+    if article.get("error_code") == "extraction_timeout":
+        return "extraction_timeout"
+    return "source_extraction_failed"
+
+
 def public_crawl_outcome(outcome: CrawlOutcome) -> dict[str, Any]:
     """Project terminal crawl facts, never execution state or credentials."""
     return {
@@ -120,7 +131,7 @@ class History:
         if article is not None:
             candidate.result = {key: value for key, value in article.items() if key in ARTICLE_FIELDS}
             if article.get("error"):
-                candidate.result["error"] = "source_extraction_failed"
+                candidate.result["error"] = article_failure_code(article)
         try:
             # Keep sizing incremental; do not build an unbounded public copy first.
             state = candidate.to_dict()
