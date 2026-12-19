@@ -176,3 +176,18 @@ def test_sqlite_owner_none_stays_unscoped(tmp_path):
             assert db._require_selected_owner_row(conn, "notes", 1, None) is None
     finally:
         db.close_connection()
+
+
+@pytest.mark.postgres
+def test_writing_snapshot_reads_only_the_current_owner(owners):
+    """The one-statement export includes all three writing collections in owner scope."""
+    a, b = owners
+    for db, name in ((a, "first"), (b, "second")):
+        db.add_writing_session(name, {"text": name})
+        db.add_writing_template(name, {"text": name})
+        db.add_writing_theme(name, css="p {}")
+
+    sessions, templates, themes = a.writing_store.read_snapshot()
+    assert [row["name"] for row in sessions] == ["first"]
+    assert [row["name"] for row in templates] == ["first"]
+    assert [row["name"] for row in themes] == ["first"]
