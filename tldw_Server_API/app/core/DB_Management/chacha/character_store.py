@@ -272,6 +272,26 @@ class CharacterStore:
             logger.error(f"Database error fetching character card ID {character_id}: {e}")
             raise
 
+    def get_character_names_by_ids(self, character_ids: list[int]) -> dict[int, str]:
+        """Read participant names without loading card bodies or portraits."""
+        if not character_ids:
+            return {}
+        ids = json.dumps(character_ids)
+        if self._db.backend_type == BackendType.POSTGRESQL:
+            rows = self._db.execute_query(
+                """SELECT id, name FROM character_cards WHERE deleted = FALSE AND client_id = ?
+                   AND id IN (SELECT CAST(json_array_elements_text(CAST(? AS JSON)) AS BIGINT))""",
+                (self._db.client_id, ids),
+                read_only=True,
+            ).fetchall()
+        else:
+            rows = self._db.execute_query(
+                "SELECT id, name FROM character_cards WHERE deleted = FALSE AND id IN (SELECT value FROM json_each(?))",
+                (ids,),
+                read_only=True,
+            ).fetchall()
+        return {int(row["id"]): row["name"] for row in rows}
+
     def get_character_cards_by_ids(
         self,
         character_ids: list[int],
