@@ -368,6 +368,9 @@ def _sanitize_value(value: Any, *, depth: int, parent_prompt_like: bool) -> Any:
             if index >= MAX_RAW_USAGE_ITEMS:
                 output_list.append("[truncated]")
                 break
+            if _should_redact_child_in_prompt_like_parent("", item, parent_prompt_like):
+                output_list.append(REDACTED_VALUE)
+                continue
             output_list.append(
                 _sanitize_value(
                     item,
