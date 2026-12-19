@@ -23,6 +23,7 @@ from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_
 from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns, report_rows, usage_filter
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management import admin_usage_reports
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services import admin_scope_service
 from tldw_Server_API.app.services.llm_usage_aggregator import aggregate_llm_usage_daily
@@ -810,111 +811,21 @@ async def get_cost_attribution(
     range_days: int = 7,
 ) -> dict:
     """Aggregate LLM cost by user or org over the given time range."""
+    if group_by not in {"user", "org"}:
+        raise HTTPException(status_code=422, detail="group_by must be 'user' or 'org'")
+
     try:
-        if group_by not in {"user", "org"}:
-            raise HTTPException(status_code=422, detail="group_by must be 'user' or 'org'")
-
         org_ids = await admin_scope_service.get_admin_org_ids(principal)
-        if org_ids is not None and len(org_ids) == 0:
-            return {"group_by": group_by, "range_days": range_days, "items": []}
-
-        is_pg = _is_postgres_connection(db)
-        # llm_usage_log has no org_id column: org attribution/scoping joins org_members
-        # (same pattern as fetch_usage_top / fetch_llm_usage).
-        # group_by="org" keeps the plain JOIN on purpose: one row per
-        # (usage, membership) is exactly the per-org attribution. group_by="user"
-        # under an org scope must scope with a semi-join instead — the plain
-        # JOIN emits one row per membership and double-counts users who belong
-        # to multiple scoped orgs (TASK-13647; EXISTS on PG, IN-subquery on
-        # SQLite where the planner keeps an indexed (user_id, ts) search).
-        group_field = "llm_usage_log.user_id" if group_by == "user" else "om.org_id"
-        org_join = (
-            " JOIN org_members om ON om.user_id = llm_usage_log.user_id"
-            if group_by == "org"
-            else ""
+        items = await admin_usage_reports.cost_attribution(
+            db,
+            postgres=_is_postgres_connection(db),
+            by_org=group_by == "org",
+            org_ids=org_ids,
+            range_days=range_days,
         )
-
-        if is_pg:
-            pg_org_filter = ""
-            pg_params: list[Any] = [int(range_days)]
-            if org_ids is not None:
-                pg_params.append(org_ids)
-                if group_by == "org":
-                    pg_org_filter = " AND om.org_id = ANY($2)"
-                else:
-                    pg_org_filter = (
-                        " AND EXISTS (SELECT 1 FROM org_members om2"
-                        " WHERE om2.user_id = llm_usage_log.user_id"
-                        " AND om2.org_id = ANY($2))"
-                    )
-            pg_query = f"""
-                SELECT
-                    {group_field} as entity_id,
-                    COUNT(*) as request_count,
-                    COALESCE(SUM(total_tokens), 0) as total_tokens,
-                    COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
-                    COALESCE(SUM(completion_tokens), 0) as completion_tokens
-                FROM llm_usage_log{org_join}
-                WHERE ts >= CURRENT_TIMESTAMP - ($1 * INTERVAL '1 day')
-                {pg_org_filter}
-                GROUP BY {group_field}
-                ORDER BY total_tokens DESC
-                LIMIT 50
-                """  # nosec B608
-            rows = await db.fetch(pg_query, *pg_params)
-        else:
-            sqlite_org_filter = ""
-            sqlite_params: list[Any] = [f"-{int(range_days)} days"]
-            if org_ids is not None:
-                placeholders = ",".join("?" for _ in org_ids)
-                sqlite_params.extend(org_ids)
-                if group_by == "org":
-                    sqlite_org_filter = f" AND om.org_id IN ({placeholders})"
-                else:
-                    # Semi-join expressed as IN (EXISTS would also be
-                    # correct, but SQLite plans it as a full llm_usage_log
-                    # index scan; IN keeps the indexed
-                    # (user_id=?, ts>=?) search).
-                    sqlite_org_filter = (
-                        " AND llm_usage_log.user_id IN"
-                        " (SELECT om2.user_id FROM org_members om2"
-                        # only "?" placeholder text is interpolated; org ids
-                        # bind as parameters in sqlite_params
-                        f" WHERE om2.org_id IN ({placeholders}))"  # nosec B608
-                    )
-            sqlite_query = f"""
-                SELECT
-                    {group_field} as entity_id,
-                    COUNT(*) as request_count,
-                    COALESCE(SUM(total_tokens), 0) as total_tokens,
-                    COALESCE(SUM(prompt_tokens), 0) as prompt_tokens,
-                    COALESCE(SUM(completion_tokens), 0) as completion_tokens
-                FROM llm_usage_log{org_join}
-                WHERE ts >= datetime('now', ?)
-                {sqlite_org_filter}
-                GROUP BY {group_field}
-                ORDER BY total_tokens DESC
-                LIMIT 50
-                """  # nosec B608
-            cursor = await db.execute(sqlite_query, tuple(sqlite_params))
-            rows = await cursor.fetchall()
-
-        items = []
-        for row in rows:
-            r = dict(row) if hasattr(row, 'keys') else {
-                "entity_id": row[0], "request_count": row[1],
-                "total_tokens": row[2], "prompt_tokens": row[3], "completion_tokens": row[4],
-            }
-            # Estimated cost at blended $3/M tokens
-            tokens = int(r.get("total_tokens") or 0)
-            r["estimated_cost_usd"] = round(tokens * 0.000003, 4)
-            items.append(r)
-
-        return {
-            "group_by": group_by,
-            "range_days": range_days,
-            "items": items,
-        }
+        return {"group_by": group_by, "range_days": range_days, "items": items}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Failed to get cost attribution")
         raise HTTPException(status_code=503, detail="Cost attribution is currently unavailable") from exc
