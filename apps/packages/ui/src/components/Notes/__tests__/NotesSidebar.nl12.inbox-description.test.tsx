@@ -28,7 +28,7 @@ describe('NotesSidebar Inbox description', () => {
   it('describes the current view on the closed View select', () => {
     render(<NotesSidebar {...buildNotesSidebarProps({ listViewMode: 'timeline' })} />)
     expect(screen.getByRole('combobox', { name: 'View' })).toHaveAccessibleDescription(
-      'Notes grouped by the day they last changed.'
+      'Notes grouped by the month they last changed.'
     )
   })
 })
