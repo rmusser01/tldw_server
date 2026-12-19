@@ -28,8 +28,9 @@ except ImportError:  # pragma: no cover - defusedxml optional dependency
 # Local Imports
 import contextlib
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chunking import improved_chunking_process
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Ingestion_Media_Processing.metric_labels import ingestion_labels, metric_format
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
@@ -104,11 +105,11 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
     try:
         if extension == '.docx':
             content = docx2txt.process(str(file_path))
-            log_counter("docx_conversion_success", labels={"file_path": str(file_path)})
+            log_counter("docx_conversion_success")
         elif extension == '.rtf': # Corrected extension from .rtccf
             try:
                 content = convert_file(str(file_path), 'plain', format='rtf')
-                log_counter("rtf_conversion_success", labels={"file_path": str(file_path)})
+                log_counter("rtf_conversion_success")
             except FileNotFoundError as e_fnf: # Specifically catch if pandoc is not found
                 if 'pandoc' in str(e_fnf).lower():
                     logging.error(f"Pandoc binary not found for RTF conversion: {e_fnf}")
@@ -128,7 +129,7 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
          raise ValueError(f"Cannot convert {extension}: Missing library ({ie})") from ie
     except Exception as e:
         logging.error(f"Error converting {file_path} to plain text: {e}", exc_info=True)
-        log_counter(f"{extension.strip('.')}_conversion_error", labels={"file_path": str(file_path), "error": str(e)})
+        log_counter(f"{metric_format(extension.lstrip('.'))}_conversion_error", labels=ingestion_labels(error=e))
         raise ValueError(f"Failed to convert {extension}: {e}") from e
 
     return content
@@ -177,11 +178,11 @@ def convert_document_to_text(
         logging.info(f"Attempting conversion for {file_path} (type: {extension})")
         if extension == '.docx':
             content = docx2txt.process(str(file_path))
-            log_counter("docx_conversion_success", labels={"file_path": str(file_path)})
+            log_counter("docx_conversion_success")
         elif extension == '.rtf':
             try:
                 content = convert_file(str(file_path), 'plain', format='rtf')
-                log_counter("rtf_conversion_success", labels={"file_path": str(file_path)})
+                log_counter("rtf_conversion_success")
             except FileNotFoundError as e_fnf:
                 # pypandoc may raise FileNotFoundError when pandoc is missing on PATH
                 if 'pandoc' in str(e_fnf).lower():
@@ -225,12 +226,12 @@ def convert_document_to_text(
                 raw_metadata = {'json_top_type': top_type}
                 if top_keys is not None:
                     raw_metadata['json_top_keys_preview'] = top_keys
-                log_counter("json_conversion_success", labels={"file_path": str(file_path)})
+                log_counter("json_conversion_success")
             except json.JSONDecodeError as e_json:
                 # Fall back to raw content while marking parse error
                 content = raw_text
                 raw_metadata = {'json_parse_error': str(e_json)}
-                log_counter("json_conversion_error", labels={"file_path": str(file_path), "error": "JSONDecodeError"})
+                log_counter("json_conversion_error", labels={"error": "JSONDecodeError"})
         elif extension in ['.html', '.htm', '.xhtml']:
             source_format_used = 'html'
             h = html2text.HTML2Text()
@@ -267,7 +268,7 @@ def convert_document_to_text(
                 if meta_author_tag and meta_author_tag.get('content'):
                     extracted_author = meta_author_tag['content'].strip()
             raw_metadata = {'html_title': extracted_title, 'html_author': extracted_author}
-            log_counter("html_conversion_success", labels={"file_path": str(file_path)})
+            log_counter("html_conversion_success")
         elif extension == '.xml':
             # Simple text extraction from XML - may need refinement based on XML structure
             try:
@@ -299,7 +300,7 @@ def convert_document_to_text(
                         title_elem = None  # Or handle as appropriate if neither is found or both are empty
                 extracted_title = title_elem.text.strip() if title_elem is not None and title_elem.text else None
                 raw_metadata = {'xml_root_tag': root.tag, 'xml_title': extracted_title}
-                log_counter("xml_conversion_success", labels={"file_path": str(file_path)})
+                log_counter("xml_conversion_success")
             except (DefusedXmlException, OSError) as xml_err:
                 raise ValueError(f"Failed to parse XML file {file_path}: {xml_err}") from xml_err
         # Add other formats like OPML if needed, similar to XML/HTML handling
@@ -325,13 +326,13 @@ def convert_document_to_text(
 
     except (ValueError, ImportError, PandocMissing) as specific_error:
         logging.error(f"Conversion error for {file_path}: {specific_error}", exc_info=False)
-        log_counter(f"{source_format_used}_conversion_error", labels={"file_path": str(file_path), "error": type(specific_error).__name__})
+        log_counter(f"{metric_format(source_format_used)}_conversion_error", labels=ingestion_labels(error=specific_error))
         # Re-raise the specific error caught to be handled by process_document_content
         raise
 
     except Exception as unexpected_error:
         logging.exception(f"Unexpected error converting {file_path} to text: {unexpected_error}")
-        log_counter(f"{source_format_used}_conversion_error", labels={"file_path": str(file_path), "error": "UnexpectedError"})
+        log_counter(f"{metric_format(source_format_used)}_conversion_error", labels={"error": "UnexpectedError"})
         # Wrap in a consistent ValueError for process_document_content
         raise ValueError(f"Unexpected failure converting {extension} file '{file_path.name}': {unexpected_error}") from unexpected_error
 
@@ -417,7 +418,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
         "db_id": None,
         "db_message": None,
     }
-    log_counter("document_processing_attempt", labels={"file_path": str(doc_path_obj)})
+    log_counter("document_processing_attempt")
 
     try:
         # 1. Read/Convert Content & Get Initial Metadata
@@ -438,7 +439,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
              result["status"] = "Warning"
              # No further processing for empty content
              end_time_func_empty = time.perf_counter()
-             log_histogram("document_processing_duration", end_time_func_empty - start_time_func, labels={"file_path": str(doc_path), "status": result["status"]})
+             log_histogram("document_processing_duration", end_time_func_empty - start_time_func, labels=ingestion_labels(status=result["status"]))
              return result
 
 
@@ -477,7 +478,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
                      processed_chunks = [{'text': text_content, 'metadata': {'chunk_index': 0, 'total_chunks': 1}}] # Match chunk structure
                 else:
                      logging.info(f"Total chunks created: {len(processed_chunks)}")
-                     log_histogram("document_chunks_created", len(processed_chunks), labels={"file_path": str(doc_path)})
+                     log_histogram("document_chunks_created", len(processed_chunks))
 
             except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as chunk_err:
                 logging.error(f"Chunking failed for {doc_path}: {chunk_err}", exc_info=True)
@@ -499,7 +500,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
         # Allow analysis to proceed without explicit api_key (server-side config handles credentials)
         if perform_analysis and api_name and processed_chunks:
             logging.info(f"Analysis enabled for {len(processed_chunks)} chunks of {doc_path}.")
-            log_counter("document_analysis_attempt", value=len(processed_chunks), labels={"file_path": str(doc_path), "api_name": api_name})
+            log_counter("document_analysis_attempt", value=len(processed_chunks), labels=ingestion_labels(api_name=api_name))
 
             result["analysis_details"]["analysis_model"] = api_name
             result["analysis_details"]["custom_prompt_used"] = custom_prompt
@@ -567,13 +568,13 @@ def process_document_content( # Renamed from _process_single_document for clarit
                             final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
                             result["warnings"].append("Recursive analysis yielded empty result.")
                          else:
-                             log_counter("document_recursive_analysis_success", labels={"file_path": str(doc_path)})
+                             log_counter("document_recursive_analysis_success")
 
                     except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as rec_summ_err:
                          logging.error(f"Recursive analysis failed for {doc_path}: {rec_summ_err}", exc_info=True)
                          final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive analysis failed: {str(rec_summ_err)}")
-                         log_counter("document_recursive_analysis_error", labels={"file_path": str(doc_path), "error": str(rec_summ_err)})
+                         log_counter("document_recursive_analysis_error", labels=ingestion_labels(error=rec_summ_err))
                 else:
                     final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
                     if len(chunk_summaries) > 1:
@@ -582,7 +583,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
                         logging.info("Using single chunk analysis as final analysis.")
 
             result["analysis"] = final_analysis_text
-            log_counter("document_chunks_analyzed", value=len(chunk_summaries), labels={"file_path": str(doc_path)})
+            log_counter("document_chunks_analyzed", value=len(chunk_summaries))
             logging.info(f"Analysis processing completed for document {doc_path}.")
 
         # Log skipped analysis reasons
@@ -605,23 +606,23 @@ def process_document_content( # Renamed from _process_single_document for clarit
             if result["status"] != "Warning": # Avoid overwriting if already Warning due to empty content
                  result["status"] = "Warning"
 
-        log_counter(f"document_processing_{result['status'].lower()}", labels={"file_path": str(doc_path)})
+        log_counter(f"document_processing_{result['status'].lower()}")
 
     except ValueError as ve: # Catch specific conversion/empty file errors from convert_document_to_text
         logging.error(f"Processing error for {doc_path}: {ve}", exc_info=False) # Log less verbosely
         result["status"] = "Error"
         result["error"] = str(ve)
-        log_counter("document_processing_error", labels={"file_path": str(doc_path), "error": "ValueError"})
+        log_counter("document_processing_error", labels={"error": "ValueError"})
     except PandocMissing as pm_err: # Catch PandocMissing specifically
         logging.error(f"Pandoc not found during processing for {doc_path}: {pm_err}", exc_info=False)
         result["status"] = "Error"
         result["error"] = str(pm_err) # Include specific message
-        log_counter("document_processing_error", labels={"file_path": str(doc_path), "error": "PandocMissing"})
+        log_counter("document_processing_error", labels={"error": "PandocMissing"})
     except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as e:
         logging.exception(f"Unexpected error processing document {doc_path}: {str(e)}")
         result["status"] = "Error"
         result["error"] = "Document processing failed"
-        log_counter("document_processing_error", labels={"file_path": str(doc_path), "error": type(e).__name__})
+        log_counter("document_processing_error", labels=ingestion_labels(error=e))
 
     # Ensure warnings list is None if empty for cleaner JSON output
     if not result["warnings"]:
@@ -629,7 +630,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
 
     end_time_func = time.perf_counter()
     processing_time = end_time_func - start_time_func
-    log_histogram("document_processing_duration", processing_time, labels={"file_path": str(doc_path), "status": result["status"]})
+    log_histogram("document_processing_duration", processing_time, labels=ingestion_labels(status=result["status"]))
 
     logging.info(f"Document '{result.get('metadata',{}).get('title', doc_path.name)}' processed with status: {result['status']} in {processing_time:.2f}s")
 
