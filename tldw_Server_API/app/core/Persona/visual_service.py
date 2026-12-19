@@ -736,7 +736,7 @@ class PersonaVisualService:
                 details={"candidate_id": candidate_id, "pack_id": pack_id},
             ) from exc
 
-        updated = self._db.accept_persona_visual_candidate(
+        updated = self._db.persona_state_store.accept_persona_visual_candidate(
             candidate_id=candidate_id,
             pack_id=pack_id,
             persona_id=persona_id,

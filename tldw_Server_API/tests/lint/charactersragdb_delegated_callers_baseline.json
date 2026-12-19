@@ -4,11 +4,11 @@
     "reason": null
   },
   "api/v1/endpoints/character_chat_sessions.py": {
-    "calls": 118,
+    "calls": 114,
     "reason": "TASK-15186 / TASK-13514: batched read helpers on CharactersRAGDB"
   },
   "api/v1/endpoints/character_memory.py": {
-    "calls": 15,
+    "calls": 13,
     "reason": null
   },
   "api/v1/endpoints/character_messages.py": {
@@ -20,7 +20,7 @@
     "reason": null
   },
   "api/v1/endpoints/chat.py": {
-    "calls": 35,
+    "calls": 34,
     "reason": null
   },
   "api/v1/endpoints/feedback.py": {
@@ -32,7 +32,7 @@
     "reason": null
   },
   "api/v1/endpoints/notes.py": {
-    "calls": 103,
+    "calls": 101,
     "reason": "TASK-15186 / TASK-13514: batched read helpers on CharactersRAGDB"
   },
   "api/v1/endpoints/notes_tasks.py": {
@@ -124,7 +124,7 @@
     "reason": "moved from api/v1/endpoints/chat.py (TASK-13950.26 PR I)"
   },
   "core/Chat/conversation_enrichment.py": {
-    "calls": 13,
+    "calls": 5,
     "reason": null
   },
   "core/Chat/conversation_scope.py": {
@@ -204,7 +204,7 @@
     "reason": null
   },
   "core/Notes/studio_service.py": {
-    "calls": 9,
+    "calls": 7,
     "reason": null
   },
   "core/Notes/wikilink_rename.py": {

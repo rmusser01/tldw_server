@@ -3851,7 +3851,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
+            messages = db.message_store.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -8240,8 +8240,9 @@ async def list_chat_sessions(
         if include_settings:
             settings_ids = [str(conv["id"]) for conv in user_conversations if conv.get("id")]
             if settings_ids:
-                if hasattr(db, "get_conversation_settings_for_ids"):
-                    settings_map = db.get_conversation_settings_for_ids(settings_ids)
+                conversation_store = getattr(db, "conversation_store", None)
+                if conversation_store is not None and hasattr(conversation_store, "get_conversation_settings_for_ids"):
+                    settings_map = conversation_store.get_conversation_settings_for_ids(settings_ids)
                 else:
                     # Compatibility fallback for DB objects exposing only the
                     # per-conversation API.
