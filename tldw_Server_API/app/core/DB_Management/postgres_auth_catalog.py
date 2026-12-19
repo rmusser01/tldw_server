@@ -206,8 +206,6 @@ _RBAC_COLUMNS = {
     "auth_audit_log": {"id", "event_type", "user_id", "target_user_id", "details", "created_at"},
 }
 _SHARED_INDEXES = {
-    "idx_users_username": "users",
-    "idx_users_email": "users",
     "idx_audio_studio_media_tickets_hash": "audio_studio_media_tickets",
     "idx_audio_studio_media_tickets_expiry": "audio_studio_media_tickets",
     "idx_audio_studio_media_tickets_artifact": "audio_studio_media_tickets",
@@ -217,7 +215,6 @@ _CORE_INDEXES = {
     "native_chat_quota_org": "native_chat_quota_reservations",
     "native_chat_quota_team": "native_chat_quota_reservations",
     **_SHARED_INDEXES,
-    "idx_users_uuid": "users",
     "idx_users_role": "users",
     "idx_users_is_active": "users",
     "idx_storage_quotas_org_unique": "storage_quotas",
@@ -505,9 +502,6 @@ _INDEX_COLUMNS = {
     "idx_invite_redemptions_invite": ("invite_id",),
     "idx_invite_redemptions_user": ("user_id",),
     "idx_org_stt_settings_updated_by": ("updated_by",),
-    "idx_users_username": ("username",),
-    "idx_users_email": ("email",),
-    "idx_users_uuid": ("uuid",),
     "idx_users_role": ("role",),
     "idx_users_is_active": ("is_active",),
     "idx_orgs_owner": ("owner_user_id",),

@@ -141,9 +141,8 @@ CREATE TABLE IF NOT EXISTS audio_studio_media_tickets (
     last_redeemed_at TIMESTAMPTZ
 );
 
-CREATE INDEX IF NOT EXISTS idx_users_username ON public.users(username);
-CREATE INDEX IF NOT EXISTS idx_users_email ON public.users(email);
-CREATE INDEX IF NOT EXISTS idx_users_uuid ON public.users(uuid);
+CREATE INDEX IF NOT EXISTS idx_users_username_lower ON public.users(LOWER(username));
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON public.users(LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_users_role ON public.users(role);
 CREATE INDEX IF NOT EXISTS idx_users_is_active ON public.users(is_active);
 CREATE INDEX IF NOT EXISTS idx_orgs_owner ON public.organizations(owner_user_id);

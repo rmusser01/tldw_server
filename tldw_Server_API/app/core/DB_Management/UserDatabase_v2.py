@@ -1205,8 +1205,8 @@ class UserDatabase:
                 FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
             )
             """,
-            "CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)",
-            "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
+            "CREATE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username))",
+            "CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email))",
             """
             CREATE TABLE IF NOT EXISTS roles (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1437,8 +1437,8 @@ class UserDatabase:
                 PRIMARY KEY (team_id, key)
             )
             """,
-            "CREATE INDEX IF NOT EXISTS idx_users_username ON public.users (username)",
-            "CREATE INDEX IF NOT EXISTS idx_users_email ON public.users (email)",
+            "CREATE INDEX IF NOT EXISTS idx_users_username_lower ON public.users(LOWER(username))",
+            "CREATE INDEX IF NOT EXISTS idx_users_email_lower ON public.users(LOWER(email))",
             """
             CREATE TABLE IF NOT EXISTS roles (
                 id BIGSERIAL PRIMARY KEY,
@@ -1712,7 +1712,10 @@ class UserDatabase:
                             parameters=(str(uuid4()), user_id),
                         )
                 user_step = "users.uuid unique index"
-                self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)")
+                from tldw_Server_API.app.core.DB_Management.authnz_account_indexes import SQLITE_UUID_CONSTRAINT
+
+                if not self.backend.execute(SQLITE_UUID_CONSTRAINT).rows:
+                    self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)")
                 user_step = "users.failed_login_attempts backfill"
                 self.backend.execute(
                     "UPDATE users SET failed_login_attempts = 0 WHERE failed_login_attempts IS NULL"
