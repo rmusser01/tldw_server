@@ -11,7 +11,6 @@ from typing import Any
 
 from tldw_Server_API.app.core.http_client import (
     DEFAULT_MAX_REDIRECTS,
-    _clear_client_cookie_jar,
     _cookies_for_hop,
     _is_cross_origin,
     _resolve_redirect_url,
@@ -235,7 +234,7 @@ def fetch_image_bytes(
                             raise ImageGenerationError("image fetch failed: invalid redirect")
                         # A response cookie can cover sibling hosts or different ports.
                         if _is_cross_origin(current_url, next_url):
-                            _clear_client_cookie_jar(client)
+                            client.cookies.clear()
                         current_url = next_url
                         continue
                     if status >= 400:

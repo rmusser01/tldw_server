@@ -159,6 +159,15 @@ When all selected sources complete successfully and find no matches, agentic sea
 
 ## Streaming Answers
 
+With `strict_extractive`, the server selects sentences directly from the retrieved
+sources. With `require_hard_citations`, it checks the entire answer against the
+returned sources before sending any answer text. A verified answer arrives as
+a `hard_citations` event with sentence offsets followed by one `delta`. Missing
+evidence, incomplete coverage or an answer longer than the 10,000-character
+verification window produces a terminal `insufficient_evidence` error without
+answer text. Retrieval and provider failures can also end the stream with an
+error. Respect `allow_non_stream_fallback` before retrying.
+
 `POST /search/stream` streams NDJSON and requires `enable_generation: true`.
 
 ```javascript

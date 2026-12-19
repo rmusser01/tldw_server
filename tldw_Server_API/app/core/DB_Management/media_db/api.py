@@ -636,6 +636,18 @@ def create_document_version(
     )
 
 
+def patch_keywords_for_media(
+    db: MediaDbLike,
+    media_id: int,
+    keywords: list[str],
+    *,
+    mode: str,
+) -> list[str]:
+    """Atomically add, remove, or replace links and return the resulting keywords."""
+    repo = KeywordsRepository.from_legacy_db(unwrap_media_database_like(db))
+    return repo.patch_keywords(media_id, keywords, mode=mode)
+
+
 def update_keywords_for_media(
     db: MediaDbLike,
     media_id: int,
@@ -716,6 +728,34 @@ def get_paginated_files(
         error_message="db must expose the Media DB list contract.",
     )
     return reader.get_paginated_files(page=page, results_per_page=results_per_page)
+
+
+def list_media_vector_tombstones(
+    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int
+) -> list[int]:
+    """Page ordinary tombstones for the owner-specific vector maintenance job."""
+    if owner_id <= 0 or limit <= 0:
+        raise ValueError("Expected a positive owner and page size")
+    if db.backend_type == BackendType.POSTGRESQL:
+        # Ordinary RLS hides tombstones. Limit the privileged scope to this
+        # explicit owner predicate. client_id changes on deletion and cannot
+        # establish ownership of historical rows in a shared database.
+        from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+        with scoped_context(user_id=owner_id, is_admin=True):
+            rows = db.execute_query(
+                "SELECT id FROM Media WHERE deleted IS TRUE AND owner_user_id = ? "
+                "AND system_operation_id IS NULL AND id > ? ORDER BY id LIMIT ?",
+                (owner_id, after_id, limit),
+            ).fetchall()
+    else:
+        # The caller has confined SQLite to this owner's directory.
+        rows = db.execute_query(
+            "SELECT id FROM Media WHERE deleted = 1 AND (owner_user_id = ? OR owner_user_id IS NULL) "
+            "AND system_operation_id IS NULL AND id > ? ORDER BY id LIMIT ?",
+            (owner_id, after_id, limit),
+        ).fetchall()
+    return [int(row["id"]) for row in rows]
 
 
 def list_trashed_media_ids(db: MediaDbLike) -> list[int]:
@@ -1600,6 +1640,7 @@ __all__ = [
     "get_paginated_files",
     "get_paginated_trash_files",
     "list_chunking_templates",
+    "list_media_vector_tombstones",
     "seed_builtin_templates",
     "lookup_section_for_offset",
     "lookup_section_by_heading",
@@ -1626,5 +1667,6 @@ __all__ = [
     "search_media",
     "soft_delete_document_version",
     "soft_delete_keyword",
+    "patch_keywords_for_media",
     "update_keywords_for_media",
 ]

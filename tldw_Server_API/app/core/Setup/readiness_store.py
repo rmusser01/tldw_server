@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.core.Setup.readiness_models import LANE_IDS, LANE_STATUSES, OVERLAY_IDS
+from tldw_Server_API.app.core.Setup.state_directory import probe_state_directory
 from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utc_now
 
@@ -94,16 +95,7 @@ def _candidate_readiness_files() -> list[Path]:
 def _resolve_readiness_file() -> Path | None:
     for path in _candidate_readiness_files():
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=".write_test.",
-                delete=True,
-            ) as probe:
-                probe.write("ok")
-                probe.flush()
+            probe_state_directory(path.parent)
             return path
         except Exception as exc:  # noqa: BLE001
             logger.debug("Setup readiness candidate path not writable: {} ({})", path.parent, exc)

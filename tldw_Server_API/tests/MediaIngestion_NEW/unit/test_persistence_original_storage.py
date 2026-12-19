@@ -567,15 +567,13 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         class InterruptedReader:
             def __init__(self, source):
                 self.source = source
-                self.copying = False
 
             def read(self, size):
-                if self.copying and self.source.tell():
+                if self.source.tell():
                     raise OSError("interrupted source read")
-                return self.source.read(3 if self.copying else size)
+                return self.source.read(min(size, 3))
 
             def seek(self, offset):
-                self.copying = True
                 return self.source.seek(offset)
 
             def close(self):
@@ -1242,3 +1240,76 @@ def test_first_saved_filename_preserves_upload_selection(saved_files, expected):
 def test_first_saved_filename_leaves_malformed_input_to_the_callers_error_policy():
     with pytest.raises(AttributeError):
         input_sourcing.first_saved_filename([None])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_original_copy_hashes_one_pass_outside_event_loop(monkeypatch, tmp_path: Path) -> None:
+    """A multi-chunk copy must yield to the loop and hash exactly the bytes stored."""
+    import threading
+
+    source = tmp_path / "upload.pdf"
+    data = bytes(range(256)) * 8193
+    source.write_bytes(data)
+    storage = FileSystemStorage(tmp_path / "store")
+    loop = asyncio.get_running_loop()
+    main = threading.get_ident()
+    resumed = threading.Event()
+    reads = []
+    opener = ingestion_persistence.open_safe_local_path
+
+    class CountingFile:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def read(self, size=-1):
+            if not reads and threading.get_ident() != main:
+                loop.call_soon_threadsafe(resumed.set)
+                if not resumed.wait(5):
+                    raise TimeoutError("Loop blocked during source read")
+            chunk = self.handle.read(size)
+            reads.append((threading.get_ident(), len(chunk)))
+            return chunk
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+    monkeypatch.setattr(
+        ingestion_persistence, "open_safe_local_path", lambda *args, **kwargs: CountingFile(opener(*args, **kwargs))
+    )
+    key, checksum = await ingestion_persistence._hash_and_store_original_file(
+        storage, source, tmp_path, user_id="18", media_id=7, mime_type="application/pdf"
+    )
+    assert sum(size for _, size in reads) == len(data)
+    assert len([size for _, size in reads if size]) >= 3
+    assert resumed.is_set() and all(thread != main for thread, _ in reads)
+    assert checksum == sha256(data).hexdigest()
+    assert await storage.get_size(key) == len(data)
+    assert (await storage.retrieve(key)).read() == data
+    assert Path(key).parent == Path("18/media/7")
+    assert Path(key).suffix == ".pdf"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_original_storage_digest_tracks_copy_after_backend_preview(tmp_path: Path) -> None:
+    """Backends can inspect the first bytes, rewind, then consume a reusable buffer."""
+    source = tmp_path / "input.pdf"
+    payload = b"%PDF contents"
+    source.write_bytes(payload)
+    copied = bytearray()
+
+    async def copy_with_preview(*, data, filename, **kwargs):
+        data.read(4)
+        data.seek(0)
+        buf = bytearray(5)
+        while count := data.readinto(buf):
+            copied.extend(buf[:count])
+        data.seek(0)
+        return filename
+
+    _, checksum = await ingestion_persistence._hash_and_store_original_file(
+        SimpleNamespace(store=copy_with_preview), source, tmp_path, user_id="1", media_id=9, mime_type="application/pdf"
+    )
+    assert copied == payload
+    assert checksum == sha256(payload).hexdigest()
