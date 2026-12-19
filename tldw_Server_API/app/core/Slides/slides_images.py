@@ -39,6 +39,21 @@ def normalize_image_mime(mime: str) -> str:
     return value
 
 
+def decode_slide_image(data_b64: str, *, max_bytes: int) -> bytes:
+    """Check encoded length and final quartet padding before allocating decoded bytes."""
+    length = len(data_b64)
+    padding = 2 if data_b64.endswith("==") else int(data_b64.endswith("="))
+    if length > 4 * ((max_bytes + 2) // 3) or (length % 4 == 0 and 3 * (length // 4) - padding > max_bytes):
+        raise SlidesImageError("image_data_too_large")
+    try:
+        raw = base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise SlidesImageError("image_data_b64_invalid") from exc
+    if len(raw) > max_bytes:
+        raise SlidesImageError("image_data_too_large")
+    return raw
+
+
 def validate_images_payload(
     images: Any,
     *,
@@ -63,7 +78,7 @@ def validate_images_payload(
             except SlidesAssetError as exc:
                 raise SlidesImageError("image_asset_ref_invalid") from exc
             data_b64 = image.get("data_b64")
-            if isinstance(data_b64, str) and data_b64.strip():
+            if isinstance(data_b64, str) and data_b64 and not data_b64.isspace():
                 raise SlidesImageError("image_entry_conflicting_sources")
             mime = image.get("mime")
             normalized_mime = normalize_image_mime(str(mime or "")) if mime is not None else None
@@ -91,15 +106,10 @@ def validate_images_payload(
             )
             continue
         data_b64 = image.get("data_b64")
-        if not isinstance(data_b64, str) or not data_b64.strip():
+        if not isinstance(data_b64, str) or not data_b64 or data_b64.isspace():
             raise SlidesImageError("image_data_b64_required")
         mime = normalize_image_mime(str(image.get("mime") or ""))
-        try:
-            raw = base64.b64decode(data_b64, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            raise SlidesImageError("image_data_b64_invalid") from exc
-        if len(raw) > max_bytes:
-            raise SlidesImageError("image_data_too_large")
+        decode_slide_image(data_b64, max_bytes=max_bytes)
 
         image_id = image.get("id")
         if image_id is not None and not isinstance(image_id, str):
