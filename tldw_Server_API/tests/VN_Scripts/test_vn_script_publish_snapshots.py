@@ -634,3 +634,42 @@ def test_publish_repeats_authoritative_policy_evaluation(chacha_db: CharactersRA
             label="v1",
             idempotency_key="publish-v1",
         )
+
+
+@pytest.mark.parametrize(
+    ("invalid", "code"),
+    [({}, "choice_id_missing"), ({"id": "  "}, "choice_id_missing"), ({"id": " go "}, "duplicate_choice_id")],
+)
+def test_invalid_option_identity_blocks_publication(chacha_db: CharactersRAGDB, invalid, code) -> None:
+    service = VNScriptService(chacha_db, owner_user_id=42, manifest_resolver=lambda asset_pack_id: _manifest())
+    script = service.create_script(
+        title="Archive Door",
+        primary_asset_pack_id=7,
+        policy_profile_id="local_default",
+        generation_profile_id="story_default",
+        content_rating="general",
+    )
+    program = _program()
+    program["labels"]["start"] = [
+        {
+            "op": "choice",
+            "id": "fork",
+            "choices": [
+                {"id": "go", "text": "Go", "target": "left"},
+                {**invalid, "text": "Wait", "target": "right"},
+            ],
+        }
+    ]
+    program["labels"]["left"] = [{"op": "end"}]
+    program["labels"]["right"] = [{"op": "end"}]
+    service.replace_draft(script["id"], if_revision=0, draft=program)
+    result = service.validate_draft(script["id"], program)
+    assert any(error["code"] == code and error["path"].endswith(".choices[1].id") for error in result["errors"])
+    with pytest.raises(ValueError, match="script_publish_validation_failed"):
+        service.publish_script(
+            script["id"],
+            draft_revision=1,
+            label="v1",
+            idempotency_key="blocked",
+            acknowledgements=["character_safety_missing"],
+        )

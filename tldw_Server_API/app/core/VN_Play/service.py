@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.VN_Play.branch_navigation import (
     build_branch_navigation,
     filter_branch_events,
 )
+from tldw_Server_API.app.core.VN_Platform.choices import choice_id_errors, unique_choice
 from tldw_Server_API.app.core.VN_Play.constants import (
     BRANCH_RESTORE_TARGET_CHOICE_POINT,
     BRANCH_RESTORE_TARGET_LATEST,
@@ -3447,18 +3448,13 @@ class VNPlayService:
         selected_choice_text = str(selected_choice.get("text") or selected_choice_id)
         selected_metadata = selected_choice.get("metadata")
         selected_metadata_dict = dict(selected_metadata) if isinstance(selected_metadata, Mapping) else {}
-        for output_choice in _list_of_dicts(public_output.get("choices")):
-            output_choice_id = str(output_choice.get("id") or "")
-            if output_choice_id != selected_choice_id:
-                continue
-            if str(output_choice.get("text") or output_choice_id) != selected_choice_text:
-                raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
-            output_metadata = output_choice.get("metadata")
-            output_metadata_dict = dict(output_metadata) if isinstance(output_metadata, Mapping) else {}
-            if output_metadata_dict != selected_metadata_dict:
-                raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
-            return
-        raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+        output_choice = unique_choice(public_output.get("choices"), selected_choice_id)
+        if output_choice is None or str(output_choice.get("text") or selected_choice_id) != selected_choice_text:
+            raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+        output_metadata = output_choice.get("metadata")
+        output_metadata_dict = dict(output_metadata) if isinstance(output_metadata, Mapping) else {}
+        if output_metadata_dict != selected_metadata_dict:
+            raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
 
     def _apply_generation_revision_to_script_state(
         self,
@@ -4182,6 +4178,9 @@ class VNPlayService:
 
         scene_payload = dict(result.scene_updates)
         scene_payload.update(visual_scene_updates)
+        if session.mode == MODE_STORY:
+            # This event replays after choice_presented, which owns the validated menu.
+            scene_payload.pop("visible_choices", None)
         scene_payload["scene_version"] = next_scene_version
         all_warnings = [*result.warnings, *visual_warnings]
         if result.warnings:
@@ -4512,10 +4511,11 @@ def _generated_choices_from_generation_result(
     if generation_id is None or revision_id is None or not generation_point_key:
         raise VNPlayTurnError("script_generated_choice_metadata_missing")
     choices: list[dict[str, Any]] = []
-    for choice in _list_of_dicts(public_output.get("choices")):
-        choice_id = str(choice.get("id") or "")
-        if not choice_id:
-            continue
+    output_choices = public_output.get("choices")
+    if not isinstance(output_choices, list) or not output_choices or choice_id_errors(output_choices):
+        raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+    for choice in output_choices:
+        choice_id = choice["id"]
         generated_choice = {
             "id": choice_id,
             "text": str(choice.get("text") or choice_id),
@@ -4556,65 +4556,15 @@ def _generated_choice_variables(choice: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _script_condition_matches(condition: Any, variables: Mapping[str, Any]) -> bool:
-    if condition is None:
-        return True
-    if not isinstance(condition, Mapping):
-        return False
-    if (
-        "all" in condition
-        and isinstance(condition["all"], Sequence)
-        and not isinstance(condition["all"], (str, bytes))
-    ):
-        return all(_script_condition_matches(item, variables) for item in condition["all"])
-    if (
-        "any" in condition
-        and isinstance(condition["any"], Sequence)
-        and not isinstance(condition["any"], (str, bytes))
-    ):
-        return any(_script_condition_matches(item, variables) for item in condition["any"])
-    if "not" in condition:
-        return not _script_condition_matches(condition["not"], variables)
-    value = variables.get(str(condition.get("var") or ""))
-    expected = condition.get("value")
-    operator = str(condition.get("op") or "eq")
-    if operator == "eq":
-        return value == expected
-    if operator in {"ne", "neq"}:
-        return value != expected
-    if operator == "in" and isinstance(expected, Sequence) and not isinstance(expected, (str, bytes)):
-        return value in expected
-    if operator == "not_in" and isinstance(expected, Sequence) and not isinstance(expected, (str, bytes)):
-        return value not in expected
-    if operator in {"lt", "lte", "gt", "gte"}:
-        return _compare_script_values(value, expected, operator)
-    return False
-
-
-def _compare_script_values(value: Any, expected: Any, operator: str) -> bool:
-    if not isinstance(value, (int, float)) or not isinstance(expected, (int, float)):
-        return False
-    if operator == "lt":
-        return value < expected
-    if operator == "lte":
-        return value <= expected
-    if operator == "gt":
-        return value > expected
-    if operator == "gte":
-        return value >= expected
-    return False
-
-
 def _selected_visible_choice(
     state: Mapping[str, Any] | None,
     choice_id: str,
 ) -> dict[str, Any]:
     raw_choices = state.get("visible_choices") if state is not None else []
-    choices = _list_of_dicts(raw_choices)
-    for choice in choices:
-        if str(choice.get("id")) == choice_id:
-            return choice
-    raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+    choice = unique_choice(raw_choices, choice_id)
+    if choice is None:
+        raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+    return choice
 
 
 def _latest_restore_sequence(events: Sequence[Mapping[str, Any]]) -> int:
@@ -4659,8 +4609,7 @@ def _parent_choice_event_id(
         if not isinstance(payload, Mapping):
             continue
         raw_choices = payload.get("choices", payload.get("visible_choices", []))
-        choices = _list_of_dicts(raw_choices)
-        if any(str(choice.get("id")) == choice_id for choice in choices):
+        if unique_choice(raw_choices, choice_id) is not None:
             return _event_int(event, "id")
     return None
 

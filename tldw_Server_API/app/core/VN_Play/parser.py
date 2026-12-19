@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from tldw_Server_API.app.core.VN_Platform.choices import choice_id_errors
 from tldw_Server_API.app.core.VN_Play.constants import MODE_STORY
 from tldw_Server_API.app.core.VN_Play.models import TurnResult
 
@@ -100,10 +101,13 @@ def parse_model_turn(raw: Any, *, mode: str) -> NormalizedTurnResult:
 
 def coerce_turn_result(raw: Any) -> TurnResult:
     """Convert parser or adapter output to the event-safe TurnResult shape."""
-    if isinstance(raw, TurnResult):
-        return raw
     if isinstance(raw, NormalizedTurnResult):
-        return raw.to_turn_result()
+        raw = raw.to_turn_result()
+    if isinstance(raw, TurnResult):
+        errors = choice_id_errors(raw.choices)
+        if errors:
+            raise VNPlayParseError(next(iter(errors.values())))
+        return raw
     if isinstance(raw, Mapping):
         return parse_model_turn(raw, mode=str(raw.get("mode") or "freeform")).to_turn_result()
     raise VNPlayParseError("unsupported_turn_result")
@@ -159,11 +163,24 @@ def _normalize_dialogue(value: Any) -> list[DialogueLine]:
 
 def _normalize_choices(value: Any) -> list[TurnChoice]:
     choices: list[TurnChoice] = []
-    for index, item in enumerate(_normalize_list_of_dicts(value), start=1):
+    items = _normalize_list_of_dicts(value)
+    # Reserve later explicit IDs before assigning legacy positional defaults.
+    reserved = {_text_field(item, "id", "key") for item in items}
+    next_free = len(items) + 1
+    seen: set[str] = set()
+    for index, item in enumerate(items, start=1):
         text = _text_field(item, "text", "label", "title")
         if not text:
             continue
-        choice_id = _text_field(item, "id", "key") or f"choice-{index}"
+        choice_id = _text_field(item, "id", "key")
+        if not choice_id:
+            choice_id = f"choice-{index}"
+            while choice_id in reserved:
+                choice_id = f"choice-{next_free}"
+                next_free += 1
+        if choice_id in seen:
+            raise VNPlayParseError("duplicate_choice_id")
+        seen.add(choice_id)
         metadata = {
             key: val
             for key, val in item.items()
