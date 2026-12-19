@@ -21,11 +21,27 @@ export type NativeCharacterConfiguration = {
   currentModel?: string | null;
 };
 
-/** Validate intended configuration without treating the source owner as a destination. */
-export const validateNativeCharacterConfiguration = (params: NativeCharacterConfiguration) => {
+const validateNativeContext = (params: NativeCharacterConfiguration) => {
   if (params.temporary) throw new Error('temporary_history_unavailable');
   if (params.image) throw new Error('native_history_assets_unsupported');
   if (params.unsupportedContext) throw new Error('native_history_explicit_context_unsupported');
+}
+
+/** Plain actions delegate model, sampler and tool resolution to the ordinary send builder. */
+export const validatePlainActionConfiguration = (params: NativeCharacterConfiguration) => {
+  validateNativeContext(params)
+  if (params.actorEnabled) throw new Error('native_history_actor_context_unsupported')
+  const { settings } = params
+  if (settings.extraBody?.trim() || settings.extraHeaders?.trim())
+    throw new Error('native_history_extra_parameters_unsupported')
+  const { modelId, provider } = parseProviderQualifiedModelSelection(params.model)
+  if (!modelId.trim()) throw new Error('native_history_explicit_model_provider_required')
+  return { model: modelId, provider: provider ?? settings.apiProvider, settings }
+}
+
+/** Validate intended configuration without treating the source owner as a destination. */
+export const validateNativeCharacterConfiguration = (params: NativeCharacterConfiguration) => {
+  validateNativeContext(params)
   if (params.toolChoice === 'required' || (params.clientToolCount && params.toolChoice !== 'none'))
     throw new Error('native_history_client_tools_unsupported');
   const settings = { ...params.settings };

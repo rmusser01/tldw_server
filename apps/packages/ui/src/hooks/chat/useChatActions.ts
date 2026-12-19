@@ -4407,13 +4407,13 @@ export const useChatActions = ({
         if (historyRegenerate || plainSavedQuestion) {
           await sendNativeHistoryCharacter({
             surface: "playground", t, controller: selectedHistoryTurn!, originIsCurrent: historyOriginIsCurrent!,
-            actorSceneSend,
-            sourceIsCurrent: commandSessionIsCurrent,
+            actorSceneSend, sourceIsCurrent: commandSessionIsCurrent,
             signal, temporary: temporaryChat, historyId, serverChatId: serverChatIdOverride || serverChatId, scope,
             model: effectiveSelectedModel || "", currentModel: getEffectiveSelectedModel(),
             toolChoice: servicePromptChatModeParams.toolChoice, settings: servicePromptChatModeParams.currentChatModelSettings,
             message, image, historyRegenerate, existingInput: historyServerExistingInput, setServerChatId, setMessages,
-            unsupportedContext: Boolean(servicePromptChatModeParams.webSearch || (!plainSavedQuestion && servicePromptChatModeParams.selectedSystemPrompt) ||
+            plainReply: resolvedSendMode === "plain", selectedSystemPrompt: servicePromptChatModeParams.selectedSystemPrompt, systemPromptAppendix,
+            unsupportedContext: Boolean(servicePromptChatModeParams.webSearch ||
               uploadedFiles?.length || servicePromptChatModeParams.actorSettings?.isEnabled ||
               shouldConsumeSteering || replyActive ||
               servicePromptChatModeParams.researchContext || servicePromptChatModeParams.dynamicUIRequest ||
