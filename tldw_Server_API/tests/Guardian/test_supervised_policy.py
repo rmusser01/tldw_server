@@ -90,6 +90,109 @@ async def test_supervised_async_keeps_db_resolution_on_owner_thread(db, engine, 
     assert observed == [True]
 
 
+@pytest.mark.parametrize("winner_first", [False, True])
+@pytest.mark.parametrize("tie_on_severity", [False, True])
+@pytest.mark.asyncio
+async def test_shared_guardian_winner_controls_notification_and_transparency(
+    db, engine, monkeypatch, winner_first, tie_on_severity
+):
+    """The selected guardian owns all response fields, even when both rules block."""
+    from unittest.mock import Mock
+
+    first = _setup_active_relationship(db)
+    second = _setup_active_relationship(db, guardian="guardian2")
+    public = db.create_governance_policy(
+        owner_user_id="guardian2", name="Homework", policy_mode="guardian", transparent=True
+    )
+    # The hidden policy wins by ID only when severity ties.
+    ids = iter(("bbbbbbbbbbbbbbbb", "aaaaaaaaaaaaaaaa"))
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Guardian_DB._new_id", lambda: next(ids))
+    hidden = db.create_policy(
+        first.id,
+        pattern="topic",
+        action="block",
+        category="class",
+        severity="critical" if tie_on_severity else "warning",
+        notify_guardian=False,
+        message_to_dependent="Hidden",
+    )
+    visible = db.create_policy(
+        second.id,
+        pattern="topic",
+        action="block",
+        category="class",
+        governance_policy_id=public.id,
+        severity="critical",
+        notify_guardian=True,
+        notify_context="snippet",
+        message_to_dependent="Visible",
+    )
+    expected = hidden if tie_on_severity else visible
+    rows = db.list_active_policies_for_dependent("child1")
+    rows.sort(key=lambda policy: policy.id == expected.id, reverse=winner_first)
+    monkeypatch.setattr(db, "list_active_policies_for_dependent", lambda uid: rows)
+
+    records = []
+    sink = supervised_module.logger.add(lambda message: records.append(str(message)), level="INFO")
+    try:
+        overlay = engine.build_moderation_policy_overlay("child1", ModerationPolicy())
+    finally:
+        supervised_module.logger.remove(sink)
+    assert [rule.action for rule in overlay.block_patterns] == ["block"]
+    assert any(f"winner={expected.id}" in record for record in records)
+    result = engine.check_text("this topic", "child1")
+    assert await engine.check_text_async("this topic", "child1") == result
+    assert result.matched_policy_id == expected.id
+    assert result.severity == expected.severity
+    assert result.notify_guardian == expected.notify_guardian
+
+    notifications = Mock()
+    notifications.notify_or_batch.return_value = "sent"
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Monitoring.notification_service.get_notification_service",
+        lambda: notifications,
+    )
+    if expected.id == visible.id:
+        assert dispatch_guardian_notification(result, "child1") == "sent"
+        assert notifications.notify_or_batch.call_args.args[0]["rule_name"] == "Homework"
+        assert result.rule_name_visible == "Homework"
+        assert result.message_to_dependent == "[Homework] Category: class — Visible"
+        assert result.context_snippet == "this topic"
+    else:
+        assert dispatch_guardian_notification(result, "child1") == "skipped"
+        notifications.notify_or_batch.assert_not_called()
+        assert result.rule_name_visible is None
+        assert result.message_to_dependent == "Hidden"
+        assert result.context_snippet is None
+
+
+def test_overlay_retains_output_only_scope(db, engine):
+    rel = _setup_active_relationship(db)
+    db.create_policy(rel.id, pattern="topic", phase="output")
+    overlay = engine.build_moderation_policy_overlay("child1", ModerationPolicy())
+    assert overlay.block_patterns[0].phase == "output"
+
+
+def test_shared_guardian_selection_preserves_phase_and_redactions(db, engine):
+    first = _setup_active_relationship(db)
+    second = _setup_active_relationship(db, guardian="guardian2")
+    output = db.create_policy(first.id, pattern="alpha", action="block", phase="output")
+    db.create_policy(first.id, pattern="alpha", action="redact", phase="input", severity="info")
+    db.create_policy(first.id, pattern="beta", action="redact", phase="input")
+    winner = db.create_policy(second.id, pattern="alpha", action="redact", phase="input", severity="critical")
+
+    result = engine.check_text("alpha beta", "child1", phase="input")
+    assert result.matched_policy_id == winner.id
+    assert result.redacted_text == "[REDACTED] [REDACTED]"
+    assert engine.check_text("alpha beta", "child1", phase="output").matched_policy_id == output.id
+    overlay = engine.build_moderation_policy_overlay("child1", ModerationPolicy())
+    assert [(rule.regex.pattern, rule.action, rule.phase) for rule in overlay.block_patterns] == [
+        ("alpha", "block", "output"),
+        ("alpha", "redact", "input"),
+        ("beta", "redact", "input"),
+    ]
+
+
 def test_pure_selection_retains_parent_metadata_and_first_notify_tie(db, engine, monkeypatch):
     from tldw_Server_API.app.core.Moderation.execution_models import RegexRuleSnapshot
     from tldw_Server_API.app.core.Moderation.supervised_evaluator import evaluate_supervised
