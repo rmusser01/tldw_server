@@ -15,7 +15,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiosqlite
 import asyncpg
-from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import (
     DatabasePool,
@@ -26,6 +25,34 @@ from tldw_Server_API.app.core.AuthNZ.database import (
 )
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import load_json, row_dict
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
+
+MCP_HUB_REQUIRED_TABLES = frozenset(
+    {
+        "mcp_acp_profiles",
+        "mcp_approval_decisions",
+        "mcp_approval_policies",
+        "mcp_capability_adapter_mappings",
+        "mcp_credential_bindings",
+        "mcp_external_servers",
+        "mcp_external_server_credential_slots",
+        "mcp_external_server_secrets",
+        "mcp_external_server_slot_secrets",
+        "mcp_governance_pack_objects",
+        "mcp_governance_packs",
+        "mcp_governance_pack_source_candidates",
+        "mcp_governance_pack_trust_policy",
+        "mcp_governance_pack_upgrades",
+        "mcp_path_scope_objects",
+        "mcp_permission_profiles",
+        "mcp_policy_assignments",
+        "mcp_policy_audit_history",
+        "mcp_policy_assignment_workspaces",
+        "mcp_shared_workspaces",
+        "mcp_workspace_set_object_members",
+        "mcp_workspace_set_objects",
+        "mcp_policy_overrides",
+    }
+)
 
 _VALID_SCOPE_TYPES = {"global", "org", "team", "user"}
 _VALID_CAPABILITY_ADAPTER_SCOPE_TYPES = {"global", "org", "team"}
@@ -471,62 +498,39 @@ class McpHubRepo:
         except (asyncpg.PostgresError, asyncpg.InterfaceError, sqlite3.Error, OSError, RuntimeError, ValueError):
             return False
 
-    async def ensure_tables(self) -> None:
-        """Ensure MCP Hub tables are available on the current backend."""
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-                    ensure_mcp_hub_tables_pg,
-                )
+    async def ensure_ready(self) -> None:
+        """Share successful startup readiness across all Hub service factories."""
+        await self.ensure_tables(use_cache=True)
 
-                ok = await ensure_mcp_hub_tables_pg(self.db_pool)
-                if not ok:
-                    raise RuntimeError("PostgreSQL MCP Hub schema ensure failed")
+    async def ensure_tables(self, *, use_cache: bool = False) -> None:
+        """Recheck the schema explicitly unless using the live pool's startup result."""
+        pool = self.db_pool
+        if not pool._initialized:
+            await pool.initialize()
+        target = (pool.pool, pool.db_path)
+        if use_cache and pool.mcp_hub_ready_for == target:
+            return
+        async with pool.mcp_hub_schema_lock:
+            if use_cache and pool.mcp_hub_ready_for == target:
                 return
+            pool.mcp_hub_ready_for = None
+            await self._prepare_tables()
+            pool.mcp_hub_ready_for = target
 
-            required = {
-                "mcp_acp_profiles",
-                "mcp_approval_decisions",
-                "mcp_approval_policies",
-                "mcp_capability_adapter_mappings",
-                "mcp_credential_bindings",
-                "mcp_external_servers",
-                "mcp_external_server_credential_slots",
-                "mcp_external_server_secrets",
-                "mcp_external_server_slot_secrets",
-                "mcp_governance_pack_objects",
-                "mcp_governance_packs",
-                "mcp_governance_pack_source_candidates",
-                "mcp_governance_pack_trust_policy",
-                "mcp_path_scope_objects",
-                "mcp_permission_profiles",
-                "mcp_policy_assignments",
-                "mcp_policy_audit_history",
-                "mcp_policy_assignment_workspaces",
-                "mcp_shared_workspaces",
-                "mcp_workspace_set_object_members",
-                "mcp_workspace_set_objects",
-                "mcp_policy_overrides",
-            }
-            rows = await self.db_pool.fetchall(
-                "SELECT name FROM sqlite_master WHERE type='table'",
-                (),
+    async def _prepare_tables(self) -> None:
+        if self.db_pool.pool is not None:
+            from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_mcp_hub_tables_pg
+
+            if not await ensure_mcp_hub_tables_pg(self.db_pool):
+                raise RuntimeError("PostgreSQL MCP Hub schema ensure failed")
+            return
+
+        rows = await self.db_pool.fetchall("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'mcp_%'")
+        missing = MCP_HUB_REQUIRED_TABLES.difference(str(row["name"]) for row in rows)
+        if missing:
+            raise RuntimeError(
+                f"SQLite MCP Hub tables are missing. Run AuthNZ migrations/bootstrap. Missing: {sorted(missing)}"
             )
-            existing = {
-                str(name)
-                for row in rows
-                if (name := self._row_to_dict(row).get("name")) and str(name) in required
-            }
-            missing = required - existing
-            if missing:
-                raise RuntimeError(
-                    "SQLite MCP Hub tables are missing. "
-                    "Run AuthNZ migrations/bootstrap. "
-                    f"Missing: {sorted(missing)}"
-                )
-        except Exception as exc:
-            logger.error(f"McpHubRepo.ensure_tables failed: {exc}")
-            raise
 
     _row_to_dict = staticmethod(row_dict)
 

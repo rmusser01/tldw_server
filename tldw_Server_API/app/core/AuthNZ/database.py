@@ -990,6 +990,8 @@ class DatabasePool:
         self._initialized = False
         self.data_subject_requests_schema = DataSubjectRequestSchema()
         self._lock = asyncio.Lock()
+        self.mcp_hub_schema_lock = asyncio.Lock()
+        self.mcp_hub_ready_for: tuple[object, str | None] | None = None
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -1938,6 +1940,7 @@ class DatabasePool:
                 self._sqlite_memory_anchor = None
             self.data_subject_requests_schema = DataSubjectRequestSchema()
             self._initialized = False
+            self.mcp_hub_ready_for = None
             self._repository_readiness = None
         logger.info("Database pool closed")
         if cancelled:
