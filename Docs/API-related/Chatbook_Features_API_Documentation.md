@@ -586,7 +586,6 @@ Request body (GenerateDocumentRequest):
   "document_type": "timeline",
   "provider": "openai",
   "model": "gpt-4o",
-  "api_key": "...",
   "specific_message": null,
   "custom_prompt": "Focus on technical decisions",
   "stream": false,
@@ -661,6 +660,34 @@ DELETE `/api/v1/chat/documents/{document_id}`
 #### 5. Bulk Generate
 POST `/api/v1/chat/documents/bulk`
 
+Bulk generation accepts up to 50 distinct conversations and six distinct
+document types. Each pair gets a public job ID, in conversation order then
+document type order. Duplicate IDs after normalization, duplicate types and
+`async_generation: false` return HTTP 422. The endpoint stages all items in
+one user database transaction and enqueues one Jobs dispatch for the batch.
+If a write fails before admission completes, no partial batch can run.
+
+Both endpoints use the owner's configured provider credentials. The optional
+legacy request field `api_key` is ignored. The worker resolves credentials again
+at execution. The Jobs payload carries only public job IDs. Prompts and
+document contents stay in the user's ChaCha database.
+
+In a standard deployment the Chat route starts the document worker under
+`CHAT_DOCUMENT_JOBS_WORKER_ENABLED`. When using separate workers, run
+`python -m tldw_Server_API.app.core.Chat.document_jobs_worker` with the same
+Jobs, AuthNZ, provider settings and user storage as the API. The worker claims
+`generate` jobs from the `chat_documents` domain and `default` queue.
+
+Poll each public ID for `pending`, `in_progress`, then `completed`, `failed` or
+`cancelled`. On completion, fetch the document using `document_id`. A provider
+error, refusal or truncated response marks that item as `failed` without saving
+a document. Other items in the same batch can still complete. Cancellation
+prevents a later publication but may leave provider work already in progress.
+Retrying an interrupted dispatch skips completed items. A model call interrupted
+before publication can run again. Pending jobs created by older servers lack
+a dispatch identity and stay available for polling and cancellation. Cancel and
+resubmit those jobs to run them under the current owner's provider settings.
+
 Request body (BulkGenerateRequest):
 ```json
 {
@@ -668,7 +695,6 @@ Request body (BulkGenerateRequest):
   "document_types": ["timeline", "summary", "q_and_a"],
   "provider": "openai",
   "model": "gpt-4o",
-  "api_key": "...",
   "async_generation": true
 }
 ```
@@ -685,6 +711,7 @@ Response body (JobStatusResponse):
   "document_type": "timeline",
   "provider": "openai",
   "model": "gpt-4o",
+  "document_id": 42,
   "result_content": "...",
   "created_at": "2024-01-01T00:00:00Z",
   "started_at": "2024-01-01T00:00:01Z",

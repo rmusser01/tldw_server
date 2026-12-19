@@ -49,10 +49,12 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.document_generator import (
     DocumentGeneratorService,
     DocumentType,
+    document_response_content,
 )
 from tldw_Server_API.app.core.Chat.document_generator import (
     GenerationStatus as GenStatus,
 )
+from tldw_Server_API.app.core.Chat.document_jobs_worker import submit_documents
 from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     invoke_stream_close_bounded,
@@ -63,7 +65,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.http_client import SSEEvent, _parse_sse_event
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES, content_filter_refusal
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.sse import SSE_CONTROL_FIELD_PREFIXES, is_done_line, sse_data, sse_text
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
@@ -121,40 +123,6 @@ def _document_nonstream_result_is_successful(value: Any) -> bool:
     return False
 
 
-def _document_finish_error(
-    payload: dict[str, Any], choice: dict[str, Any], message: dict[str, Any]
-) -> dict[str, Any] | None:
-    """Return a bounded error for an explicitly refused or unfinished document."""
-    event_type = payload.get("type")
-    reason = choice.get("finish_reason") or payload.get("stop_reason")
-    if event_type == "response.incomplete":
-        response = payload.get("response")
-        details = response.get("incomplete_details") if isinstance(response, dict) else None
-        if isinstance(details, dict):
-            reason = details.get("reason") or reason
-    if isinstance(reason, str):
-        reason = reason.lower()
-    if (
-        message.get("refusal")
-        or event_type in ("response.refusal.delta", "response.refusal.done")
-        or reason in ("content_filter", "refusal", "safety")
-    ):
-        refusal = content_filter_refusal(payload)
-        return {"error": {"code": refusal.failure_code, "message": refusal.detail}}
-    if reason in ("length", "max_tokens", "max_output_tokens"):
-        return provider_stream_error_payload("provider_output_limit")
-    if event_type == "response.failed" or reason in ("failed", "error"):
-        return provider_stream_error_payload("provider_unavailable")
-    if event_type in ("response.incomplete", "response.cancelled") or reason in (
-        "incomplete",
-        "cancelled",
-        "tool_calls",
-        "function_call",
-    ):
-        return {"error": {"code": "document_incomplete", "message": "The provider did not complete the document."}}
-    return None
-
-
 def _document_payload_events(payload: Any, *, framed: bool = False) -> Iterator[tuple[str, str]]:
     """Decode text or a provider payload, without treating metadata as document content."""
     error = normalize_provider_stream_error(payload)
@@ -182,18 +150,10 @@ def _document_payload_events(payload: Any, *, framed: bool = False) -> Iterator[
 
     if not isinstance(payload, dict):
         return
-    choices = payload.get("choices")
-    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-    message = choice.get("delta") or choice.get("message")
-    if not isinstance(message, dict):
-        message = {}
-    finish_error = _document_finish_error(payload, choice, message)
+    content, finish_error = document_response_content(payload)
     if finish_error is not None:
         yield "incomplete", json.dumps(finish_error, separators=(",", ":"))
         return
-    if message.get("role") not in (None, "assistant"):
-        return
-    content = message.get("content", choice.get("text"))
     if isinstance(content, (str, list)):
         text = extract_text_from_content(content)
         if text:
@@ -484,16 +444,13 @@ async def generate_document(
             )
 
         if request.async_generation:
-            job_id = service.create_generation_job(
-                conversation_id=request.conversation_id,
-                document_type=doc_type,
-                provider=provider_name,
-                model=request.model,
-                prompt_config={
-                    "specific_message": request.specific_message,
-                    "custom_prompt": request.custom_prompt,
-                },
-            )
+            if not user_id_int:
+                raise HTTPException(status_code=401, detail="Authenticated user required")
+            (job_id,) = await await_owned_worker(asyncio.to_thread(
+                submit_documents, db, service, user_id_int, team_ids, org_ids, provider_name, request.model,
+                [(request.conversation_id, doc_type)],
+                specific_message=request.specific_message, custom_prompt=request.custom_prompt,
+            ))
 
             return AsyncGenerationResponse(
                 job_id=job_id,
@@ -787,7 +744,7 @@ async def get_job_status(
     """Get the status of a document generation job."""
     try:
         service = service_cls(db)
-        job = service.get_job_status(job_id)
+        job = await await_owned_worker(asyncio.to_thread(service.get_job_status, job_id))
 
         if not job:
             raise HTTPException(
@@ -815,6 +772,7 @@ async def get_job_status(
             provider=job["provider"],
             model=job["model"],
             result_content=job["result_content"],
+            document_id=job.get("document_id"),
             error_message=job["error_message"],
             created_at=job["created_at"],
             started_at=job["started_at"],
@@ -848,7 +806,7 @@ async def cancel_job(
     try:
         service = service_cls(db)
 
-        job = service.get_job_status(job_id)
+        job = await await_owned_worker(asyncio.to_thread(service.get_job_status, job_id))
         if not job:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -865,12 +823,12 @@ async def cancel_job(
                 detail=f"Job {job_id} is already {job['status']}",
             )
 
-        success = service.update_job_status(job_id, GenStatus.CANCELLED)
+        success = await await_owned_worker(asyncio.to_thread(service.cancel_job, job_id))
 
         if not success:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to cancel job",
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Job already settled",
             )
 
         return {"message": f"Job {job_id} cancelled successfully"}
@@ -1181,34 +1139,35 @@ async def get_prompt_config(
     "/documents/bulk",
     response_model=BulkGenerateResponse,
     summary="Bulk generate documents",
-    description="Submit multiple document generations in one request. May return async job IDs.",
+    description="Submit up to 300 unique conversation/type pairs asynchronously using configured credentials.",
     tags=["chat-documents"],
 )
 async def bulk_generate_documents(
     request: BulkGenerateRequest,
+    http_request: Request,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> BulkGenerateResponse:
-    """Generate multiple documents in bulk (async)."""
+    """Admit the entire Cartesian product as one durable dispatch."""
     try:
         service = service_cls(db)
-
-        job_ids: list[str] = []
-        total_jobs = len(request.conversation_ids) * len(request.document_types)
-
-        for conv_id in request.conversation_ids:
-            for doc_type_str in request.document_types:
-                doc_type = DocumentType(doc_type_str.value)
-
-                job_id = service.create_generation_job(
-                    conversation_id=conv_id,
-                    document_type=doc_type,
-                    provider=request.provider,
-                    model=request.model,
-                    prompt_config={},
-                )
-                job_ids.append(job_id)
-
+        owner, team_ids, org_ids, _ = _byok_helpers.derive_trusted_credential_scope(http_request, principal)
+        if not owner:
+            raise HTTPException(status_code=401, detail="Authenticated user required")
+        provider = canonical_provider_name(request.provider)
+        if not provider or not request.model.strip():
+            raise HTTPException(status_code=400, detail="Provider and model are required")
+        await enforce_llm_quota(owner, provider=provider)
+        items = [
+            (conversation_id, DocumentType(kind.value))
+            for conversation_id in request.conversation_ids
+            for kind in request.document_types
+        ]
+        job_ids = await await_owned_worker(asyncio.to_thread(
+            submit_documents, db, service, owner, team_ids, org_ids, provider, request.model, items,
+        ))
+        total_jobs = len(job_ids)
         estimated_time = total_jobs * 10
 
         return BulkGenerateResponse(
