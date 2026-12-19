@@ -827,9 +827,12 @@ def performance_metrics():
 # =====================================================================
 
 @pytest.fixture
-def test_client(test_env_vars):
-    """Create a test client for the FastAPI app, ensuring cleanup."""
+def test_client(test_env_vars, monkeypatch):
+    """Give each test a private Prompt Library on the shared application."""
     from tldw_Server_API.app.main import app
+
+    # The test-mode database path and connection cache both include this salt.
+    monkeypatch.setattr(app.state, "prompts_db_salt", uuid.uuid4().hex, raising=False)
     with TestClient(app) as client:
         yield client
 
