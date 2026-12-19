@@ -274,7 +274,7 @@ def _capture_jobs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 @pytest.mark.asyncio
-async def test_simple_submission_uses_prompt_project_not_compatibility_project_id(
+async def test_simple_submission_accepts_matching_webui_project_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = _CapturingDb()
@@ -288,7 +288,7 @@ async def test_simple_submission_uses_prompt_project_not_compatibility_project_i
     payload = OptimizationSimpleCreateRequest.model_validate(
         {
             "prompt_id": 12,
-            "project_id": 999,
+            "project_id": 71,
             "name": "WebUI compatibility run",
             "description": "Accepted for compatibility with the checked-in wizard",
             "model_config": _legacy_model_aliases(),
@@ -608,7 +608,10 @@ def test_canonical_request_preserves_nested_nonsecret_json_parameters() -> None:
         "parameters": {
             "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "answer", "schema": {"type": "object"}},
+                "json_schema": {
+                    "name": "answer",
+                    "schema": {"type": "object", "properties": {"budget_limit": {"type": "number"}}},
+                },
             }
         },
     }
@@ -1211,3 +1214,295 @@ async def test_secret_only_legacy_row_fails_before_default_provider_fallback(
     optimize.assert_not_awaited()
     assert db.config_updates
     _assert_secret_free(db.row["optimization_config"])
+
+
+@pytest.fixture
+def live_submission(monkeypatch: pytest.MonkeyPatch):
+    """Mount every alias with the same owner, counting limiter and store."""
+    app = FastAPI()
+    endpoint = optimization_endpoint
+    app.include_router(endpoint.router)
+    db = _CapturingDb()
+    jobs = _capture_jobs(monkeypatch)
+    app.dependency_overrides[endpoint.get_prompt_studio_db] = lambda: db
+    app.dependency_overrides[endpoint.get_prompt_studio_user] = lambda: {"user_id": "owner-a"}
+    app.dependency_overrides[endpoint.get_security_config] = lambda: {}
+    rate = AsyncMock(return_value=True)
+    monkeypatch.setattr(endpoint._prompt_studio_deps, "check_rate_limit", rate)
+    monkeypatch.setattr(endpoint._prompt_studio_deps, "require_project_write_access", AsyncMock(return_value=True))
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "false")
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS_CANARY", "false")
+    with TestClient(app) as client:
+        yield client, db, jobs, rate
+
+
+@pytest.mark.parametrize("path", ["", "/create", "/compare", "/compare-strategies"])
+@pytest.mark.parametrize("failure", ["mismatch", "missing", "disabled"])
+def test_live_submission_checks_every_alias_before_writing(live_submission, monkeypatch, path, failure):
+    client, db, jobs, rate = live_submission
+    if failure == "missing":
+        monkeypatch.setattr(db, "get_prompt_with_project", lambda *a, **kw: None)
+    strategy = "mcts" if failure == "disabled" else "mipro"
+    body = {"project_id": 72 if failure == "mismatch" else 71, "test_case_ids": [3]}
+    if path == "/create":
+        body.update(initial_prompt_id=12, optimization_config={"optimizer_type": strategy, "target_metric": "accuracy"})
+    elif path:
+        body.update(prompt_id=12, strategies=["iterative", strategy])
+    else:
+        body.update(prompt_id=12, strategy=strategy)
+    result = client.post("/api/v1/prompt-studio/optimizations" + path, json=body)
+    assert result.status_code == (400 if failure == "disabled" else 404), result.text
+    assert [call.args[0] for call in rate.await_args_list] == ["optimize"]
+    assert not db.created and not jobs
+
+
+# This key is a token count, independent of the provider model settings.
+_MCTS_BUDGET_KEY = "token_budget"
+
+
+@pytest.mark.parametrize("path", ["", "/create"])
+@pytest.mark.parametrize(
+    "strategy,settings",
+    [
+        ("mipro", {"budget_limit": 0}),
+        ("mipro", {"model_config": {**_BEDROCK_MODEL_CONFIG, "parameters": {"budget_limit": 0}}}),
+        ("mipro", {"model_config": {**_BEDROCK_MODEL_CONFIG, "parameters": {"early_stopping": False}}}),
+        ("mipro", {"max_iterations": None}),
+        ("mipro", {"strategy_params": {"max_iterations": 1}}),
+        ("mipro", {"strategy_params": {"mcts_simulations": 1}}),
+        ("mcts", {"mcts_simulations": 2}),
+        ("mcts", {"mcts_simulations": 2, "strategy_params": {"mcts_simulations": 201}}),
+        ("mcts", {"strategy_params": {"mcts_simulations": 1.5}}),
+        ("mcts", {"mcts_max_depth": 2, "strategy_params": {"mcts_max_depth": 11}}),
+        ("iterative", {"budget_limit": 0.25}),
+        ("bootstrap", {"early_stopping": True}),
+        ("iterative", {"target_value": 0.7}),
+        ("iterative", {"early_stopping_patience": 2}),
+        ("mipro", {"early_stopping": False, "early_stopping_patience": 1}),
+        ("mipro", {"strategy_params": {"budget_limit": 0}}),
+        ("mipro", {"strategy_params": {_MCTS_BUDGET_KEY: 10}}),
+        ("mipro", {"target_value": 0.75, "target_metric": "unsupported"}),
+        ("mipro", {"target_value": True}),
+        ("mipro", {"early_stopping_patience": True}),
+        ("mcts", {"target_metric": "unsupported"}),
+        ("mcts", {"early_stopping": "true"}),
+        ("mcts", {"strategy_params": {_MCTS_BUDGET_KEY: True}}),
+        ("mcts", {_MCTS_BUDGET_KEY: 100}),
+        ("mcts", {_MCTS_BUDGET_KEY: 100, "strategy_params": {_MCTS_BUDGET_KEY: 0}}),
+        ("mcts", {"strategy_params": {_MCTS_BUDGET_KEY: 1.5}}),
+        ("mcts", {"strategy_params": {"early_stop_no_improve": True}}),
+        ("mcts", {"model_config": {**_BEDROCK_MODEL_CONFIG, _MCTS_BUDGET_KEY: 100}}),
+    ],
+)
+def test_run_controls_refuse_unsupported_combinations_before_dispatch(
+    live_submission, monkeypatch, path, strategy, settings
+):
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    client, db, jobs, _ = live_submission
+    config = {
+        "optimizer_type": strategy,
+        "target_metric": "accuracy",
+        "model_config": _BEDROCK_MODEL_CONFIG,
+        **settings,
+    }
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    result = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert result.status_code in {400, 422}, result.text
+    assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "controls,scores,expected",
+    [
+        ({"early_stopping_patience": 1}, [0.5], 1),
+        ({"early_stopping_patience": 6}, [0.5], 6),
+        ({"early_stopping": False}, [0.5], 8),
+        ({"target_value": 0.5}, [0.5], 0),
+        ({"target_value": 0.505}, [0.5, 0.505], 1),
+    ],
+)
+async def test_mipro_engine_stopping_controls(monkeypatch, controls, scores, expected):
+    db = _LegacyOptimizationDb(controls)
+    db.row["max_iterations"] = 8
+    engine = OptimizationEngine(db)
+    evaluate = AsyncMock(side_effect=scores + [scores[-1]] * 8)
+    monkeypatch.setattr(engine.mipro, "_evaluate_prompt", evaluate)
+    monkeypatch.setattr(engine.mipro, "_generate_instruction_candidates", AsyncMock(return_value=["candidate"]))
+    monkeypatch.setattr(engine.mipro, "_create_prompt_variant", AsyncMock(return_value=22))
+    results = await engine.optimize(44)
+    assert results["iterations"] == expected
+    assert results["final_score"] == scores[-1]
+    assert evaluate.await_count == expected + 1
+
+
+_LEGACY_BUDGETS = [
+    {"budget_limit": 0, "model_config": _BEDROCK_MODEL_CONFIG},
+    {"model_configuration": {**_BEDROCK_MODEL_CONFIG, "parameters": {"budget_limit": 0}}},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", _LEGACY_BUDGETS)
+async def test_legacy_budget_preflight_stops_before_provider(monkeypatch, config):
+    db = _LegacyOptimizationDb(config)
+    engine = OptimizationEngine(db)
+    provider = AsyncMock(return_value=0.5)
+    monkeypatch.setattr(engine.mipro, "_evaluate_prompt", provider)
+    monkeypatch.setattr(engine.mipro, "_generate_instruction_candidates", AsyncMock(return_value=[]))
+    with pytest.raises(ValueError, match="budget_limit"):
+        await engine.optimize(44)
+    provider.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["", "/create"])
+def test_run_controls_mcts_preserves_native_patience(live_submission, monkeypatch, path):
+    client, db, jobs, _ = live_submission
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    config = {
+        "optimizer_type": "mcts",
+        "target_metric": "accuracy",
+        "early_stopping_patience": 2,
+        "strategy_params": {_MCTS_BUDGET_KEY: 100, "mcts_simulations": 10},
+    }
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert response.status_code in {200, 201}, response.text
+    saved = db.created[0]["optimization_config"]
+    assert saved == jobs[0]["payload"]["optimization_config"]
+    assert saved["strategy_params"] == {"early_stop_no_improve": 2, _MCTS_BUDGET_KEY: 100, "mcts_simulations": 10}
+    assert "early_stopping_patience" not in saved
+
+
+@pytest.mark.asyncio
+async def test_iterative_engine_stopping_controls(monkeypatch):
+    db = _LegacyOptimizationDb({"early_stopping": False})
+    db.row.update(optimizer_type="iterative", max_iterations=3)
+    engine = OptimizationEngine(db)
+    optimizer = engine.iterative
+    monkeypatch.setattr(optimizer.test_runner, "run_single_test", AsyncMock(return_value={"success": False}))
+    monkeypatch.setattr(optimizer, "_generate_refinement", AsyncMock(return_value="revised"))
+    monkeypatch.setattr(optimizer, "_create_refined_prompt", AsyncMock(return_value=33))
+    monkeypatch.setattr(optimizer, "_evaluate_prompt", AsyncMock(return_value=0.5))
+    result = await engine.optimize(44)
+    assert result["iterations"] == 3
+
+
+@pytest.mark.parametrize("path", ["/compare", "/compare-strategies"])
+@pytest.mark.parametrize("settings", [{"budget_limit": 0}, {"parameters": {"budget_limit": 0}}, {"max_iterations": 1}])
+def test_run_controls_reject_limits_in_comparison_config(live_submission, path, settings):
+    client, db, jobs, _ = live_submission
+    response = client.post(
+        "/api/v1/prompt-studio/optimizations" + path,
+        json={
+            "prompt_id": 12,
+            "strategies": ["iterative", "mipro"],
+            "config": {"provider": "openai", "model": "paid", **settings},
+            "test_case_ids": [3],
+        },
+    )
+    assert response.status_code in {400, 422}, response.text
+    assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", _LEGACY_BUDGETS)
+async def test_queued_snapshot_cannot_erase_persisted_budget_before_preflight(monkeypatch, config):
+    """A payload predating the row change cannot remove a caller's budget."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
+
+    db = _LegacyOptimizationDb(config)
+    processor = JobProcessor(db)
+    monkeypatch.setattr(processor, "_validated_optimization_resources", lambda *args: (12, [3]))
+    provider = AsyncMock(return_value={})
+    monkeypatch.setattr(OptimizationEngine, "optimize", provider)
+    payload = {
+        "optimization_id": 44,
+        "optimizer_type": "mipro",
+        "initial_prompt_id": 12,
+        "test_case_ids": [3],
+        "optimization_config": {"model_config": _BEDROCK_MODEL_CONFIG},
+    }
+    with pytest.raises(ValueError, match="budget_limit"):
+        await processor.process_optimization_job(payload, 44)
+    provider.assert_not_awaited()
+    assert db.row["optimization_config"] == config
+
+
+@pytest.mark.parametrize("path", ["/create", ""])
+def test_run_controls_reject_conflicting_mcts_patience(live_submission, monkeypatch, path):
+    client, db, jobs, _ = live_submission
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    config = {
+        "optimizer_type": "mcts",
+        "target_metric": "accuracy",
+        "early_stop_no_improve": 2,
+        "strategy_params": {"early_stop_no_improve": 5},
+    }
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert response.status_code in {400, 422}
+    assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+async def test_invalid_bootstrap_comparison_does_not_start_an_earlier_strategy(
+    isolated_db: PromptStudioDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late bootstrap provenance error must leave no paid MIPRO job or row."""
+    prompt_id, case_ids = _seed_measured_compare(isolated_db, "owner-a")
+    source = isolated_db.create_prompt_version(
+        prompt_id,
+        change_description="Imported training history",
+        few_shot_examples=[{"source_case_id": case_ids[0], "inputs": {"q": "0"}}],
+    )
+    jobs = _capture_jobs(monkeypatch)
+    monkeypatch.setattr(optimization_endpoint._prompt_studio_deps, "require_project_write_access", AsyncMock())
+    comparison = CompareStrategiesRequest(
+        prompt_id=source["id"],
+        test_case_ids=case_ids,
+        strategies=["mipro", "bootstrap"],
+        model_configuration=_legacy_model_aliases(),
+    )
+    with pytest.raises(HTTPException) as rejected:
+        await optimization_endpoint.compare_strategies(
+            request=comparison,
+            http_request=_request("/api/v1/prompt-studio/optimizations/compare"),
+            _=True,
+            db=isolated_db,
+            user_context={"user_id": "owner-a"},
+        )
+    assert rejected.value.status_code == 422
+    assert rejected.value.detail["code"] == "incomplete_training_provenance"
+    assert not jobs
+    assert isolated_db.list_optimizations(project_id=source["project_id"])["pagination"]["total"] == 0
+
+
+@pytest.mark.parametrize(
+    "misplaced",
+    [{"budget_limit": 0}, {"max_iterations": 1}, {"early_stopping": False}, {"bootstrap_config": {"budget_limit": 0}}],
+)
+def test_run_controls_full_request_rejects_misplaced_limits(live_submission, misplaced):
+    """Reject controls before extra-field handling can discard them."""
+    client, db, jobs, _ = live_submission
+    response = client.post(
+        "/api/v1/prompt-studio/optimizations/create",
+        json={
+            "project_id": 71,
+            "initial_prompt_id": 12,
+            "optimization_config": {"optimizer_type": "mipro", "target_metric": "accuracy"},
+            "test_case_ids": [3],
+            **misplaced,
+        },
+    )
+    assert response.status_code in {400, 422}, response.text  # nosec B101 - pytest regression assertion
+    assert not db.created and not jobs  # nosec B101 - pytest regression assertion

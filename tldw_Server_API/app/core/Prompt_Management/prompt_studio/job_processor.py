@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 from ..optimization_model_config import (
     normalize_durable_optimization_config,
     reconcile_optimization_strategy,
+    reject_unsupported_budget,
     strip_sensitive_optimization_config,
 )
 from .job_types import JobType
@@ -602,7 +603,7 @@ class JobProcessor:
         import uuid
 
         # Simulate execution delay
-        await asyncio.sleep(random.uniform(0.5, 1.5))
+        await asyncio.sleep(random.uniform(0.5, 1.5))  # nosec B311 - simulated latency
 
         # Resolve both persisted resources before creating a dependent run.
         test_case = self.test_manager.get_test_case(test_case_id)
@@ -616,7 +617,7 @@ class JobProcessor:
 
         # Simulate test run result
         test_run = {
-            "id": random.randint(1000, 9999),
+            "id": random.randint(1000, 9999),  # nosec B311 - simulated run number
             "uuid": str(uuid.uuid4()),
             "prompt_id": prompt_id,
             "test_case_id": test_case_id,
@@ -627,12 +628,12 @@ class JobProcessor:
             },
             "expected_outputs": test_case.get("expected_outputs"),
             "scores": {
-                "accuracy": random.uniform(0.7, 1.0),
-                "relevance": random.uniform(0.6, 1.0)
+                "accuracy": random.uniform(0.7, 1.0),  # nosec B311 - simulated accuracy
+                "relevance": random.uniform(0.6, 1.0)  # nosec B311 - simulated relevance
             },
-            "execution_time_ms": random.randint(100, 2000),
-            "tokens_used": random.randint(50, 500),
-            "cost_estimate": random.uniform(0.001, 0.01)
+            "execution_time_ms": random.randint(100, 2000),  # nosec B311 - simulated duration
+            "tokens_used": random.randint(50, 500),  # nosec B311 - simulated token count
+            "cost_estimate": random.uniform(0.001, 0.01)  # nosec B311 - simulated cost
         }
 
         # Store test run in database
@@ -799,6 +800,8 @@ class JobProcessor:
             if not isinstance(row_cfg, dict):
                 row_cfg = {}
 
+            # A legacy Jobs snapshot must never overwrite an unenforceable persisted cap.
+            reject_unsupported_budget(row_cfg)
             metrics = optimization.get("final_metrics") or {}
             report = metrics.get("held_out") if isinstance(metrics, dict) else None
             ablation = isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1"
@@ -812,6 +815,7 @@ class JobProcessor:
                     payload_config = None
             normalized_payload_config: dict[str, Any] | None = None
             if isinstance(payload_config, dict) and payload_config:
+                reject_unsupported_budget(payload_config)
                 try:
                     normalized_payload_config = (
                         normalize_durable_optimization_config(

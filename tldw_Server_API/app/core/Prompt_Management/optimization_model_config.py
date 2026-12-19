@@ -11,6 +11,21 @@ from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
 )
 
+OPTIMIZATION_RUN_CONTROLS = frozenset(
+    {
+        "budget_limit",
+        "max_iterations",
+        "mcts_simulations",
+        "token_budget",
+        "target_value",
+        "early_stopping",
+        "early_stopping_patience",
+        "early_stop_no_improve",
+        "patience",
+        "strategy_params",
+    }
+)
+
 _TOP_LEVEL_PARAMETER_KEYS = (
     "temperature",
     "max_tokens",
@@ -236,6 +251,9 @@ def normalize_optimization_model_config(
     if not isinstance(cleaned, dict):
         cleaned = {}
 
+    if OPTIMIZATION_RUN_CONTROLS.intersection(cleaned):
+        raise ValueError("Optimization controls cannot be set in model configuration")
+
     provider_values: list[str] = []
     for alias in ("provider", "api_name"):
         if alias not in cleaned:
@@ -280,6 +298,9 @@ def normalize_optimization_model_config(
     raw_parameters = cleaned.get("parameters") or {}
     if not isinstance(raw_parameters, Mapping):
         raise ValueError("Model configuration parameters must be an object")
+    # Do not treat nested JSON schema properties as optimization controls.
+    if reject_sensitive and OPTIMIZATION_RUN_CONTROLS.intersection(raw_parameters):
+        raise ValueError("Optimization controls cannot be set in model parameters")
     parameters = dict(raw_parameters)
     for key in _TOP_LEVEL_PARAMETER_KEYS:
         if key in cleaned and key not in parameters:
@@ -324,6 +345,18 @@ def reconcile_optimization_model_config_aliases(
     return normalized[0]
 
 
+def reject_unsupported_budget(config: Mapping[str, Any]) -> None:
+    """Refuse USD caps that no Studio optimizer can enforce before provider dispatch."""
+    # Check legacy aliases before a queued snapshot can replace the persisted configuration.
+    sections = [config, config.get("strategy_params")]
+    for alias in MODEL_CONFIG_ALIASES:
+        model = config.get(alias)
+        if isinstance(model, Mapping):
+            sections.extend((model, model.get("parameters")))
+    if any(isinstance(section, Mapping) and section.get("budget_limit") is not None for section in sections):
+        raise ValueError("budget_limit in USD is not supported for optimization")
+
+
 def normalize_durable_optimization_config(
     value: Any,
     *,
@@ -347,8 +380,16 @@ def normalize_durable_optimization_config(
     for alias in MODEL_CONFIG_ALIASES[1:]:
         cleaned.pop(alias, None)
 
+    if reject_sensitive and "mcts_simulations" in cleaned:
+        raise ValueError("Use strategy_params.mcts_simulations for the MCTS simulation count")
+    if reject_sensitive and "token_budget" in cleaned:
+        raise ValueError("Use strategy_params.token_budget for the MCTS token budget")
+    if reject_sensitive and "early_stop_no_improve" in cleaned:
+        raise ValueError("Use strategy_params.early_stop_no_improve for MCTS patience")
+    if reject_sensitive and "patience" in cleaned:
+        raise ValueError("Use early_stopping_patience for optimization patience")
     max_iterations = cleaned.get("max_iterations")
-    if max_iterations is not None:
+    if max_iterations is not None or (reject_sensitive and "max_iterations" in cleaned):
         if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
             raise ValueError("max_iterations must be an integer")
         if not 1 <= max_iterations <= MAX_OPTIMIZATION_ITERATIONS:
@@ -385,6 +426,7 @@ __all__ = [
     "MAX_OPTIMIZATION_ITERATIONS",
     "MODEL_CONFIG_ALIASES",
     "NATIVE_DURABLE_OPTIMIZATION_STRATEGIES",
+    "OPTIMIZATION_RUN_CONTROLS",
     "OPTIMIZATION_STRATEGY_ALIASES",
     "normalize_durable_optimization_config",
     "normalize_optimization_model_config",
@@ -392,6 +434,7 @@ __all__ = [
     "optimization_execution_strategy",
     "reconcile_optimization_model_config_aliases",
     "reconcile_optimization_strategy",
+    "reject_unsupported_budget",
     "runtime_model_config",
     "strip_sensitive_durable_mapping",
     "strip_sensitive_optimization_config",

@@ -20,6 +20,7 @@ Security
 
 import contextlib
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime
@@ -80,6 +81,7 @@ from tldw_Server_API.app.core.Logging.log_context import (
 from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import (
     normalize_durable_optimization_config,
     normalize_optimization_strategy,
+    reject_unsupported_budget,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation import freeze_ablation
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_admission import (
@@ -94,6 +96,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.bootstrap_holdout 
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_types import JobType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.program_evaluator import ProgramEvaluator
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.types_common import MetricType
 from tldw_Server_API.app.core.testing import is_truthy
 
 _OPTIMIZATION_NONCRITICAL_EXCEPTIONS = (
@@ -229,8 +232,8 @@ def _validate_strategy_config(optimizer_type: str, cfg: dict[str, Any]) -> None:
         params = {}
 
     def _get(name: str) -> Any:
-        # Look both at top-level and strategy_params
-        return cfg.get(name, params.get(name))
+        # The worker consumes strategy_params, so validate that value first.
+        return params.get(name, cfg.get(name))
 
     # beam_search: validate beam_width if provided
     if ot == "beam_search":
@@ -586,11 +589,67 @@ async def _rl_optimizations(
     )
 
 
+def _submission_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate every launch before persistence and keep only controls the engine applies."""
+    try:
+        reject_unsupported_budget(config)
+        cfg = normalize_durable_optimization_config(config, reject_sensitive=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    cfg.pop("budget_limit", None)
+    strategy = cfg["optimizer_type"]
+    params = cfg.get("strategy_params", {})
+    if not isinstance(params, dict):
+        raise HTTPException(400, "strategy_params must be an object")
+    for name in ("early_stop_no_improve", "token_budget", "mcts_simulations"):
+        if name in params:
+            if strategy != "mcts":
+                raise HTTPException(400, f"{name} is specific to MCTS")
+            if isinstance(params[name], (bool, float)):
+                raise HTTPException(400, f"{name} must be an integer")
+    if strategy in {"mipro", "mcts"}:
+        try:
+            MetricType(cfg.get("target_metric", "accuracy"))
+        except ValueError as exc:
+            raise HTTPException(400, f"Unsupported target_metric for {strategy}") from exc
+    stopping_controls = {"early_stopping", "early_stopping_patience", "target_value", "patience", "max_iterations"}
+    if stopping_controls.intersection(params):
+        raise HTTPException(400, "Set stopping controls at the optimization configuration level")
+
+    target = cfg.get("target_value")
+    if target is not None:
+        if strategy != "mipro":
+            raise HTTPException(400, f"target_value is not supported for {strategy}")
+        if type(target) is not int and (not isinstance(target, float) or not math.isfinite(target)):
+            raise HTTPException(400, "target_value must be a finite number")
+    if strategy == "bootstrap" and "early_stopping" in cfg:
+        raise HTTPException(400, "early_stopping is not supported for bootstrap")
+    enabled = cfg.get("early_stopping", True)
+    if not isinstance(enabled, bool):
+        raise HTTPException(400, "early_stopping must be a boolean")
+    if "early_stopping_patience" in cfg:
+        patience = cfg["early_stopping_patience"]
+        if strategy not in {"mipro", "mcts"} or not enabled:
+            raise HTTPException(400, "early_stopping_patience requires enabled MIPRO or MCTS early stopping")
+        if type(patience) is not int or patience < 1:
+            raise HTTPException(400, "early_stopping_patience must be a positive integer")
+        if strategy == "mcts":
+            if params.get("early_stop_no_improve", patience) != patience:
+                raise HTTPException(400, "Conflicting MCTS early stopping controls")
+            cfg["strategy_params"] = {**params, "early_stop_no_improve": cfg.pop("early_stopping_patience")}
+    if strategy == "mcts" and not enabled:
+        raise HTTPException(400, "Disabling MCTS early stopping is unsupported")
+    _validate_strategy_config(strategy, cfg)
+    return cfg
+
+
 def _full_config(data: OptimizationCreate) -> dict[str, Any]:
-    config = data.optimization_config.model_dump(mode="json", by_alias=True)
+    # Schema defaults are not explicit controls for strategies that lack those capabilities.
+    implicit = {"early_stopping", "early_stopping_patience"} - data.optimization_config.model_fields_set
+    config = data.optimization_config.model_dump(mode="json", by_alias=True, exclude=implicit)
     if data.bootstrap_config:
         config["bootstrap_config"] = data.bootstrap_config.model_dump(mode="json")
-    return normalize_durable_optimization_config(config, reject_sensitive=True)
+    return _submission_config(config)
 
 
 def _with_training_history(db: PromptStudioDatabase, prompt: dict) -> dict:
@@ -883,7 +942,6 @@ async def preview_bootstrap(
     config = _full_config(optimization_data)
     if config["optimizer_type"] != "bootstrap":
         raise HTTPException(400, "Preview requires bootstrap")
-    _validate_strategy_config("bootstrap", config)
     preview = await _bootstrap_submission(db=db, user_context=user_context, project_id=optimization_data.project_id,
                                           prompt_id=optimization_data.initial_prompt_id, config=config,
                                           case_ids=optimization_data.test_case_ids or [], preview_only=True)
@@ -904,7 +962,9 @@ async def create_optimization_simple(
     # Correlate job with request_id if available
     req_id = ensure_request_id(request) if request is not None else None
     tp = ensure_traceparent(request) if request is not None else ""
-    prompt_row, project_id = authoritative_prompt_project(db, prompt_id)
+    prompt_row, project_id = authoritative_prompt_project(
+        db, prompt_id, compatibility_project_id=payload.project_id,
+    )
     await _prompt_studio_deps.require_project_write_access(
         project_id,
         user_context=user_context,
@@ -920,14 +980,8 @@ async def create_optimization_simple(
         payload.test_case_ids,
         project_id,
     )
-    optimizer_type = _normalize_optimizer_type(
-        payload.strategy or (payload.config or {}).get("optimizer_type") or "iterative"
-    )
-    combined_config = normalize_durable_optimization_config(
-        payload.config or {},
-        reject_sensitive=True,
-    )
-    _validate_strategy_config(optimizer_type, combined_config)
+    combined_config = _submission_config(payload.config)
+    optimizer_type = combined_config["optimizer_type"]
     if optimizer_type == "bootstrap":
         data = await _bootstrap_submission(db=db, user_context=user_context, project_id=project_id, prompt_id=prompt_id,
                                            case_ids=test_case_ids, config=combined_config, name=payload.name,
@@ -1099,7 +1153,6 @@ async def create_optimization(
 
         combined_config = _full_config(optimization_data)
         if optimizer_type == "bootstrap":
-            _validate_strategy_config(optimizer_type, combined_config)
             data = await _bootstrap_submission(
                 db=db, user_context=user_context, project_id=optimization_data.project_id, prompt_id=optimization_data.initial_prompt_id,
                 case_ids=optimization_data.test_case_ids or [], config=combined_config, name=optimization_data.name, description=optimization_data.description,
@@ -1108,17 +1161,9 @@ async def create_optimization(
             )
             return StandardResponse(success=True, data=data)
 
-        prompt_row = db.get_prompt_with_project(
-            optimization_data.initial_prompt_id,
-            include_deleted=False,
+        prompt_row, project_id = authoritative_prompt_project(
+            db, optimization_data.initial_prompt_id, compatibility_project_id=optimization_data.project_id,
         )
-        if not prompt_row:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Prompt {optimization_data.initial_prompt_id} not found",
-            )
-
-        project_id = prompt_row["project_id"]
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
             db,
@@ -1159,14 +1204,6 @@ async def create_optimization(
                         )
             except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
                 pass
-
-        # Per-strategy validation (lightweight)
-        try:
-            _validate_strategy_config(optimizer_type, combined_config)
-        except HTTPException:
-            raise
-        except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS as _e:  # pragma: no cover - safety
-            raise HTTPException(status_code=400, detail=str(_e)) from _e
 
         optimization_record = db.create_optimization(
             project_id=project_id,
@@ -1559,13 +1596,16 @@ async def get_optimization_strategies() -> StandardResponse:
             "name": "mipro",
             "display_name": "MIPRO",
             "description": "Multi-Instruction Prompt Optimization - iteratively refines instructions",
-            "supported_params": ["max_iterations", "target_metric", "min_improvement"],
-            "default_params": {"max_iterations": 5},
+            "supported_params": [
+                "max_iterations", "target_metric", "target_value", "early_stopping", "early_stopping_patience",
+            ],
+            "default_params": {"max_iterations": 5, "early_stopping": True, "early_stopping_patience": 5},
             "requires_test_cases": True,
             "supports_early_stopping": True,
             "parameters": {
                 "target_metric": "Metric to optimize (accuracy, f1_score, etc.)",
-                "min_improvement": "Minimum improvement to continue (0.01-0.1)"
+                "target_value": "Stop when the baseline or a candidate reaches this score",
+                "early_stopping_patience": "Consecutive stalled iterations before stopping",
             }
         },
         {
@@ -1585,7 +1625,7 @@ async def get_optimization_strategies() -> StandardResponse:
             "name": "iterative",
             "display_name": "Iterative Refinement",
             "description": "Analyzes errors and iteratively refines the prompt",
-            "supported_params": ["max_iterations", "learning_rate"],
+            "supported_params": ["max_iterations", "early_stopping"],
             "default_params": {"max_iterations": 10},
             "requires_test_cases": True,
             "supports_early_stopping": True,
@@ -1602,6 +1642,7 @@ async def get_optimization_strategies() -> StandardResponse:
                 "mcts_exploration_c",
                 "prompt_candidates_per_node",
                 "token_budget",
+                "early_stopping_patience",
             ],
             "default_params": {
                 "max_iterations": 20,
@@ -1968,14 +2009,9 @@ async def compare_strategies(
         Comparison job details
     """
     try:
-        prompt_row = db.get_prompt_with_project(request.prompt_id, include_deleted=False)
-        if not prompt_row:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Prompt {request.prompt_id} not found",
-            )
-
-        project_id = prompt_row["project_id"]
+        prompt_row, project_id = authoritative_prompt_project(
+            db, request.prompt_id, compatibility_project_id=request.project_id,
+        )
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
         project_owner_user_id = _require_project_owner_user_id(
             db,
@@ -1988,12 +2024,27 @@ async def compare_strategies(
             project_id,
         )
 
-        strategies = [
-            _normalize_optimizer_type(strategy)
-            for strategy in (request.strategies or [])
+        strategies = request.strategies
+        # Check the entire fanout, including model configuration, before the first launch.
+        configs = [
+            _submission_config({
+                "optimizer_type": strategy, "max_iterations": 10, "model_config": request.model_configuration,
+            })
+            for strategy in strategies
         ]
-        for strategy in strategies:
-            _validate_strategy_config(strategy, {})
+
+        # Bootstrap also validates training provenance. Preview a later bootstrap
+        # before an earlier strategy can enqueue work for an invalid comparison.
+        if "bootstrap" in strategies[1:]:
+            await _bootstrap_submission(
+                db=db,
+                user_context=user_context,
+                project_id=project_id,
+                prompt_id=request.prompt_id,
+                case_ids=test_case_ids,
+                config=configs[strategies.index("bootstrap")],
+                preview_only=True,
+            )
 
         req_id = ensure_request_id(http_request) if http_request is not None else None
         tp = ensure_traceparent(http_request) if http_request is not None else ""
@@ -2001,13 +2052,7 @@ async def compare_strategies(
         job_ids: list[str | None] = []
         adapter = _jobs_adapter.PromptStudioJobsAdapter()
 
-        for strategy in strategies:
-            combined_config = normalize_durable_optimization_config({
-                "optimizer_type": strategy,
-                "max_iterations": 10,
-                "model_config": request.model_configuration,
-            }, reject_sensitive=True)
-
+        for strategy, combined_config in zip(strategies, configs, strict=True):
             if strategy == "bootstrap":
                 data = await _bootstrap_submission(db=db, user_context=user_context, project_id=project_id, prompt_id=request.prompt_id,
                                                    config=combined_config, name=f"Compare: {strategy}", case_ids=test_case_ids,
