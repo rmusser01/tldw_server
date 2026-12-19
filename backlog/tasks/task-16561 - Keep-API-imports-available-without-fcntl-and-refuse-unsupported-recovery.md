@@ -26,6 +26,7 @@ ADR assessment. No new ADR. The existing offline recovery locking contract stays
 The existing runner API subprocess regression failed at recovery_fence.py on dev c95f1e5ef01 and in the #5664 integration.
 The import now records lock support. Controller initialization checks it before mkdir and all guarded reads and writes refuse entry without it. A fresh interpreter verifies ordinary API imports and unconfigured startup, snapshot refusal, controller and worker refusal and no directory creation. On dev, 411 checks passed. The #5246 and #5664 integration with this change passed 323 tests. No skips. Both the original trial and dev repair log existing Loguru closed capture errors at interpreter shutdown after the tests. Ruff and mypy ratchets passed. Bandit found no new issues. No configuration or documentation change required.
 Renumbered to avoid a collision with release #5884. Tracked by https://github.com/rmusser01/tldw_server/pull/5886.
+Kept the pre-directory lock availability check independent of #5830's policy initialization. The branch passed 88 runner, recovery and task checks. The clean trial merge with #5830 passed 76 runner and recovery checks.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
