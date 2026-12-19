@@ -12,7 +12,9 @@ from tldw_Server_API.app.core.RPG.constants import (
     RPG_ADAPTER_VERSION_V1,
 )
 from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
+from tldw_Server_API.app.core.RPG.events import SUPPORTED_EVENT_TYPES
 from tldw_Server_API.app.core.RPG.models import CheckResult, DiceRollResult, RuleAdapterInfo, RuleLicenseSummary
+from tldw_Server_API.app.core.RPG.sheets import validate_actor_sheet
 
 
 class RuleAdapter(Protocol):
@@ -47,24 +49,6 @@ class RuleAdapter(Protocol):
         raise NotImplementedError
 
 
-_CORE_EVENT_TYPES = frozenset(
-    {
-        "actor.upserted",
-        "clock.updated",
-        "faction.upserted",
-        "inventory.item.upserted",
-        "location.upserted",
-        "note.added",
-        "npc.upserted",
-        "quest.upserted",
-        "roll.recorded",
-        "rule.reference.added",
-        "ruling.added",
-        "scene.updated",
-    }
-)
-
-
 @dataclass(frozen=True, slots=True)
 class StaticRuleAdapter:
     adapter_key: str
@@ -86,9 +70,10 @@ class StaticRuleAdapter:
         return deepcopy(self._check_schema)
 
     def supported_event_types(self) -> set[str]:
-        return set(_CORE_EVENT_TYPES)
+        return set(SUPPORTED_EVENT_TYPES)
 
     def validate_actor(self, actor_payload: dict[str, Any]) -> dict[str, Any]:
+        validate_actor_sheet(self.adapter_key, actor_payload)
         return dict(actor_payload)
 
     def resolve_check(self, roller: Any, payload: dict[str, Any]) -> CheckResult:

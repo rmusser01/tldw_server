@@ -134,8 +134,12 @@ async def test_trusted_media_worker_completes_other_owners_and_restores_ambient_
         sentinel = manager.create_job(
             domain="other", queue="default", job_type="untouched", owner_user_id="11", payload={}
         )
-    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "1" if outbox else "0")
+    # The outbox opens its own connection independently of the worker manager.
     monkeypatch.setenv("JOBS_DB_URL", manager.db_url)
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "1" if outbox else "0")
+    # The fixture already installed the real restricted schema. Reuse its
+    # manager so the scope test doesn't run a second migration under load.
+    monkeypatch.setattr(worker, "_jobs_manager", lambda: manager)
     seen = []
 
     async def work(job, _manager, _progress):
@@ -145,19 +149,21 @@ async def test_trusted_media_worker_completes_other_owners_and_restores_ambient_
 
     stop = asyncio.Event()
     running = asyncio.current_task()
+    remaining = {row["id"] for row in rows.values()}
+    settle = worker._sync_settled_media_job
 
-    async def finish_after_durable_completion():
-        while True:
-            with JobManager.scoped_rls_context(is_admin=True, domain_allowlist="media_ingest", owner_user_id=None):
-                completed = [manager.get_job(rows[owner]["id"]) for owner in (11, 22)]
-            if all(row["status"] == "completed" for row in completed):
-                if termination == "cancel":
-                    running.cancel()
-                else:
-                    stop.set()
-                return
-            await asyncio.sleep(0.01)
+    async def finish_after_durable_completion(job, outcome, **kwargs):
+        # Synchronize on the SDK's acknowledgement instead of blocking the
+        # worker loop with two independent PostgreSQL reads every 10 ms.
+        await settle(job, outcome, **kwargs)
+        remaining.remove(job["id"])
+        if not remaining:
+            if termination == "cancel":
+                running.cancel()
+            else:
+                stop.set()
 
+    monkeypatch.setattr(worker, "_sync_settled_media_job", finish_after_durable_completion)
     monkeypatch.setattr(worker, "_handle_job_in_scope", work)
     with (
         JobManager.scoped_rls_context(is_admin=False, domain_allowlist="ambient", owner_user_id="999"),
@@ -168,18 +174,13 @@ async def test_trusted_media_worker_completes_other_owners_and_restores_ambient_
             JobManager._RLS_DOMAIN_ALLOWLIST.get(),
             JobManager._RLS_OWNER_USER_ID.get(),
         )
-        watcher = asyncio.create_task(finish_after_durable_completion())
-        try:
-            if termination == "cancel":
-                with pytest.raises(asyncio.CancelledError):
-                    async with asyncio.timeout(5):
-                        await worker.run_media_ingest_jobs_worker(stop, worker_id="scope-regression")
-            else:
+        if termination == "cancel":
+            with pytest.raises(asyncio.CancelledError):
                 async with asyncio.timeout(5):
                     await worker.run_media_ingest_jobs_worker(stop, worker_id="scope-regression")
-        finally:
-            watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
+        else:
+            async with asyncio.timeout(5):
+                await worker.run_media_ingest_jobs_worker(stop, worker_id="scope-regression")
         after = (
             JobManager._RLS_IS_ADMIN.get(),
             JobManager._RLS_DOMAIN_ALLOWLIST.get(),
@@ -195,6 +196,12 @@ async def test_trusted_media_worker_completes_other_owners_and_restores_ambient_
     for owner in (11, 22):
         with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="media_ingest", owner_user_id=str(owner)):
             completed = manager.get_job(rows[owner]["id"])
+            events = manager.list_job_events_after(
+                job_id=rows[owner]["id"], domain="media_ingest", owner_user_id=str(owner),
+                event_types=("job.acquired", "job.completed"),
+            )
+        expected = ["job.acquired", "job.completed"] if outbox else []
+        assert [event["event_type"] for event in events] == expected
         assert (completed["status"], completed["result"]) == (
             "completed",
             {"owner": str(owner)},

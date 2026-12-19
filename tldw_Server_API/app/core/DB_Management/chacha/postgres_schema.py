@@ -3078,7 +3078,12 @@ def _notes_graph_schema_postgres(ctx, conn: Any) -> None:
 
 def _ensure_chacha_rls_postgres(ctx, conn: Any) -> None:
     """Install the complete ChaCha policy set after all schema migrations."""
-    for statement in build_chacha_rls_sql():
+    statements = build_chacha_rls_sql()
+    if ctx.fresh_postgres_install:
+        # Static, semicolon-terminated policy DDL in the caller's transaction.
+        ctx.backend.execute("\n".join(statements), connection=conn)
+        return
+    for statement in statements:
         ctx.backend.execute(statement, connection=conn)
 
 
@@ -6539,9 +6544,21 @@ def _ensure_postgres_flashcards_tsvector(ctx, conn) -> None:
 
 def _apply_postgres_migration_script(ctx, script: str, conn, *, expected_version: int) -> None:
     statements = _convert_sqlite_schema_to_postgres_statements(ctx, script)
-    for stmt in statements:
-        ctx.backend.execute(stmt, connection=conn)
+    if ctx.fresh_postgres_install and statements:
+        # The converter terminates every statement. Keep each version's
+        # writes ordered and advance the marker only after the batch succeeds.
+        ctx.backend.execute("\n".join(statements), connection=conn)
+    else:
+        for stmt in statements:
+            ctx.backend.execute(stmt, connection=conn)
     _set_schema_version_postgres(ctx, conn, expected_version)
+    # On an empty installation the explicit v4, v52, v67 and final
+    # reconciliation passes cover the serials. Install the search trigger
+    # when flashcards first appear and verify it during reconciliation.
+    if ctx.fresh_postgres_install:
+        if expected_version == 5:
+            _ensure_postgres_flashcards_tsvector(ctx, conn)
+        return
     _sync_postgres_sequences(ctx, conn)
     # Ensure FTS tsvector for flashcards when schema contains flashcards (v5+)
     try:

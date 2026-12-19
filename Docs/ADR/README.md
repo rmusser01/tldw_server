@@ -212,6 +212,9 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-345](345-rpg-session-continuation.md) | Proposed | Continue an owned RPG session from an immutable, independent version-zero baseline. |
+| [ADR-346](346-rpg-roleplay-link.md) | Proposed | Require explicit session context on linked roleplay turns. |
+| [ADR-347](347-rpg-explicit-party-projection.md) | Proposed | Keep shared RPG play separate from private GM history with explicit session grants. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

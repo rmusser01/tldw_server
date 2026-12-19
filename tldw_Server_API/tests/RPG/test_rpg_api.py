@@ -1004,3 +1004,240 @@ def test_mutation_routes_scope_matrix():
         perms = _route_permissions(method, path)
         assert perms == scopes, f"{method} {path} permissions {perms} != {scopes}"  # nosec B101
         assert rpg_endpoint.MEDIA_READ not in perms, f"{method} {path} unexpectedly requires media.read"  # nosec B101
+
+
+def test_continue_session_from_specific_checkpoint() -> None:
+    """Creation validates source identity, pins state and replays the original child."""
+    client = TestClient(app)
+    campaign, parent = _create_campaign_and_session(client, "continuation")
+    response = client.post(
+        f"/api/v1/rpg/sessions/{parent}/events",
+        headers=_headers(**{"Idempotency-Key": "add-actor"}),
+        json={"expected_last_event_sequence": 0, "events": [
+            {"event_type": "actor.upserted", "event_payload": {"actor_id": "leader", "name": "Ari"}}
+        ]},
+    )
+    assert response.status_code == 200
+    url = f"/api/v1/rpg/campaigns/{campaign}/sessions"
+    headers = _headers(**{"Idempotency-Key": "continue-from-port"})
+    source = {"session_id": parent, "expected_snapshot_version": 1}
+    body = {"title": "Sea", "adapter_key": "fate", "continue_from": source}
+    for invalid, status_code in [({}, 422), (dict(source, session_id=9999999), 404),
+                                 (dict(source, expected_snapshot_version=0), 409)]:
+        assert client.post(url, headers=headers, json=dict(body, continue_from=invalid)).status_code == status_code
+    created = client.post(url, headers=headers, json=body)
+    assert created.status_code == 201, created.text
+    assert client.post(url, headers=headers, json=body).json() == created.json()
+    child = created.json()["id"]
+    snapshot = client.get(f"/api/v1/rpg/sessions/{child}/snapshot", headers=_headers()).json()
+    assert snapshot["snapshot"]["actors"]["leader"]["name"] == "Ari"
+
+
+def test_rpg_roll_and_check_routes() -> None:
+    """REST rolls return stable identities and reject invalid dice and wrong-system fields."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "rolled")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    headers = _headers(**{"Idempotency-Key": "a-fate-roll"})
+    body = {"expected_last_event_sequence": 0, "expression": "4dF+2"}
+    assert client.post(base + "/rolls", headers=headers, json=dict(body, expression="999d6")).status_code == 400
+    rolled = client.post(base + "/rolls", headers=headers, json=body)
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["result"]["total"] == sum(rolled.json()["result"]["values"]) + 2
+    assert client.post(base + "/rolls", headers=headers, json=body).json() == rolled.json()
+    check = {"expected_last_event_sequence": 1, "check_label": "Sneak", "ladder_target": 2}
+    headers = _headers(**{"Idempotency-Key": "a-fate-check"})
+    assert client.post(base + "/checks", headers=headers, json=dict(check, dc=12)).status_code == 400
+    resolved = client.post(base + "/checks", headers=headers, json=check)
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["result"]["mechanics"] == "fate"
+    assert client.post(base + "/checks", headers=headers, json=check).json() == resolved.json()
+    assert len(client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["rolls"]) == 2
+
+
+def test_context_prioritizes_relevant_world_entities_with_a_strict_budget():
+    """Large records cannot crowd out smaller, relevant state in the API response."""
+    client = TestClient(app)
+    _, session_id = _create_campaign_and_session(client, "bounded-context")
+    url = f"/api/v1/rpg/sessions/{session_id}"
+    response = client.post(
+        f"{url}/events", headers=_headers(**{"Idempotency-Key": "crowd"}),
+        json={"expected_last_event_sequence": 0, "events": [
+            {"event_type": "actor.upserted", "event_payload": {"actor_id": "a", "bio": "a" * 9000}},
+            {"event_type": "quest.upserted", "event_payload": {"quest_id": "q", "title": "Lighthouse watch"}},
+            {"event_type": "inventory.item.upserted", "event_payload": {"item_id": "i", "name": "Lighthouse key"}},
+        ]},
+    )
+    assert response.status_code == 200, response.text
+    request = {"query": "lighthouse", "max_chars": 1000}
+    first, second = [client.post(f"{url}/context", headers=_headers(), json=request).json() for _ in range(2)]
+    assert first["text"] == second["text"]
+    assert len(first["text"]) <= 1000
+    assert "Lighthouse watch" in first["text"] and "Lighthouse key" in first["text"]
+    assert "actors" in first["diagnostics"]["omitted_sections"]
+
+
+def test_sheet_check_uses_persisted_skill():
+    """Manual bonuses cannot override the user's saved attribute."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "sheet")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    sheet = {"system": "fate", "level": 1, "attributes": {"Sail": 3}, "abilities": [],
+             "resources": {"fate_points": {"current": 2, "maximum": 3}}}
+    event = {"event_type": "actor.upserted", "event_payload": {"actor_id": "a", "name": "Sol", "sheet": sheet}}
+    saved = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "sheet-save"}),
+                        json={"expected_last_event_sequence": 0, "events": [event]})
+    assert saved.status_code == 200, saved.text
+    check = {"expected_last_event_sequence": 1, "check_label": "Sail", "ladder_target": 2,
+             "actor_id": "a", "attribute": "Sail"}
+    headers = _headers(**{"Idempotency-Key": "sheet-check"})
+    assert client.post(base + "/checks", headers=headers, json=dict(check, skill_bonus=5)).status_code == 400
+    result = client.post(base + "/checks", headers=headers, json=check)
+    assert result.status_code == 200, result.text
+    assert result.json()["result"]["roll"]["modifier"] == 3
+
+
+def test_encounter_commands_are_reviewable_and_replay_safe():
+    """An active encounter is visible to clients and linked game context."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "turn-order")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    opening = {"expected_last_event_sequence": 0, "events": [
+        {"event_type": "actor.upserted", "event_payload": {"actor_id": "ari", "name": "Ari"}},
+        {"event_type": "encounter.started", "event_payload": {"encounter_id": "wave", "order": ["ari"]}},
+    ]}
+    headers = _headers(**{"Idempotency-Key": "open-encounter"})
+    started = client.post(base + "/events", headers=headers, json=opening)
+    assert started.status_code == 200, started.text
+    assert client.post(base + "/events", headers=headers, json=opening).json() == started.json()
+    context = client.post(base + "/context", headers=_headers(), json={"max_chars": 1000})
+    assert "wave" in context.json()["text"]
+    invalid = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "advance"}), json={
+        "expected_last_event_sequence": 2,
+        "events": [{"event_type": "encounter.advanced", "event_payload": {"encounter_id": "not-wave"}}],
+    })
+    assert invalid.status_code == 400, invalid.text
+    assert client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["encounter"]["round"] == 1
+
+
+def test_recap_endpoint_only_drafts_committed_events():
+    """Draft generation is read-only and its cursor is usable for reviewed acceptance."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "recap")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    path = base + "/recap?start=1&end=1"
+    assert client.get(path, headers=_headers()).status_code == 400
+    event = {"event_type": "note.added", "event_payload": {"note_id": "dock", "text": "Beyond the harbor"}}
+    result = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "play"}),
+                         json={"events": [event], "expected_last_event_sequence": 0})
+    assert result.status_code == 200, result.text
+    response = client.get(path, headers=_headers())
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert "Beyond the harbor" in payload["text"]
+    cursor = payload.pop("base_event_sequence")
+    assert cursor == 1
+    reviewed = {"event_type": "recap.accepted", "event_payload": dict(payload, recap_id="first", text="At sea")}
+    result = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "accept"}),
+                         json={"events": [reviewed], "expected_last_event_sequence": cursor})
+    assert result.status_code == 200, result.text
+    assert client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["memory"] == [reviewed["event_payload"]]
+
+
+def test_custom_rules_pin_on_creation_and_do_not_retrofit_earlier_sessions():
+    """Campaign selection uses optimistic metadata writes and fresh sessions pin their version."""
+    client = TestClient(app)
+    cid, sid = _create_campaign_and_session(client, "custom-game")
+    campaign = f"/api/v1/rpg/campaigns/{cid}"
+    key = _headers(**{"Idempotency-Key": "system"})
+    version = client.get(campaign, headers=_headers()).json()["version"]
+    rules = {"name": "Clouds", "version": 1, "dice": "2d8", "comparison": "at_least", "attributes": ["Fly"]}
+    change = {"custom_rules": rules, "expected_version": version}
+    invalid = change | {"custom_rules": rules | {"dice": "100d6"}}
+    assert client.patch(campaign, headers=key, json=invalid).status_code == 422
+    result = client.patch(campaign, headers=key, json=change)
+    assert result.status_code == 200, result.text
+    assert result.json()["custom_rules"] == rules
+    assert client.get(f"/api/v1/rpg/sessions/{sid}", headers=_headers()).json()["custom_rules"] is None
+    later = client.post(campaign + "/sessions", headers=_headers(**{"Idempotency-Key": "fresh"}),
+                        json={"title": "The sky", "adapter_key": "fate"})
+    assert later.status_code == 201, later.text
+    session = f"/api/v1/rpg/sessions/{later.json()['id']}"
+    assert client.get(session, headers=_headers()).json()["custom_rules"] == rules
+    rolled = client.post(session + "/checks", headers=_headers(**{"Idempotency-Key": "custom-roll"}),
+                         json={"check_label": "Fly", "dc": 8, "expected_last_event_sequence": 0})
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["result"]["roll"]["expression"] == "2d8"
+
+
+def test_authenticated_party_invite_action_and_revoke(monkeypatch, tmp_path):
+    """Switch test principals while retaining separate owner and player stores."""
+    caller = SimpleNamespace(id_int=51, id=51)
+    stores = {uid: CharactersRAGDB(str(tmp_path / f"owner-{uid}.db"), str(uid)) for uid in (51, 52, 53)}
+
+    async def account(uid):
+        assert uid in stores
+
+    async def owner(uid):
+        return stores[uid]
+
+    monkeypatch.setattr(rpg_endpoint, "_party_account", account)
+    monkeypatch.setattr(rpg_endpoint, "get_chacha_db_for_owner", owner)
+    monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_request_user, lambda: caller)
+    monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_chacha_db_for_user, lambda: stores[caller.id_int])
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "private")
+    session = f"/api/v1/rpg/sessions/{sid}"
+    shared = f"/api/v1/rpg/shared/51/sessions/{sid}"
+    event = {"event_type": "actor.upserted", "event_payload": {"actor_id": "p", "name": "Pip", "notes": "SECRET"}}
+    seeded = client.post(session + "/events", headers=_headers(**{"Idempotency-Key": "party-actor"}),
+                         json={"events": [event], "expected_last_event_sequence": 0})
+    assert seeded.status_code == 200, seeded.text
+    roster = client.get(session + "/party", headers=_headers()).json()
+    change = {"user_id": 52, "actor_ids": ["p"], "role": "player", "expected_version": roster["version"]}
+    invited = client.post(session + "/party", json=change, headers=_headers(**{"Idempotency-Key": "invite"}))
+    assert invited.status_code == 200, invited.text
+    board = {"board_id": "reef", "name": "Coast", "width": 3, "height": 3, "terrain": ["..."] * 3,
+             "tokens": [{"actor_id": "p", "x": 0, "y": 1, "label": "Pip", "hidden": False}]}
+    scene = {"event_type": "board.set", "event_payload": board}
+    placed = client.post(session + "/events", headers=_headers(**{"Idempotency-Key": "map"}),
+                         json={"events": [scene], "expected_last_event_sequence": 1})
+    assert placed.status_code == 200, placed.text
+    caller.id = caller.id_int = 52
+    view = client.get(shared, headers=_headers())
+    assert view.status_code == 200 and "SECRET" not in view.text
+    assert view.json()["actors"] == {"p": {"name": "Pip"}}
+    for suffix in ("/snapshot", "/events", "/party", "/proposals", "/rules-packs", "/recap?start=1&end=1"):
+        assert client.get(session + suffix, headers=_headers()).status_code == 404, suffix
+    assert client.post(session + "/context", json={}, headers=_headers()).status_code == 404
+    message = {"actor_id": "p", "text": "Go north", "expected_last_event_sequence": 2}
+    key = _headers(**{"Idempotency-Key": "move"})
+    assert client.post(shared + "/actions", headers=key, json=message).status_code == 200
+    move = {"actor_id": "p", "board_id": "reef", "x": 1, "y": 0, "expected_last_event_sequence": 3}
+    assert client.post(shared + "/moves", headers=key, json=move | {"y": True}).status_code == 422
+    moved = client.post(shared + "/moves", headers=key, json=move)
+    assert moved.status_code == 200, moved.text
+    assert client.get(shared, headers=_headers()).json()["board"]["tokens"][0]["x"] == 1
+    caller.id = caller.id_int = 53
+
+    def assert_unavailable(url: str) -> None:
+        """A guest cannot distinguish an unknown session from one without a grant."""
+        for response in (
+            client.get(url, headers=_headers()),
+            client.post(url + "/actions", headers=key, json=message),
+            client.post(url + "/moves", headers=key, json=move),
+        ):
+            assert response.status_code == 404
+            assert response.json()["detail"] == "shared_session_unavailable"
+
+    assert_unavailable(shared)
+    assert_unavailable(f"/api/v1/rpg/shared/51/sessions/{sid + 1}")
+    caller.id = caller.id_int = 51
+    revoke = dict(change, role="revoke", actor_ids=[], expected_version=invited.json()["version"])
+    assert client.post(session + "/party", headers=_headers(**{"Idempotency-Key": "revoke"}), json=revoke).status_code == 200
+    caller.id = caller.id_int = 52
+    assert_unavailable(shared)
+    caller.id = caller.id_int = 51
+    missing = client.get(f"/api/v1/rpg/sessions/{sid + 1}", headers=_headers())
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "rpg_session_not_found"

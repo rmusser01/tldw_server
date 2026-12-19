@@ -81,7 +81,7 @@ async def run_audio_studio_jobs_worker(stop_event: asyncio.Event | None = None) 
     logger.info("Audio Studio Jobs worker starting: queue={} worker_id={}", AUDIO_STUDIO_QUEUE, worker_id)
     try:
         with sdk.jm.scoped_rls_context(is_admin=True, domain_allowlist=AUDIO_STUDIO_DOMAIN, owner_user_id=None):
-            await sdk.run(handler=build_audio_studio_job_handler())
+            await sdk.run(handler=build_audio_studio_job_handler(), offload_acquire=True)
     finally:
         if stop_task is not None and not stop_task.done():
             stop_task.cancel()

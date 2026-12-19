@@ -45,7 +45,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_dat
 from tldw_Server_API.app.core.Jobs.event_stream import emit_job_event
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
-from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int, jobs_manager_from_env as _jobs_manager
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
+from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import is_trusted_base_url_principal
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
@@ -1017,7 +1018,12 @@ async def run_tts_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     logger.info("TTS Jobs worker starting (queue={}, worker_id={})", queue, worker_id)
     try:
         # The audio domain is shared with the audio pipeline: take only TTS jobs, whatever the queue.
-        await sdk.run(handler=_handle_tts_job, job_type=TTS_JOB_TYPE, legacy_queue="default")
+        await sdk.run(
+            handler=_handle_tts_job,
+            job_type=TTS_JOB_TYPE,
+            legacy_queue="default",
+            offload_acquire=True,
+        )
     finally:
         if _stop_watcher_task is not None and not _stop_watcher_task.done():
             _stop_watcher_task.cancel()

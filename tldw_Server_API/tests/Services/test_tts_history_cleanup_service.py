@@ -276,10 +276,9 @@ async def test_cleanup_loop_uses_create_media_database_for_sqlite_users(
 
         user_id = next(uid for uid, path in user_db_paths.items() if str(path) == db_path)
         return SimpleNamespace(
-            purge_tts_history_for_user=lambda **purge_kwargs: events.append(
-                ("purge", user_id, purge_kwargs)
-            ) or user_removed[user_id]
-            ,
+            purge_tts_history_for_user=lambda **purge_kwargs: (
+                events.append(("purge", user_id, purge_kwargs)) or user_removed[user_id]
+            ),
             close_connection=lambda: events.append(("close", user_id)),
         )
 
@@ -321,11 +320,18 @@ async def test_cleanup_loop_uses_create_media_database_for_postgres(
 ) -> None:
     stop_event = cleanup.asyncio.Event()
     events: list[object] = []
+    loop_thread = threading.get_ident()
+    workers: list[int] = []
+
+    def close_probe() -> None:
+        workers.append(threading.get_ident())
+        events.append(("close", "probe"))
+
     probe_path = tmp_path / "probe.sqlite3"
     probe_db = SimpleNamespace(
         backend_type=SimpleNamespace(name="postgresql"),
         list_tts_history_user_ids=lambda: ["7", "8"],
-        close_connection=lambda: events.append(("close", "probe")),
+        close_connection=close_probe,
     )
 
     monkeypatch.setattr(cleanup, "_resolve_cleanup_settings", lambda: (1, 14, 55))
@@ -349,10 +355,12 @@ async def test_cleanup_loop_uses_create_media_database_for_postgres(
         return True
 
     def _fake_create_media_database(client_id: str, **kwargs):
+        workers.append(threading.get_ident())
         events.append(("create", client_id, kwargs.get("db_path")))
         return probe_db
 
     def _fake_purge_with_db(db, user_ids, retention_days: int, max_rows: int) -> int:
+        workers.append(threading.get_ident())
         events.append(("purge_with_db", db, list(user_ids), retention_days, max_rows))
         return 9
 
@@ -372,6 +380,8 @@ async def test_cleanup_loop_uses_create_media_database_for_postgres(
         ("close", "probe"),
         ("wait_for", 3600),
     ]
+    assert len(workers) == 3 and len(set(workers)) == 1
+    assert loop_thread not in workers
 
 
 @pytest.mark.asyncio
@@ -412,9 +422,7 @@ async def test_cleanup_loop_failure_log_is_sanitized(
     monkeypatch.setattr(
         cleanup,
         "get_metrics_registry",
-        lambda: SimpleNamespace(
-            increment=lambda metric, **kwargs: metrics_calls.append((metric, kwargs))
-        ),
+        lambda: SimpleNamespace(increment=lambda metric, **kwargs: metrics_calls.append((metric, kwargs))),
     )
 
     try:

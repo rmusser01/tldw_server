@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.services.startup_rollback import (
     acquiring_startup_resource,
     on_startup_failure,
@@ -129,7 +130,6 @@ async def _init_local_llm_manager(
             logger.debug("Local LLM inference manager skipped (llm/llamacpp routes disabled)")
             return
 
-        from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
         from tldw_Server_API.app.core.Local_LLM import LLMInferenceManager, LLMManagerConfig
 
         _llama_cfg = _llamacpp_handler_config()
@@ -365,7 +365,8 @@ async def _init_chunking_templates(*, deferred: bool) -> None:
     try:
         from tldw_Server_API.app.core.Chunking.template_initialization import ensure_templates_initialized
 
-        ok = ensure_templates_initialized()
+        # Keep the database checkout, template reads and seeding on one worker.
+        ok = await await_owned_worker(asyncio.to_thread(ensure_templates_initialized))
         if ok:
             logger.info(
                 ("Deferred startup: " if deferred else "App Startup: ")

@@ -7,6 +7,7 @@ import os
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -38,6 +39,8 @@ def snapshot_cached_chacha_db_instances() -> tuple[CharactersRAGDB, ...]:
     return snapshot()
 
 
+# Cached owner handles outlive each pass, as do the executor threads that use them.
+@owns_chacha_checkouts(independent=True)
 def run_notes_graph_projection_maintenance_once(
     db: CharactersRAGDB,
     *,

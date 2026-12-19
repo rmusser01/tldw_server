@@ -69,6 +69,12 @@ def test_supported_event_registry_exposes_v1_core_event_types():
     assert frozenset(  # nosec B101
         {
             "actor.upserted",
+            "encounter.started",
+            "encounter.advanced",
+            "encounter.ended",
+            "encounter.availability",
+            "encounter.condition",
+            "encounter.spend",
             "clock.updated",
             "faction.upserted",
             "inventory.item.upserted",
@@ -76,10 +82,14 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "note.added",
             "npc.upserted",
             "quest.upserted",
+            "recap.accepted",
             "roll.recorded",
             "rule.reference.added",
             "ruling.added",
             "scene.updated",
+            "board.set",
+            "board.moved",
+            "table.message",
         }
     ) == SUPPORTED_EVENT_TYPES
 

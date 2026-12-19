@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from tldw_Server_API.app.core.DB_Management.RPG_DB import (
     CampaignUpdateResult,
@@ -14,8 +16,11 @@ from tldw_Server_API.app.core.DB_Management.RPG_DB import (
 from tldw_Server_API.app.core.RPG.authority import decide_authority
 from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
+from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
+from tldw_Server_API.app.core.RPG.dice import DiceRoller
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import SUPPORTED_EVENT_TYPES, canonical_request_hash, validate_event_envelope
+from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, resolve_command
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
     RPGSession,
@@ -23,6 +28,7 @@ from tldw_Server_API.app.core.RPG.models import (
     RPGSnapshotState,
 )
 from tldw_Server_API.app.core.RPG.proposals import RPGProposalRecord
+from tldw_Server_API.app.core.RPG.recaps import summarize, validate_recap
 from tldw_Server_API.app.core.RPG.reducer import reduce_events
 from tldw_Server_API.app.core.RPG.rules.adapters import RuleAdapterRegistry, build_default_adapter_registry
 from tldw_Server_API.app.core.RPG.rules.answering import RulesAnswerOptions
@@ -36,6 +42,7 @@ from tldw_Server_API.app.core.RPG.rules.refs import (
     rules_pack_ref_from_dict,
     rules_pack_ref_to_dict,
 )
+from tldw_Server_API.app.core.RPG.sheets import validate_actor_sheet
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +119,10 @@ class RPGService:
         adapter_key: str,
         idempotency_key: str,
         active_rules_pack_refs: list[dict[str, Any]] | None = None,
+        *,
+        continue_from: tuple[int, int] | None = None,
     ) -> RPGSession:
+        """Start fresh or copy a pinned (session ID, snapshot version) checkpoint."""
         self._require_idempotency_key(idempotency_key)
         adapter = self.adapter_registry.get(adapter_key)
         authority_settings = {"model_auto_commit": False, "mcp_auto_commit": False}
@@ -127,6 +137,8 @@ class RPGService:
                 "adapter_version": adapter.adapter_version,
                 "authority_settings": authority_settings,
                 "active_rules_pack_refs": active_refs_request,
+                # Preserve hashes for requests made before continuation existed.
+                **({"continue_from": continue_from} if continue_from is not None else {}),
             }
         )
         replay = self.repo.replay_create_session(
@@ -147,6 +159,7 @@ class RPGService:
             adapter_version=adapter.adapter_version,
             authority_settings=authority_settings,
             linked_chat_id=None,
+            continue_from=continue_from,
             active_rules_pack_refs=active_refs,
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
@@ -249,6 +262,45 @@ class RPGService:
             source_type=source_type,
         )
 
+    def resolve_roll(
+        self, session_id: int, command: RollRequest | CheckRequest, source_type: str,
+        idempotency_key: str, *, roller: DiceRoller | None = None,
+    ) -> dict[str, Any]:
+        """Generate once, routing the result through the usual session authority policy."""
+        self._require_idempotency_key(idempotency_key)
+        intent = command.model_dump(exclude_none=True)
+
+        def resolve(session: RPGSession) -> dict[str, Any]:
+            actor = None
+            rules = None
+            if isinstance(command, CheckRequest):
+                current = self.get_snapshot(session.id, session.current_snapshot_version)
+                rules = current.snapshot.custom_rules
+                if command.actor_id:
+                    actor = current.snapshot.actors.get(command.actor_id)
+            if rules:
+                result = custom_check(rules, actor, command.model_dump(exclude_none=True), roller or DiceRoller())
+            else:
+                result = resolve_command(
+                    command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor,
+                )
+            roll_id = str(uuid4())
+            payload = {"roll_id": roll_id, "result": result}
+            recorded = self.record_events(
+                session_id, [{"event_type": "roll.recorded", "event_payload": payload}],
+                source_type, command.expected_last_event_sequence, f"roll:{roll_id}",
+            )
+            return {
+                **payload,
+                "event_id": recorded.committed_events[0].id if recorded.committed_events else None,
+                "proposal_id": recorded.proposal.id if recorded.proposal else None,
+            }
+
+        return self.repo.resolve_roll_once(
+            self.owner_user_id, session_id, source_type, idempotency_key,
+            canonical_request_hash(intent), command.expected_last_event_sequence, resolve,
+        )
+
     def record_events(
         self,
         session_id: int,
@@ -256,13 +308,19 @@ class RPGService:
         source_type: str,
         expected_last_event_sequence: int,
         idempotency_key: str,
+        *,
+        chat_reply: tuple[str, str] | None = None,
+        participant_id: int | None = None,
+        validate_new: Callable[[RPGSnapshotState], None] | None = None,
     ) -> RecordEventsResult:
         self._require_idempotency_key(idempotency_key)
         if not events:
             raise RPGConflictError("events_required")
 
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
-        source_actor_id = self._source_actor_id(source_type)
+        source_actor_id = f"user:{participant_id}" if participant_id else self._source_actor_id(source_type)
+        if chat_reply is not None:
+            source_actor_id = f"reply:{chat_reply[1]}"
         normalized = [
             validate_event_envelope(
                 {
@@ -273,6 +331,26 @@ class RPGService:
             )
             for event in events
         ]
+        for event in normalized:
+            if event["event_type"].startswith("board.") and source_type != "user":
+                raise RPGValidationError("board_requires_user")
+            if event["event_type"] == "table.message":
+                data = event["event_payload"]
+                if (
+                    source_type != "user" or set(data) != {"message_id", "actor_id", "text"}
+                    or not isinstance(data["text"], str) or not 1 <= len(data["text"].strip()) <= 1000
+                    or len(data["text"]) > 1000 or len(data["message_id"]) > 120
+                    or (participant_id is None and data["actor_id"] != "GM")
+                ):
+                    raise RPGValidationError("invalid_table_message")
+            if event["event_type"] == "recap.accepted":
+                validate_recap(event["event_payload"], session_id, expected_last_event_sequence, source_type)
+            if event["event_type"] == "actor.upserted" and "sheet" in event["event_payload"]:
+                rules = self.get_snapshot(session.id, 0).snapshot.custom_rules
+                if rules:
+                    validate_actor_sheet("custom", event["event_payload"], rules)
+                else:
+                    self.adapter_registry.get(session.adapter_key).validate_actor(event["event_payload"])
         decisions = [
             decide_authority(source_type, event["event_type"], session.authority_settings) for event in normalized
         ]
@@ -283,11 +361,13 @@ class RPGService:
                 "source_type": source_type,
             }
         )
-        if any(decision.action == "proposal" for decision in decisions):
+        if chat_reply is not None or any(decision.action == "proposal" for decision in decisions):
             current = self.repo.get_latest_snapshot(
                 owner_user_id=self.owner_user_id,
                 session_id=session_id,
             )
+            if expected_last_event_sequence == current.last_event_sequence:
+                reduce_events(RPGSnapshotState(**current.snapshot_json), normalized)
             proposal = self.repo.create_proposal(
                 owner_user_id=self.owner_user_id,
                 session_id=session_id,
@@ -297,6 +377,7 @@ class RPGService:
                 source_type=source_type,
                 source_actor_id=source_actor_id,
                 model_metadata={},
+                chat_reply=chat_reply,
                 idempotency_key=idempotency_key,
                 request_payload_hash=request_hash,
             )
@@ -317,6 +398,7 @@ class RPGService:
             idempotency_key=idempotency_key,
             request_hash=request_hash,
             proposal_id=None,
+            validate_new=validate_new,
         )
 
     def apply_proposal(
@@ -461,6 +543,17 @@ class RPGService:
         )
         return session, pending_proposal_count
 
+    def draft_recap(self, session_id: int, start: int, end: int) -> dict[str, Any]:
+        """Draft a deterministic, editable recap of an inclusive range without committing it."""
+        session = self.repo.get_session(self.owner_user_id, session_id)
+        if not 1 <= start <= end <= session.last_event_sequence or end - start >= 100:
+            raise RPGValidationError("invalid_recap_range")
+        events = self.list_events(session_id, after_sequence=start - 1, limit=end - start + 1)
+        return {
+            "source_session_id": session_id, "start": start, "end": end,
+            "text": summarize(events), "base_event_sequence": session.last_event_sequence,
+        }
+
     def list_events(
         self,
         session_id: int,
@@ -508,14 +601,18 @@ class RPGService:
         status: str | None = None,
         expected_version: int,
         idempotency_key: str,
+        change_rules: bool = False,
+        custom_rules: dict[str, Any] | None = None,
     ) -> CampaignUpdateResult:
         self._require_idempotency_key(idempotency_key)
+        selected = definition(custom_rules) if change_rules and custom_rules is not None else None
         request_hash = canonical_request_hash(
             {
                 "target_type": "campaign",
                 "campaign_id": campaign_id,
                 "title": title,
                 "description": description,
+                **({"custom_rules": selected} if change_rules else {}),
                 "status": status,
                 "expected_version": expected_version,
                 "source_type": "user",
@@ -526,6 +623,8 @@ class RPGService:
             campaign_id=campaign_id,
             title=title,
             description=description,
+            change_rules=change_rules,
+            custom_rules=selected,
             status=status,
             expected_version=expected_version,
             idempotency_key=idempotency_key,
@@ -541,12 +640,15 @@ class RPGService:
         status: str | None = None,
         expected_version: int,
         idempotency_key: str,
+        change_chat: bool = False,
+        linked_chat_id: str | None = None,
     ) -> SessionUpdateResult:
         self._require_idempotency_key(idempotency_key)
         request_hash = canonical_request_hash(
             {
                 "target_type": "session",
                 "session_id": session_id,
+                **({"linked_chat_id": linked_chat_id} if change_chat else {}),
                 "title": title,
                 "status": status,
                 "expected_version": expected_version,
@@ -554,6 +656,8 @@ class RPGService:
             }
         )
         return self.repo.update_session(
+            change_chat=change_chat,
+            linked_chat_id=linked_chat_id,
             owner_user_id=self.owner_user_id,
             session_id=session_id,
             title=title,
@@ -650,9 +754,10 @@ class RPGService:
         answer_options: RulesAnswerOptions | None = None,
     ) -> RuleLookupResult:
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
+        pinned = self.get_snapshot(session_id, 0).snapshot.custom_rules
         return await self.rules_lookup_service.lookup(
             owner_user_id=self.owner_user_id,
-            adapter_key=session.adapter_key,
+            adapter_key="custom" if pinned else session.adapter_key,
             query=query,
             linked_rules_pack_refs=session.active_rules_pack_refs,
             mode=mode,  # type: ignore[arg-type]
@@ -688,6 +793,7 @@ class RPGService:
             snapshot=snapshot,
             rules_results=rules_results,
             rules_diagnostics=rules_diagnostics,
+            query=query,
         )
 
     def _commit_validated_events(
@@ -699,19 +805,26 @@ class RPGService:
         request_hash: str,
         proposal_id: int | None,
         proposal_review_notes: str | None = None,
+        validate_new: Callable[[RPGSnapshotState], None] | None = None,
     ) -> RecordEventsResult:
         current = self.repo.get_latest_snapshot(
             owner_user_id=self.owner_user_id,
             session_id=session.id,
         )
-        next_snapshot = reduce_events(RPGSnapshotState(**current.snapshot_json), normalized)
+
+        def next_snapshot() -> dict[str, Any]:
+            state = RPGSnapshotState(**current.snapshot_json)
+            if validate_new is not None:
+                validate_new(state)
+            return asdict(reduce_events(state, normalized))
+
         committed = self.repo.commit_events_and_snapshot(
             owner_user_id=self.owner_user_id,
             session_id=session.id,
             expected_last_event_sequence=expected_last_event_sequence,
             base_snapshot_version=current.snapshot_version,
             events=normalized,
-            snapshot=asdict(next_snapshot),
+            snapshot=next_snapshot,
             diagnostics={"applied_event_count": len(normalized)},
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,

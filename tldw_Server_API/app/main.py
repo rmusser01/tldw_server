@@ -1328,7 +1328,10 @@ async def lifespan(app: FastAPI):
         from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
         if app.openapi_url:
-            await warm_openapi_schema(app)
+            if app.openapi is custom_openapi and not (_MINIMAL_TEST_APP or _ULTRA_MINIMAL_APP):
+                await warm_openapi_schema(app, large_schema=True)
+            else:
+                await warm_openapi_schema(app)
         await refresh_provider_override_snapshot(services.db_pool)
         app.state.personalization_consolidation_lifespan = consolidation_lifespan
         consolidation_lifespan.activate()
@@ -1380,7 +1383,7 @@ async def lifespan(app: FastAPI):
 # --- OpenAPI / Docs configuration ---
 # Curated tag metadata to improve /docs grouping and clarity
 
-from fastapi.openapi.utils import get_openapi
+from tldw_Server_API.app.services.openapi_generation import get_openapi
 
 
 # Build absolute externalDocs URLs for OpenAPI (Pydantic v2 requires absolute URLs)

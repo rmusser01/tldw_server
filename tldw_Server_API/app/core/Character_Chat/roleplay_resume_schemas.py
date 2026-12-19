@@ -54,6 +54,8 @@ class RoleplayResumeUserAppendResponse(HistoryWireModel):
 class RoleplayResumeCompletionV1(HistoryWireModel):
     """Exact acknowledged input and complete original generation precondition."""
 
+    rpg_session_id: StrictInt | None = Field(default=None, gt=0, le=2**63 - 1)
+
     version: StrictInt = Field(ge=1, le=1)
     input_message_id: str = Field(min_length=1, max_length=255)
     input_message_version: StrictInt = Field(ge=1)

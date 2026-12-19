@@ -26,8 +26,8 @@ from fastapi import HTTPException
 from loguru import logger
 
 from ....DB_Management.db_path_utils import DatabasePaths
-from ....DB_Management.media_db.errors import DatabaseError
 from ....DB_Management.media_db.api import (
+    MediaDbSession,
     create_media_database,
     get_document_version,
     get_latest_transcription,
@@ -40,6 +40,8 @@ from ....DB_Management.media_db.api import (
     permanently_delete_item,
     search_media,
 )
+from ....DB_Management.media_db.errors import DatabaseError
+from ....LLM_Calls.bounded_daemon import await_owned_worker
 from ...persona_scope import get_explicit_scope_ids, merge_requested_ids_with_scope
 from ..base import BaseModule, create_resource_definition, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
@@ -83,20 +85,34 @@ class MediaModule(BaseModule):
     - Summary generation
     """
 
+    def _create_module_database(self) -> tuple[MediaDbLike, str]:
+        """Run filesystem and schema setup in the worker that owns its connections."""
+        db_path = self.config.settings.get("db_path") or str(
+            DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id())
+        )
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        db = create_media_database(client_id=f"mcp_media_{self.config.name}", db_path=db_path)
+        # A PostgreSQL checkout in the worker's ContextVar cannot be returned
+        # from the event loop. Preserve any SQLite in-memory anchor.
+        release = getattr(db, "release_context_connection", None)
+        if callable(release):
+            release()
+        return db, db_path
+
+    @staticmethod
+    async def _discard_module_database(result: tuple[MediaDbLike, str]) -> None:
+        """Release an unpublished handle without closing a shared backend pool."""
+        db, _ = result
+        close = getattr(db, "close_connection", None)
+        if callable(close):
+            await asyncio.to_thread(close)
+
     async def on_initialize(self) -> None:
-        """Initialize media module with connection pooling"""
+        """Initialize media module with connection pooling."""
         try:
-            # Get database path from config
-            default_db_path = str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id()))
-            db_path = self.config.settings.get("db_path") or default_db_path
-
-            # Ensure database directory exists
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-
-            # Initialize database with async support
-            self.db = create_media_database(
-                client_id=f"mcp_media_{self.config.name}",
-                db_path=db_path,
+            self.db, db_path = await await_owned_worker(
+                asyncio.to_thread(self._create_module_database),
+                on_cancel_result=self._discard_module_database,
             )
             self._module_db_owner = self.db
 
@@ -163,12 +179,26 @@ class MediaModule(BaseModule):
             logger.error(f"Error during media module shutdown: {e}")
 
     async def check_health(self) -> dict[str, bool]:
-        """Comprehensive health checks"""
+        """Keep the entire probe on one worker through transaction cleanup."""
+        return await await_owned_worker(asyncio.to_thread(self._check_health_in_worker))
+
+    def _check_health_in_worker(self) -> dict[str, bool]:
+        """Isolate worker connections from the caller's transaction context."""
+        session = MediaDbSession(
+            db_path=getattr(self.db, "db_path_str", ""),
+            client_id=getattr(self.db, "client_id", ""),
+            database=self.db,
+        )
+        with session.worker_connection_scope():
+            return self._probe_media_health()
+
+    def _probe_media_health(self) -> dict[str, bool]:
+        """Read, write and clean up the module's probe before checking storage."""
         checks = {
             "database_connection": False,
             "database_writable": False,
             "disk_space": False,
-            "service_available": True
+            "service_available": True,
         }
 
         try:
