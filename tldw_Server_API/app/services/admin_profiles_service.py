@@ -34,7 +34,6 @@ from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     get_team,
     list_memberships_for_user,
     list_org_memberships_for_user,
-    list_team_members,
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -257,7 +256,7 @@ async def _load_bulk_team_overrides(
 
 
 def _parse_user_id_list(raw: str | None) -> list[int] | None:
-    """Parse a comma-separated list of user IDs."""
+    """Only an omitted ID filter selects the whole authorized cohort."""
     if raw is None:
         return None
     values: list[int] = []
@@ -272,7 +271,7 @@ def _parse_user_id_list(raw: str | None) -> list[int] | None:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="invalid_user_ids",
             ) from exc
-    return values or None
+    return values
 
 
 class _ProfileAdminScope:
@@ -352,19 +351,64 @@ async def _get_profile_admin_scope(principal: AuthPrincipal) -> _ProfileAdminSco
     )
 
 
-async def _load_team_user_ids(team_ids: set[int]) -> set[int]:
-    """Collect active user IDs from the specified teams."""
-    user_ids: set[int] = set()
-    for team_id in team_ids:
-        members = await list_team_members(int(team_id))
-        for member in members:
-            if member.get("user_id") is None:
-                continue
-            status_val = member.get("status")
-            if status_val is not None and str(status_val).lower() != "active":
-                continue
-            user_ids.add(int(member.get("user_id")))
-    return user_ids
+async def _load_profile_targets(
+    *,
+    principal: AuthPrincipal,
+    org_id: int | None,
+    team_id: int | None,
+    role: str | None,
+    is_active: bool | None,
+    search: str | None,
+    user_ids: list[int] | None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Narrow both kinds of authority before selecting profile rows or bulk IDs."""
+    scope = await _get_profile_admin_scope(principal)
+    org_ids = scope.org_admin_ids
+    team_ids = scope.team_admin_ids
+    if org_id is not None:
+        if org_ids is None or org_id in org_ids:
+            org_ids = {org_id}
+            team_ids = set()
+        elif org_id in scope.team_admin_org_ids:
+            org_ids = set()
+            team_ids = {tid for tid, parent in scope.team_admin_org_map.items() if parent == org_id}
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to access this organization",
+            )
+
+    if team_id is not None:
+        team = await get_team(team_id)
+        if not team:
+            raise HTTPException(status_code=404, detail="team_not_found")
+        team_org_id = int(team["org_id"])
+        if org_id is not None and team_org_id != org_id:
+            return [], 0
+        if org_ids is not None and team_id not in team_ids and team_org_id not in org_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to access this team",
+            )
+        org_ids = set()
+        team_ids = {team_id}
+
+    if user_ids == []:
+        return [], 0
+
+    repo = await AuthnzUsersRepo.from_pool()
+    return await repo.profile_targets(
+        org_ids=org_ids,
+        team_ids=team_ids,
+        user_ids=user_ids,
+        role=role,
+        is_active=is_active,
+        search=search,
+        offset=offset,
+        limit=limit,
+    )
 
 
 async def _load_bulk_user_candidates(
@@ -377,90 +421,17 @@ async def _load_bulk_user_candidates(
     search: str | None,
     user_ids: list[int] | None,
 ) -> list[int]:
-    """Resolve target user IDs for batch profile operations."""
-    repo = await AuthnzUsersRepo.from_pool()
-    scope = await _get_profile_admin_scope(principal)
-    org_ids: list[int] | None = None
-    team_user_ids: set[int] | None = None
-    restrict_to_team_scope = False
-
-    if org_id is not None:
-        if not scope.is_platform_admin:
-            if org_id not in scope.org_admin_ids and org_id not in scope.team_admin_org_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Not authorized to access this organization",
-                )
-        org_ids = [org_id]
-        if not scope.is_platform_admin and org_id not in scope.org_admin_ids:
-            restrict_to_team_scope = True
-
-    if team_id is not None:
-        team = await get_team(team_id)
-        if not team:
-            raise HTTPException(status_code=404, detail="team_not_found")
-        team_org_id = int(team.get("org_id"))
-        if org_id is not None and team_org_id != int(org_id):
-            return []
-        if not scope.is_platform_admin:
-            if team_id not in scope.team_admin_ids and team_org_id not in scope.org_admin_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Not authorized to access this team",
-                )
-        team_user_ids = await _load_team_user_ids({int(team_id)})
-        if org_ids is None:
-            org_ids = [team_org_id]
-        elif team_org_id not in org_ids:
-            return []
-
-    if not scope.is_platform_admin and org_ids is None:
-        if scope.org_admin_ids:
-            org_ids = sorted(scope.org_admin_ids)
-        elif scope.team_admin_org_ids:
-            org_ids = sorted(scope.team_admin_org_ids)
-            restrict_to_team_scope = True
-
-    if restrict_to_team_scope and team_user_ids is None:
-        allowed_team_ids = set(scope.team_admin_ids)
-        if org_id is not None:
-            allowed_team_ids = {
-                team_id for team_id, team_org in scope.team_admin_org_map.items()
-                if team_org == int(org_id)
-            }
-        if not allowed_team_ids:
-            return []
-        team_user_ids = await _load_team_user_ids(allowed_team_ids)
-        if not team_user_ids:
-            return []
-
-    target_ids: set[int] = set()
-    offset = 0
-    limit = 500
-    while True:
-        users, total = await repo.list_users(
-            offset=offset,
-            limit=limit,
-            role=role,
-            is_active=is_active,
-            search=search,
-            org_ids=org_ids,
-        )
-        for user in users:
-            user_id = _coerce_bulk_candidate_user_id(user)
-            if user_id is None:
-                continue
-            target_ids.add(user_id)
-        offset += limit
-        if len(target_ids) >= total:
-            break
-
-    if user_ids:
-        target_ids &= {int(uid) for uid in user_ids}
-    if team_user_ids is not None:
-        target_ids &= team_user_ids
-
-    return sorted(target_ids)
+    """Resolve the fixed, ordered target set before starting a bulk operation."""
+    rows, _ = await _load_profile_targets(
+        principal=principal,
+        org_id=org_id,
+        team_id=team_id,
+        role=role,
+        is_active=is_active,
+        search=search,
+        user_ids=user_ids,
+    )
+    return [uid for row in rows if (uid := _coerce_bulk_candidate_user_id(row)) is not None]
 
 
 async def list_user_profiles(
@@ -483,7 +454,7 @@ async def list_user_profiles(
     """Return a batch of user profiles within admin scope."""
     batch_start = time.perf_counter()
     user_id_list = _parse_user_id_list(user_ids)
-    target_ids = await _load_bulk_user_candidates(
+    page_users, total = await _load_profile_targets(
         principal=principal,
         org_id=org_id,
         team_id=team_id,
@@ -491,10 +462,9 @@ async def list_user_profiles(
         is_active=is_active,
         search=search,
         user_ids=user_id_list,
+        offset=(page - 1) * limit,
+        limit=limit,
     )
-    total = len(target_ids)
-    offset = (page - 1) * limit
-    page_ids = target_ids[offset : offset + limit]
 
     db_pool = await get_db_pool()
     service = UserProfileService(db_pool)
@@ -504,14 +474,9 @@ async def list_user_profiles(
         requested = {"identity", "memberships", "quotas"}
     api_mgr = await get_api_key_manager()
 
-    repo = await AuthnzUsersRepo.from_pool()
     profiles: list[UserProfileResponse] = []
-    for user_id in page_ids:
-        user = await repo.get_user_by_id(int(user_id))
-        if not user:
-            continue
-        user_dict: dict[str, Any] = dict(user)
-        user_dict.pop("password_hash", None)
+    for user_dict in page_users:
+        user_id = int(user_dict["id"])
 
         security: dict[str, Any] | None = None
         if "security" in requested:
@@ -555,7 +520,7 @@ async def list_user_profiles(
     try:
         registry = service._get_metrics_registry()
         if registry:
-            page_size = len(page_ids)
+            page_size = len(page_users)
             latency_ms = (time.perf_counter() - batch_start) * 1000.0
             registry.observe(
                 "profile_batch_latency_ms",
