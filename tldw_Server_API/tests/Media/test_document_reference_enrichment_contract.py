@@ -119,7 +119,7 @@ async def test_enrichment_paces_only_actual_requests(monkeypatch, external_cache
 async def test_mixed_scholar_fallback_paces_uncached_identifiers_only(monkeypatch, external_cache):
     first = ReferenceEntry(raw_text="first", doi="known", arxiv_id="missing", title="Fallback title")
     second = ReferenceEntry(raw_text="second", doi="other", arxiv_id="found")
-    refs._set_cached_external(refs._make_external_cache_key("semantic_scholar", "doi:known"), None, "No match")
+    refs._set_cached_external(refs._make_external_cache_key("semantic_scholar", "doi:known"), None, None)
     refs._set_cached_external(
         refs._make_external_cache_key("semantic_scholar", "arxiv:found"),
         {"paperId": "two"},
