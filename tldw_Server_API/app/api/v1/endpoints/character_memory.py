@@ -46,7 +46,7 @@ router = APIRouter()
 
 def _persona_id_for_character(character_id: str) -> str:
     """Deterministic persona_id for a character."""
-    return f"char:{character_id}"
+    return f"char:{int(character_id)}"
 
 
 def _character_id_from_persona(persona_id: str) -> str:
@@ -74,32 +74,38 @@ def get_or_create_character_persona_profile(
 
     Creates a minimal profile if absent.  Returns the ``persona_id``.
     """
+    card_id = int(character_id)
     persona_id = _persona_id_for_character(character_id)
     existing = db.get_persona_profile(persona_id, user_id=user_id)
-    if existing:
-        return persona_id
-
-    try:
-        db.create_persona_profile({
-            "id": persona_id,
-            "user_id": user_id,
-            "name": f"char_memory:{character_id}",
-            "origin_character_id": int(character_id) if str(character_id).isdigit() else None,
-            "origin_character_name": character_name,
-            "mode": "persistent_scoped",
-            "is_active": True,
-        })
-    except Exception as exc:
-        # Race condition: another request may have created it
-        existing = db.get_persona_profile(persona_id, user_id=user_id)
-        if existing:
+    if not existing:
+        try:
+            db.create_persona_profile(
+                {
+                    "id": persona_id,
+                    "user_id": user_id,
+                    "name": f"char_memory:{card_id}",
+                    "origin_character_id": card_id,
+                    "origin_character_name": character_name,
+                    "mode": "persistent_scoped",
+                    "is_active": True,
+                }
+            )
             return persona_id
-        logger.error("Failed to create persona profile")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to initialize character memory storage.",
-        ) from exc
+        except Exception as exc:
+            # A concurrent creator may have won the unique-key race.
+            existing = db.get_persona_profile(persona_id, user_id=user_id)
+            if not existing:
+                logger.error("Failed to create persona profile")
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to initialize character memory storage.",
+                ) from exc
 
+    if any(existing.get(field) not in (None, card_id) for field in ("origin_character_id", "character_card_id")):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Memory profile belongs to a different character.",
+        )
     return persona_id
 
 
@@ -109,7 +115,10 @@ def _fetch_memory_by_id(
     """Fetch a single memory entry by ID or raise 404."""
     try:
         row = db.get_persona_memory_entry_by_id(
-            entry_id=memory_id, user_id=user_id, persona_id=persona_id,
+            entry_id=memory_id,
+            user_id=user_id,
+            persona_id=persona_id,
+            include_character_aliases=True,
         )
     except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch character memory") from exc
@@ -165,7 +174,7 @@ async def list_character_memories(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    _resolve_character(db, character_id)
+    character_id = str(_resolve_character(db, character_id)["id"])
     persona_id = _persona_id_for_character(character_id)
     user_id = str(current_user.id)
 
@@ -173,6 +182,7 @@ async def list_character_memories(
         rows = db.list_persona_memory_entries(
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=True,
             memory_type=memory_type,
             include_archived=include_archived,
             include_deleted=False,
@@ -182,6 +192,7 @@ async def list_character_memories(
         total_count = db.count_persona_memory_entries(
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=True,
             memory_type=memory_type,
             include_archived=include_archived,
             include_deleted=False,
@@ -216,6 +227,7 @@ async def create_character_memory(
     current_user: User = Depends(get_request_user),
 ):
     card = _resolve_character(db, character_id)
+    character_id = str(card["id"])
     user_id = str(current_user.id)
     char_name = card.get("name", "Unknown")
 
@@ -264,6 +276,7 @@ async def extract_character_memories_endpoint(
     from tldw_Server_API.app.core.exceptions import ChatProviderError
 
     card = _resolve_character(db, character_id)
+    character_id = str(card["id"])
     user_id = str(current_user.id)
     char_name = card.get("name", "Unknown")
     conversation = db.get_conversation_by_id(body.chat_id)
@@ -274,10 +287,7 @@ async def extract_character_memories_endpoint(
     if not _ids_match(stored_client_id, request_user_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your chat session")
     conversation_character_id = conversation.get("character_id")
-    requested_character_id = card.get("id") or character_id
-    if conversation_character_id in (None, "") or not _ids_match(
-        conversation_character_id, requested_character_id,
-    ):
+    if conversation_character_id in (None, "") or not _ids_match(conversation_character_id, character_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Chat session must belong to the requested character",
@@ -293,7 +303,12 @@ async def extract_character_memories_endpoint(
 
     # Load existing memories for dedup
     existing = db.list_persona_memory_entries(
-        user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
+        user_id=user_id,
+        persona_id=persona_id,
+        include_character_aliases=True,
+        include_archived=True,
+        include_deleted=False,
+        limit=1000,
     )
 
     # Resolve provider/model
@@ -340,7 +355,7 @@ async def update_character_memory(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    _resolve_character(db, character_id)
+    character_id = str(_resolve_character(db, character_id)["id"])
     persona_id = _persona_id_for_character(character_id)
     user_id = str(current_user.id)
 
@@ -360,6 +375,7 @@ async def update_character_memory(
             entry_id=memory_id,
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=True,
             update_data=update_data,
         )
     except (InputError, CharactersRAGDBError) as exc:
@@ -382,7 +398,7 @@ async def delete_character_memory(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    _resolve_character(db, character_id)
+    character_id = str(_resolve_character(db, character_id)["id"])
     persona_id = _persona_id_for_character(character_id)
     user_id = str(current_user.id)
 
@@ -391,6 +407,7 @@ async def delete_character_memory(
             entry_id=memory_id,
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=True,
             update_data={"deleted": True},
         )
     except (InputError, CharactersRAGDBError) as exc:
@@ -412,7 +429,7 @@ async def archive_character_memory(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    _resolve_character(db, character_id)
+    character_id = str(_resolve_character(db, character_id)["id"])
     persona_id = _persona_id_for_character(character_id)
     user_id = str(current_user.id)
 
@@ -421,6 +438,7 @@ async def archive_character_memory(
             entry_id=memory_id,
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=True,
             archived=body.archived,
         )
     except (InputError, CharactersRAGDBError) as exc:

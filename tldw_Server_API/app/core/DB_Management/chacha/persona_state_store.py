@@ -24,6 +24,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.chacha import exemplar_normalization
+from tldw_Server_API.app.core.DB_Management.chacha.character_memory import (
+    CHARACTER_MEMORY_PROFILE_FILTER,
+    character_memory_profile_params,
+)
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Persona.buddy import (
     normalize_persona_buddy_overlay_preferences,
@@ -1223,6 +1227,7 @@ class PersonaStateStore:
         user_id: str,
         entry_id: str | None = None,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         memory_type: str | None = None,
         scope_snapshot_id: str | None = None,
         session_id: str | None = None,
@@ -1257,7 +1262,10 @@ class PersonaStateStore:
             params.append(str(entry_id).strip())
         clauses.append("user_id = ?")
         params.append(user_id_value)
-        if persona_id is not None:
+        if include_character_aliases:
+            clauses.append(CHARACTER_MEMORY_PROFILE_FILTER)
+            params.extend(character_memory_profile_params(user_id_value, str(persona_id)))
+        elif persona_id is not None:
             clauses.append("persona_id = ?")
             params.append(str(persona_id).strip())
         if memory_type is not None:
@@ -4924,6 +4932,7 @@ class PersonaStateStore:
         *,
         user_id: str,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         memory_type: str | None = None,
         scope_snapshot_id: str | None = None,
         session_id: str | None = None,
@@ -4936,6 +4945,7 @@ class PersonaStateStore:
         where_sql, params = self._build_persona_memory_where_clause(
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             memory_type=memory_type,
             scope_snapshot_id=scope_snapshot_id,
             session_id=session_id,
@@ -4960,12 +4970,14 @@ class PersonaStateStore:
         entry_id: str,
         user_id: str,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
         where_sql, params = self._build_persona_memory_where_clause(
             user_id=user_id,
             entry_id=entry_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             include_archived=True,
             include_deleted=include_deleted,
         )
@@ -4978,6 +4990,7 @@ class PersonaStateStore:
         *,
         user_id: str,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
         memory_type: str | None = None,
         include_archived: bool = False,
         include_deleted: bool = False,
@@ -4985,6 +4998,7 @@ class PersonaStateStore:
         where_sql, params = self._build_persona_memory_where_clause(
             user_id=user_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             memory_type=memory_type,
             include_archived=include_archived,
             include_deleted=include_deleted,
@@ -5001,6 +5015,7 @@ class PersonaStateStore:
         user_id: str,
         archived: bool = True,
         persona_id: str | None = None,
+        include_character_aliases: bool = False,
     ) -> bool:
         bool_cast = bool if self.backend_type == BackendType.POSTGRESQL else int
         now = self._get_current_utc_timestamp_iso()
@@ -5008,6 +5023,7 @@ class PersonaStateStore:
             user_id=user_id,
             entry_id=entry_id,
             persona_id=persona_id,
+            include_character_aliases=include_character_aliases,
             include_archived=True,
             include_deleted=False,
         )
@@ -5043,6 +5059,7 @@ class PersonaStateStore:
         user_id: str,
         persona_id: str,
         update_data: dict[str, Any],
+        include_character_aliases: bool = False,
     ) -> bool:
         if not update_data:
             raise InputError("No persona memory fields provided for update.")  # noqa: TRY003
@@ -5098,11 +5115,15 @@ class PersonaStateStore:
         params.append(now)
 
         with self.transaction() as conn:
-            self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
+            # Character updates check ownership and deletion of the actual backing
+            # profile in the UPDATE predicate. A canonical profile need not exist yet.
+            if not include_character_aliases:
+                self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
             where_sql, where_params = self._build_persona_memory_where_clause(
                 user_id=user_id,
                 entry_id=entry_id,
                 persona_id=persona_id,
+                include_character_aliases=include_character_aliases,
                 include_archived=True,
                 include_deleted=False,
             )

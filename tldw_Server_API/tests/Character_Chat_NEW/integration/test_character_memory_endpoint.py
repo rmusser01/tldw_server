@@ -508,3 +508,174 @@ def test_recent_memory_messages_require_the_snapshot_owner(extraction_chat, char
     rows = character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="1")
     assert [row["content"] for row in rows] == ["Message 02", "Message 03"]
     assert character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="different-owner") == []
+
+
+def test_numeric_paths_share_creation_update_archive_and_delete(test_client, auth_headers, character_db) -> None:
+    """Only the resolved profile receives new writes, regardless of path spelling."""
+    card = _create_character(test_client, auth_headers)
+    canonical = f"/api/v1/characters/{card}/memories"
+    padded = f"/api/v1/characters/00{card}/memories"
+    created = test_client.post(padded, headers=auth_headers, json={"content": "A sailor."})
+    assert created.status_code == 201
+    entry = created.json()
+    assert entry["character_id"] == str(card)
+    assert character_db.get_persona_profile(f"char:00{card}", user_id="1") is None
+    assert (
+        character_db.get_persona_memory_entry_by_id(entry_id=entry["id"], user_id="1")["persona_id"] == f"char:{card}"
+    )
+    assert test_client.get(canonical, headers=auth_headers).json()["memories"] == [entry]
+    updated = test_client.patch(f"{canonical}/{entry['id']}", headers=auth_headers, json={"content": "A pilot."})
+    assert updated.json()["content"] == "A pilot."
+    archived = test_client.post(f"{padded}/{entry['id']}/archive", headers=auth_headers, json={"archived": True})
+    assert archived.json()["archived"] is True
+    assert test_client.get(canonical, headers=auth_headers).json()["total"] == 0
+    assert test_client.delete(f"{padded}/{entry['id']}", headers=auth_headers).status_code == 204
+    assert test_client.get(f"{canonical}?include_archived=true", headers=auth_headers).json()["total"] == 0
+
+
+def _remember(db, spelling: str, content: str, *, owner: str = "1", **values) -> str:
+    """Seed an existing profile and memory as written by the older endpoint."""
+    key = f"char:{spelling}"
+    db.create_persona_profile(
+        {
+            "id": key,
+            "user_id": owner,
+            "name": f"char_memory:{spelling}",
+            "origin_character_id": int(spelling) if spelling.isdigit() else None,
+            "mode": "persistent_scoped",
+        }
+    )
+    return db.add_persona_memory_entry(
+        {
+            "persona_id": key,
+            "user_id": owner,
+            "memory_type": "fact",
+            "content": content,
+            **values,
+        }
+    )
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.asyncio
+async def test_legacy_history_is_one_owned_collection_for_lists_recall_and_edits(memory_store, mixed: bool) -> None:
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import character_memory as api
+    from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _inject_character_memory_from_db
+    from tldw_Server_API.app.api.v1.schemas.character_memory_schemas import (
+        CharacterMemoryArchiveRequest,
+        CharacterMemoryUpdate,
+    )
+    from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import _load_persona_memory_entries
+
+    db = memory_store
+    card = db.add_character_card({"name": "Shared numeric history"})
+    user = SimpleNamespace(id="1")
+    alias_id = _remember(db, f"00{card}", "Legacy fact")
+    expected = {alias_id}
+    if mixed:
+        expected.add(_remember(db, str(card), "Canonical fact"))
+    hidden = _remember(db, f"000{card}", "Archived", archived=True)
+    _remember(db, f"0000{card}", "Deleted", deleted=True)
+    foreign = _remember(db, f"00000{card}", "Foreign owner", owner="2")
+    other = _remember(db, f"0{card}0", "Different character")
+    _remember(db, f"0{card}junk", "Malformed key")
+
+    async def page(offset: int, archived: bool = False):
+        return await api.list_character_memories(
+            character_id=str(card),
+            memory_type="fact",
+            include_archived=archived,
+            limit=1,
+            offset=offset,
+            db=db,
+            current_user=user,
+        )
+
+    assert (await page(0)).total == len(expected)
+    assert {(await page(i)).memories[0].id for i in range(len(expected))} == expected
+    assert (await page(0, archived=True)).total == len(expected) + 1
+    for spelling in (str(card), f"000000{card}"):
+        messages = _inject_character_memory_from_db([], db, "1", spelling, "Character", "User")
+        prompt = messages[-1]["content"]
+        assert "Legacy fact" in prompt
+        assert ("Canonical fact" in prompt) is mixed
+        assert not any(
+            text in prompt for text in ("Archived", "Deleted", "Foreign owner", "Different character", "Malformed key")
+        )
+    with db.transaction() as conn:
+        rows = _load_persona_memory_entries(conn, owner_user_id="1", character_id=card)
+        assert {row["id"] for row in rows} == expected
+
+    edited = await api.update_character_memory(
+        str(card),
+        alias_id,
+        CharacterMemoryUpdate(content="Edited"),
+        db=db,
+        current_user=user,
+    )
+    assert (edited.id, edited.content, edited.character_id) == (alias_id, "Edited", str(card))
+    restored = await api.archive_character_memory(
+        f"0{card}",
+        hidden,
+        CharacterMemoryArchiveRequest(archived=False),
+        db=db,
+        current_user=user,
+    )
+    assert not restored.archived and restored.id == hidden
+    await api.delete_character_memory(str(card), alias_id, db=db, current_user=user)
+    assert db.get_persona_memory_entry_by_id(entry_id=alias_id, user_id="1") is None
+    for entry_id in (foreign, other):
+        with pytest.raises(HTTPException) as failed:
+            await api.delete_character_memory(str(card), entry_id, db=db, current_user=user)
+        assert failed.value.status_code == 404
+    assert db.get_persona_memory_entry_by_id(entry_id=foreign, user_id="2")["content"] == "Foreign owner"
+    assert db.get_persona_memory_entry_by_id(entry_id=other, user_id="1")["content"] == "Different character"
+
+
+def test_extract_against_alias_history_writes_only_new_facts_to_canonical_profile(
+    test_client,
+    auth_headers,
+    character_db,
+    monkeypatch,
+) -> None:
+    card = _create_character(test_client, auth_headers)
+    chat_id = _create_conversation(character_db, character_id=card, client_id="1", title="Prior facts")
+    _seed_recent_messages(character_db, chat_id, 2)
+    legacy = _remember(character_db, f"00{card}", "Prefers grapes.")
+    facts = [{"content": "Prefers grapes."}, {"content": "Plays the guitar."}]
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_orchestrator.chat_api_call", lambda **kw: _envelope(facts))
+    response = test_client.post(
+        f"/api/v1/characters/0{card}/memories/extract",
+        headers=auth_headers,
+        json={"chat_id": chat_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped_duplicates"] == 1
+    (new,) = response.json()["memories"]
+    assert (new["character_id"], new["content"]) == (str(card), "Plays the guitar.")
+    assert character_db.get_persona_memory_entry_by_id(entry_id=new["id"], user_id="1")["persona_id"] == f"char:{card}"
+    all_rows = test_client.get(f"/api/v1/characters/{card}/memories", headers=auth_headers).json()["memories"]
+    assert {row["id"] for row in all_rows} == {legacy, new["id"]}
+
+
+@pytest.mark.asyncio
+async def test_conflicting_profile_card_cannot_receive_new_memory(memory_store) -> None:
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.character_memory import create_character_memory
+    from tldw_Server_API.app.api.v1.schemas.character_memory_schemas import CharacterMemoryCreate
+
+    db = memory_store
+    card = db.add_character_card({"name": "Card"})
+    other = db.add_character_card({"name": "Other"})
+    key = db.create_persona_profile(
+        {"id": f"char:{card}", "user_id": "1", "name": "Conflicting card", "origin_character_id": other}
+    )
+    with pytest.raises(HTTPException) as conflict:
+        await create_character_memory(
+            f"00{card}", CharacterMemoryCreate(content="For card one"), db=db, current_user=SimpleNamespace(id="1")
+        )
+    assert conflict.value.status_code == 409
+    assert db.count_persona_memory_entries(user_id="1", persona_id=key) == 0
