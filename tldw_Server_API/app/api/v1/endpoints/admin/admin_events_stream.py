@@ -92,11 +92,17 @@ class AdminEventBus:
                 if remaining <= 0:
                     deadline = clock() + heartbeat_seconds
                     yield ": heartbeat\n\n"
-                    continue
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    continue
+                    # A slow send can consume another interval. Give one
+                    # buffered event a turn before checking the deadline again.
+                    try:
+                        event = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        continue
+                else:
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        continue
                 if event is None:
                     break
                 yield _sse_format(event.get("event", "update"), event)

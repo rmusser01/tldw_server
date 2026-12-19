@@ -265,3 +265,21 @@ async def test_cancelling_pending_read_propagates_and_unsubscribes(bus: events.A
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(pending, timeout=1)
     assert bus.subscriber_count == 0
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_slow_heartbeat_send_does_not_starve_buffered_events() -> None:
+    """A backpressured transport may take a whole interval to send each frame."""
+    bus = events.AdminEventBus()
+    clock = Mock(return_value=0.0)
+    async with aclosing(bus.stream({"acp"}, clock=clock)) as frames:
+        await frames.__anext__()
+        await bus.publish({"event": "first", "category": "acp"})
+        await bus.publish({"event": "second", "category": "acp"})
+        for index, name in enumerate(("first", "second")):
+            clock.return_value = 15.0 + index * 30
+            assert await frames.__anext__() == ": heartbeat\n\n"
+            clock.return_value += 15.0
+            assert (await frames.__anext__()).startswith(f"event: {name}\n")
+    assert bus.subscriber_count == 0
