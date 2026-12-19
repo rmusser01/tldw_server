@@ -1,6 +1,7 @@
 """Real owner-scoped eligibility and resource lifetime for public output purges."""
 
 import asyncio
+from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -258,7 +259,7 @@ def test_watchlists_read_time_purge_observes_the_same_offsets_and_policy(owner_d
 @pytest.mark.asyncio
 async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_sweeps(monkeypatch, tmp_path, request):
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
-    monkeypatch.setattr(collections, "load_comprehensive_config", lambda: None)
+    monkeypatch.setattr(collections, "load_comprehensive_config", ConfigParser)
     monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda uid: tmp_path / f"{uid}.db")
     acquire = CollectionsDatabase.for_user
     release = collections.release_managed_backend
@@ -291,14 +292,20 @@ async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_s
     monkeypatch.setenv("OUTPUTS_PURGE_ENABLED", "true")
     monkeypatch.setattr(scheduler, "_enumerate_user_ids", lambda: [41, 42, 43])
 
+    # Bound the run independently of successful acquisitions so a failed open cannot spin.
+    sleeps = 0
+
     async def stop_after_two_sweeps(_interval):
-        if len(acquired) == 6:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps == 3:  # Initial delay, then one delay after each sweep.
             raise asyncio.CancelledError
 
     monkeypatch.setattr(scheduler.asyncio, "sleep", stop_after_two_sweeps)
     task = await scheduler.start_outputs_purge_scheduler()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert len(acquired) == 6
     pending[44] = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
         await scheduler._purge_for_user(44, False, 30)
@@ -337,3 +344,82 @@ async def test_real_shared_postgres_pool_survives_scheduled_failure_and_cancella
             assert _artifact(reader, "still-in-service") > 0  # nosec B101
     finally:
         backend.get_pool().close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled", [False, True])
+async def test_purge_streams_bounded_pages_and_resumes_partial_failures(owner_db, monkeypatch, tmp_path, scheduled):
+    """Both entry points must start work before exhausting the scans, even on retry."""
+    import sqlite3
+
+    from tldw_Server_API.app.core.DB_Management import output_purge
+
+    db = owner_db
+    other = CollectionsDatabase.from_backend(42, db.backend)
+    past = "2020-01-01"
+    foreign = _artifact(other, "foreign", retention=past)
+    future = _artifact(db, "future", retention="2099-01-01")
+    ids = [
+        _artifact(db, f"due-{n}", retention=past if n % 3 != 1 else None, deleted_at=past if n % 3 else None)
+        for n in range(27)
+    ]
+    folder = DatabasePaths.get_user_outputs_dir(41)
+    for n in range(len(ids)):
+        (folder / f"due-{n}.md").write_bytes(b"data")
+    monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda uid: tmp_path / "absent.db")
+    monkeypatch.setattr(CollectionsDatabase, "for_user", lambda uid: CollectionsDatabase.from_backend(uid, db.backend))
+    monkeypatch.setattr(CollectionsDatabase, "OUTPUT_PURGE_PAGE_SIZE", 5, raising=False)
+    if db.backend_type == BackendType.SQLITE:
+        pool = db.backend.get_pool()
+        acquire = pool.get_connection
+
+        def limited_connection():
+            conn = acquire()
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+            return conn
+
+        monkeypatch.setattr(pool, "get_connection", limited_connection)
+
+    execute = db.backend.execute
+    finish = output_purge.finish
+    reads = []
+    attempts = []
+    failures = set(ids[::2])
+
+    def observe(query, params=(), *args, **kwargs):
+        assert len(params or ()) <= 10
+        result = execute(query, params, *args, **kwargs)
+        if " AS deadline FROM outputs" in query or "purge_state IS NOT NULL ORDER BY id" in query:
+            reads.append(len(result.rows))
+        return result
+
+    def try_finish(db, output_id, state):
+        attempts.append((output_id, sum(reads)))
+        if output_id in failures:
+            raise RuntimeError("interrupted row removal")
+        return finish(db, output_id, state)
+
+    async def sweep():
+        if scheduled:
+            return await scheduler._purge_for_user(41, True, 30)
+        with _outputs_client(db) as client:
+            response = client.post("/api/v1/outputs/purge", json={"delete_files": True})
+            assert response.status_code == 200
+            return response.json()["removed"], response.json()["files_deleted"]
+
+    monkeypatch.setattr(db.backend, "execute", observe)
+    monkeypatch.setattr(output_purge, "finish", try_finish)
+    assert await sweep() == (len(ids) - len(failures), len(ids))
+    assert max(reads) <= 5 and attempts[0][1] <= 10
+    assert sorted(i for i, _ in attempts) == ids
+    assert not list(folder.glob("due-*.md"))
+    remaining = sorted(failures)
+    failures.clear()
+    reads.clear()
+    attempts.clear()
+    assert await sweep() == (len(remaining), 0)
+    assert max(reads) <= 5 and attempts[0][1] <= 5
+    assert sorted(i for i, _ in attempts) == remaining
+    assert await sweep() == (0, 0)
+    assert other.get_output_artifact(foreign).title == "foreign"
+    assert db.get_output_artifact(future).title == "future"

@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
 from tldw_Server_API.app.services.output_cleanup import purge_candidates
+from tldw_Server_API.app.services.outputs_service import iter_outputs_to_purge
 
 _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -112,33 +113,21 @@ async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> 
 
 def _purge_outputs(cdb: CollectionsDatabase, user_id: int, delete_files: bool, grace_days: int) -> tuple[int, int]:
     now = utc_now_iso()
-    paths: dict[int, str] = {}
-    try:
-        paths.update(cdb.list_due_output_paths(now_iso=now))
-    except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
-        logger.bind(error_type=type(e).__name__).warning(
-            f"outputs_purge: error selecting retention candidates for user {user_id}"
+
+    def scan_failed(kind: str, exc: Exception) -> None:
+        logger.bind(error_type=type(exc).__name__).warning(
+            f"outputs_purge: error selecting {kind} candidates for user {user_id}"
         )
+        event = f"select_{kind}_candidates_failed"
         try:
             get_metrics_registry().increment(
                 "app_exception_events_total",
-                labels={"component": "outputs_purge", "event": "select_retention_candidates_failed"},
+                labels={"component": "outputs_purge", "event": event},
             )
         except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
-            logger.debug("metrics increment failed for select_retention_candidates_failed")
-    try:
-        paths.update(cdb.list_due_output_paths(now_iso=now, soft_deleted_grace_days=grace_days))
-    except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
-        logger.bind(error_type=type(e).__name__).warning(
-            f"outputs_purge: error selecting deleted candidates for user {user_id}"
-        )
-        try:
-            get_metrics_registry().increment(
-                "app_exception_events_total",
-                labels={"component": "outputs_purge", "event": "select_deleted_candidates_failed"},
-            )
-        except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
-            logger.debug("metrics increment failed for select_deleted_candidates_failed")
+            logger.debug(f"metrics increment failed for {event}")
+
+    paths = iter_outputs_to_purge(cdb, now, grace_days, True, on_scan_error=scan_failed)
     return purge_candidates(
         cdb, paths, now_iso=now, grace_days=grace_days, include_retention=True,
         delete_files=delete_files, media_context=managed_media_database,

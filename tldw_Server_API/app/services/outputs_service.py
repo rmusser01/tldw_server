@@ -4,9 +4,11 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Callable, Iterable
+import sqlite3
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from functools import partial
+from heapq import merge
 from pathlib import Path as PathlibPath
 from typing import Any
 
@@ -15,6 +17,7 @@ from jinja2 import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
@@ -520,27 +523,38 @@ def update_output_artifact_db(
         raise
 
 
+def iter_outputs_to_purge(
+    cdb,
+    now_iso: str,
+    soft_deleted_grace_days: int,
+    include_retention: bool,
+    *,
+    on_scan_error: Callable[[str, Exception], None] | None = None,
+) -> Iterator[tuple[int, str]]:
+    """Merge ordered scans lazily, isolating an unavailable source even on later pages."""
+    def scan(kind: str, grace: int | None) -> Iterator[tuple[int, str]]:
+        try:
+            yield from cdb.iter_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=grace)
+        except (*_OUTPUTS_DB_FALLBACK_EXCEPTIONS, DatabaseError, sqlite3.Error) as exc:
+            if on_scan_error is not None:
+                on_scan_error(kind, exc)
+            else:
+                logger.bind(error_type=type(exc).__name__).warning(f"outputs_service.purge: {kind} scan failed")
+
+    deleted = scan("deleted", soft_deleted_grace_days)
+    if not include_retention:
+        return deleted
+    return merge(scan("retention", None), deleted, key=lambda pair: pair[0])
+
+
 def find_outputs_to_purge(
     cdb,
     now_iso: str,
     soft_deleted_grace_days: int,
     include_retention: bool,
 ) -> dict[int, str]:
-    """Return a mapping of output_id -> storage_path for purge candidates.
-
-    Combines retention-based and aged soft-deleted selections.
-    """
-    paths: dict[int, str] = {}
-    if include_retention:
-        try:
-            paths.update(cdb.list_due_output_paths(now_iso=now_iso))
-        except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
-            logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: retention scan failed")
-    try:
-        paths.update(cdb.list_due_output_paths(now_iso=now_iso, soft_deleted_grace_days=soft_deleted_grace_days))
-    except _OUTPUTS_DB_FALLBACK_EXCEPTIONS as exc:
-        logger.bind(error_type=type(exc).__name__).warning("outputs_service.purge: soft-deleted scan failed")
-    return paths
+    """Materialize a mapping for callers that need random access to candidates."""
+    return dict(iter_outputs_to_purge(cdb, now_iso, soft_deleted_grace_days, include_retention))
 
 
 def delete_outputs_by_ids(cdb, user_id: int, ids: list[int]) -> int:
