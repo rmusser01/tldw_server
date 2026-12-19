@@ -29,6 +29,9 @@ use which RBAC scopes, roles, and rate-limit resources.
 - `service.py` builds summaries and high-level map responses.
 - `cache.py` stores computed maps with TTL and route-signature invalidation.
 - `snapshots.py` and `trends.py` record point-in-time summaries for comparison.
+  Trend snapshots replace repeated timestamps per bucket in one transaction.
+  Baselines use the latest record at or before the window start, falling
+  back to the earliest later record. Missing history contributes zero counts.
 - `startup.py` wires collection into app startup when enabled.
 
 ## How It Connects
@@ -53,6 +56,7 @@ use which RBAC scopes, roles, and rate-limit resources.
   `tests/Privileges/test_privilege_schema_aliases.py`.
 - Cache/snapshot behavior: `tests/Privileges/test_privilege_cache.py` and
   `tests/Privileges/test_privilege_snapshot_retention.py`.
+- SQLite and PostgreSQL trend behavior and statement counts: `tests/Privileges/test_privilege_trend_batches.py`.
 
 ## Gotchas
 
