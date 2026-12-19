@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [table and comparison review](PDF_EVIDENCE_BOUNDARIES_REVIEW.md) records three runs per writer on six PDFs. It separates missing evidence from errors in scope, citation support and output length.
+
 The [panel](../../Helper_Scripts/Evals/configs/mandate_15.v1.json) carries the original questions, page fingerprints, expected facts and **frozen, assistant-reviewed grades** for NotebookLM and Luna. The prior Luna run used `e56cabec342`. The file contains no original responses. This familiar panel measures regressions. It cannot establish general superiority, validate new NotebookLM behavior or substitute for independent review.
 
 The [claim preservation review](PDF_CLAIM_PRESERVATION_REVIEW.md) records three passes per model, separate live table checks and all 150 first-attempt grades. Follow the [shared outline procedure](PDF_CORPUS_REVIEW.md) for comparisons with identical summary inputs. Inspect `brief_warnings` alongside the cited passage, condition and requested detail. Keep any revision separate even when the verifier approves it.
