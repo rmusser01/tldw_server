@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.tests.helpers.vector_store_adapter import install_adapter, with_dim
 
 
 @pytest.fixture(autouse=True)
@@ -53,14 +54,10 @@ def client(monkeypatch):
                 pass
 
     fake = FakeAdapter()
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
-    async def fake_adapter_for_user(user, embedding_dim):
-        fake.config.embedding_dim = embedding_dim
-        return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    install_adapter(monkeypatch, with_dim(fake))
     async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         return [[0.0]*fake.config.embedding_dim for _ in texts]
-    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_create_embeddings_batch)
     async def override_user():
         return User(id=1, username='tester', email='e', is_active=True, is_admin=True)
     app.dependency_overrides[get_request_user]=override_user

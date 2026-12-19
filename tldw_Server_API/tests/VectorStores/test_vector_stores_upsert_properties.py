@@ -6,6 +6,7 @@ import uuid
 
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.tests.helpers.vector_store_adapter import install_adapter, with_dim
 
 
 @pytest.fixture(autouse=True)
@@ -51,11 +52,7 @@ def client(monkeypatch):
                 pass
     import types
     fake = FakeAdapter()
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
-    async def fake_adapter_for_user(user, embedding_dim):
-        fake.config.embedding_dim = embedding_dim
-        return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    install_adapter(monkeypatch, with_dim(fake))
 
     async def override_user():
         return User(id=1, username='tester', email='t@e.com', is_active=True, is_admin=True)

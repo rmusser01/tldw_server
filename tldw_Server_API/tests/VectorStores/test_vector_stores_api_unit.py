@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.tests.helpers.vector_store_adapter import install_adapter, with_dim
 
 
 class FakeCollection:
@@ -111,11 +112,7 @@ def client(monkeypatch):
     fake = FakeAdapter()
 
     # override adapter factory
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
-    async def fake_adapter_for_user(user, embedding_dim):
-        fake.config.embedding_dim = embedding_dim
-        return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    install_adapter(monkeypatch, with_dim(fake))
 
     # override user dep
     async def override_user():
@@ -213,7 +210,6 @@ def test_upsert_with_an_admin_denied_default_model_is_a_403(client, monkeypatch)
 
 
 def test_upsert_embeds_with_the_resolved_provider_and_model(client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.vector_stores_openai as vs
     from tldw_Server_API.app.core import config as cfg
 
     seen = []
@@ -222,7 +218,7 @@ def test_upsert_embeds_with_the_resolved_provider_and_model(client, monkeypatch)
         seen.append((list(texts), provider, model_id, kwargs.get('metadata')))
         return [[0.0, 0.0, 0.0, 0.0] for _ in texts]
 
-    monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake)
     monkeypatch.setitem(
         cfg.settings, 'EMBEDDING_CONFIG', {'embedding_provider': 'huggingface', 'embedding_model': _DENIED_MODEL}
     )
