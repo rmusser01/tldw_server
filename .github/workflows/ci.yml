@@ -1476,6 +1476,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_canonical_helpers.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_ingest*.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_list_no_slash_redirect.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_summary_outcomes.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_media_upload_failures.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_original_file_replacement.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py

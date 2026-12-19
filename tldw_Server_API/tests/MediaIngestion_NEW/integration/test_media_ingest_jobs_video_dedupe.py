@@ -256,9 +256,10 @@ async def test_media_ingest_job_second_submit_reuses_existing_media_id_without_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["generated fresh summary", "Error: heating fault", "missing_model", "raised"])
 async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reprocessing(
     monkeypatch,
-    tmp_path, fresh_services
+    tmp_path, fresh_services, outcome
 ):
     from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -310,25 +311,23 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
             "errors": [],
         }
 
-    def _fake_analyze(
-        _api_name,
-        input_data,
-        _custom_prompt=None,
-        _api_key=None,
-        *,
-        system_message=None,
-    ):
-        analyze_calls.append(f"{input_data}|{system_message}")
-        return "generated fresh summary"
+    from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_version
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summary
 
+    def chat(request, timeout=None):
+        analyze_calls.append(request["messages"][0]["content"])
+        if outcome == "raised":
+            raise RuntimeError("private-provider-detail")
+        return {"choices": [{"message": {"content": outcome}, "finish_reason": "stop"}]}
+
+    adapter = SimpleNamespace(chat=chat)
+    monkeypatch.setattr(summary, "get_registry", lambda: SimpleNamespace(get_adapter=lambda _: adapter))
+    monkeypatch.setattr(summary, "load_and_log_configs", lambda: {})
+    monkeypatch.setattr(summary, "resolve_provider_model", lambda *_: None if outcome == "missing_model" else "model")
+    monkeypatch.setattr(summary, "resolve_provider_api_key_from_config", lambda *_: None)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.process_videos",
         _fake_process_videos,
-        raising=True,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze",
-        _fake_analyze,
         raising=True,
     )
 
@@ -370,6 +369,8 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
             details = get_full_media_details_rich(db, int(result["media_id"]))
             assert details is not None
             captured_details.append(details)
+            if user_id == "2":
+                version = get_document_version(db, int(result["media_id"]))
         finally:
             db.close_connection()
 
@@ -378,10 +379,19 @@ async def test_media_ingest_cross_user_dedupe_reuses_transcript_without_reproces
         "processor summary 1"
     )
     assert captured_details[1]["content"]["text"] == "Reusable transcript content."
-    assert captured_details[1]["processing"]["safe_metadata"]["video_lite"]["summary"] == (
-        "generated fresh summary"
-    )
-    assert analyze_calls == ["Reusable transcript content.|None"]
+    video_lite = captured_details[1]["processing"]["safe_metadata"]["video_lite"]
+    if outcome in {"missing_model", "raised"}:
+        assert video_lite["summary_status"] == "failed"
+        assert not video_lite.get("summary")
+        assert not version.get("analysis_content")
+        assert result["warnings"]
+        assert "private-provider-detail" not in str([result, captured_details[1], version])
+    else:
+        assert video_lite["summary_status"] == "ready"
+        assert video_lite["summary"] == outcome
+        assert version["analysis_content"] == outcome
+    expected = "Reusable transcript content.\n\n\n\nSummarize this transcript."
+    assert analyze_calls == ([] if outcome == "missing_model" else [expected])
 
 
 @pytest.mark.asyncio
