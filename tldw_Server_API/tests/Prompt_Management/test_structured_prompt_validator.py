@@ -156,3 +156,25 @@ def test_validator_rejects_unknown_variable_references():
     errors = validate_prompt_definition(definition)
 
     assert [error.code for error in errors] == ["unknown_variable_reference"]
+
+
+@pytest.mark.parametrize("name", [" ", "two words", "hyphen-name", "name.dot", "é", "a/b"])
+def test_unrenderable_variable_names_are_invalid(name):
+    definition = _make_definition(variables=[{"name": name}])
+    definition["blocks"][1]["content"] = "{{" + name + "}}"
+    issue = validate_prompt_definition(definition)[0]
+    assert (issue.code, issue.path) == ("invalid_variable_name", "variables[0].name")
+
+
+def test_template_cannot_leave_an_unsupported_placeholder_as_literal_text():
+    definition = _make_definition()
+    definition["blocks"][1]["content"] = "{{topic}} and {{topic.name}}"
+    issue = validate_prompt_definition(definition)[0]
+    assert (issue.code, issue.path) == ("invalid_variable_reference", "blocks[1].content")
+    definition["blocks"][1]["is_template"] = False
+    assert validate_prompt_definition(definition) == []
+
+
+def test_canonical_names_must_be_unique():
+    definition = _make_definition(variables=[{"name": " topic "}, {"name": "topic"}])
+    assert validate_prompt_definition(definition)[0].code == "duplicate_variable_name"

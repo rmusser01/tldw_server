@@ -1,20 +1,35 @@
 import re
 
-from .models import PromptBlock, PromptDefinition, PromptVariableDefinition
+from .models import (
+    TEMPLATE_VARIABLE_PATTERN,
+    VARIABLE_NAME_PATTERN,
+    PromptBlock,
+    PromptDefinition,
+    PromptVariableDefinition,
+)
 
 _LEGACY_TEMPLATE_PATTERN = re.compile(
-    r"{{\s*([a-zA-Z0-9_]+)\s*}}|\{([a-zA-Z0-9_]+)\}|\$([a-zA-Z0-9_]+)|<([a-zA-Z0-9_]+)>"
+    TEMPLATE_VARIABLE_PATTERN.pattern
+    + rf"|\{{({VARIABLE_NAME_PATTERN})\}}|\$({VARIABLE_NAME_PATTERN})|<({VARIABLE_NAME_PATTERN})>"
 )
 
 
+def _ordered_variables(pattern: re.Pattern[str], *templates: str | None) -> list[str]:
+    """Keep first appearance across the entire input without repeated list searches."""
+    return list(
+        dict.fromkeys(
+            _match_variable_name(match) for template in templates for match in pattern.finditer(template or "")
+        )
+    )
+
+
+def extract_template_variables(template: str) -> list[str]:
+    """The templates endpoint accepts only double-brace placeholders."""
+    return _ordered_variables(TEMPLATE_VARIABLE_PATTERN, template)
+
+
 def extract_legacy_prompt_variables(*templates: str | None) -> list[str]:
-    variables: list[str] = []
-    for template in templates:
-        for match in _LEGACY_TEMPLATE_PATTERN.finditer(template or ""):
-            variable_name = _match_variable_name(match)
-            if variable_name not in variables:
-                variables.append(variable_name)
-    return variables
+    return _ordered_variables(_LEGACY_TEMPLATE_PATTERN, *templates)
 
 
 def normalize_legacy_prompt_template(template: str | None) -> str:

@@ -84,7 +84,10 @@ def _make_recipe_definition_payload() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
+@pytest.mark.parametrize("name", ["input", " input "])
+async def test_structured_prompt_preview_matches_executor_assembly(isolated_db, name):
+    definition = _make_prompt_definition_payload()
+    definition["variables"][0]["name"] = name
     project = isolated_db.create_project(
         name="Structured Preview Project",
         user_id="test-user",
@@ -101,16 +104,14 @@ async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
         name="Structured Preview Prompt",
         prompt_format="structured",
         prompt_schema_version=1,
-        prompt_definition=_make_prompt_definition_payload(),
+        prompt_definition=definition,
         few_shot_examples=[
             {
                 "inputs": {"input": "Indexes"},
                 "outputs": {"answer": "Use the covering index."},
             }
         ],
-        modules_config=[
-            {"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}
-        ],
+        modules_config=[{"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}],
     )
 
     preview_response = await preview_prompt(
@@ -119,16 +120,14 @@ async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
             signature_id=signature["id"],
             prompt_format="structured",
             prompt_schema_version=1,
-            prompt_definition=_make_prompt_definition_payload(),
+            prompt_definition=definition,
             few_shot_examples=[
                 {
                     "inputs": {"input": "Indexes"},
                     "outputs": {"answer": "Use the covering index."},
                 }
             ],
-            modules_config=[
-                {"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}
-            ],
+            modules_config=[{"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}],
             variables={"input": "SQLite FTS"},
         ),
         db=isolated_db,
@@ -218,3 +217,32 @@ async def test_c02_invalid_preview_has_actionable_safe_guidance(isolated_db, sch
     assert caught.value.detail == (  # nosec B101 - Exact fixed guidance also excludes private source/name values.
         "Invalid structured prompt definition. Check schema version, block roles, and declared template variables."
     )
+
+
+def test_strict_execution_matches_assembly_for_legacy_variable_and_version():
+    definition = _make_prompt_definition_payload()
+    definition["variables"][0]["name"] = " input "
+    definition["schema_version"] = "1"
+    stored = {"prompt_format": "structured", "prompt_definition": definition}
+    inputs = {"input": "SQLite FTS", "unused": "ignored"}
+
+    ordinary = PromptExecutor._build_prompt_request(stored, None, inputs)
+    assert PromptExecutor.consumed_fields(stored) == {"input"}
+    strict = PromptExecutor._build_prompt_request(stored, None, inputs, strict=True)
+    assert strict["consumed_inputs"] == {"input": "SQLite FTS"}
+    assert strict["messages"] == ordinary["messages"]
+    assert strict["messages"][-1]["content"] == "Evaluate SQLite FTS"
+    assert definition["variables"][0]["name"] == " input "
+    assert definition["schema_version"] == "1"
+
+
+def test_strict_execution_rejects_unknown_reference_before_expansion():
+    from tldw_Server_API.app.core.Prompt_Management.structured_prompts import StructuredPromptAssemblyError
+
+    definition = _make_prompt_definition_payload()
+    definition["blocks"][-1]["content"] = "Evaluate {{unknown}}"
+    stored = {"prompt_format": "structured", "prompt_definition": definition}
+
+    with pytest.raises(StructuredPromptAssemblyError) as failure:
+        PromptExecutor._build_prompt_request(stored, None, {}, strict=True)
+    assert failure.value.code == "invalid_prompt_definition"

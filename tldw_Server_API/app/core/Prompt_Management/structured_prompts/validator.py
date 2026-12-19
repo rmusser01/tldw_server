@@ -4,11 +4,18 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .models import PromptDefinition, SingleTextRecipeDefinitionV2, ValidationIssue, normalize_recipe_schema_version
+from .models import (
+    TEMPLATE_VARIABLE_PATTERN,
+    VARIABLE_NAME_PATTERN,
+    PromptDefinition,
+    SingleTextRecipeDefinitionV2,
+    ValidationIssue,
+    normalize_recipe_schema_version,
+)
 
 SUPPORTED_SCHEMA_VERSION = 1
 VALID_BLOCK_ROLES = {"system", "developer", "user", "assistant"}
-_TEMPLATE_VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
+_TEMPLATE_TOKEN_PATTERN = re.compile(r"{{[^{}]*}}")
 _XML_SECTION_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
 
 
@@ -21,7 +28,7 @@ def _as_mapping(value: Any) -> Mapping[str, Any]:
 
 
 def validate_prompt_definition(
-    definition: dict[str, Any] | PromptDefinition | SingleTextRecipeDefinitionV2,
+    definition: Mapping[str, Any] | PromptDefinition | SingleTextRecipeDefinitionV2,
 ) -> list[ValidationIssue]:
     """Return stable structural/semantic issues without modifying either schema."""
     payload = normalize_recipe_schema_version(_as_mapping(definition))
@@ -50,9 +57,17 @@ def validate_prompt_definition(
         for index, variable in enumerate(variables):
             if not isinstance(variable, Mapping):
                 continue
-            name = str(variable.get("name") or "").strip()
-            if not name:
-                continue
+            raw_name = variable.get("name")
+            name = raw_name.strip() if isinstance(raw_name, str) else ""
+            if not re.fullmatch(VARIABLE_NAME_PATTERN, name):
+                issues.append(
+                    ValidationIssue(
+                        code="invalid_variable_name",
+                        message="Variable names must contain only ASCII letters, digits and underscores.",
+                        path=f"variables[{index}].name",
+                    )
+                )
+                return issues
             if name in seen_variable_names:
                 issues.append(
                     ValidationIssue(
@@ -98,7 +113,19 @@ def validate_prompt_definition(
 
             if block.get("is_template") is True:
                 content = str(block.get("content") or "")
-                for match in _TEMPLATE_VARIABLE_PATTERN.finditer(content):
+                for token in _TEMPLATE_TOKEN_PATTERN.finditer(content):
+                    match = TEMPLATE_VARIABLE_PATTERN.fullmatch(token.group())
+                    if match is None:
+                        if version == 2:
+                            continue
+                        issues.append(
+                            ValidationIssue(
+                                code="invalid_variable_reference",
+                                message="Use {{name}} with ASCII letters, digits and underscores.",
+                                path=f"blocks[{index}].content",
+                            )
+                        )
+                        break
                     variable_name = match.group(1)
                     if variable_name not in declared_variable_names:
                         issues.append(
