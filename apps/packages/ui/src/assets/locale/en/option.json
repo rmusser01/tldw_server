@@ -1558,6 +1558,7 @@
   "libraryView": "Library View",
   "notes": "Notes",
   "notesSearch": {
+    "timelineJumpToMonth": "Jump to month",
     "requestErrors": {
       "importNotes": "Could not import notes.",
       "refreshAfterImport": "Import finished. Reload Notes to see the latest list.",
@@ -2080,7 +2081,7 @@
     "notebookHelperDefaultAllTags": "Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.",
     "viewModeInboxDescription": "Notes saved from browser capture.",
     "viewModeListDescription": "All your notes in a list you can sort and filter.",
-    "viewModeTimelineDescription": "Notes grouped by the day they last changed.",
+    "viewModeTimelineDescription": "Notes grouped by the month they last changed.",
     "viewModeMoodboardDescription": "Groups of notes you pick by hand.",
     "viewModeGraphDescription": "A map of how your notes link to each other.",
     "viewModeTasksDescription": "Checklist items from all your notes.",
