@@ -77,7 +77,7 @@ class ChatsModule(BaseModule):
         return [
             create_tool_definition(
                 name="chats.search",
-                description="Search conversations (titles) and messages (content).",
+                description="Search filtered chat titles first, then messages. Continue with next_offset while has_more is true.",
                 parameters={
                     "properties": {
                         "query": {"type": "string", "minLength": 1, "maxLength": 1000},
@@ -94,7 +94,10 @@ class ChatsModule(BaseModule):
             ),
             create_tool_definition(
                 name="chats.get",
-                description="Retrieve conversation messages; supports snippet/full or window around a message.",
+                description=(
+                    "Read a text snippet, a full page of up to 1,000 messages, or a window around loc.message_id. "
+                    "Use retrieval.offset with next_offset for full pages. A missing, unknown or foreign anchor is an error."
+                ),
                 parameters={
                     "properties": {
                         "conversation_id": {"type": "string"},
@@ -103,6 +106,7 @@ class ChatsModule(BaseModule):
                             "properties": {
                                 "mode": {"type": "string", "enum": ["snippet", "full", "chunk_with_siblings"], "default": "snippet"},
                                 "snippet_length": {"type": "integer", "minimum": 50, "maximum": 2000, "default": 300},
+                                "offset": {"type": "integer", "minimum": 0, "default": 0},
                                 "max_tokens": {"type": "integer"},
                                 "chars_per_token": {"type": "integer"},
                                 "loc": {"type": "object", "properties": {"message_id": {"type": "string"}}},
@@ -127,13 +131,20 @@ class ChatsModule(BaseModule):
             return await self._get(args, context)
         raise ValueError(f"Unknown tool: {tool_name}")
 
+    @staticmethod
+    def _owner_id(context: Any | None) -> str | None:
+        """Use the authenticated owner before a transport client label."""
+        owner = getattr(context, "user_id", None) or getattr(context, "client_id", None)
+        return str(owner) if owner is not None else None
+
     def _open_db(self, context: Any) -> CharactersRAGDB:
         if context is None or not getattr(context, "db_paths", None):
             raise ValueError("Missing user context for Chats access")
         chacha_path = context.db_paths.get("chacha")
         if not chacha_path:
             raise ValueError("ChaChaNotes DB path not available in context")
-        return CharactersRAGDB(db_path=chacha_path, client_id=f"mcp_chats_{self.config.name}")
+        owner_id = self._owner_id(context)
+        return CharactersRAGDB(db_path=chacha_path, client_id=owner_id or f"mcp_chats_{self.config.name}")
 
     async def _search(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         query: str = args.get("query")
@@ -200,6 +211,8 @@ class ChatsModule(BaseModule):
                 mt = int(retrieval.get("max_tokens"))
                 if mt <= 0:
                     raise ValueError("max_tokens must be a positive integer")
+            if int(retrieval.get("offset", 0)) < 0:
+                raise ValueError("retrieval.offset must be >= 0")
             loc = retrieval.get("loc")
             if loc is not None:
                 if not isinstance(loc, dict):
@@ -233,6 +246,7 @@ class ChatsModule(BaseModule):
             cpt,
             loc,
             conversation_ids_filter,
+            int(retrieval.get("offset", 0)),
         )
 
     @staticmethod
@@ -289,42 +303,22 @@ class ChatsModule(BaseModule):
                     "total_estimated": 0,
                 }
 
-            effective_character_id = character_id
-            if (
-                effective_character_id is None
-                and scoped_char_ids is not None
-                and len(scoped_char_ids) == 1
-            ):
-                effective_character_id = next(iter(scoped_char_ids))
-
-            max_fetch = limit + offset
+            character_ids = {int(character_id)} if character_id is not None else scoped_char_ids
+            client_id = self._owner_id(context) or getattr(db, "client_id", None)
             combined: list[dict[str, Any]] = []
-            convs_raw_len = 0
-            msgs_raw_len = 0
+            message_offset = offset
 
-            # Conversations by title
+            # A combined page consumes titles before applying any residual offset to messages.
             if by in {"both", "title"}:
-                convs = db.search_conversations_by_title(
+                convs = db.conversation_store.search_conversations_by_title(
                     query,
-                    character_id=effective_character_id,
-                    limit=max_fetch,
-                    client_id=getattr(context, "client_id", None),
+                    character_ids=character_ids,
+                    conversation_ids=effective_conv_ids,
+                    limit=offset + limit + 1,
+                    client_id=client_id,
                 )
-                filtered_convs: list[dict[str, Any]] = []
-                for conv in convs:
-                    conv_id = str(conv.get("id") or "")
-                    if effective_conv_ids is not None and conv_id not in effective_conv_ids:
-                        continue
-                    if scoped_char_ids is not None:
-                        try:
-                            conv_char = int(conv.get("character_id"))
-                        except (TypeError, ValueError):
-                            continue
-                        if conv_char not in scoped_char_ids:
-                            continue
-                    filtered_convs.append(conv)
-                convs_raw_len = len(convs)
-                for r in filtered_convs:
+                message_offset = max(0, offset - len(convs))
+                for r in convs[offset:]:
                     combined.append({
                         "id": r.get("id"),
                         "source": "chats",
@@ -342,65 +336,46 @@ class ChatsModule(BaseModule):
                         "loc": {"conversation_id": r.get("id")},
                     })
 
-            # Messages by content
-            if by in {"both", "message"}:
-                msgs = db.search_messages_by_content(query, conversation_id=None, limit=max_fetch)
-                msgs_raw_len = len(msgs)
-                msg_results: list[dict[str, Any]] = []
-                conv_char_cache: dict[str, int | None] = {}
+            if by in {"both", "message"} and len(combined) <= limit:
+                msgs = db.message_store.search_messages_by_content(
+                    query,
+                    character_ids=character_ids,
+                    conversation_ids=effective_conv_ids,
+                    sender=sender,
+                    client_id=client_id,
+                    limit=limit + 1 - len(combined),
+                    offset=message_offset,
+                )
                 for r in msgs:
-                    if sender and (str(r.get("sender") or "").lower() != str(sender).lower()):
-                        continue
-                    conversation_id = str(r.get("conversation_id") or "")
-                    if effective_conv_ids is not None and conversation_id not in effective_conv_ids:
-                        continue
-                    if scoped_char_ids is not None:
-                        if conversation_id not in conv_char_cache:
-                            conv = db.get_conversation_by_id(conversation_id)
-                            if conv is None:
-                                conv_char_cache[conversation_id] = None
-                            else:
-                                try:
-                                    conv_char_cache[conversation_id] = int(conv.get("character_id"))
-                                except (TypeError, ValueError):
-                                    conv_char_cache[conversation_id] = None
-                        conv_char_id = conv_char_cache.get(conversation_id)
-                        if conv_char_id is None or conv_char_id not in scoped_char_ids:
-                            continue
+                    conversation_id = str(r["conversation_id"])
                     content = r.get("content") or ""
-                    msg_results.append({
-                        "id": r.get("id"),
-                        "source": "chats",
-                        "title": None,
-                        "snippet": " ".join(content.split())[:snippet_len],
-                        "uri": f"chats://{conversation_id}#{r.get('id')}",
-                        "score": 1.0,
-                        "score_type": "fts",
-                        "created_at": r.get("timestamp"),
-                        "last_modified": r.get("last_modified"),
-                        "version": r.get("version"),
-                        "tags": None,
-                        "conversation_id": conversation_id,
-                        "message_id": r.get("id"),
-                        "sender": r.get("sender"),
-                        "character_id": conv_char_cache.get(conversation_id),
-                        "loc": {"conversation_id": conversation_id, "message_id": r.get("id")},
-                    })
-                    if len(msg_results) >= max_fetch:
-                        break
-                combined.extend(msg_results)
+                    combined.append(
+                        {
+                            "id": r.get("id"),
+                            "source": "chats",
+                            "title": None,
+                            "snippet": " ".join(content.split())[:snippet_len],
+                            "uri": f"chats://{conversation_id}#{r.get('id')}",
+                            "score": 1.0,
+                            "score_type": "fts",
+                            "created_at": r.get("timestamp"),
+                            "last_modified": r.get("last_modified"),
+                            "version": r.get("version"),
+                            "tags": None,
+                            "conversation_id": conversation_id,
+                            "message_id": r.get("id"),
+                            "sender": r.get("sender"),
+                            "character_id": r.get("character_id"),
+                            "loc": {"conversation_id": conversation_id, "message_id": r.get("id")},
+                        }
+                    )
 
-            sliced = combined[offset: offset + limit]
-            has_more = len(combined) > (offset + limit)
-            if not has_more and (convs_raw_len >= max_fetch or msgs_raw_len >= max_fetch):
-                has_more = True
-            next_offset = (offset + len(sliced)) if has_more else None
-
+            has_more = len(combined) > limit
             return {
-                "results": sliced,
+                "results": combined[:limit],
                 "has_more": has_more,
-                "next_offset": next_offset,
-                "total_estimated": len(combined),
+                "next_offset": offset + limit if has_more else None,
+                "total_estimated": offset + len(combined) if combined else 0,
             }
         finally:
             try:
@@ -420,6 +395,7 @@ class ChatsModule(BaseModule):
         cpt: int,
         loc: dict[str, Any],
         conversation_ids_filter: Any,
+        offset: int = 0,
     ) -> dict[str, Any]:
         db = self._open_db(context)
         try:
@@ -432,7 +408,8 @@ class ChatsModule(BaseModule):
                 raise PermissionError("Conversation access denied by persona scope")
 
             conv = db.get_conversation_by_id(conversation_id)
-            if not conv:
+            client_id = self._owner_id(context) or getattr(db, "client_id", None)
+            if not conv or (client_id is not None and str(conv.get("client_id")) != client_id):
                 raise ValueError(f"Conversation not found: {conversation_id}")
 
             scoped_char_ids = self._to_int_set(get_explicit_scope_ids(context, "character_id"))
@@ -443,7 +420,6 @@ class ChatsModule(BaseModule):
                     conversation_character_id = None
                 if conversation_character_id not in scoped_char_ids:
                     raise PermissionError("Conversation access denied by persona scope")
-            messages = db.get_messages_for_conversation(conversation_id, limit=1000, offset=0, order_by_timestamp="ASC")
 
             meta = {
                 "id": conversation_id,
@@ -461,66 +437,67 @@ class ChatsModule(BaseModule):
                 "loc": None,
             }
 
-            def _estimate_tokens(s: str) -> int:
-                return max(1, (len(s) + cpt - 1) // cpt)
-
             if mode == "full":
-                body = "\n".join([f"{m.get('sender')}: {m.get('content','')}" for m in messages])
-                return {"meta": meta, "content": body, "attachments": messages}
+                page_size = 1000
+                messages = db.get_messages_for_conversation(conversation_id, limit=page_size, offset=offset)
+                # Check for a next row without loading that turn's text or attachments.
+                has_more = len(messages) == page_size and bool(
+                    db.message_store.message_text_lengths(conversation_id, limit=1, offset=offset + page_size)
+                )
+                body = "\n".join(f"{m.get('sender')}: {m.get('content', '')}" for m in messages)
+                return {
+                    "meta": meta,
+                    "content": body,
+                    "attachments": messages,
+                    "has_more": has_more,
+                    "next_offset": offset + page_size if has_more else None,
+                }
 
-            if mode == "chunk_with_siblings" and messages:
-                anchor_id = None
-                try:
-                    if isinstance(loc, dict) and loc.get("message_id"):
-                        anchor_id = str(loc.get("message_id"))
-                except (AttributeError, TypeError, ValueError):
-                    anchor_id = None
-                anchor_index = 0
-                if anchor_id:
-                    for i, m in enumerate(messages):
-                        if str(m.get("id")) == anchor_id:
-                            anchor_index = i
+            if mode == "chunk_with_siblings":
+                anchor_id = loc.get("message_id")
+                if not anchor_id:
+                    raise ValueError("retrieval.loc.message_id is required for a message window")
+                position = db.message_store.message_position(conversation_id, anchor_id)
+                if position is None:
+                    raise ValueError("Message not found in conversation")
+                budget = int(max_tokens) if max_tokens is not None else None
+                # Each turn costs at least one token, including the anchor.
+                radius = 5 if budget is None else budget - 1
+                start = max(0, position - radius)
+                anchor_index = position - start
+                count = anchor_index + 1 + radius
+                if budget is not None:
+                    lengths = db.message_store.message_text_lengths(conversation_id, limit=count, offset=start)
+                    if anchor_index >= len(lengths):
+                        raise ValueError("Message not found in conversation")
+                    costs = [max(1, (length + cpt - 1) // cpt) for length in lengths]
+                    remaining = budget - costs[anchor_index]
+                    left = right = anchor_index
+                    # Expand greedily, preferring the previous turn in a tie.
+                    while remaining > 0:
+                        before = remaining
+                        if left > 0 and costs[left - 1] <= remaining:
+                            left -= 1
+                            remaining -= costs[left]
+                        if right + 1 < len(costs) and costs[right + 1] <= remaining:
+                            right += 1
+                            remaining -= costs[right]
+                        if remaining == before:
                             break
-                # Greedy expand around anchor under token budget
-                selected = [anchor_index]
-                budget = int(max_tokens) if isinstance(max_tokens, (int, float)) else None
-                if budget is None:
-                    # default window of 5 messages each side
-                    w = 5
-                    left = max(0, anchor_index - w)
-                    right = min(len(messages), anchor_index + w + 1)
-                    span = messages[left:right]
-                else:
-                    current = _estimate_tokens(messages[anchor_index].get("content") or "")
-                    left = anchor_index - 1
-                    right = anchor_index + 1
-                    while True:
-                        progressed = False
-                        if left >= 0:
-                            t_add = _estimate_tokens(messages[left].get("content") or "")
-                            if current + t_add <= budget:
-                                selected.insert(0, left)
-                                current += t_add
-                                left -= 1
-                                progressed = True
-                        if right < len(messages):
-                            t_add = _estimate_tokens(messages[right].get("content") or "")
-                            if current + t_add <= budget:
-                                selected.append(right)
-                                current += t_add
-                                right += 1
-                                progressed = True
-                        if not progressed:
-                            break
-                    span = [messages[i] for i in selected]
-                body = "\n".join([f"{m.get('sender')}: {m.get('content','')}" for m in span])
-                meta["loc"] = {"conversation_id": conversation_id, "message_index": anchor_index, "message_id": messages[anchor_index].get("id")}
+                    start += left
+                    count = right - left + 1
+
+                span = db.get_messages_for_conversation(conversation_id, limit=count, offset=start)
+                # A concurrent edit can shift the anchor between lookups.
+                if position - start >= len(span) or span[position - start]["id"] != anchor_id:
+                    raise ValueError("Message not found in conversation")
+                body = "\n".join(f"{m.get('sender')}: {m.get('content', '')}" for m in span)
+                meta["loc"] = {"conversation_id": conversation_id, "message_index": position, "message_id": anchor_id}
                 return {"meta": meta, "content": body, "attachments": span}
 
-            # snippet default: title or first message excerpt
-            if messages:
-                first = messages[0]
-                meta["snippet"] = (first.get("content") or "")[:snippet_len]
+            excerpt = db.message_store.first_message_excerpt(conversation_id, snippet_len)
+            if excerpt is not None:
+                meta["snippet"] = excerpt
             return {"meta": meta, "content": meta["snippet"], "attachments": None}
         finally:
             try:

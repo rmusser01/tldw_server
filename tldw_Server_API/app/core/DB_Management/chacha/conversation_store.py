@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     sqlite_note_search_match,
     uses_search_operators,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.chat_search_scope import chat_scope_filters
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets import (
     build_match_snippet,
     extract_search_terms,
@@ -2281,11 +2282,19 @@ class ConversationStore:
         limit: int = 10,
         offset: int = 0,
         client_id: str | None = None,
+        *,
+        conversation_ids: set[str] | None = None,
+        character_ids: set[int] | None = None,
     ) -> list[dict[str, Any]]:
         if not title_query.strip():
             logger.warning("Empty title_query provided for conversation search. Returning empty list.")
             return []
 
+        scope_filters, scope_params = chat_scope_filters(
+            postgres=self._ctx.backend_type == BackendType.POSTGRESQL,
+            conversation_ids=conversation_ids,
+            character_ids=character_ids,
+        )
         client_filter = self._ctx.client_id if client_id is None else client_id
         normalized_character_scope = self._normalize_conversation_character_scope(character_scope)
 
@@ -2316,8 +2325,8 @@ class ConversationStore:
                 WHERE c.deleted = FALSE
                   AND c.conversations_fts_tsv @@ to_tsquery('english', ?)
             """
-            params_list: list[Any] = [tsquery, tsquery]
-            filters: list[str] = []
+            params_list: list[Any] = [tsquery, tsquery, *scope_params]
+            filters = scope_filters
             if character_id is not None:
                 filters.append("c.character_id = ?")
                 params_list.append(character_id)
@@ -2358,8 +2367,8 @@ class ConversationStore:
             )
             return []
 
-        filters: list[str] = ["conversations_fts MATCH ?", "c.deleted = 0"]
-        params_filters: list[Any] = [sqlite_fts_query]
+        filters: list[str] = ["conversations_fts MATCH ?", "c.deleted = 0", *scope_filters]
+        params_filters: list[Any] = [sqlite_fts_query, *scope_params]
         if character_id is not None:
             filters.append("c.character_id = ?")
             params_filters.append(character_id)
@@ -2621,7 +2630,7 @@ class ConversationStore:
                 )
                 params.extend([tsquery, tsquery])
             joins.append(
-                "LEFT JOIN ("
+                "LEFT JOIN ("  # nosec B608 - fixed owner clause, query and client ID bound separately
                 "SELECT m.conversation_id AS conversation_id, "
                 "(ARRAY_AGG(m.id ORDER BY m.timestamp ASC, m.id ASC))[1] AS match_ref "
                 "FROM messages m "
@@ -2644,7 +2653,7 @@ class ConversationStore:
                 )
                 params.append(self._resolve_sqlite_fts_match_query("conversations_fts", query))
             joins.append(
-                "LEFT JOIN ("
+                "LEFT JOIN ("  # nosec B608 - fixed owner clause, query and client ID bound separately
                 "SELECT m.conversation_id AS conversation_id, MIN(m.rowid) AS match_ref "
                 "FROM messages_fts "
                 "JOIN messages m ON m.rowid = messages_fts.rowid "

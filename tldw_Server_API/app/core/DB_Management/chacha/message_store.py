@@ -32,6 +32,8 @@ from tldw_Server_API.app.core.Chat.history_selection_schemas import (
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.chat_search_scope import chat_scope_filters
+from tldw_Server_API.app.core.DB_Management.chacha.quiz_evidence_read import STRIP_CHARS
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     BackendType,
@@ -3005,6 +3007,52 @@ class MessageStore:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
 
+    def first_message_excerpt(self, conversation_id: str, length: int) -> str | None:
+        """Project only the first live text excerpt, skipping attachment-only turns."""
+        row = self._ctx.execute_query(
+            """
+            SELECT SUBSTR(LTRIM(m.content, ?), 1, ?) AS excerpt
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND c.deleted = FALSE AND m.deleted = FALSE
+              AND LTRIM(m.content, ?) <> ''
+            ORDER BY m.timestamp, m.last_modified, m.id LIMIT 1
+            """,
+            (STRIP_CHARS, length, conversation_id, STRIP_CHARS),
+            read_only=True,
+        ).fetchone()
+        return row["excerpt"] if row else None
+
+    def message_position(self, conversation_id: str, message_id: str) -> int | None:
+        """Locate a live anchor in exactly the order used by get_messages_for_conversation."""
+        row = self._ctx.execute_query(
+            """
+            SELECT (
+                SELECT COUNT(*) FROM messages m
+                WHERE m.conversation_id = a.conversation_id AND m.deleted = FALSE
+                  AND (m.timestamp, m.last_modified, m.id) < (a.timestamp, a.last_modified, a.id)
+            ) AS ordinal
+            FROM messages a JOIN conversations c ON c.id = a.conversation_id
+            WHERE a.id = ? AND a.conversation_id = ? AND a.deleted = FALSE AND c.deleted = FALSE
+            """,
+            (message_id, conversation_id),
+            read_only=True,
+        ).fetchone()
+        return int(row["ordinal"]) if row else None
+
+    def message_text_lengths(self, conversation_id: str, *, limit: int, offset: int) -> list[int]:
+        """Measure candidate turns in conversation order without fetching text or attachments."""
+        rows = self._ctx.execute_query(
+            """
+            SELECT LENGTH(m.content) AS chars
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.conversation_id = ? AND c.deleted = FALSE AND m.deleted = FALSE
+            ORDER BY m.timestamp, m.last_modified, m.id LIMIT ? OFFSET ?
+            """,
+            (conversation_id, limit, offset),
+            read_only=True,
+        ).fetchall()
+        return [int(row["chars"] or 0) for row in rows]
+
     def get_recent_memory_messages(
         self, conversation_id: str, limit: int, *, conversation_client_id: str,
     ) -> list[dict[str, Any]]:
@@ -3606,6 +3654,11 @@ class MessageStore:
         conversation_id: str | None = None,
         limit: int = 10,
         offset: int = 0,
+        *,
+        conversation_ids: set[str] | None = None,
+        character_ids: set[int] | None = None,
+        sender: str | None = None,
+        client_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """
         Searches messages by content using FTS.
@@ -3617,6 +3670,10 @@ class MessageStore:
         Args:
             content_query: The search term for content. Supports FTS query syntax.
             conversation_id: Optional conversation UUID to filter results.
+            conversation_ids: Allowed conversations, intersected with conversation_id.
+            character_ids: Allowed parent characters.
+            sender: Optional case-insensitive sender.
+            client_id: Additional parent client restriction.
             limit: Maximum number of results. Defaults to 10.
             offset: Number of matching rows to skip. Defaults to 0.
 
@@ -3626,14 +3683,33 @@ class MessageStore:
         Raises:
             CharactersRAGDBError: For database search errors.
         """
-        if self._ctx.backend_type == BackendType.POSTGRESQL:
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        filters, values = chat_scope_filters(
+            postgres=postgres, conversation_ids=conversation_ids, character_ids=character_ids
+        )
+        if conversation_id:
+            filters.append("m.conversation_id = ?")
+            values.append(conversation_id)
+        if client_id is not None:
+            filters.append("c.client_id = ?")
+            values.append(client_id)
+        if sender is not None:
+            if postgres:
+                filters.append("LOWER(m.sender) = LOWER(?)")
+            else:
+                # SQLite LOWER handles ASCII only. Preserve the existing Python lower semantics.
+                self._ctx.get_connection().create_function("chat_sender_lower", 1, str.lower, deterministic=True)
+                filters.append("chat_sender_lower(m.sender) = ?")
+            values.append(sender if postgres else sender.lower())
+
+        if postgres:
             tsquery = FTSQueryTranslator.normalize_query(content_query, 'postgresql')
             if not tsquery:
                 logger.debug("Message content query normalized to empty tsquery for input '{}'", content_query)
                 return []
 
             base_query = [
-                "SELECT m.*, c.title AS conversation_title, ts_rank(m.messages_fts_tsv, to_tsquery('english', ?)) AS rank",
+                "SELECT m.*, c.character_id, c.title AS conversation_title, ts_rank(m.messages_fts_tsv, to_tsquery('english', ?)) AS rank",
                 "FROM messages m",
                 "JOIN conversations c ON c.id = m.conversation_id",
                 "WHERE m.deleted = FALSE",
@@ -3642,11 +3718,11 @@ class MessageStore:
             ]
             params_list: list[Any] = [tsquery, self._ctx.client_id, tsquery]
 
-            if conversation_id:
-                base_query.append("AND m.conversation_id = ?")
-                params_list.append(conversation_id)
+            if filters:
+                base_query.append("AND " + " AND ".join(filters))
+                params_list.extend(values)
 
-            base_query.append("ORDER BY rank DESC, m.last_modified DESC")
+            base_query.append("ORDER BY rank DESC, m.last_modified DESC, m.id ASC")
             base_query.append("LIMIT ? OFFSET ?")
             params_list.extend([limit, offset])
 
@@ -3662,7 +3738,7 @@ class MessageStore:
         if not safe_search_term.strip():
             return []
         base_query = """
-                     SELECT m.*, c.title AS conversation_title
+                     SELECT m.*, c.character_id, c.title AS conversation_title
                      FROM messages_fts, messages m
                      JOIN conversations c ON c.id = m.conversation_id
                      WHERE messages_fts.rowid = m.rowid \
@@ -3671,11 +3747,11 @@ class MessageStore:
                        AND c.deleted = FALSE \
                      """
         params_list = [safe_search_term]
-        if conversation_id:
-            base_query += " AND m.conversation_id = ?"
-            params_list.append(conversation_id)
+        if filters:
+            base_query += " AND " + " AND ".join(filters)
+            params_list.extend(values)
 
-        base_query += " ORDER BY bm25(messages_fts) ASC, m.last_modified DESC LIMIT ? OFFSET ?"
+        base_query += " ORDER BY bm25(messages_fts) ASC, m.last_modified DESC, m.id ASC LIMIT ? OFFSET ?"
         params_list.extend([limit, offset])
 
         try:

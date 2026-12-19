@@ -18,25 +18,33 @@ from tldw_Server_API.app.core.MCP_unified.protocol import RequestContext
 
 class _ChatsScopeDB:
     def __init__(self) -> None:
+        self.conversation_store = self
+        self.message_store = self
         self._conversations = {
             "conv_a": {"id": "conv_a", "title": "A", "character_id": 1, "created_at": None, "last_modified": None, "version": 1},
             "conv_b": {"id": "conv_b", "title": "B", "character_id": 2, "created_at": None, "last_modified": None, "version": 1},
         }
 
-    def search_conversations_by_title(self, _query: str, character_id: int | None = None, limit: int = 10, client_id: Any = None):
-        rows = list(self._conversations.values())
-        if character_id is not None:
-            rows = [r for r in rows if int(r.get("character_id") or 0) == int(character_id)]
-        return rows[:limit]
+    def search_conversations_by_title(self, _query, *, character_ids, conversation_ids, limit, client_id):
+        return [
+            row
+            for row in self._conversations.values()
+            if (character_ids is None or row["character_id"] in character_ids)
+            and (conversation_ids is None or row["id"] in conversation_ids)
+        ][:limit]
 
-    def search_messages_by_content(self, _query: str, conversation_id: str | None = None, limit: int = 10):
-        rows = [
-            {"id": "m_a", "conversation_id": "conv_a", "content": "hello a", "sender": "user", "timestamp": None, "last_modified": None, "version": 1},
-            {"id": "m_b", "conversation_id": "conv_b", "content": "hello b", "sender": "user", "timestamp": None, "last_modified": None, "version": 1},
+    def search_messages_by_content(self, query, *, limit, offset, sender, **filters):
+        conversations = self.search_conversations_by_title(query, limit=limit + offset, **filters)
+        return [
+            {
+                "id": "message-" + row["id"],
+                "conversation_id": row["id"],
+                "character_id": row["character_id"],
+                "content": "hello",
+                "sender": "user",
+            }
+            for row in conversations[offset:]
         ]
-        if conversation_id is not None:
-            rows = [r for r in rows if str(r.get("conversation_id")) == str(conversation_id)]
-        return rows[:limit]
 
     def get_conversation_by_id(self, conversation_id: str):
         return self._conversations.get(str(conversation_id))
