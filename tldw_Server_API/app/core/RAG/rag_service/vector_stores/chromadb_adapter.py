@@ -12,6 +12,7 @@ from typing import Any, Literal, Optional, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import parse_vector_dimension
 from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
@@ -466,6 +467,25 @@ class ChromaDBAdapter(VectorStoreAdapter):
         if not self._initialized:
             await self.initialize()
         self._require_manager().get_collection(collection_name)
+
+    async def get_collection_dimensions(self, collection_name: str) -> tuple[int | None, int | None]:
+        """Read declaration and stored width independently, without creating a collection."""
+        manager = self._require_manager()
+
+        def inspect_dimensions() -> tuple[int | None, int | None]:
+            collection = manager.client.get_collection(name=collection_name)
+            metadata = collection.metadata or {}
+            declared = metadata.get("embedding_dimension")
+            width = parse_vector_dimension(declared)
+            if not collection.count():
+                return width, None
+            sample = collection.get(limit=1, include=["embeddings"])
+            vectors = sample.get("embeddings")
+            if vectors is None or len(vectors) != 1:
+                raise ValueError("Could not verify stored vector width")
+            return width, len(vectors[0])
+
+        return await asyncio.to_thread(inspect_dimensions)
 
     async def get_collection_stats(self, collection_name: str) -> dict[str, Any]:
         """

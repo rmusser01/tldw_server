@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import pathlib
 import re
 import time
 import uuid
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import anyio
 import tiktoken
@@ -42,7 +43,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_s
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import (
     MediaDbSession,
 )
+from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import (
+    InvalidVectorDimension,
+    parse_vector_dimension,
+)
 from tldw_Server_API.app.core.Embeddings.chroma_results import vector_page_items
+from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
 from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
     count_batches,
 )
@@ -138,7 +144,11 @@ async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any
 
     model, resolved_provider = _resolve_model_and_provider(model_id, provider)
     uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
-    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    result = await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    vectors = validated_embedding_vectors(result, expected=len(texts))
+    if vectors is None:
+        raise HTTPException(502, detail="Embedding provider returned an invalid vector batch")
+    return vectors
 
 
 router = APIRouter(
@@ -155,13 +165,6 @@ except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
 # In-memory store dimension registry (authoritative if present)
 _STORE_DIMENSIONS: dict[str, int] = {}
 _CREATED_NAMES_BY_USER: dict[str, set[str]] = {}
-
-
-def _as_int(val: Any | None) -> int | None:
-    try:
-        return int(val) if val is not None else None
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        return None
 
 
 # ==========================
@@ -671,162 +674,132 @@ async def delete_vector_store(
     return {"id": store_id, "deleted": True}
 
 
+class _StoreDimensionError(HTTPException):
+    """Public dimension errors that can also be included in an import receipt."""
+
+
+async def _store_dimension(adapter: VectorStoreAdapter, store_id: str) -> int | None:
+    """Prefer durable declarations and reject contradictory evidence before vector I/O."""
+    try:
+        inspect_dimensions = getattr(adapter, "get_collection_dimensions", None)
+        if inspect_dimensions is not None:
+            declared, observed = await inspect_dimensions(store_id)
+        elif not hasattr(adapter, "get_collection_stats"):
+            return _STORE_DIMENSIONS.get(store_id)
+        else:
+            # Adapters without a native width probe expose declarations in metadata.
+            stats = await adapter.get_collection_stats(store_id)
+            declared = parse_vector_dimension((stats.get("metadata") or {}).get("embedding_dimension"))
+            observed = parse_vector_dimension(stats.get("dimension")) if stats.get("count") else None
+    except InvalidVectorDimension as exc:
+        raise _StoreDimensionError(409, detail="Invalid vector store dimensions") from exc
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
+        raise _StoreDimensionError(503, detail="Could not verify vector store dimensions") from exc
+
+    if declared is None:
+        declared = _STORE_DIMENSIONS.get(store_id)
+    if (declared is not None and declared <= 0) or (observed is not None and observed <= 0):
+        raise _StoreDimensionError(409, detail="Invalid vector store dimensions")
+    if declared is not None and observed is not None and declared != observed:
+        raise _StoreDimensionError(409, detail="Stored vectors disagree with the declared dimension")
+    return declared or observed
+
+
+class _UpsertResult(TypedDict):
+    """The successfully acknowledged vector identifiers and count."""
+
+    upserted: int
+    ids: list[str]
+
+
+class _InputTooLong(HTTPException):
+    """Keep token errors flat on both routes while recording the batch failure."""
+
+    def response(self) -> JSONResponse:
+        return JSONResponse(status_code=self.status_code, content=self.detail)
+
+
+def _upsert_embedding_target(inputs: list[tuple[int, str]]) -> tuple[str, str]:
+    """Validate original record positions before opening the vector store."""
+    config = settings.get("EMBEDDING_CONFIG", {})
+    models = _allowed_models()
+    model = (
+        models[0] if models else config.get("default_model_id") or config.get("embedding_model") or "text-embedding-3-small"
+    )
+    provider = config.get("embedding_provider", "openai")
+    providers = _allowed_providers()
+    max_tokens = _get_model_max_tokens(provider, model)
+    if providers:
+        limits = [max_tokens, *(_get_model_max_tokens(p, model) for p in providers)]
+        max_tokens = min((n for n in limits if isinstance(n, int) and n > 0), default=max_tokens)
+        provider = providers[0]
+
+    too_long = []
+    for index, text in inputs:
+        tokens = _count_tokens(text, model)
+        if tokens > max_tokens:
+            too_long.append({"index": index, "tokens": tokens})
+    if too_long:
+        raise _InputTooLong(
+            status_code=400,
+            detail={
+                "error": "input_too_long",
+                "message": f"One or more inputs exceed max tokens {max_tokens} for model {model}",
+                "details": too_long,
+            },
+        )
+    if models is not None and not _model_allowed(model, models):
+        raise HTTPException(status_code=403, detail=f"Model '{model}' is not allowed for embeddings")
+    if providers is not None and provider.lower() not in providers:
+        raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
+    return provider, model
+
+
 @router.post("/vector_stores/{store_id}/vectors")
 async def upsert_vectors(
     store_id: str = Path(...),
     payload: UpsertVectorsRequest = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    # Pre-scan records for first provided values length (helps infer dim for empty stores)
+    try:
+        return await _upsert_vectors(store_id, payload, current_user)
+    except _InputTooLong as exc:
+        return exc.response()
+
+
+async def _upsert_vectors(store_id: str, payload: UpsertVectorsRequest, current_user: User) -> _UpsertResult:
+    """Validate the entire write before passing aligned columns to the adapter."""
     first_values_len: int | None = None
-    for rec in (payload.records or []):
-        if rec.values is not None:
-            first_values_len = len(rec.values)
-            break
+    inputs: list[tuple[int, str]] = []
+    for index, record in enumerate(payload.records):
+        if record.values is not None:
+            if not record.values or not all(math.isfinite(value) for value in record.values):
+                raise HTTPException(400, detail="Vector values must be non-empty and finite")
+            if first_values_len is None:
+                first_values_len = len(record.values)
+        elif record.content:
+            inputs.append((index, record.content))
+        else:
+            raise HTTPException(400, detail="Each record requires 'values' or 'content'")
+    if inputs:
+        provider, model_id = _upsert_embedding_target(inputs)
 
     # Resolve known store dimension from in-memory registry first
-    registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
+    registry_dim = _STORE_DIMENSIONS.get(store_id)
 
     # Initialize adapter preferring the known/store dimension when available
     adapter = await _get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
     await adapter.initialize()
 
-    # Fetch stats (may be from real or fake adapter). Be tolerant if collection isn't created yet.
-    try:
-        stats = await adapter.get_collection_stats(store_id)
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        stats = {"dimension": registry_dim or 1536, "metadata": {}, "count": 0}
-    stats_dim = _as_int(stats.get("dimension"))
-    stats_md = stats.get("metadata", {}) or {}
+    dim = await _store_dimension(adapter, store_id) or first_values_len
 
-    # If registry missing but metadata contains embedding_dimension, capture it
-    if registry_dim is None:
-        try:
-            md_dim = _as_int(stats_md.get("embedding_dimension"))
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            md_dim = None
-        if md_dim and md_dim > 0:
-            registry_dim = md_dim
-            with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
-                _STORE_DIMENSIONS[store_id] = md_dim
+    for record in payload.records:
+        if record.values is not None and len(record.values) != dim:
+            raise HTTPException(400, detail=f"Vector length {len(record.values)} != expected {dim}")
 
-    # Determine emptiness robustly
-    is_empty: bool | None = None
-    try:
-        coll = adapter.manager.get_or_create_collection(store_id)
-        try:
-            cnt = coll.count()
-            is_empty = (cnt == 0)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            is_empty = None
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        is_empty = None
-    if is_empty is None:
-        try:
-            is_empty = bool(stats.get("count", 0) == 0)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            is_empty = False
-
-    # Enforce store dimension from registry always; enforce stats only when collection is non-empty
-    if first_values_len is not None:
-        if registry_dim is not None and registry_dim != 1536 and first_values_len != registry_dim:
-            raise HTTPException(400, detail=f"Vector length {first_values_len} != expected {registry_dim}")
-        elif (registry_dim is None) and (not is_empty) and (stats_dim is not None) and stats_dim != 1536 and first_values_len != stats_dim:
-            raise HTTPException(400, detail=f"Vector length {first_values_len} != expected {stats_dim}")
-
-    # Final target dimension:
-    # - If registry exists, use it
-    # - Else if non-empty and stats gives a concrete dim (not generic), use stats
-    # - Else prefer the provided first vector length (if given)
-    # - Else fall back to default 1536
-    # Resolve final dim with special-case for generic 1536 on empty stores
-    if registry_dim is not None and registry_dim != 1536:
-        dim = registry_dim
-    elif (not is_empty) and (stats_dim is not None) and stats_dim != 1536:
-        dim = stats_dim
-    elif first_values_len is not None:
-        dim = first_values_len
-    else:
-        dim = 1536
-
-    # Ensure adapter config matches the resolved dimension
-    if getattr(adapter, 'config', None) and getattr(adapter.config, 'embedding_dim', None) != dim:
-        adapter = await _get_adapter_for_user(current_user, dim)
-        await adapter.initialize()
-
-    # Prepare buffers
-    ids: list[str] = []
-    vectors: list[list[float]] = []
-    documents: list[str] = []
-    metadatas: list[dict[str, Any]] = []
-
-    # Support content->embed via local embedding pipeline if needed
-    texts_to_embed: list[str] = []
-    text_indices: list[int] = []
-
-    for idx, rec in enumerate(payload.records):
-        rid = rec.id or f"vec_{uuid.uuid4().hex[:24]}"
-        ids.append(rid)
-        # Ensure non-empty metadata dict per record
-        meta = rec.metadata if rec.metadata and isinstance(rec.metadata, dict) and len(rec.metadata) > 0 else {"source": "api"}
-        metadatas.append(meta)
-        if rec.values is not None:
-            if len(rec.values) != dim:
-                raise HTTPException(400, detail=f"Vector length {len(rec.values)} != expected {dim}")
-            vectors.append(rec.values)
-            documents.append(rec.content or "")
-        elif rec.content:
-            texts_to_embed.append(rec.content)
-            text_indices.append(idx)
-            # placeholder; will fill after embedding
-            vectors.append([0.0] * dim)
-            documents.append(rec.content)
-        else:
-            raise HTTPException(400, detail="Each record requires 'values' or 'content'")
-
-    if texts_to_embed:
-        # Build app config for embedding create using default settings
-        embedding_settings = settings.get("EMBEDDING_CONFIG", {})
-        # Model/provider from settings; prefer explicit allowlists if provided
-        model_id = embedding_settings.get("default_model_id") or embedding_settings.get("embedding_model") or "text-embedding-3-small"
-        provider = embedding_settings.get("embedding_provider", "openai")
-        mods_hint = _allowed_models()
-        if mods_hint and len(mods_hint) > 0:
-            model_id = mods_hint[0]
-
-        # Token length checks first (do not block on allowlist). If policy lists exist,
-        # use the strictest max token value among configured provider and allowed providers.
-        max_tokens = _get_model_max_tokens(provider, model_id)
-        provs = _allowed_providers()
-        if provs:
-            try:
-                candidates = [max_tokens] + [_get_model_max_tokens(p, model_id) for p in provs]
-                max_tokens = min([t for t in candidates if isinstance(t, int) and t > 0])
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                pass
-        too_long: list[tuple[int, int]] = []
-        for idx, tx in enumerate(texts_to_embed):
-            tok = _count_tokens(tx, model_id)
-            if tok > max_tokens:
-                too_long.append((idx, tok))
-        if too_long:
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "error": "input_too_long",
-                    "message": f"One or more inputs exceed max tokens {max_tokens} for model {model_id}",
-                    "details": [{"index": i, "tokens": tok} for (i, tok) in too_long]
-                }
-            )
-        # Now enforce allowlist after token validation
-        # Choose provider from allowlist for this request to avoid policy failures on short content
-        if provs and len(provs) > 0:
-            provider = provs[0]
-        mods = _allowed_models()
-        if mods is not None and not _model_allowed(model_id, mods):
-            raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
-        if provs is not None and provider.lower() not in provs:
-            raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
+    embedded: list[list[float]] = []
+    if inputs:
+        texts_to_embed = [text for _, text in inputs]
         try:
             embedded = await _embed_texts(texts_to_embed, provider, model_id, current_user)
         except HTTPException:
@@ -834,12 +807,22 @@ async def upsert_vectors(
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Embedding generation failed for vectors upsert: {e}")
             raise HTTPException(500, detail="Failed to generate embeddings for provided content") from e
-        # Assign back to vectors at corresponding indices
-        for i, vec in zip(text_indices, embedded):
-            if len(vec) != dim:
-                raise HTTPException(status_code=422, detail=f"Auto-embedded vector length {len(vec)} != store dimension {dim}")
-            vectors[i] = vec
+        if dim is None:
+            dim = len(embedded[0])
+        elif len(embedded[0]) != dim:
+            raise HTTPException(422, detail=f"Auto-embedded vector length {len(embedded[0])} != store dimension {dim}")
 
+    # Ensure adapter config matches the resolved dimension
+    if dim and getattr(adapter, 'config', None) and getattr(adapter.config, 'embedding_dim', None) != dim:
+        adapter = await _get_adapter_for_user(current_user, dim)
+        await adapter.initialize()
+
+    # The provider batch is complete and rectangular. Consume exactly one row per text.
+    generated = iter(embedded)
+    vectors = [record.values if record.values is not None else next(generated) for record in payload.records]
+    ids = [record.id or f"vec_{uuid.uuid4().hex[:24]}" for record in payload.records]
+    documents = [record.content or "" for record in payload.records]
+    metadatas = [record.metadata or {"source": "api"} for record in payload.records]
     await adapter.upsert_vectors(store_id, ids=ids, vectors=vectors, documents=documents, metadatas=metadatas)
     return {"upserted": len(ids), "ids": ids}
 
@@ -1317,6 +1300,8 @@ async def query_vectors(
         # Validate empty vector upfront
         if len(payload.vector) == 0:
             raise HTTPException(status_code=400, detail="Vector must be non-empty")
+        if not all(math.isfinite(value) for value in payload.vector):
+            raise HTTPException(400, detail="Vector values must be finite")
         qvec = payload.vector
     elif payload.query:
         # Embed the text query
@@ -1325,7 +1310,6 @@ async def query_vectors(
         provider = embedding_settings.get("embedding_provider", "openai")
         # In test contexts, normalize provider baseline to 'openai' for predictable policy behavior
         try:
-            import os as _os
             if env_flag_enabled("TESTING"):
                 provider = "openai"
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
@@ -1367,33 +1351,10 @@ async def query_vectors(
     else:
         raise HTTPException(400, detail="Provide either 'query' text or 'vector'")
 
-    # If caller provided a vector, enforce store dimension before proceeding
-    if payload.vector is not None and qvec is not None:
-        # Determine emptiness and stats first
-        stats_dim: int | None = None
-        is_empty: bool | None = None
-        try:
-            stats = await adapter.get_collection_stats(store_id)
-            stats_dim = _as_int(stats.get('dimension'))
-            try:
-                coll = adapter.manager.get_or_create_collection(store_id)
-                is_empty = (coll.count() == 0)
-            except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-                is_empty = bool(stats.get('count', 0) == 0)
-        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-            # If undeterminable, assume empty to avoid false rejections
-            is_empty = True
-
-        registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
-        if is_empty is False:
-            if registry_dim is not None and registry_dim != 1536 and len(qvec) != registry_dim:
-                raise HTTPException(status_code=400, detail=f"Vector length {len(qvec)} != expected {registry_dim}")
-            if (stats_dim is not None) and stats_dim != 1536 and len(qvec) != stats_dim:
-                raise HTTPException(status_code=400, detail=f"Vector length {len(qvec)} != expected {stats_dim}")
-        else:
-            # Empty store: enforce against declared registry dimension only
-            if registry_dim is not None and registry_dim != 1536 and len(qvec) != registry_dim:
-                raise HTTPException(status_code=400, detail=f"Vector length {len(qvec)} != expected {registry_dim}")
+    expected_width = await _store_dimension(adapter, store_id)
+    if expected_width is not None and len(qvec) != expected_width:
+        code = 400 if payload.vector is not None else 422
+        raise HTTPException(code, detail=f"Vector length {len(qvec)} != expected {expected_width}")
 
     dim = len(qvec)
     # Recreate adapter with correct dimension for search
@@ -1461,8 +1422,8 @@ async def upsert_vectors_batch(
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
         logger.warning(f"Failed to persist batch creation: {_e}")
     try:
-        res = await upsert_vectors(store_id=store_id, payload=payload, current_user=current_user)
-        upserted = res.get("upserted", 0)
+        res = await _upsert_vectors(store_id, payload, current_user)
+        upserted = res["upserted"]
         _BATCH_STATUS[batch_id].update({"status": "completed", "upserted": upserted})
         try:
             _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='completed', upserted=upserted)
@@ -1474,8 +1435,10 @@ async def upsert_vectors_batch(
             _vector_store_batches_db.update_batch(batch_id, user_id=uid, status='failed', error=str(e.detail))
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as _e:
             logger.warning(f"Failed to persist batch failure: {_e}")
+        if isinstance(e, _InputTooLong):
+            return e.response()
         raise
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as e:
+    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         logger.error("Vector batch upsert failed for batch {}", batch_id)
         safe_error = "Vector batch upsert failed"
         _BATCH_STATUS[batch_id].update({"status": "failed", "error": safe_error})
@@ -1584,6 +1547,7 @@ _EXISTING_EMBEDDINGS_PAGE_SIZE = 128
 
 async def _copy_media_embedding_page(
     source: Collection, media_id: str | int, offset: int, adapter: VectorStoreAdapter, store_id: str,
+    expected_width: int | _StoreDimensionError | None,
 ) -> int:
     """Copy one Chroma page, releasing its matrix before the next source read."""
     page = source.get(
@@ -1596,10 +1560,16 @@ async def _copy_media_embedding_page(
     if any((len(column) if column is not None else 0) != count for column in (embeddings, documents, metadatas)):
         raise ValueError("Incomplete existing media embedding page")
     if count:
-        vectors = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
-        # This import owns the adapter; validate against the stored vectors even
-        # when the request supplied a model default for a different dimension.
-        adapter.config.embedding_dim = len(vectors[0])
+        if isinstance(expected_width, _StoreDimensionError):
+            raise expected_width
+        values = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
+        vectors = validated_embedding_vectors(values, expected=count)
+        if vectors is None:
+            raise ValueError("Invalid existing media embedding page")
+        width = len(vectors[0])
+        if expected_width is not None and width != expected_width:
+            raise _StoreDimensionError(422, detail=f"Stored vector length {width} != store dimension {expected_width}")
+        adapter.config.embedding_dim = width
         await adapter.upsert_vectors(store_id, ids=ids, vectors=vectors, documents=documents, metadatas=metadatas)
     return count
 
@@ -1639,6 +1609,15 @@ async def _import_existing_media_embeddings(
             adapter = await _get_adapter_for_user(current_user, dimension)
             resources.push_async_callback(adapter.close)
             await adapter.initialize()
+            # Probe before taking the source storage session. Chroma reads the
+            # destination on a separate thread that may need the same lock.
+            expected_width: int | _StoreDimensionError | None
+            try:
+                expected_width = await _store_dimension(adapter, store_id)
+            except _StoreDimensionError as exc:
+                # A missing source or empty selection is a successful no-op.
+                # Surface a failed probe before the first nonempty write.
+                expected_width = exc
             source = resources.enter_context(_media_embedding_source(adapter, uid))
             if source is not None:
                 for media_id in media_ids:
@@ -1647,8 +1626,12 @@ async def _import_existing_media_embeddings(
                         offset = 0
                         while True:
                             anyio.from_thread.check_cancelled()
-                            count = await _copy_media_embedding_page(source, stored_id, offset, adapter, store_id)
+                            count = await _copy_media_embedding_page(
+                                source, stored_id, offset, adapter, store_id, expected_width
+                            )
                             if count:
+                                # An empty, undeclared legacy store takes the first accepted width.
+                                expected_width = adapter.config.embedding_dim
                                 copied += count
                                 _vector_store_batches_db.update_batch(batch_id, user_id=uid, upserted=copied)
                             if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
@@ -1656,7 +1639,11 @@ async def _import_existing_media_embeddings(
                             offset += count
         _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
     except (Exception, asyncio.CancelledError) as exc:
+        status_code = 500
         error = "Existing media embedding import failed"
+        if isinstance(exc, _StoreDimensionError):
+            status_code = exc.status_code
+            error = str(exc.detail)
         try:
             _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
         except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
@@ -1669,13 +1656,14 @@ async def _import_existing_media_embeddings(
                 copied,
             )
             raise
-        logger.exception(
-            "Existing media embedding import failed for batch {} (store {}, upserted={})",
-            batch_id,
-            store_id,
-            copied,
-        )
-        raise HTTPException(500, detail={
+        if status_code == 500:
+            logger.exception(
+                "Existing media embedding import failed for batch {} (store {}, upserted={})",
+                batch_id,
+                store_id,
+                copied,
+            )
+        raise HTTPException(status_code, detail={
             "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
         }) from exc
     return {"store_id": store_id, "batch_id": batch_id, "upserted": copied}
@@ -1798,6 +1786,7 @@ async def _write_media_selection(
         logger.warning("Could not initialize media import batch {} ({})", batch_id, type(exc).__name__)
 
     adapter = None
+    expected_width = None
     upserted_total = 0
     batches = _media_chunk_batches(selection, payload)
     provider = embedding_settings.get("embedding_provider", "openai")
@@ -1814,7 +1803,13 @@ async def _write_media_selection(
             metadata = [entry[2] for entry in batch]
             await anyio.to_thread.run_sync(_check_media_slice, subtexts, provider, model_id, upserted_total)
             try:
+                if expected_width is None:
+                    expected_width = await _store_dimension(adapter, created_store_id) or payload.dimensions
                 vectors = await _embed_texts(subtexts, provider, model_id, current_user)
+                if expected_width is None:
+                    expected_width = len(vectors[0])
+                elif len(vectors[0]) != expected_width:
+                    raise HTTPException(422, detail=f"Auto-embedded vector length {len(vectors[0])} != store dimension {expected_width}")
             except HTTPException:
                 raise
             except _VECTORSTORE_NONCRITICAL_EXCEPTIONS as exc:
