@@ -31,6 +31,9 @@ from .credential_grants import (
     GatewayCredentialGrantManagementError,
     reject_secret_looking_metadata,
 )
+from .credential_grants import (
+    credential_slot_missing as _credential_slot_missing,
+)
 
 SNAPSHOT_SCHEMA = "mcp_unified.gateway.config_snapshot"
 SNAPSHOT_VERSION = 1
@@ -462,16 +465,6 @@ def _reject_secret_material(value: Any) -> None:
         reject_secret_looking_metadata(value)
     except GatewayCredentialGrantManagementError as exc:
         raise ValueError(str(exc)) from exc
-
-
-def _credential_slot_missing(
-    server: ExternalServerDefinition,
-    credential_slot: str,
-) -> bool:
-    slots = server.credential_slots
-    if not isinstance(slots, list | tuple | set):
-        return True
-    return not slots or credential_slot not in slots
 
 
 def _reject_external_server_inline_secrets(server: ExternalServerDefinition) -> None:

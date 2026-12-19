@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pytest
-
 from mcp_unified.gateway.credential_grants import (
     GatewayCredentialGrantManagementError,
     GatewayCredentialGrantManager,
@@ -349,3 +348,30 @@ def test_sqlite_create_grant_rejects_duplicate_without_replacing(tmp_path) -> No
         store.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slots", [["other"], []])
+async def test_bound_grants_require_a_declared_slot(slots: list[str]) -> None:
+    """Bad bindings must fail before the grant store is changed."""
+    server = _server().model_copy(update={"credential_slots": slots})
+    store = _InMemoryCredentialGrantStore()
+    manager = _manager(grant_store=store, external_store=_InMemoryExternalRegistryStore([server]))
+    with pytest.raises(GatewayCredentialGrantManagementError) as error:
+        await manager.create_grant(_grant_payload())
+    assert error.value.reason_code == "invalid_credential_grant_request"
+    assert await store.list_grants() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("patch", [{"credential_slot": "missing"}, {"external_server_id": "other"}])
+async def test_bad_grant_patch_preserves_prior_binding(patch: dict[str, str]) -> None:
+    """Changing either half of a server/slot pair rechecks the final pair."""
+    other = _server("other").model_copy(update={"credential_slots": ["other_slot"]})
+    manager = _manager(external_store=_InMemoryExternalRegistryStore([_server(), other]))
+    await manager.create_grant(_grant_payload())
+    before = await manager.show_grant("grant-one")
+    with pytest.raises(GatewayCredentialGrantManagementError) as error:
+        await manager.patch_grant("grant-one", patch)
+    assert error.value.reason_code == "invalid_credential_grant_patch"
+    assert await manager.show_grant("grant-one") == before
