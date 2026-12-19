@@ -1477,6 +1477,67 @@ class McpHubRepo:
             for row in rows
         ]
 
+    async def list_governance_pack_dependency_assignments(
+        self,
+        governance_pack_id: int,
+        *,
+        owner_scope_type: str,
+        owner_scope_id: int | None,
+    ) -> list[dict[str, Any]]:
+        """Read imported assignments and mutable references in planner order.
+
+        Match the stored text identities in SQL so pack size does not consume bind
+        slots. Only imported assignments contribute overrides and workspace links.
+        """
+        rows = await self.db_pool.fetchall(
+            """
+            WITH imported AS (
+                SELECT object_type, object_id
+                FROM mcp_governance_pack_objects
+                WHERE governance_pack_id = ?
+            ), scoped AS (
+                SELECT id, target_type, target_id, profile_id, approval_policy_id, is_immutable,
+                       CAST(id AS TEXT) IN (
+                           SELECT object_id FROM imported WHERE object_type = 'policy_assignment'
+                       ) AS is_imported
+                FROM mcp_policy_assignments
+                WHERE owner_scope_type = ?
+                  AND (owner_scope_id = ? OR (owner_scope_id IS NULL AND CAST(? AS INTEGER) IS NULL))
+            )
+            SELECT a.id, a.target_type, a.target_id, a.profile_id, a.approval_policy_id, a.is_immutable,
+                   o.id AS active_override_id, w.workspace_id
+            FROM scoped AS a
+            LEFT JOIN mcp_policy_overrides AS o
+              ON a.is_imported AND o.assignment_id = a.id AND o.is_active
+            LEFT JOIN mcp_policy_assignment_workspaces AS w
+              ON a.is_imported AND w.assignment_id = a.id
+            WHERE a.is_imported OR (
+                NOT a.is_immutable AND (
+                    CAST(a.profile_id AS TEXT) IN (
+                        SELECT object_id FROM imported WHERE object_type = 'permission_profile'
+                    )
+                    OR CAST(a.approval_policy_id AS TEXT) IN (
+                        SELECT object_id FROM imported WHERE object_type = 'approval_policy'
+                    )
+                )
+            )
+            ORDER BY a.target_type, a.target_id, a.id, w.workspace_id
+            """,
+            (int(governance_pack_id), _normalize_scope_type(owner_scope_type), owner_scope_id, owner_scope_id),
+        )
+        assignments: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            assignment_id = int(row["id"])
+            if assignment_id not in assignments:
+                assignment = self._row_to_dict(row)
+                assignment.pop("workspace_id")
+                assignment["is_immutable"] = _to_bool(assignment["is_immutable"])
+                assignment["workspace_ids"] = []
+                assignments[assignment_id] = assignment
+            if row["workspace_id"] is not None:
+                assignments[assignment_id]["workspace_ids"].append(row["workspace_id"])
+        return list(assignments.values())
+
     async def create_capability_adapter_mapping(
         self,
         *,

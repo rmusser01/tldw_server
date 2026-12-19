@@ -307,21 +307,18 @@ class McpHubGovernancePackService:
         owner_scope_id: int | None,
     ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], list[dict[str, Any]]]]:
         imported_objects = await self.repo.list_governance_pack_objects(governance_pack_id)
-        assignments = await self.repo.list_policy_assignments(
+        assignments = await self.repo.list_governance_pack_dependency_assignments(
+            governance_pack_id,
             owner_scope_type=owner_scope_type,
             owner_scope_id=owner_scope_id,
         )
-        assignment_rows_by_id = {
-            str(item.get("id")): item
-            for item in assignments
-            if item.get("id") is not None
-        }
-        mutable_assignments = [
-            item for item in assignments if not bool(item.get("is_immutable"))
-        ]
+        assignment_rows_by_id: dict[str, dict[str, Any]] = {}
         mutable_assignments_by_profile: dict[str, list[dict[str, Any]]] = {}
         mutable_assignments_by_approval: dict[str, list[dict[str, Any]]] = {}
-        for assignment in mutable_assignments:
+        for assignment in assignments:
+            assignment_rows_by_id[str(assignment["id"])] = assignment
+            if assignment["is_immutable"]:
+                continue
             profile_id = assignment.get("profile_id")
             if profile_id is not None:
                 mutable_assignments_by_profile.setdefault(str(profile_id), []).append(assignment)
@@ -365,28 +362,28 @@ class McpHubGovernancePackService:
                         }
                     )
             elif object_type == "policy_assignment":
-                assignment = assignment_rows_by_id.get(object_id)
-                if assignment and assignment.get("has_override") and assignment.get("override_active"):
+                imported_assignment = assignment_rows_by_id.get(object_id)
+                if imported_assignment and imported_assignment["active_override_id"] is not None:
                     dependents.append(
                         {
                             "dependent_type": "policy_override",
-                            "dependent_id": int(assignment["override_id"]),
+                            "dependent_id": int(imported_assignment["active_override_id"]),
                             "reference_field": "assignment_id",
-                            "target_type": assignment.get("target_type"),
-                            "target_id": assignment.get("target_id"),
+                            "target_type": imported_assignment.get("target_type"),
+                            "target_id": imported_assignment.get("target_id"),
                             "conflict_on_removed": True,
                             "conflict_on_modified": True,
                         }
                     )
-                if object_id.isdigit():
-                    for workspace in await self.repo.list_policy_assignment_workspaces(int(object_id)):
+                if imported_assignment:
+                    for workspace_id in imported_assignment["workspace_ids"]:
                         dependents.append(
                             {
                                 "dependent_type": "policy_assignment_workspace",
                                 "dependent_id": int(object_id),
                                 "reference_field": "assignment_id",
-                                "target_type": assignment.get("target_type") if assignment else None,
-                                "target_id": workspace.get("workspace_id"),
+                                "target_type": imported_assignment.get("target_type"),
+                                "target_id": workspace_id,
                                 "conflict_on_removed": True,
                                 "conflict_on_modified": False,
                             }
