@@ -973,6 +973,7 @@ jobs:
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
+              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -2846,6 +2847,7 @@ jobs:
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
+              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
@@ -4390,6 +4392,7 @@ jobs:
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
+              tldw_Server_API/tests/AuthNZ/integration/test_password_bootstrap_postgres.py
               tldw_Server_API/tests/AuthNZ/integration/test_postgres*.py
               tldw_Server_API/tests/AuthNZ/integration/test_profile*.py
           - name: auth-integration-prompts-providers
