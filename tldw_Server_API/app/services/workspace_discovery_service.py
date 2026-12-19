@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tldw_Server_API.app.core.Agent_Orchestration.git_remote import public_git_remote
 
 # Markers that identify a project root
 DEFAULT_MARKERS: list[str] = [
@@ -86,7 +87,7 @@ async def _extract_git_metadata(
     )
 
     if isinstance(remote_url, str):
-        result["git_remote_url"] = remote_url
+        result["git_remote_url"] = public_git_remote(remote_url)
     if isinstance(current_branch, str):
         result["git_current_branch"] = current_branch
     if isinstance(default_branch, str):

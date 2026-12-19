@@ -26,6 +26,7 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 ## Module Map
 
 - `models.py`: dataclasses, enums, and state-transition helpers.
+- `git_remote.py` formats public repository identities for discovery, health checks and workspace storage.
 - `db_factory.py`: cached per-user `OrchestrationDB` construction for production callers.
 - `orchestration_service.py`: legacy in-memory orchestration operations used by older tests.
 - `completion_signals.py`: parsing and validation for structured ACP completion and review markers.
@@ -55,6 +56,17 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 - `DB_Management/Orchestration_DB.py` owns projects, tasks, runs, reviews, ACP workspaces, and workspace MCP servers in a per-user SQLite store.
 - Workspace root paths and canonical workspace links are persisted, while workspace creation is constrained by the allowlist resolved in `agent_orchestration.py`.
 - `ACPWorkspace.env_vars` are stored as plaintext JSON. Use them for runner environment convenience, not high-sensitivity secret storage.
+
+### Git remote metadata
+
+Discovery and health checks expose `git_remote_url` as a repository label.
+HTTP URLs omit login details, queries and fragments. SSH login names without
+passwords, scp-style addresses and local paths preserve their usual form.
+Missing or unreadable origins return `null`.
+
+On the next open of each user's `orchestration.db`, schema v6 cleans stored
+remote labels in the schema upgrade transaction. Stop older writers before
+upgrading. Existing backups and local Git configuration remain unchanged.
 
 ### Security And Operations
 

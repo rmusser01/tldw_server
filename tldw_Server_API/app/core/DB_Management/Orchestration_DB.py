@@ -10,6 +10,8 @@ Schema versions:
           adds workspace_id FK to projects
     v3 — adds canonical workspace link column and uniqueness index
     v4 — enforces at most one running run per task
+    v5 — adds scratch workspaces, turn diffs and worktree records
+    v6 — removes private URL components from stored workspace remotes
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Agent_Orchestration.git_remote import public_git_remote
 from tldw_Server_API.app.core.Agent_Orchestration.models import (
     ACPWorkspace,
     AgentProject,
@@ -61,7 +64,7 @@ class CanonicalWorkspaceBridgeConflictError(ValueError):
     """Raised when a canonical workspace bridge would create an ambiguous link."""
 
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 CANONICAL_WORKSPACE_ID_METADATA_KEY = "canonical_workspace_id"
 CANONICAL_WORKSPACE_SOURCE_METADATA_KEY = "canonical_workspace_source"
 CANONICAL_WORKSPACE_LINK_STATUS_METADATA_KEY = "link_status"
@@ -430,6 +433,9 @@ class OrchestrationDB:
                 execute_sqlite_schema(conn, _SCHEMA_V5_SQL)
                 current_version = 5
 
+            if current_version < 6:
+                self._migrate_v5_to_v6(conn)
+
     def _migrate_v1_to_v2(self, conn: sqlite3.Connection) -> None:
         """Apply v2 schema additions: workspace tables + projects.workspace_id."""
         logger.info("Orchestration DB: migrating schema v1 → v2")
@@ -506,6 +512,16 @@ class OrchestrationDB:
             )
         execute_sqlite_schema(conn, _SCHEMA_V4_SQL)
 
+    def _migrate_v5_to_v6(self, conn: sqlite3.Connection) -> None:
+        """Scrub saved origins in the same transaction as the schema version."""
+        rows = conn.execute(
+            "SELECT id, git_remote_url FROM acp_workspaces WHERE git_remote_url IS NOT NULL ORDER BY id"
+        ).fetchall()
+        for row in rows:
+            remote = public_git_remote(row["git_remote_url"])
+            if remote != row["git_remote_url"]:
+                conn.execute("UPDATE acp_workspaces SET git_remote_url = ? WHERE id = ?", (remote, row["id"]))
+
     # ------------------------------------------------------------------
     # Row -> dataclass helpers
     # ------------------------------------------------------------------
@@ -519,7 +535,7 @@ class OrchestrationDB:
             workspace_type=row["workspace_type"],
             parent_workspace_id=row["parent_workspace_id"],
             env_vars=_parse_json(row["env_vars"]),
-            git_remote_url=row["git_remote_url"],
+            git_remote_url=public_git_remote(row["git_remote_url"]),
             git_default_branch=row["git_default_branch"],
             git_current_branch=row["git_current_branch"],
             git_is_dirty=bool(row["git_is_dirty"]) if row["git_is_dirty"] is not None else None,
@@ -611,6 +627,7 @@ class OrchestrationDB:
     ) -> ACPWorkspace:
         self._ensure_schema()
         conn = self._get_conn()
+        git_remote_url = public_git_remote(git_remote_url)
         metadata_payload = dict(metadata or {})
         canonical_workspace_id = _canonical_workspace_id_from_metadata(metadata_payload)
 
@@ -963,7 +980,7 @@ class OrchestrationDB:
             "last_health_check = ?, updated_at = ? WHERE id = ? AND user_id = ?",
             (
                 health_status,
-                git_remote_url,
+                public_git_remote(git_remote_url),
                 git_default_branch,
                 git_current_branch,
                 int(git_is_dirty) if git_is_dirty is not None else None,
