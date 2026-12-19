@@ -21,6 +21,18 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Workflows import daily_ledger as _workflows_daily_ledger
 
 
+@pytest.fixture
+def step_scheduler(tmp_path, monkeypatch):
+    """Isolate schedule_workflow from the installed user's schedule store."""
+    from tldw_Server_API.app.services import workflows_scheduler
+
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", f"sqlite:///{tmp_path / 'step.db'}")
+    service = workflows_scheduler._WFRecurringScheduler()
+    monkeypatch.setattr(workflows_scheduler, "get_workflows_scheduler", lambda: service)
+    yield service
+    service._db.backend.get_pool().close_all()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_workflows_daily_ledger(monkeypatch):
     """Keep workflow runs out of the AuthNZ ResourceDailyLedger (TASK-13367).

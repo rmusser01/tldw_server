@@ -271,9 +271,7 @@ async def get_schedule(
     # Best-effort: compute next_run_at if missing (e.g., freshly created)
     if s.enabled and not s.next_run_at:
         try:
-            from apscheduler.triggers.cron import CronTrigger
-            tz = s.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-            trigger = CronTrigger.from_crontab(s.cron, timezone=tz)
+            trigger = _workflows_scheduler.stored_schedule_trigger(s.cron, s.timezone or None)
             from datetime import datetime
             now = datetime.now(trigger.timezone)
             nxt = trigger.get_next_fire_time(None, now)
@@ -285,7 +283,7 @@ async def get_schedule(
                 # Refresh s to reflect persisted value
                 s = svc.get(schedule_id) or s
         except Exception:
-            logger.debug("Failed to compute next_run_at from crontab")
+            logger.debug("Failed to compute next_run_at from stored timing")
     try:
         inputs = json.loads(s.inputs_json or "{}")
     except Exception:
@@ -332,13 +330,16 @@ async def update_schedule(
     update: dict[str, Any] = {}
     if body.name is not None:
         update["name"] = body.name
-    if body.cron is not None or body.timezone is not None or body.enabled is True:
-        _validate_cron_or_422(
-            body.cron if body.cron is not None else s.cron,
-            body.timezone if body.timezone is not None else (s.timezone or None),
-        )
+    zone = body.timezone if body.timezone is not None else (s.timezone or None)
     if body.cron is not None:
+        # Clients can supply only public cron syntax. Finite timers come from workflow steps.
+        _validate_cron_or_422(body.cron, zone)
         update["cron"] = body.cron
+    elif body.timezone is not None or body.enabled is True:
+        try:
+            _workflows_scheduler.stored_schedule_trigger(s.cron, zone)
+        except (LookupError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="Invalid stored timing or timezone") from exc
     if body.timezone is not None:
         update["timezone"] = body.timezone
     if body.inputs is not None:

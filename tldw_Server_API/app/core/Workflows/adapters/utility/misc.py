@@ -707,68 +707,75 @@ async def run_screenshot_capture_adapter(config: dict[str, Any], context: dict[s
     config_model=ScheduleWorkflowConfig,
 )
 async def run_schedule_workflow_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Schedule a workflow for future execution.
+    """Persist a schedule for an active saved workflow owned by the executing run."""
+    from tldw_Server_API.app.core.exceptions import AdapterError
+    from tldw_Server_API.app.services.workflows_scheduler import get_workflows_scheduler, workflow_step_timing
 
-    Config:
-      - workflow_id: str - Workflow to schedule
-      - delay_seconds: int - Delay before execution
-      - cron: str - Cron expression (alternative to delay)
-      - inputs: dict - Inputs for the workflow
-    Output:
-      - scheduled: bool
-      - schedule_id: str
-      - run_at: str
-    """
-    from datetime import timedelta
+    def failure(reason: str) -> dict[str, Any]:
+        if context.get("run_id"):
+            raise AdapterError(reason)
+        return {"scheduled": False, "error": reason}
 
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    cancelled = context.get("is_cancelled")
+    if callable(cancelled) and cancelled():
         return {"__status__": "cancelled"}
 
     workflow_id = config.get("workflow_id")
     if isinstance(workflow_id, str):
-        workflow_id = apply_template_to_string(workflow_id, context) or workflow_id
-
+        workflow_id = apply_template_to_string(workflow_id, context)
     if not workflow_id:
-        return {"scheduled": False, "error": "missing_workflow_id"}
-
-    delay_seconds = config.get("delay_seconds")
-    cron = config.get("cron")
-    inputs = config.get("inputs") or {}
-
-    if not delay_seconds and not cron:
-        return {"scheduled": False, "error": "missing_delay_or_cron"}
+        return failure("missing_workflow_id")
+    if not any(config.get(field) is not None for field in ("schedule", "cron", "delay_seconds")):
+        return failure("missing_delay_or_cron")
 
     try:
-        # Calculate run time
-        run_at = datetime.datetime.utcnow() + timedelta(seconds=int(delay_seconds)) if delay_seconds else None
-
-        schedule_id = f"sched_{int(time.time() * 1000)}"
-
-        # Store schedule in database
-        try:
-            from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-
-            db = WorkflowsDatabase()
-            tenant_id = str(context.get("tenant_id", "default"))
-            db.create_schedule(
-                schedule_id=schedule_id,
-                tenant_id=tenant_id,
-                workflow_id=workflow_id,
-                cron=cron,
-                next_run_at=run_at.isoformat() if run_at else None,
-                inputs_json=json.dumps(inputs),
-            )
-        except Exception:
-            logger.debug("Schedule storage error")
-
-        return {
-            "scheduled": True,
-            "schedule_id": schedule_id,
-            "workflow_id": workflow_id,
-            "run_at": run_at.isoformat() if run_at else None,
-            "cron": cron,
-        }
-
-    except Exception:
-        logger.exception("Schedule workflow error")
-        return {"scheduled": False, "error": "schedule_workflow_error"}
+        options = ScheduleWorkflowConfig.model_validate({**config, "workflow_id": str(workflow_id)})
+        owner = str(context.get("user_id") or "")
+        tenant = str(context.get("tenant_id") or "").strip() or "default"
+        target = int(options.workflow_id)
+        if not 0 < target < 2**63 or not owner.isdecimal() or int(owner) <= 0:
+            raise ValueError("Invalid schedule target or owner")
+        definition = context["get_scheduled_definition"](target)
+        if not (
+            definition
+            and definition.is_active
+            and str(definition.owner_id) == owner
+            and definition.tenant_id == tenant
+            and isinstance(json.loads(definition.definition_json), dict)
+        ):
+            raise ValueError("Workflow unavailable")
+        inputs = options.inputs or {}
+        if inputs.get("watchlist_job_id"):
+            raise ValueError("A workflow schedule cannot target the watchlist queue")
+        timing, due, cron = workflow_step_timing(
+            options.schedule or options.cron,
+            options.timezone,
+            options.delay_seconds,
+            options.start_date,
+            options.end_date,
+        )
+        if callable(cancelled) and cancelled():
+            return {"__status__": "cancelled"}
+        schedule_id = get_workflows_scheduler().create(
+            tenant_id=tenant,
+            user_id=owner,
+            workflow_id=target,
+            name=None,
+            cron=timing,
+            timezone=options.timezone,
+            inputs=inputs,
+            run_mode="async",
+            validation_mode="block",
+            enabled=options.enabled,
+            next_run_at=due.isoformat() if options.enabled else None,
+        )
+    except Exception as exc:  # noqa: BLE001  -- keep backend details out of workflow results
+        logger.warning("Workflow schedule admission failed ({})", type(exc).__name__)
+        return failure("schedule_workflow_error")
+    return {
+        "scheduled": True,
+        "schedule_id": schedule_id,
+        "workflow_id": workflow_id,
+        "run_at": due.isoformat() if options.enabled else None,
+        "cron": cron,
+    }
