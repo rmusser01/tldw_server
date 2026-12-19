@@ -79,6 +79,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     reject_provider_call_credentials,
 )
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
+from tldw_Server_API.app.core.RAG.rag_service import batch_activity
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
@@ -180,7 +181,7 @@ def _build_credential_runtime_for_scope(
     )
 
 
-def _rag_provider_http_exception(exc: BaseException) -> HTTPException:
+def _rag_provider_http_exception(exc: BaseException, *, headers: dict[str, str] | None = None) -> HTTPException:
     """Map typed provider failures to a bounded downstream HTTP response."""
     classified = classify_rag_provider_error(exc)
     if classified is None:
@@ -193,6 +194,7 @@ def _rag_provider_http_exception(exc: BaseException) -> HTTPException:
     return HTTPException(
         status_code=status_code,
         detail={"error_code": code, "message": message},
+        headers=headers,
     )
 
 
@@ -1751,6 +1753,7 @@ async def unified_batch_endpoint(
         raise_detached_error(_rag_provider_http_exception(exc))
 
     admission_complete = False
+    batch_headers: dict[str, str] = {}
     try:
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
@@ -1859,7 +1862,9 @@ async def unified_batch_endpoint(
 
             on_query_done = _on_query_done
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        results = await batch_activity.run_observed_batch(
+            _unified_pipeline.unified_batch_pipeline,
+            on_started=lambda job_id: batch_headers.update({"X-RAG-Batch-ID": job_id}),
             queries=request.queries,
             max_concurrent=request.max_concurrent,
             media_db=media_db,
@@ -1868,6 +1873,7 @@ async def unified_batch_endpoint(
             on_query_done=on_query_done,
             **kwargs
         )
+        response.headers.update(batch_headers)
 
         # Convert results
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
@@ -1917,7 +1923,7 @@ async def unified_batch_endpoint(
         )
 
     except _RAG_PROVIDER_FAILURES as exc:
-        raise_detached_error(_rag_provider_http_exception(exc))
+        raise_detached_error(_rag_provider_http_exception(exc, headers=batch_headers))
     except Exception as exc:  # noqa: BLE001 - pass through admission decisions only
         if not admission_complete and isinstance(exc, HTTPException):
             # FastAPI builds a new error response from the exception's headers.
@@ -1928,6 +1934,7 @@ async def unified_batch_endpoint(
             HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Batch search failed due to an internal error.",
+                headers=batch_headers,
             )
         )
     finally:
@@ -2067,6 +2074,7 @@ async def resume_batch_endpoint(
     """Resume a batch RAG operation from a previously saved checkpoint."""
     credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
     owner_resource_stack = ExitStack()
+    batch_headers: dict[str, str] = {}
 
     try:
         from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
@@ -2249,7 +2257,9 @@ async def resume_batch_endpoint(
             except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
                 logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
 
-        results = await _unified_pipeline.unified_batch_pipeline(
+        results = await batch_activity.run_observed_batch(
+            _unified_pipeline.unified_batch_pipeline,
+            on_started=lambda job_id: batch_headers.update({"X-RAG-Batch-ID": job_id}),
             queries=remaining_queries,
             max_concurrent=max_concurrent,
             on_query_done=_on_query_done,
@@ -2259,6 +2269,7 @@ async def resume_batch_endpoint(
             prompts_db=execution_prompts_db,
             **kwargs,
         )
+        response.headers.update(batch_headers)
 
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
         successful = sum(1 for r in results if not r.errors)
@@ -2294,22 +2305,27 @@ async def resume_batch_endpoint(
             total_time=total_time,
         )
     except _RAG_PROVIDER_FAILURES as exc:
-        raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
+        raise_detached_error(_rag_provider_http_exception(exc, headers=batch_headers))
+    except HTTPException as exc:
+        if batch_headers:
+            exc.headers = {**(exc.headers or {}), **batch_headers}
         raise
     except FileNotFoundError:
         raise HTTPException(
+            headers=batch_headers,
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Checkpoint '{checkpoint_id}' not found.",
         ) from None
     except ValueError as e:
         raise HTTPException(
+            headers=batch_headers,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),
         ) from e
     except Exception as e:
         logger.error(f"Batch resume error: {e}")
         raise HTTPException(
+            headers=batch_headers,
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Batch resume failed due to an internal error.",
         ) from e
