@@ -70,13 +70,13 @@ def test_postgres_get_connection_reapplies_scope() -> None:
     db._persistent_conn_var = ContextVar("test_persistent_conn", default=None)
 
     first = MediaDatabase.get_connection(db)
+    backend.apply_scope.assert_not_called()
     second = MediaDatabase.get_connection(db)
 
     assert first is conn
     assert second is conn
     pool.get_connection.assert_called_once()
-    assert backend.apply_scope.call_count == 2
-    backend.apply_scope.assert_called_with(conn)
+    backend.apply_scope.assert_called_once_with(conn)
 
 
 def test_execute_query_closes_ephemeral_connection_on_error(tmp_path: Path, monkeypatch) -> None:
