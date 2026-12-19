@@ -102,7 +102,13 @@ def delivery(mode, ledger, svc, monkeypatch):
 
         cfg = WorkerConfig(domain="chatbooks", queue="default", worker_id="cb-sidecar", bind_completion_token=True)
         sdk = WorkerSDK(manager, cfg)
-        await sdk.run(handler=standalone._handle_job)
+        # The fixture owns the shared service across deliveries and closes it at teardown.
+        services = standalone._WorkerServices(1)
+
+        async def handle(job):
+            return await standalone._handle_job(job, services=services)
+
+        await sdk.run(handler=handle)
 
     return claimed, run()
 
