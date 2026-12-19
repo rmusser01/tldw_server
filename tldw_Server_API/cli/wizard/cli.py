@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import difflib
+import configparser
 import json
 import os
+import re
 import socket
 
 # The wizard starts fixed Python module commands with shell=False.
@@ -117,105 +118,79 @@ def _timestamped_backup(path: Path, content: str) -> Path:
     while backup.exists():
         backup = path.with_name(f"{path.name}.{timestamp}.{counter}.bak")
         counter += 1
-    files_utils.atomic_write(backup, content)
+    files_utils.atomic_write(backup, content, newline="")
     return backup
 
 
-def _render_unified_diff(before: str, after: str, *, label: str) -> str:
-    diff = difflib.unified_diff(
-        before.splitlines(),
-        after.splitlines(),
-        fromfile=f"{label} (before)",
-        tofile=f"{label} (after)",
-        lineterm="",
-    )
-    return "\n".join(diff)
-
-
-def _split_ini_inline_comment(value: str) -> tuple[str, str]:
-    for idx, ch in enumerate(value):
-        if ch in {"#", ";"} and (idx == 0 or value[idx - 1].isspace()):
-            return value[:idx].rstrip(), value[idx:].rstrip()
-    return value.rstrip(), ""
+def _replace_ini_value(line: str, start: int, value: str) -> str:
+    """Keep the original option spelling, delimiter, spacing, comment and line ending."""
+    raw = line[start:]
+    comment = re.search(r"(?<!\S)[#;]", raw)
+    field = raw[: comment.start()] if comment else raw
+    left = len(field) - len(field.lstrip(" \t"))
+    right = max(left, len(field.rstrip()))
+    suffix = raw[right:]
+    if comment and suffix.startswith(("#", ";")):
+        suffix = " " + suffix
+    return line[:start] + raw[:left] + value + suffix
 
 
 def _update_ini_section(content: str, section: str, updates: dict[str, str]) -> tuple[str, bool, list[str]]:
+    """Patch only requested options. ConfigParser matches section names exactly and folds option case."""
     if not updates:
         return content, False, []
-    lines = content.splitlines()
-    target = section.strip()
-    section_header = f"[{target}]"
-    in_section = False
-    section_found = False
-    last_index: dict[str, int] = {}
+    lines = content.splitlines(keepends=True)
+    newline = next((line[len(line.rstrip("\r\n")) :] for line in lines if line.endswith(("\r", "\n"))), "\n")
+    requested = {key.lower(): (key, value) for key, value in updates.items()}
+    last: dict[str, tuple[int, int]] = {}
+    insert_at = None
+    active = False
+    option_indent = None
+    replacing = False
     for idx, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            in_section = stripped == section_header
-            if in_section:
-                section_found = True
+        if not stripped or stripped.startswith(("#", ";")):
             continue
-        if not in_section:
+        # As in ConfigParser, deeper indentation continues the preceding value.
+        indent = len(line) - len(line.lstrip())
+        if option_indent is not None and indent > option_indent:
+            if replacing:
+                lines[idx] = ""
             continue
-        if not stripped or stripped.startswith("#") or stripped.startswith(";"):
+        option_indent = None
+        replacing = False
+        header = configparser.ConfigParser.SECTCRE.match(stripped)
+        if header:
+            if active:
+                insert_at = idx
+            active = header["header"] == section
             continue
-        if "=" not in line:
-            continue
-        key = line.split("=", 1)[0].strip()
-        if key in updates:
-            last_index[key] = idx
+        delimiter = re.search("[:=]", line)
+        if delimiter:
+            option_indent = indent
+            key = line[: delimiter.start()].strip().lower()
+            replacing = active and key in requested
+            if replacing:
+                if key in last:
+                    lines[last[key][0]] = ""
+                last[key] = (idx, delimiter.end())
 
-    missing = [key for key in updates if key not in last_index]
-    rendered: list[str] = []
-    in_section = False
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            if in_section and missing:
-                for key in missing:
-                    rendered.append(f"{key} = {updates[key]}")
-                missing = []
-            in_section = stripped == section_header
-            rendered.append(line)
-            if in_section:
-                section_found = True
-            continue
-        if not in_section:
-            rendered.append(line)
-            continue
-        if not stripped or stripped.startswith("#") or stripped.startswith(";") or "=" not in line:
-            rendered.append(line)
-            continue
-        key_part, raw_value = line.split("=", 1)
-        key = key_part.strip()
-        if key not in updates:
-            if last_index.get(key) != idx:
-                continue
-            rendered.append(line)
-            continue
-        if last_index.get(key) != idx:
-            continue
-        value_part, comment = _split_ini_inline_comment(raw_value)
-        prefix = key_part[: len(key_part) - len(key_part.lstrip())]
-        suffix = f" {comment}" if comment else ""
-        rendered.append(f"{prefix}{key} = {updates[key]}{suffix}")
-
-    if in_section and missing:
-        for key in missing:
-            rendered.append(f"{key} = {updates[key]}")
-        missing = []
-
-    if not section_found:
-        if rendered and rendered[-1].strip():
-            rendered.append("")
-        rendered.append(section_header)
-        for key, value in updates.items():
-            rendered.append(f"{key} = {value}")
-
-    new_content = "\n".join(rendered)
-    if new_content and not new_content.endswith("\n"):
-        new_content += "\n"
-    return new_content, new_content != content, missing
+    if active:
+        insert_at = len(lines)
+    for key, (idx, start) in last.items():
+        lines[idx] = _replace_ini_value(lines[idx], start, requested[key][1])
+    additions = [f"{name} = {value}{newline}" for key, (name, value) in requested.items() if key not in last]
+    if additions:
+        if insert_at is None:
+            insert_at = len(lines)
+            additions.insert(0, f"[{section}]{newline}")
+            if lines and lines[-1].strip():
+                additions.insert(0, newline)
+        if insert_at and not lines[insert_at - 1].endswith(("\r", "\n")):
+            additions.insert(0, newline)
+        lines[insert_at:insert_at] = additions
+    updated = "".join(lines)
+    return updated, updated != content, []
 
 
 _PROVIDER_SOURCES = [
@@ -320,7 +295,7 @@ def _resolve_mcp_candidate_paths(client: str) -> list[Path]:
 def _load_json_file(path: Path) -> tuple[dict[str, Any], str]:
     if not path.exists():
         return {}, ""
-    raw = path.read_text(encoding="utf-8")
+    raw = path.read_bytes().decode("utf-8")
     if not raw.strip():
         return {}, raw
     data = json.loads(raw)
@@ -1003,7 +978,11 @@ def providers(
     check_provider: bool = typer.Option(
         False, "--check-provider", help="Attempt provider checks (offline/mock in scaffold)"
     ),
-    write_config: bool = typer.Option(False, "--write-config", help="Write provider keys to config.txt when set"),
+    write_config: bool = typer.Option(
+        False,
+        "--write-config",
+        help="Write provider keys to config.txt when set. Preview option names without printing configuration contents.",
+    ),
 ):
     """Collect/store provider keys."""
     env_path = Path.cwd() / ".env"
@@ -1072,7 +1051,7 @@ def providers(
         from tldw_Server_API.app.core.config_paths import resolve_config_file
 
         config_path = resolve_config_file()
-        config_content = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        config_content = config_path.read_bytes().decode("utf-8") if config_path.exists() else ""
         created = False
         if not config_path.exists():
             minimal = "[API]\n"
@@ -1091,12 +1070,12 @@ def providers(
         if changed:
             if dry_run:
                 config_action["status"] = "would_update"
-                config_action["diff"] = _render_unified_diff(config_content, updated_content, label=str(config_path))
+                config_action["diff"] = "\n".join(f"Update [API] {key}" for key in config_updates)
             else:
                 backup_path = None
                 if config_path.exists() and config_content:
                     backup_path = _timestamped_backup(config_path, config_content)
-                files_utils.atomic_write(config_path, updated_content)
+                files_utils.atomic_write(config_path, updated_content, newline="")
                 config_action["status"] = "updated"
                 if backup_path:
                     config_action["backup"] = str(backup_path)
@@ -1331,7 +1310,7 @@ def mcp(
     verify_api_key: str | None = None
     credential_source = "placeholder"
     if api_key:
-        header_api_key = "<provided-api-key>" if dry_run else api_key
+        header_api_key = api_key
         verify_api_key = api_key
         credential_source = "api_key"
     elif api_key_env:
@@ -1490,7 +1469,12 @@ def mcp(
                 client_action["message"] = "Configured; run --verify to check server and credential readiness."
         if changed:
             if dry_run:
-                client_action["diff"] = _render_unified_diff(raw or "{}", new_content, label=str(candidate_path))
+                # Describe only the requested change, never old client data or endpoint URLs.
+                if action == "remove":
+                    client_action["diff"] = f"Remove {_MCP_SERVER_NAME}"
+                else:
+                    reference = "<provided-api-key>" if api_key else header_api_key
+                    client_action["diff"] = f"Set {_MCP_SERVER_NAME} ({transport}) with {reference}"
             else:
                 backup_path = None
                 if candidate_path.exists() and raw:
