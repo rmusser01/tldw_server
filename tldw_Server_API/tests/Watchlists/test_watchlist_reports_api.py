@@ -363,6 +363,42 @@ def test_create_output_persists_immutable_report_evidence_and_readiness_endpoint
     downloaded = client.get(f"/api/v1/watchlists/outputs/{output_id}/download")
     assert downloaded.status_code == 200, downloaded.text
     assert "CTI evidence report" in downloaded.text
+    snapshot = payload["snapshot"]
+    citations = [item["url"] for item in snapshot["included_items"]]
+    assert set(citations) == {"https://vendor.example/cve-2026-1234", "https://local-news.example/hospital-ransomware"}
+    for url in citations:
+        assert f"]({url})" in downloaded.text
+    assert snapshot["excluded_items"][0]["url"] not in downloaded.text
+
+
+def test_reusing_evidence_preserves_membership_but_captures_new_review_state(client_with_user):
+    """A fresh revision cannot change the original snapshot, export, or included links."""
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    path = "/api/v1/watchlists/outputs"
+    body = {"run_id": seeded["run_id"], "item_ids": seeded["included_item_ids"], "format": "md"}
+    first = client.post(path, json=body)
+    assert first.status_code == 200, first.text
+    original = f"{path}/{first.json()['id']}"
+    snapshot = client.get(f"{original}/evidence").json()["snapshot"]
+    export = client.get(f"{original}/download").content
+    ids = [item["id"] for item in snapshot["included_items"]]
+    assert snapshot["included_items"][0]["reviewed"] is True
+    db = WatchlistsDatabase.for_user(888)
+    db.update_item_flags(ids[0], reviewed=False, queued_for_briefing=False)
+    db.update_item_flags(seeded["excluded_item_id"], queued_for_briefing=True)
+    second = client.post(path, json={**body, "item_ids": ids})
+    assert second.status_code == 200, second.text
+    assert second.json()["version"] > first.json()["version"]
+    revision = f"{path}/{second.json()['id']}"
+    latest = client.get(f"{revision}/evidence").json()["snapshot"]
+    assert [item["id"] for item in latest["included_items"]] == ids
+    assert latest["included_items"][0]["reviewed"] is False
+    second_text = client.get(f"{revision}/download").text
+    assert all(item["url"] in second_text for item in snapshot["included_items"])
+    assert "https://vendor.example/background" not in second_text
+    assert client.get(f"{original}/evidence").json()["snapshot"] == snapshot
+    assert client.get(f"{original}/download").content == export
 
 
 def test_create_output_defaults_report_preset_for_existing_clients(client_with_user):

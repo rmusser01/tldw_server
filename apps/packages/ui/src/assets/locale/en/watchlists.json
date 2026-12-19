@@ -2913,6 +2913,7 @@
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
     "createReplacement": "New report from {{count}}",
+    "revision": "The new report keeps these articles. Review status and wording may change. The original report stays unchanged.",
     "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
     "latest": "latest/default"
   },
