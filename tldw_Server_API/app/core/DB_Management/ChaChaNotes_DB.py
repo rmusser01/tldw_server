@@ -957,7 +957,8 @@ class CharactersRAGDB:
         ) -> bool | None: ...
 
         def restore_conversation(
-            self, conversation_id: str, expected_version: int, *, require_already_active: bool = False
+            self, conversation_id: str, expected_version: int, *, require_already_active: bool = False,
+            validate_chat_count: Callable[[int], object] | None = None,
         ) -> bool | None: ...
 
         def count_keywords(self) -> int: ...

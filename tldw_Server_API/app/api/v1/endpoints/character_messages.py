@@ -72,6 +72,7 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
 )
 
 # Rate limiting
+from tldw_Server_API.app.core.Character_Chat.character_limits import admit_message_write
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     build_character_system_prompt,
@@ -419,28 +420,11 @@ async def append_roleplay_resume_input(
         raise map_db_error_to_http(exc, default_detail="Unable to append the Resume input.") from exc
 
 
-async def _verify_message_send_access(
+def _verify_message_send_access(
     db: CharactersRAGDB, chat_id: str, user: User, scope: ConversationScopeParams, message: MessageCreate,
 ) -> dict[str, Any]:
-    """Check message quotas, conversation ownership, and an explicit parent."""
-    rate_limiter = get_character_rate_limiter()
-    await rate_limiter.check_message_send_rate(user.id)
+    """Check conversation ownership and an explicit parent."""
     conversation = _verify_conversation_access(db, chat_id, user.id, scope)
-    try:
-        msg_count = db.count_messages_for_conversation(chat_id)
-        await rate_limiter.check_message_limit(chat_id, msg_count + 1)
-    except HTTPException:
-        raise
-    except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(
-            "count_messages_for_conversation failed for chat_id={} include_deleted={} error={}",
-            chat_id, False, exc, exc_info=True,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Unable to validate chat message limit right now.",
-        ) from exc
-
     if message.parent_message_id and message.tldw_history_selection_v1 is None:
         parent = _verify_message_access(db, message.parent_message_id, user.id, scope)
         if parent.get("conversation_id") != chat_id:
@@ -593,7 +577,32 @@ async def send_message(
                 except ValueError as exc:
                     raise HTTPException(422, detail=str(exc)) from None
         document_write = {"document_media_uuid": str(document.media_uuid)} if document else {}
-        conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data)
+        rate_limiter = get_character_rate_limiter()
+        await rate_limiter.check_message_send_rate(current_user.id)
+        conversation = _verify_message_send_access(db, chat_id, current_user, scope, message_data)
+        history_admission = None
+        versioned = any(value is not None for value in (
+            message_data.tldw_history_selection_v1,
+            message_data.tldw_history_admission_v1,
+            message_data.tldw_history_existing_input_v1,
+        ))
+        sync_service = _active_message_sync_service(current_user, scope)
+        limits = getattr(rate_limiter, "_limits", None)
+        if sync_service is None and not versioned:
+            try:
+                msg_count = db.count_messages_for_conversation(chat_id)
+                await rate_limiter.check_message_limit(chat_id, msg_count + 1)
+            except HTTPException:
+                raise
+            except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning(
+                    "count_messages_for_conversation failed for chat_id={} include_deleted={} error={}",
+                    chat_id, False, exc, exc_info=True,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Unable to validate chat message limit right now.",
+                ) from exc
 
         # Map role to sender format used in database
         sender_map = {
@@ -616,13 +625,6 @@ async def send_message(
         image_mime_type = decoded_images[0][1] if decoded_images else None
         extra_decoded_images = decoded_images[1:] if len(decoded_images) > 1 else []
 
-        history_admission = None
-        versioned = any(value is not None for value in (
-            message_data.tldw_history_selection_v1,
-            message_data.tldw_history_admission_v1,
-            message_data.tldw_history_existing_input_v1,
-        ))
-        sync_service = _active_message_sync_service(current_user, scope)
         if document and sync_service is not None:
             raise HTTPException(409, detail={"status": "unsupported_history_capability", "code": "sync_owner_unsupported"})
         if message_data.metadata_extra is not None and (scope.scope_type != "workspace" or sync_service is not None):
@@ -704,13 +706,18 @@ async def send_message(
                 def history_write() -> tuple[str, dict[str, Any] | None]:
                     return db.settle_selected_existing_input(
                         chat_id, selection, data, owner_client_id=owner_id, owner_key=owner), None
+
+            def admitted_history_write() -> tuple[str, dict[str, Any] | None]:
+                with admit_message_write(db, chat_id, limits, message_id=message_data.id):
+                    return history_write()
+
             try:
                 if sync_service is None:
-                    created_id, history_admission = await run_in_threadpool(history_write)
+                    created_id, history_admission = await run_in_threadpool(admitted_history_write)
                 else:
                     created_id, history_admission = await run_in_threadpool(
                         _publish_history_messages, sync_service, db, chat_id=chat_id,
-                        owner_id=owner_id, message_ids=published_ids, write=history_write)
+                        owner_id=owner_id, message_ids=published_ids, write=admitted_history_write)
             except HistorySelectionError as exc:
                 raise HTTPException(409, detail={"status": "stale_selection", "code": exc.code, **exc.details}) from exc
             except NotFoundError:
@@ -746,13 +753,16 @@ async def send_message(
                     },
                     source="server_api",
                     stable_key=stable_key,
+                    chat_admission=lambda product: admit_message_write(product, chat_id, limits),
                 )
+            except HTTPException:
+                raise
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
         elif originals:
             def save_originals() -> str:
                 """Persist workspace references together with all ordered files or neither."""
-                with db.transaction() as conn:
+                with admit_message_write(db, chat_id, limits) as conn:
                     mid = db.add_message({
                         "conversation_id": chat_id, "sender": sender_override, "content": message_data.content or "",
                         "parent_message_id": message_data.parent_message_id, "client_id": str(current_user.id),
@@ -767,26 +777,27 @@ async def send_message(
             created_id = await run_in_threadpool(save_originals)
         else:
             # Add to database via Character_Chat guardrails
-            posted_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                db=db,
-                conversation_id=chat_id,
-                character_name=character_name,
-                message_content=message_data.content,
-                is_user_message=is_user_message,
-                parent_message_id=message_data.parent_message_id,
-                image_data=image_data,
-                image_mime_type=image_mime_type,
-                sender_override=sender_override,
-                owner_user_id=current_user.id,
-                **({"metadata_extra": message_data.metadata_extra} if message_data.metadata_extra is not None else {}),
-            )
-
-            if not posted_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to create message"
+            with admit_message_write(db, chat_id, limits):
+                posted_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                    db=db,
+                    conversation_id=chat_id,
+                    character_name=character_name,
+                    message_content=message_data.content,
+                    is_user_message=is_user_message,
+                    parent_message_id=message_data.parent_message_id,
+                    image_data=image_data,
+                    image_mime_type=image_mime_type,
+                    sender_override=sender_override,
+                    owner_user_id=current_user.id,
+                    **({"metadata_extra": message_data.metadata_extra} if message_data.metadata_extra is not None else {}),
                 )
-            created_id = posted_id
+
+                if not posted_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Failed to create message"
+                    )
+                created_id = posted_id
 
         if extra_decoded_images and created_id and file_manifest is None:
             existing_imgs = db.get_message_images(created_id)

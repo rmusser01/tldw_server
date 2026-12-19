@@ -1493,6 +1493,22 @@ class ConversationStore:
             logger.error(f"Database error fetching conversations for character ID {character_id}: {exc}")
             raise
 
+    def lock_chat_owner(self, owner_id: str, *, conn: Any) -> None:
+        """Share strict startup's owner lock across creates. SQLite already holds BEGIN IMMEDIATE."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            digest = hashlib.sha256(f"workspace_chat_startup_v1\0{owner_id}".encode()).digest()
+            keys = (int.from_bytes(digest[:4], "big", signed=True), int.from_bytes(digest[4:8], "big", signed=True))
+            conn.execute("SELECT pg_advisory_xact_lock(?, ?)", keys).fetchone()
+
+    @staticmethod
+    def count_live_chats_for_owner(owner_id: str, *, conn: Any) -> int:
+        """Count all scopes under the owner lock, independently of listing filters."""
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM conversations WHERE client_id = ? AND deleted = FALSE",
+            (owner_id,),
+        ).fetchone()
+        return int(row["n"])
+
     def count_conversations_for_user(
         self,
         client_id: str,
@@ -2127,7 +2143,8 @@ class ConversationStore:
             raise
 
     def restore_conversation(
-        self, conversation_id: str, expected_version: int, *, require_already_active: bool = False
+        self, conversation_id: str, expected_version: int, *, require_already_active: bool = False,
+        validate_chat_count: Callable[[int], object] | None = None,
     ) -> bool | None:
         """Restore under current native and permanent receipt-association admission.
 
@@ -2146,6 +2163,8 @@ class ConversationStore:
         try:
             def restore(conn: Any) -> bool:
                 """Restore or acknowledge the current row under its admitted destination."""
+                if validate_chat_count is not None:
+                    self.lock_chat_owner(self._ctx.client_id, conn=conn)
                 restore_columns = (
                     "deleted, version, client_id, scope_type, workspace_id, "
                     "required_projection_version, native_bundle_json, "
@@ -2224,6 +2243,8 @@ class ConversationStore:
                         entity_id=conversation_id,
                     )
 
+                if validate_chat_count is not None:
+                    validate_chat_count(self.count_live_chats_for_owner(self._ctx.client_id, conn=conn))
                 cursor = conn.execute(query, params)
                 if cursor.rowcount == 0:
                     final_state = conn.execute(
@@ -2621,7 +2642,7 @@ class ConversationStore:
                 )
                 params.extend([tsquery, tsquery])
             joins.append(
-                "LEFT JOIN ("
+                "LEFT JOIN ("  # nosec B608 - owner_clause is a fixed predicate or empty. Both values are bound.
                 "SELECT m.conversation_id AS conversation_id, "
                 "(ARRAY_AGG(m.id ORDER BY m.timestamp ASC, m.id ASC))[1] AS match_ref "
                 "FROM messages m "
@@ -2644,7 +2665,7 @@ class ConversationStore:
                 )
                 params.append(self._resolve_sqlite_fts_match_query("conversations_fts", query))
             joins.append(
-                "LEFT JOIN ("
+                "LEFT JOIN ("  # nosec B608 - owner_clause is a fixed predicate or empty. Both values are bound.
                 "SELECT m.conversation_id AS conversation_id, MIN(m.rowid) AS match_ref "
                 "FROM messages_fts "
                 "JOIN messages m ON m.rowid = messages_fts.rowid "
