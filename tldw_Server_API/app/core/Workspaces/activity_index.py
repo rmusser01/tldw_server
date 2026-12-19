@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Workspaces.membership_service import (
     WorkspaceMembershipService,
     WorkspaceMembershipServiceError,
 )
+from tldw_Server_API.app.core.Workspaces.models import workspace_is_archived
 from tldw_Server_API.app.core.Workspaces.runtime_bindings import runtime_binding_response_payload
 
 
@@ -224,7 +225,7 @@ class WorkspaceActivityIndexService:
                     "action_href": "#/workspaces",
                 }
             )
-        elif _workspace_truthy(workspace.get("archived")):
+        elif workspace_is_archived(workspace):
             warnings.append(
                 {
                     "severity": "warning",
