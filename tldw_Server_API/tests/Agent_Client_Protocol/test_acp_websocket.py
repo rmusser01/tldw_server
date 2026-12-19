@@ -620,9 +620,20 @@ class TestACPWebSocketMessages:
     """Tests for WebSocket message handling."""
 
     def test_send_prompt_via_websocket(
-        self, client_user_only, mock_get_runner_client, fake_verifier
+        self, client_user_only, mock_get_runner_client, fake_verifier, monkeypatch
     ):
-        """Test sending a prompt message via WebSocket."""
+        """The admitted prompt receives the server-resolved IP, never a wire override."""
+        from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as routes
+
+        received = []
+        original = mock_get_runner_client.prompt
+
+        async def capture(session_id, prompt, *, client_ip=None):
+            received.append(client_ip)
+            return await original(session_id, prompt)
+
+        monkeypatch.setattr(routes, "resolve_client_ip", lambda socket: "192.0.2.8" if socket else None)
+        monkeypatch.setattr(mock_get_runner_client, "prompt", capture)
         with client_user_only.websocket_connect(
             STREAM, headers=AUTH
         ) as websocket:
@@ -633,6 +644,7 @@ class TestACPWebSocketMessages:
             # Send prompt
             websocket.send_json({
                 "type": "prompt",
+                "client_ip": "192.0.2.99",
                 "session_id": "test-session",
                 "prompt": [{"role": "user", "content": "Hello"}],
             })
@@ -642,6 +654,7 @@ class TestACPWebSocketMessages:
             assert response["type"] == "prompt_complete"
             assert response["session_id"] == "test-session"
             assert response["stop_reason"] == "end"
+            assert received == ["192.0.2.8"]
 
     def test_websocket_prompt_shadow_deny_is_not_blocked(
         self, client_user_only, fake_verifier, monkeypatch

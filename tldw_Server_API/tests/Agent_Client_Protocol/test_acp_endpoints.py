@@ -719,7 +719,18 @@ def test_agent_audit_scope_is_admin_readable_without_runner_session(
     assert payload["events"][0]["action"] == "agent_registered"
 
 
-def test_acp_session_prompt_success(client_user_only, stub_runner_client):
+def test_acp_session_prompt_success(client_user_only, stub_runner_client, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as routes
+
+    received = []
+    original = stub_runner_client.prompt
+
+    async def capture(session_id, prompt, *, client_ip=None):
+        received.append(client_ip)
+        return await original(session_id, prompt)
+
+    monkeypatch.setattr(routes, "resolve_client_ip", lambda request: "192.0.2.10" if request else None)
+    monkeypatch.setattr(stub_runner_client, "prompt", capture)
     resp = client_user_only.post(
         "/api/v1/acp/sessions/prompt",
         json={"session_id": "session-123", "prompt": [{"role": "user", "content": "hi"}]},
@@ -729,6 +740,7 @@ def test_acp_session_prompt_success(client_user_only, stub_runner_client):
     assert payload["stop_reason"] == "end"
     assert payload["raw_result"]["detail"] == "ok"
     assert stub_runner_client.prompt_calls
+    assert received == ["192.0.2.10"]
 
 
 def test_acp_session_cancel_and_close(client_user_only, stub_runner_client):
