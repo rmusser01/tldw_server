@@ -435,3 +435,33 @@ async def test_successful_delete_preserves_cancelled_forced_refresh(monkeypatch)
         await service.delete_override("openai")
 
     assert refresh_forces == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["get", "upsert"])
+async def test_override_invalidated_after_refresh_returns_503(operation: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache can become unreadable between a refresh and its readback."""
+
+    class Repo(_NoExistingOverrideRepo):
+        async def patch_override(self, **_kwargs):
+            return {}
+
+    async def get_repo() -> Repo:
+        return Repo()
+
+    def unavailable(provider: str) -> None:
+        raise service.ByokResolutionError("credential_store_unavailable", provider)
+
+    monkeypatch.setattr(service, "get_llm_provider_overrides_repo", get_repo)
+    monkeypatch.setattr(service, "refresh_llm_provider_overrides", _noop_refresh)
+    monkeypatch.setattr(service, "get_llm_provider_override", unavailable)
+
+    with pytest.raises(HTTPException) as exc_info:
+        if operation == "get":
+            await service.get_override("openai")
+        else:
+            await service.upsert_override("openai", LLMProviderOverrideRequest(is_enabled=False))
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Provider credential storage is temporarily unavailable"
+    assert exc_info.value.__cause__ is exc_info.value.__context__ is None

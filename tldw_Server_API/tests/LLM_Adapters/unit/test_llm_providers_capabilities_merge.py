@@ -6,7 +6,6 @@ import pytest
 @pytest.fixture(autouse=True)
 def _healthy_provider_override_snapshot(monkeypatch):
     """Keep this lightweight router test independent of app-startup refresh."""
-    from tldw_Server_API.app.api.v1.endpoints import llm_providers
     from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides
     from tldw_Server_API.app.core.LLM_Calls.provider_readiness import ModelDiscoveryResult
 
@@ -57,7 +56,6 @@ def test_llm_providers_merges_adapter_capabilities_from_envelope(monkeypatch, ll
     # Force adapters available even though this is not strictly required for the endpoint
 
     # Stub configuration loader to return a controlled config
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
 
     monkeypatch.setattr(core_config, "load_comprehensive_config", _fake_config)
@@ -101,7 +99,6 @@ def test_public_llm_providers_never_exposes_private_override_envelope(
     monkeypatch,
     llm_client,
 ):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
     import tldw_Server_API.app.core.LLM_Calls.adapter_registry as reg_mod
     from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides
@@ -153,7 +150,6 @@ def test_public_llm_providers_never_exposes_private_override_envelope(
 
 
 def test_llm_providers_legacy_capabilities_fallback(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
 
     monkeypatch.setattr(core_config, "load_comprehensive_config", _fake_config)
@@ -179,7 +175,6 @@ def test_llm_providers_legacy_capabilities_fallback(monkeypatch, llm_client):
 
 
 def test_llm_providers_includes_model_level_extra_body_compat(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
 
     monkeypatch.setattr(core_config, "load_comprehensive_config", _fake_config)
@@ -206,7 +201,6 @@ def test_llm_providers_includes_model_level_extra_body_compat(monkeypatch, llm_c
 
 
 def test_llm_providers_extra_body_compat_reflects_strict_runtime(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
 
     monkeypatch.setattr(core_config, "load_comprehensive_config", _fake_config)
@@ -233,7 +227,6 @@ def test_llm_providers_extra_body_compat_reflects_strict_runtime(monkeypatch, ll
 
 
 def test_llm_providers_includes_model_level_tokenizer_metadata(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
 
     monkeypatch.setattr(core_config, "load_comprehensive_config", _fake_config)
@@ -280,7 +273,6 @@ def test_llm_providers_includes_model_level_tokenizer_metadata(monkeypatch, llm_
 
 
 def test_llm_providers_exposes_llama_cpp_controls_block(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
     import tldw_Server_API.app.core.LLM_Calls.adapter_registry as reg_mod
 
@@ -303,7 +295,6 @@ def test_llm_providers_exposes_llama_cpp_controls_block(monkeypatch, llm_client)
 
 
 def test_llm_providers_disables_thinking_budget_without_verified_mapping(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
     import tldw_Server_API.app.core.LLM_Calls.adapter_registry as reg_mod
 
@@ -325,7 +316,6 @@ def test_llm_providers_disables_thinking_budget_without_verified_mapping(monkeyp
 
 
 def test_llm_providers_exposes_reserved_key_when_mapping_configured(monkeypatch, llm_client):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_endpoints
     import tldw_Server_API.app.core.config as core_config
     import tldw_Server_API.app.core.LLM_Calls.adapter_registry as reg_mod
 
@@ -359,7 +349,7 @@ def test_public_llm_providers_applies_override_merge_once(monkeypatch, llm_clien
     async def configured_providers(**_kwargs):
         return payload
 
-    def merge_once(value):
+    def merge_once(value, **_kwargs):
         nonlocal merge_calls
         merge_calls += 1
         return value

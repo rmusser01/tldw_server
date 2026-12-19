@@ -577,3 +577,74 @@ async def test_an_admin_sets_and_clears_denied_models_through_the_real_repo_sqli
         ["gpt-4o", "o1"],
         None,
     )
+
+
+@pytest.mark.asyncio
+async def test_peer_worker_picks_up_disable_and_delete_after_refresh_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two independent caches share one store. Only the writer receives admin requests."""
+    import importlib.util
+    import sys
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.schemas.admin_schemas import LLMProviderOverrideRequest
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as writer
+    from tldw_Server_API.app.services import admin_llm_providers_service as admin
+
+    await _open_sqlite_override_repo(tmp_path, monkeypatch)
+    spec = importlib.util.spec_from_file_location("peer_overrides", writer.__file__)
+    peer = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, peer)
+    spec.loader.exec_module(peer)
+    clock = 100.0
+    monkeypatch.setattr(peer, "time", SimpleNamespace(monotonic=lambda: clock))
+    await admin.upsert_override("openai", LLMProviderOverrideRequest(is_enabled=True))
+    await peer.refresh_llm_provider_overrides()
+    assert peer.get_llm_provider_override("openai").is_enabled is True
+
+    await admin.upsert_override("openai", LLMProviderOverrideRequest(is_enabled=False))
+    assert writer.get_llm_provider_override("openai").is_enabled is False
+    clock += peer._OVERRIDE_REFRESH_INTERVAL_SECONDS
+    assert peer.get_llm_provider_override("openai").is_enabled is True
+    await asyncio.wait_for(peer._OVERRIDE_RECOVERY_TASK, timeout=5)
+    assert peer.get_llm_provider_override("openai").is_enabled is False
+
+    await admin.delete_override("openai")
+    assert writer.get_llm_provider_override("openai") is None
+    clock += peer._OVERRIDE_REFRESH_INTERVAL_SECONDS
+    assert peer.get_llm_provider_override("openai").is_enabled is False
+    await asyncio.wait_for(peer._OVERRIDE_RECOVERY_TASK, timeout=5)
+    assert peer.get_llm_provider_override("openai") is None
+
+
+@pytest.mark.asyncio
+async def test_admin_patch_replaces_config_and_preserves_omitted_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit config replaces the object, while omitted model and key fields survive."""
+    from tldw_Server_API.app.api.v1.schemas.admin_schemas import LLMProviderOverrideRequest
+    from tldw_Server_API.app.services import admin_llm_providers_service as admin
+
+    await _open_sqlite_override_repo(tmp_path, monkeypatch)
+    await admin.upsert_override(
+        "openai",
+        LLMProviderOverrideRequest(
+            is_enabled=False,
+            allowed_models=[" model-a ", "", "model-b"],
+            api_key="fixture-only",
+            config={"default_model": "model-a", "temperature": 1},
+        ),
+    )
+    changed = await admin.upsert_override("openai", LLMProviderOverrideRequest(config={"default_model": "model-b"}))
+    assert changed.config == {"default_model": "model-b"}
+    assert changed.allowed_models == ["model-a", "model-b"]
+    assert changed.is_enabled is False
+    assert changed.has_api_key
+
+    cleared = await admin.upsert_override("openai", LLMProviderOverrideRequest(allowed_models=[], clear_api_key=True))
+    assert cleared.allowed_models is None
+    assert not cleared.has_api_key
+    assert cleared.api_key_hint is None
+    assert cleared.config == changed.config
+    assert cleared.is_enabled is False

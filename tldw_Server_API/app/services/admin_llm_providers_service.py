@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_testing import (
     test_provider_credentials,
 )
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    LLMProviderOverride,
     LLMProviderOverridesRefreshError,
     ProviderOverrideCallSnapshot,
     capture_provider_override_call_snapshot,
@@ -200,10 +201,18 @@ async def list_overrides(
     return LLMProviderOverrideListResponse(items=items)
 
 
+def _read_override_or_503(provider: str) -> LLMProviderOverride | None:
+    """Handle concurrent cache invalidation between refresh and readback."""
+    try:
+        return get_llm_provider_override(provider)
+    except ByokResolutionError:
+        raise_detached_error(HTTPException(status_code=503, detail=_OVERRIDE_STORAGE_UNAVAILABLE))
+
+
 async def get_override(provider: str) -> LLMProviderOverrideResponse:
     provider_norm = _canonical_override_provider_or_400(provider)
     await _refresh_overrides_or_503()
-    override = get_llm_provider_override(provider_norm)
+    override = _read_override_or_503(provider_norm)
     if not override:
         raise HTTPException(status_code=404, detail="Provider override not found")
     return build_override_response(override)
@@ -386,7 +395,7 @@ async def upsert_override(
         )
 
     await _refresh_overrides_or_503(force=True)
-    override = get_llm_provider_override(provider_norm)
+    override = _read_override_or_503(provider_norm)
     if not override:
         raise HTTPException(status_code=500, detail="Failed to load provider override")
     return build_override_response(override)
