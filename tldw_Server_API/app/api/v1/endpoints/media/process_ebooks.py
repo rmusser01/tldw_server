@@ -33,6 +33,7 @@ from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     get_usage_event_logger,
 )
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
+from tldw_Server_API.app.api.v1.API_Deps.validations_deps import resolve_media_file_validator
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
 from tldw_Server_API.app.api.v1.utils.media_deprecation_signals import (
     apply_media_legacy_headers,
@@ -231,13 +232,7 @@ async def process_ebooks_endpoint(
     with TempDirManager(prefix="process_ebooks_") as temp_dir:
         temp_dir_path = Path(temp_dir)
 
-        # Preserve test-time monkeypatching of `media.file_validator_instance`
-        # by resolving the validator from the media module export.
-        validator: FileValidator = getattr(
-            media_mod,
-            "file_validator_instance",
-            FileValidator(),
-        )
+        validator: FileValidator = resolve_media_file_validator(media_mod)
 
         # ---- Handle uploads via shared input_sourcing helper ----
         if files:
