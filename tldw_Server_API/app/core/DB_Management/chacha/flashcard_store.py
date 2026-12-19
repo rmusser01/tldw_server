@@ -2480,6 +2480,45 @@ class FlashcardStore:
         )
         return [dict(row) for row in cursor.fetchall()]
 
+    def get_flashcard_follow_up_cards(self, session_id: int, *, limit: int) -> list[dict[str, Any]]:
+        """Return live, in-scope cards in first-review order. Only unlinked sessions return []."""
+        owner_filter, owner_params = self._flashcard_owner_filter("fr")
+        shared = self._ctx.backend_type == BackendType.POSTGRESQL
+        session_owner = " AND s.client_id = fr.client_id" if shared else ""
+        card_owner = " AND f.client_id = fr.client_id" if shared else ""
+        deck_owner = " AND d.client_id = f.client_id" if shared else ""
+        rows = self._ctx.execute_query(
+            f"""
+            SELECT f.uuid, f.front, f.back
+              FROM flashcard_reviews fr
+              JOIN flashcard_review_sessions s ON s.id = fr.review_session_id{session_owner}
+              JOIN flashcards f ON f.id = fr.card_id{card_owner}
+              LEFT JOIN decks d ON d.id = f.deck_id{deck_owner}
+             WHERE fr.review_session_id = ?{owner_filter}
+               AND COALESCE(fr.deleted, FALSE) = FALSE AND f.deleted = FALSE
+               AND (f.deck_id IS NULL OR d.deleted = FALSE)
+               AND (f.deck_id = s.deck_id OR (s.deck_id IS NULL AND d.workspace_id IS NULL))
+             GROUP BY f.id, f.uuid, f.front, f.back
+             ORDER BY MIN(fr.id)
+             LIMIT ?
+            """,  # nosec B608 -- only fixed owner clauses, all values bound
+            (session_id, *owner_params, limit),
+            read_only=True,
+        ).fetchall()
+        if rows:
+            return [dict(row) for row in rows]
+
+        # Even an undone review proves this session had links. Never substitute
+        # unrelated deck content when the linked evidence has become unavailable.
+        linked = self._ctx.execute_query(
+            f"SELECT 1 FROM flashcard_reviews fr WHERE fr.review_session_id = ?{owner_filter} LIMIT 1",  # nosec B608 -- fixed owner clause
+            (session_id, *owner_params),
+            read_only=True,
+        ).fetchone()
+        if linked:
+            raise NotFoundError("Reviewed cards are no longer available")
+        return []
+
     def get_latest_flashcard_review(self, card_uuid: str) -> dict[str, Any] | None:
         """Return the most recent active review row for a flashcard, including nullable session linkage."""
         owner_filter, owner_params = self._flashcard_owner_filter("f")
