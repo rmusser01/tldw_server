@@ -4,6 +4,8 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
+To repeat the [structure and completeness review](PDF_STRUCTURE_AND_COMPLETENESS_REVIEW.md), substitute `BANK=Helper_Scripts/Evals/configs/pdf_structure_10.v1.json` below. Put flocks.pdf, survey.pdf, quake.pdf, courts.pdf and orchards.pdf in a new directory. Use the [publisher links and file digests](../../Helper_Scripts/Evals/configs/pdf_structure_10.v1.json) to identify each edition. Ingest the original PDFs again so the extractor can use character positions. Check the group label, units, cell value and attached note against the physical page and the writer’s passages. Use different PDFs for a fresh held-out test.
+
 For the [scope and budget review](PDF_SCOPE_AND_BUDGET_REVIEW.md), use `BANK=Helper_Scripts/Evals/configs/pdf_scope_10.v1.json` in place of the first bank assignment below. Supply lakes.pdf, citrus.pdf, health.pdf, pilots.pdf and retail.pdf in their own directory. Check each file against the [bank](../../Helper_Scripts/Evals/configs/pdf_scope_10.v1.json) since other panels can reuse filenames. This panel is now a regression set. Check that the cited row includes its group label and that each definition belongs to the same table.
 
 For the [table and comparison review](PDF_EVIDENCE_BOUNDARIES_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_boundaries_10.v1.json` in place of the first bank assignment below. Supply milk.pdf, survey.pdf, lighting.pdf, storm.pdf and food.pdf. This panel is now a regression set. Compare the last rows and each referenced note with the actual passages sent to the writer.
@@ -98,7 +100,7 @@ python -m Helper_Scripts.Evals.pdf_corpus outlines --config "$WORK/mandate-plann
 python -m Helper_Scripts.Evals.pdf_corpus outlines --bank "$BANK" --pdf-dir "$PDF_DIR" --settings "$WORK/planner.json" --bindings "$WORK/bindings.json" --out "$WORK/panel-outlines" --execute
 ```
 
-To reproduce the scope and budget review, copy the `models`, `verification` and timeout settings from the corresponding [Mandate configurations](MANDATE_15_REVIEW.md#start-a-new-trial). Set `brief_pipeline` at the top level of each corpus settings file. Use the Luna settings for both outline preparations. Check the DeepSeek settings for an explicit `max_tokens` of 128000 before executing.
+To reproduce the structure and completeness or scope and budget reviews, copy the `models`, `verification` and timeout settings from the corresponding [Mandate configurations](MANDATE_15_REVIEW.md#start-a-new-trial). Set `brief_pipeline` at the top level of each corpus settings file. Use the Luna settings for both outline preparations. Check the DeepSeek settings for an explicit `max_tokens` of 128000 before executing.
 
 Keep the planning journals private. Do not edit the selected spans after reading answers. If preparation stops, inspect the operation journal for dispatched requests before starting another directory. Use the exported records from one successful preparation for **every** writer. For example, using jq with one config and one settings file per model,
 

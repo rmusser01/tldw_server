@@ -1,6 +1,8 @@
 # Repeat the 15-question PDF comparison
 
-The [scope and budget review](PDF_SCOPE_AND_BUDGET_REVIEW.md) records the latest Mandate regression, shared outlines, DeepSeek allowance and a separate trial on five new PDFs. Its scorecard keeps all 150 first attempts.
+The [structure and completeness review](PDF_STRUCTURE_AND_COMPLETENESS_REVIEW.md) compares six Mandate passes with the previous trial using identical initial passages. It also checks table labels and footnotes on two earlier PDFs and five new ones.
+
+The [scope and budget review](PDF_SCOPE_AND_BUDGET_REVIEW.md) records the preceding Mandate regression, shared outlines, DeepSeek allowance and a separate trial on five new PDFs. Its scorecard keeps all 150 first attempts.
 
 The [table and comparison review](PDF_EVIDENCE_BOUNDARIES_REVIEW.md) records three runs per writer on six PDFs. It separates missing evidence from errors in scope, citation support and output length.
 
