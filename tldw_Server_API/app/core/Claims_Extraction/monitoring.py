@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from time import monotonic
 
 _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -29,7 +30,10 @@ _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS = (
 )
 
 _CLAIMS_METRICS_REGISTERED = False
-_CLAIMS_PROVIDER_STATS: dict[tuple[str, str], ClaimsProviderStats] = {}
+_PROVIDER_WINDOW_SECONDS = 300
+_PROVIDER_COOLDOWN_SECONDS = 30
+_ANONYMOUS_ATTEMPT = object()
+_CLAIMS_PROVIDER_STATS: dict[tuple[str, str], _ProviderHealth] = {}
 _CLAIMS_PROVIDER_STATS_LOCK = threading.Lock()
 
 
@@ -45,6 +49,23 @@ class ClaimsProviderStats:
         if self.requests <= 0:
             return 0.0
         return float(self.errors) / float(self.requests)
+
+
+@dataclass
+class _ProviderHealth(ClaimsProviderStats):
+    """Process-local state. Only the admitted attempt may complete a recovery probe."""
+
+    window_start: float = 0
+    last_sample: float = 0
+    probe: object | None = None
+
+
+def release_claims_provider_probe(provider: str, model: str, attempt: object) -> None:
+    """Release an unused probe when admission fails or the provider call is cancelled."""
+    with _CLAIMS_PROVIDER_STATS_LOCK:
+        stats = _CLAIMS_PROVIDER_STATS.get((provider, model))
+        if stats is not None and stats.probe is attempt:
+            stats.probe = None
 
 
 def _claims_monitoring_enabled() -> bool:
@@ -425,8 +446,26 @@ def record_claims_provider_request(
     latency_s: float | None = None,
     error: str | None = None,
     estimated_cost: float | None = None,
+    attempt: object = _ANONYMOUS_ATTEMPT,
 ) -> None:
-    if not _claims_monitoring_enabled():
+    """Update admission health independently of optional metrics export."""
+    export = _claims_monitoring_enabled()
+    if not export:
+        try:
+            from tldw_Server_API.app.core.config import settings
+        except _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS:
+            return
+        if not settings.get("CLAIMS_ADAPTIVE_THROTTLE_ENABLED", False):
+            return
+    _update_claims_provider_stats(
+        provider=str(provider or ""),
+        model=str(model or ""),
+        latency_s=latency_s,
+        error=error,
+        estimated_cost=estimated_cost,
+        attempt=attempt,
+    )
+    if not export:
         return
     _register_claims_metrics()
     try:
@@ -463,13 +502,6 @@ def record_claims_provider_request(
             float(estimated_cost),
             labels={"provider": str(provider), "model": str(model or "")},
         )
-    _update_claims_provider_stats(
-        provider=str(provider or ""),
-        model=str(model or ""),
-        latency_s=latency_s,
-        error=error,
-        estimated_cost=estimated_cost,
-    )
 
 
 def record_claims_budget_exhausted(
@@ -712,13 +744,19 @@ def _update_claims_provider_stats(
     latency_s: float | None,
     error: str | None,
     estimated_cost: float | None,
+    attempt: object = _ANONYMOUS_ATTEMPT,
 ) -> None:
     key = (str(provider or ""), str(model or ""))
     with _CLAIMS_PROVIDER_STATS_LOCK:
+        now = monotonic()
         stats = _CLAIMS_PROVIDER_STATS.get(key)
-        if stats is None:
-            stats = ClaimsProviderStats()
+        if stats is not None and stats.probe is not None and stats.probe is not attempt:
+            # A pre-throttle request finished while the probe was still in flight.
+            return
+        if stats is None or stats.probe is attempt or now - stats.window_start >= _PROVIDER_WINDOW_SECONDS:
+            stats = _ProviderHealth(window_start=now)
             _CLAIMS_PROVIDER_STATS[key] = stats
+        stats.last_sample = now
         stats.requests += 1
         if error:
             stats.errors += 1
@@ -741,7 +779,7 @@ def get_claims_provider_stats(provider: str, model: str) -> ClaimsProviderStats:
     key = (str(provider or ""), str(model or ""))
     with _CLAIMS_PROVIDER_STATS_LOCK:
         stats = _CLAIMS_PROVIDER_STATS.get(key)
-        if stats is None:
+        if stats is None or monotonic() - stats.window_start >= _PROVIDER_WINDOW_SECONDS:
             return ClaimsProviderStats()
         return ClaimsProviderStats(
             requests=stats.requests,
@@ -757,7 +795,13 @@ def should_throttle_claims_provider(
     provider: str,
     model: str,
     budget_ratio: float | None = None,
+    attempt: object = _ANONYMOUS_ATTEMPT,
 ) -> tuple[bool, str | None]:
+    """Admit at most one probe per provider/model after a 30-second cooldown.
+
+    Callers pass the same attempt to recording and release it in a finally
+    block. The budget gate applies even when a recovery probe is due.
+    """
     try:
         from tldw_Server_API.app.core.config import settings
     except _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS:
@@ -765,7 +809,6 @@ def should_throttle_claims_provider(
     if not bool(settings.get("CLAIMS_ADAPTIVE_THROTTLE_ENABLED", False)):
         return False, None
 
-    stats = get_claims_provider_stats(provider, model)
     try:
         latency_threshold = float(settings.get("CLAIMS_ADAPTIVE_THROTTLE_LATENCY_MS", 0) or 0)
     except _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS:
@@ -779,13 +822,25 @@ def should_throttle_claims_provider(
     except _CLAIMS_MONITORING_NONCRITICAL_EXCEPTIONS:
         budget_threshold = 0.0
 
-    if latency_threshold > 0 and stats.latency_ewma_ms is not None and stats.latency_ewma_ms > latency_threshold:
-        return True, "latency"
-    if error_threshold > 0 and stats.error_rate() > error_threshold:
-        return True, "error_rate"
     if budget_threshold > 0 and budget_ratio is not None and budget_ratio <= budget_threshold:
         return True, "budget_ratio"
-    return False, None
+
+    key = (str(provider or ""), str(model or ""))
+    with _CLAIMS_PROVIDER_STATS_LOCK:
+        stats = _CLAIMS_PROVIDER_STATS.get(key)
+        if stats is None:
+            return False, None
+        if latency_threshold > 0 and stats.latency_ewma_ms is not None and stats.latency_ewma_ms > latency_threshold:
+            reason = "latency"
+        elif error_threshold > 0 and stats.error_rate() > error_threshold:
+            reason = "error_rate"
+        else:
+            return False, None
+        # Even after a long idle period, let only one call establish fresh health.
+        if stats.probe is not None or monotonic() - stats.last_sample < _PROVIDER_COOLDOWN_SECONDS:
+            return True, reason
+        stats.probe = attempt
+        return False, None
 
 
 def suggest_claims_concurrency(

@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_provider_request,
     record_claims_response_format_selection,
     record_claims_throttle,
+    release_claims_provider_probe,
     should_throttle_claims_provider,
 )
 from tldw_Server_API.app.core.Claims_Extraction.output_parser import (
@@ -350,7 +351,9 @@ def extract_claims_for_chunks(
             text=prompt,
         )
         budget_ratio = budget.remaining_ratio() if budget is not None else None
+        attempt = object()
         throttle, reason = should_throttle_claims_provider(
+            attempt=attempt,
             provider=provider,
             model=model_override or "",
             budget_ratio=budget_ratio,
@@ -369,30 +372,31 @@ def extract_claims_for_chunks(
                 reason=reason or "throttle",
             )
             return []
-        if budget is not None:
-            prompt_tokens = estimate_claims_tokens(prompt)
-            if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
-                record_claims_budget_exhausted(
-                    provider=provider,
-                    model=model_override or "",
-                    mode="ingestion",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                record_claims_fallback(
-                    provider=provider,
-                    model=model_override or "",
-                    mode="ingestion",
-                    reason=budget.exhausted_reason or "budget",
-                )
-                return []
-
+        start_time = None
         try:
+            if budget is not None:
+                prompt_tokens = estimate_claims_tokens(prompt)
+                if not budget.reserve(cost_usd=cost_estimate, tokens=prompt_tokens):
+                    record_claims_budget_exhausted(
+                        provider=provider,
+                        model=model_override or "",
+                        mode="ingestion",
+                        reason=budget.exhausted_reason or "budget",
+                    )
+                    record_claims_fallback(
+                        provider=provider,
+                        model=model_override or "",
+                        mode="ingestion",
+                        reason=budget.exhausted_reason or "budget",
+                    )
+                    return []
+
             import concurrent.futures as _futures
 
-            start_time = time.time()
             _exec = _futures.ThreadPoolExecutor(max_workers=1)
             try:
                 _llm_state = capture_llm_call_state()
+                start_time = time.monotonic()
                 fut = _exec.submit(lambda: run_with_llm_call_state(_llm_state, _call_provider))
                 try:
                     resp = fut.result(timeout=timeout_sec)
@@ -402,6 +406,7 @@ def extract_claims_for_chunks(
                     _exec.shutdown(wait=False, cancel_futures=True)
                     _exec = None
                     record_claims_provider_request(
+                        attempt=attempt,
                         provider=provider,
                         model=model_override or "",
                         mode="ingestion",
@@ -420,19 +425,24 @@ def extract_claims_for_chunks(
                 if _exec is not None:
                     _exec.shutdown(wait=True)
             record_claims_provider_request(
+                attempt=attempt,
                 provider=provider,
                 model=model_override or "",
                 mode="ingestion",
-                latency_s=time.time() - start_time,
+                latency_s=time.monotonic() - start_time,
                 estimated_cost=cost_estimate,
             )
         except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
+            if start_time is None:
+                # Local admission failed before we dispatched to the provider.
+                raise
             record_claims_provider_request(
+                attempt=attempt,
                 provider=provider,
                 model=model_override or "",
                 mode="ingestion",
                 latency_s=None,
-                error=str(exc),
+                error=type(exc).__name__,
                 estimated_cost=cost_estimate,
             )
             record_claims_fallback(
@@ -443,6 +453,8 @@ def extract_claims_for_chunks(
             )
             logger.debug(f"LLM-based claim extraction failed ({current_mode}): {exc}")
             return []
+        finally:
+            release_claims_provider_probe(provider, model_override or "", attempt)
 
         raise_if_content_filtered(resp)  # a refused answer is neither parsed nor replaced by the heuristic fallback
         text = coerce_llm_response_text(resp)
