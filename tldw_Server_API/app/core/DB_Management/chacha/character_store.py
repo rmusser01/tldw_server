@@ -1498,7 +1498,15 @@ class CharacterStore:
     # Full-text and tag search
     # ------------------------------------------------------------------
 
-    def search_character_cards(self, search_term: str, limit: int = 10) -> list[dict[str, Any]]:
+    def search_character_cards(
+        self,
+        search_term: str,
+        limit: int = 10,
+        *,
+        offset: int = 0,
+        character_ids: set[int] | None = None,
+        summary_only: bool = False,
+    ) -> list[dict[str, Any]]:
         """
         Searches character cards using Full-Text Search (FTS).
 
@@ -1511,6 +1519,9 @@ class CharacterStore:
         Args:
             search_term: The term(s) to search for.  Supports FTS query syntax.
             limit: The maximum number of results to return.  Defaults to 10.
+            offset: Number of matching, visible cards to skip.
+            character_ids: Optional subset to match before slicing.
+            summary_only: Select only the fields needed for search results.
 
         Returns:
             A list of dictionaries, each representing a matching character card.
@@ -1522,28 +1533,52 @@ class CharacterStore:
             logger.warning("Empty character card search term provided; returning no results.")
             return []
 
-        if self._db.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(search_term, 'postgresql')
+        if character_ids is not None and not character_ids:
+            return []
+
+        select = (
+            "SELECT cc.id, cc.name, cc.description, cc.system_prompt, cc.created_at, cc.last_modified, cc.version"
+            if summary_only
+            else "SELECT cc.*"
+        )
+        postgres = self._db.backend_type == BackendType.POSTGRESQL
+        scope = ""
+        params: list[Any] = []
+        if character_ids is not None:
+            # One bound array also works for scopes larger than SQLite's parameter limit.
+            scope = (
+                "AND cc.id IN (SELECT CAST(jsonb_array_elements_text(CAST(? AS JSONB)) AS BIGINT))"
+                if postgres
+                else "AND cc.id IN (SELECT value FROM json_each(?))"
+            )
+            params.append(json.dumps(sorted(character_ids)))
+        params.extend((limit, min(offset, 2**63 - 1)))
+
+        if postgres:
+            tsquery = FTSQueryTranslator.normalize_query(search_term, "postgresql")
             if not tsquery:
                 logger.debug("FTS normalization produced empty tsquery for input '{}'", search_term)
                 return []
 
-            query = """
-                SELECT cc.*, ts_rank(cc.character_cards_fts_tsv, to_tsquery('english', ?)) AS rank
-                FROM character_cards cc
-                WHERE cc.deleted = FALSE
-                  AND cc.character_cards_fts_tsv @@ to_tsquery('english', ?)
-                  AND cc.client_id = ?
-                ORDER BY rank DESC, cc.last_modified DESC
-                LIMIT ?
-            """
+            query = " ".join(
+                (
+                    select,
+                    ", ts_rank(cc.character_cards_fts_tsv, to_tsquery('english', ?)) AS rank",
+                    "FROM character_cards cc",
+                    "WHERE cc.deleted = FALSE",
+                    "AND cc.character_cards_fts_tsv @@ to_tsquery('english', ?)",
+                    "AND cc.client_id = ?",
+                    scope,
+                    "ORDER BY rank DESC, cc.last_modified DESC, cc.id ASC LIMIT ? OFFSET ?",
+                )
+            )
             try:
-                cursor = self._db.execute_query(query, (tsquery, tsquery, self._db.client_id, limit))
+                cursor = self._db.execute_query(query, (tsquery, tsquery, self._db.client_id, *params))
                 rows = cursor.fetchall()
+                if summary_only:
+                    return [dict(row) for row in rows]
                 return [
-                    self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
-                    for row in rows
-                    if row
+                    self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS) for row in rows if row
                 ]
             except CharactersRAGDBError as exc:
                 logger.error(
@@ -1556,33 +1591,32 @@ class CharacterStore:
         # Escape embedded quotes to avoid breaking the literal phrase wrapper
         safe_literal = search_term.replace('"', '""')
         safe_search_term = f'"{safe_literal}"' if '"' in search_term else safe_literal
-        deleted_false = self._deleted_literal(False)
-        query = """
-                SELECT cc.*
-                FROM character_cards_fts, character_cards cc
-                WHERE character_cards_fts.rowid = cc.id
-                  AND character_cards_fts MATCH ?
-                  AND cc.deleted = {deleted_false}
-                ORDER BY cc.last_modified DESC
-                LIMIT ?
-                """.format_map(locals())  # nosec B608
+        query = " ".join(
+            (
+                select,
+                "FROM character_cards_fts, character_cards cc",
+                "WHERE character_cards_fts.rowid = cc.id",
+                "AND character_cards_fts MATCH ?",
+                "AND cc.deleted = FALSE",
+                scope,
+                "ORDER BY cc.last_modified DESC, cc.id ASC LIMIT ? OFFSET ?",
+            )
+        )
         try:
             try:
                 # Preserve valid FTS grouping/operators. Only parse failures
                 # retry as prose, without logging an expected failed parse.
-                rows = self._db.get_connection().execute(query, (safe_search_term, limit)).fetchall()
+                rows = self._db.get_connection().execute(query, (safe_search_term, *params)).fetchall()
             except sqlite3.OperationalError as exc:
                 if not any(marker in str(exc).lower() for marker in ("fts5: syntax error", "no such column:")):
                     raise
                 normalized = FTSQueryTranslator.normalize_query(search_term, "sqlite")
                 if normalized == safe_search_term:
                     raise
-                rows = self._db.get_connection().execute(query, (normalized, limit)).fetchall()
-            return [
-                self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS)
-                for row in rows
-                if row
-            ]
+                rows = self._db.get_connection().execute(query, (normalized, *params)).fetchall()
+            if summary_only:
+                return [dict(row) for row in rows]
+            return [self._db._deserialize_row_fields(row, self._db._CHARACTER_CARD_JSON_FIELDS) for row in rows if row]
         except sqlite3.Error as exc:
             raise CharactersRAGDBError(f"Character search failed: {exc}") from exc  # noqa: TRY003
         except CharactersRAGDBError as e:

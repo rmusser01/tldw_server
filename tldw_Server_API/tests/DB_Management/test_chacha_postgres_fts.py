@@ -136,7 +136,7 @@ def test_search_character_cards_postgres_uses_tsquery(monkeypatch: pytest.Monkey
     sql, params = db.execute_query.call_args[0]
     assert "ts_rank" in sql and "to_tsquery('english', ?)" in sql
     assert "cc.client_id = ?" in sql
-    assert params == ("dragon & rider", "dragon & rider", "character-owner", 5)
+    assert params == ("dragon & rider", "dragon & rider", "character-owner", 5, 0)
 
 
 def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch) -> None:
