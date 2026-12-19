@@ -1297,7 +1297,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         }
         assert shard_path_sets["media-core-documents"] == {
             "tldw_Server_API/tests/Media/test_document*.py",
+            "tldw_Server_API/tests/Media/test_pdf_parser_selection.py",
+            "tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py",
             "tldw_Server_API/tests/Media/test_pdf_text_normalization.py",
+            "tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py",
         }
         assert shard_path_sets["media-core-api"] == {
             "tldw_Server_API/tests/Media/test_archive_member_cap.py",

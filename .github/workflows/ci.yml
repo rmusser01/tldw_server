@@ -1429,7 +1429,10 @@ jobs:
           - name: media-core-documents
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
+              tldw_Server_API/tests/Media/test_pdf_parser_selection.py
+              tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+              tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -3254,7 +3257,10 @@ jobs:
           - name: media-core-documents
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
+              tldw_Server_API/tests/Media/test_pdf_parser_selection.py
+              tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+              tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -4798,7 +4804,10 @@ jobs:
           - name: media-core-documents
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
+              tldw_Server_API/tests/Media/test_pdf_parser_selection.py
+              tldw_Server_API/tests/Media/test_pdf_resource_cleanup.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
+              tldw_Server_API/tests/Media/test_pdf_wrapped_lines.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
