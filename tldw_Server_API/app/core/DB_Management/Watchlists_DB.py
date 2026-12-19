@@ -3554,19 +3554,49 @@ class WatchlistsDatabase:
         Returns a dict in the normalized shape {"filters": [...]}. Invalid or missing
         payloads yield {"filters": []}.
         """
-        row = self.get_job(job_id)
-        raw = getattr(row, "job_filters_json", None)
-        if not raw:
-            return {"filters": []}
+        payload = self._parse_job_filters(self.get_job(job_id).job_filters_json)
+        return {"filters": payload["filters"]}
+
+    @staticmethod
+    def _parse_job_filters(raw: str | None) -> dict[str, Any]:
+        """Normalize legacy lists while retaining settings on object-shaped payloads."""
         try:
-            data = json.loads(raw)
-            if isinstance(data, dict) and isinstance(data.get("filters"), list):
-                return {"filters": list(data.get("filters") or [])}
-            if isinstance(data, list):
-                return {"filters": data}
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            pass
-        return {"filters": []}
+            data = json.loads(raw) if raw else {}
+        except (TypeError, ValueError):
+            return {"filters": []}
+        if isinstance(data, list):
+            return {"filters": data}
+        if not isinstance(data, dict):
+            return {"filters": []}
+        if not isinstance(data.get("filters"), list):
+            data["filters"] = []
+        return data
+
+    def append_job_filters(self, job_id: int, additions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Append an ordered batch and read back this writer's snapshot before releasing the lock."""
+        if not additions:
+            return self._parse_job_filters(self.get_job(job_id).job_filters_json)
+
+        with self.transaction() as conn:
+            # SQLite already holds the writer lock via BEGIN IMMEDIATE.
+            query = "SELECT job_filters_json FROM scrape_jobs WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+
+            def read_payload() -> dict[str, Any]:
+                row = self.backend.execute(query, (job_id, self.user_id), connection=conn).first
+                if not row:
+                    raise KeyError("job_not_found")
+                return self._parse_job_filters(row["job_filters_json"])
+
+            payload = read_payload()
+            payload["filters"].extend(additions)
+            self.backend.execute(
+                "UPDATE scrape_jobs SET job_filters_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (json.dumps(payload, ensure_ascii=False), _utcnow_iso(), job_id, self.user_id),
+                connection=conn,
+            )
+            return read_payload()
 
     def update_job(
         self, job_id: int, patch: dict[str, Any], *,
