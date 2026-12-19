@@ -3275,9 +3275,14 @@ async def add_media_orchestrate(
             url_list = form_data.urls or []
             if url_list and form_data.media_type in ["video", "audio"]:
                 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+                    VideoInputLimitError,
                     parse_and_expand_urls,
                     youtube_playlist_id,
                 )
+                try:
+                    from yt_dlp.utils import YoutubeDLError as _YoutubeDLError
+                except ImportError:
+                    _YoutubeDLError = RuntimeError
 
                 # A playlist must be fetched before its individual items can be matched.
                 if admit_after_duplicate_check is not None and any(youtube_playlist_id(url) for url in url_list):
@@ -3285,18 +3290,19 @@ async def add_media_orchestrate(
                     await record_upload_bytes()
                     admit_after_duplicate_check = None
                 try:
-                    expanded_urls = parse_and_expand_urls(url_list)
+                    expanded_urls = await asyncio.to_thread(
+                        parse_and_expand_urls, url_list, reserved_inputs=len(uploaded_file_paths)
+                    )
                     if expanded_urls != url_list:
                         logger.info(
                             "Expanded playlist and shortcut URLs into {} concrete entries.",
                             len(expanded_urls),
                         )
                     url_list = expanded_urls
-                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as expand_err:
-                    logger.warning(
-                        "Failed to expand playlist URLs; continuing with originals: {}",
-                        expand_err,
-                    )
+                except VideoInputLimitError as exc:
+                    raise HTTPException(status_code=HTTP_413_TOO_LARGE, detail=str(exc)) from exc
+                except (*_PERSISTENCE_NONCRITICAL_EXCEPTIONS, _YoutubeDLError) as expand_err:
+                    raise HTTPException(status_code=502, detail="Playlist discovery failed.") from expand_err
             all_valid_input_sources = url_list + uploaded_file_paths
 
             # Check if any valid sources remain after potential save errors

@@ -5379,6 +5379,7 @@ def _build_and_log_configs(
             'processing_choice': processing_choice,
             'media_processing': {
                 **media_upload_limits,
+                'max_video_inputs': config_parser_object.getint('Media-Processing', 'max_video_inputs', fallback=100),
                 'pdf_conversion_timeout_seconds': pdf_conversion_timeout_seconds,
                 'audio_processing_timeout_seconds': audio_processing_timeout_seconds,
                 'video_processing_timeout_seconds': video_processing_timeout_seconds,
