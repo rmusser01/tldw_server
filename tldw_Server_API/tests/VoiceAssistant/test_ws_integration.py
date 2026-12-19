@@ -10,7 +10,7 @@ import struct
 import weakref
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional
-from unittest.mock import create_autospec
+from unittest.mock import AsyncMock, create_autospec
 
 import pytest
 from fastapi import FastAPI, WebSocketException
@@ -37,6 +37,8 @@ class DummyWebSocket:
         self.closed: bool = False
         self.close_code: Optional[int] = None
         self.close_calls: List[int] = []
+        self.text_finished = asyncio.Event()
+        self.text_finished.set()
 
     async def accept(self, subprotocol: Optional[str] = None) -> None:
         """Mark the WebSocket as accepted."""
@@ -46,12 +48,15 @@ class DummyWebSocket:
     async def receive_json(self) -> Dict[str, Any]:
         """Return the next queued JSON message, or raise when exhausted."""
         if not self._messages:
+            # Scripted clients stay connected until their last text turn finishes.
+            await asyncio.wait_for(self.text_finished.wait(), timeout=5)
             from fastapi import WebSocketDisconnect
             raise WebSocketDisconnect(code=1000)
         msg = self._messages.pop(0)
-        if isinstance(msg, str):
-            return json.loads(msg)
-        return msg
+        frame = json.loads(msg)
+        if frame.get("type") == "text":
+            self.text_finished.clear()
+        return frame
 
     async def send_bytes(self, data: bytes) -> None:
         """Record bytes sent over the WebSocket."""
@@ -60,6 +65,8 @@ class DummyWebSocket:
     async def send_json(self, payload: Dict[str, Any]) -> None:
         """Record JSON payloads sent over the WebSocket."""
         self.sent_json.append(payload)
+        if payload.get("state") == "idle":
+            self.text_finished.set()
 
     async def close(self, code: int = 1000, reason: Optional[str] = None) -> None:
         """Record the close code and mark the WebSocket as closed."""
@@ -230,16 +237,13 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
         lambda: registry,
     )
 
-    # Mock TTS generation
-    async def _generate_tts(text, provider=None, model=None, voice=None, response_format="mp3", user_id=None):
-        return b"audio-data", "audio/mpeg"
+    async def generate_speech(**kwargs):
+        yield b"audio-data"
 
-    monkeypatch.setattr(voice_assistant, "_generate_tts_audio", _generate_tts)
-
-    async def _stream_tts_response(websocket, text, config, user_id=None):
-        return None
-
-    monkeypatch.setattr(voice_assistant, "_stream_tts_response", _stream_tts_response)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+        AsyncMock(return_value=SimpleNamespace(generate_speech=generate_speech)),
+    )
 
     return session_manager, command_router
 
@@ -354,7 +358,7 @@ def test_mounted_unsupported_model_is_recoverable(pcm_socket):
     ws.send_json({"type": "config", "stt_model": "not-a-speech-model"})
     _send_pcm(ws, bytes(4))
     ws.send_json({"type": "commit"})
-    ws.send_json({"type": "cancel"})
+    # Wait for the validation outcome without racing it against cancellation.
     events = []
     while (event := ws.receive_json()).get("state") != "idle":
         events.append(event)
