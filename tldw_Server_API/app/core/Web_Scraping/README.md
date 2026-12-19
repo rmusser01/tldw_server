@@ -164,6 +164,15 @@ they have no hostname or domain labels. Logs may include a bounded sanitized
 hostname. Do not add full URLs, query strings, raw errors, cookies, headers, or
 unbounded metric labels.
 
+### Preflight difficulty
+
+Difficulty summaries use the eight analyzer checks that measure the target.
+The robots result supplies policy metadata and crawl delay separately.
+Without measurements the label is `Unknown` and the numeric zero is a
+compatibility placeholder. Partial summaries score only observed checks and
+state their count in the strategy list. Only a complete set of observations
+can trigger the default recommendation that ordinary access will work.
+
 ## Compatibility And Deferred Scope
 
 Keep legacy imports for external compatibility and for crawl, sitemap,
