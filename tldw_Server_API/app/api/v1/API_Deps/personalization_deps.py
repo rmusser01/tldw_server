@@ -15,14 +15,13 @@ from tldw_Server_API.app.core.DB_Management.Personalization_DB import (
     UsageEvent,
 )
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
-    resolve_existing_companion_storage_user_id,
+    open_companion_database,
 )
 
 
 def get_personalization_db_for_user(user: User = Depends(get_request_user)) -> PersonalizationDB:
     """Return a PersonalizationDB instance bound to the current user's DB path."""
-    uid = resolve_existing_companion_storage_user_id(user.id)
-    return PersonalizationDB.for_user(uid)
+    return open_companion_database(user.id)
 
 
 @dataclass
