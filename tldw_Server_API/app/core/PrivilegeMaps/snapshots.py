@@ -12,7 +12,11 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
-from tldw_Server_API.app.core.PrivilegeMaps.db_utils import execute_transaction_sql
+from tldw_Server_API.app.core.PrivilegeMaps.db_utils import (
+    _uses_postgres,
+    execute_transaction_many,
+    execute_transaction_sql,
+)
 
 MAX_SNAPSHOT_DETAIL_ROWS = 50_000
 DETAIL_INSERT_BATCH_SIZE = 500
@@ -45,6 +49,7 @@ class PrivilegeSnapshotStore:
     def __init__(self, pool: DatabasePool | None = None) -> None:
         self._pool = pool
         self._initialized = False
+        self._timestamp_header = False
 
     async def list_snapshots(
         self,
@@ -196,7 +201,9 @@ class PrivilegeSnapshotStore:
         summary = snapshot.get("summary")
         summary_json = json.dumps(summary) if summary is not None else None
         scope_index = self._build_scope_index(summary)
-        now_iso = self._to_iso(datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        header_time = now if self._timestamp_header else now_iso
 
         detail_payload: list[dict[str, Any]] = []
         if detail_items is not None:
@@ -240,7 +247,7 @@ class PrivilegeSnapshotStore:
                 """,
                 (
                     snapshot_id,
-                    generated_at_iso,
+                    self._parse_datetime(generated_at_iso) if self._timestamp_header else generated_at_iso,
                     generated_by,
                     target_scope,
                     org_id,
@@ -248,8 +255,8 @@ class PrivilegeSnapshotStore:
                     catalog_version,
                     summary_json,
                     scope_index,
-                    now_iso,
-                    now_iso,
+                    header_time,
+                    header_time,
                 ),
             )
             await execute_transaction_sql(
@@ -283,30 +290,26 @@ class PrivilegeSnapshotStore:
         detail_rows: Sequence[dict[str, Any]],
         created_at_iso: str,
     ) -> None:
-        row_index = 0
+        """Keep each driver call bounded without committing partial replacements."""
         for chunk_start in range(0, len(detail_rows), DETAIL_INSERT_BATCH_SIZE):
             chunk = detail_rows[chunk_start : chunk_start + DETAIL_INSERT_BATCH_SIZE]
-            for item in chunk:
-                row_json = self._encode_detail_item(item)
-                await execute_transaction_sql(
-                    pool,
-                    conn,
-                    """
-                    INSERT INTO privilege_snapshot_details (
-                        snapshot_id,
-                        row_index,
-                        row_json,
-                        created_at
-                    ) VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        snapshot_id,
-                        row_index,
-                        row_json,
-                        created_at_iso,
-                    ),
-                )
-                row_index += 1
+            rows = [
+                (snapshot_id, index, self._encode_detail_item(item), created_at_iso)
+                for index, item in enumerate(chunk, start=chunk_start)
+            ]
+            await execute_transaction_many(
+                pool,
+                conn,
+                """
+                INSERT INTO privilege_snapshot_details (
+                    snapshot_id,
+                    row_index,
+                    row_json,
+                    created_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                rows,
+            )
 
     async def get_snapshot(
         self,
@@ -547,6 +550,12 @@ class PrivilegeSnapshotStore:
         except _SNAPSHOT_DB_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege snapshot index creation skipped: {}", exc)
 
+        # AuthNZ startup creates TIMESTAMPTZ header fields, while store-created
+        # tables use TEXT. asyncpg requires datetime values for the former.
+        if _uses_postgres(pool):
+            self._timestamp_header = await pool.fetchval(
+                "SELECT pg_typeof((NULL::privilege_snapshots).generated_at) = 'timestamptz'::regtype"
+            )
         self._initialized = True
 
     @staticmethod
