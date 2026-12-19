@@ -21,11 +21,11 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.Notes.studio_markdown import (
     canonical_studio_sections,
 )
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import (
@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.Workflows.adapters.content._config import (
     ReportGenerateConfig,
     SlidesGenerateConfig,
 )
+from tldw_Server_API.app.core.Workflows.failures import TerminalAdapterFailure
 
 try:
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
@@ -653,17 +654,18 @@ Content:
             end = result_text.rfind("]") + 1
             if start >= 0 and end > start:
                 slides = json.loads(result_text[start:end])
-                return {"slides": slides, "title": title, "slide_count": len(slides)}
+                if isinstance(slides, list) and slides and all(isinstance(slide, dict) and slide for slide in slides):
+                    return {"slides": slides, "title": title, "slide_count": len(slides)}
         except json.JSONDecodeError:
             pass
 
-        return {"slides": [], "raw_text": result_text, "error": "json_parse_failed"}
+        return TerminalAdapterFailure("json_parse_failed", slides=[], raw_text=result_text, error="json_parse_failed")
 
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise
-    except _GENERATION_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Slides generate error")
-        return {"slides": [], "error": "slides_generate_error"}
+    except _GENERATION_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Slides generate error (error_type={})", type(exc).__name__)
+        return TerminalAdapterFailure("slides_generate_error", slides=[], error="slides_generate_error")
 
 
 @registry.register(

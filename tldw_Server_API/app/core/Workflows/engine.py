@@ -24,7 +24,12 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Workflows.adapters import get_adapter
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
-from tldw_Server_API.app.core.Workflows.failures import FailureEnvelope, build_failure_envelope, is_retriable_reason
+from tldw_Server_API.app.core.Workflows.failures import (
+    FailureEnvelope,
+    TerminalAdapterFailure,
+    build_failure_envelope,
+    is_retriable_reason,
+)
 
 _WF_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     AttributeError,
@@ -2107,6 +2112,8 @@ class WorkflowEngine:
         # The stored run is authoritative even if the early accounting lookup failed.
         with llm_call_root(run.user_id):
             result = await adapter(step_cfg, ctx)
+        if isinstance(result, TerminalAdapterFailure):
+            raise AdapterError(result.reason_code)
         if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
         return result
