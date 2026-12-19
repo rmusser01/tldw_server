@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class Worker:
         label: Human-readable description.
         module: Python module path for the worker entrypoint.
         optional: Whether this worker is optional in default deployments.
+        gpu_transcribe_module: Dedicated transcription entrypoint for the audio Compose override.
     """
 
     key: str
@@ -25,6 +26,7 @@ class Worker:
     label: str
     module: str
     optional: bool
+    gpu_transcribe_module: str | None = None
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -170,7 +172,16 @@ def _load_manifest(path: Path) -> tuple[list[Worker], list[str]]:
 
         keys.add(key)
         slugs.add(slug)
-        workers.append(Worker(key=key, slug=slug, label=label, module=module, optional=optional))
+        workers.append(
+            Worker(
+                key=key,
+                slug=slug,
+                label=label,
+                module=module,
+                optional=optional,
+                gpu_transcribe_module=item.get("gpu_transcribe_module"),
+            )
+        )
 
     missing = [name for name in default_workers if name not in keys]
     if missing:
@@ -261,6 +272,53 @@ def _render_compose(workers: Sequence[Worker]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _render_audio_gpu_compose(workers: Sequence[Worker]) -> str:
+    """Pair the dedicated queue with its consumer and a shared, writable WAV directory."""
+    audio = next((worker for worker in workers if worker.key == "audio"), None)
+    if audio is None or not isinstance(audio.gpu_transcribe_module, str) or not audio.gpu_transcribe_module.strip():
+        raise ValueError("The audio worker requires a gpu_transcribe_module")
+    return f"""# {GENERATED_NOTICE}
+# Add after {COMPOSE_PATH.name} on a GPU host.
+x-audio-scratch: &audio-scratch
+  - type: bind
+    source: ${{AUDIO_JOBS_SHARED_DIR:?Set AUDIO_JOBS_SHARED_DIR to a writable host directory}}
+    target: /tmp/audio-jobs
+    bind:
+      create_host_path: false
+
+services:
+  app:
+    environment:
+      AUDIO_JOBS_TEMP: /tmp/audio-jobs
+    volumes: *audio-scratch
+
+  worker-{audio.slug}:
+    environment:
+      AUDIO_JOBS_GPU_TRANSCRIBE: "true"
+    volumes: *audio-scratch
+    depends_on:
+      - worker-{audio.slug}-transcribe
+
+  worker-{audio.slug}-transcribe:
+    extends:
+      file: {COMPOSE_PATH.name}
+      service: worker-{audio.slug}
+    container_name: tldw-worker-{audio.slug}-transcribe
+    command: python -m {audio.gpu_transcribe_module}
+    # The shared image probes the API's HTTP port, which this worker does not serve.
+    healthcheck:
+      disable: true
+    volumes: *audio-scratch
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+"""
+
+
 def _write_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
@@ -269,6 +327,8 @@ def _write_text(path: Path, content: str) -> None:
 def main() -> int:
     workers, default_workers = _load_manifest(MANIFEST_PATH)
 
+    gpu_compose = _render_audio_gpu_compose(workers)
+    _write_text(REPO_ROOT / "Docs/Published/Deployment/sidecar_workers_manifest.json", MANIFEST_PATH.read_text())
     docs_content = _render_docs(TEMPLATE_PATH, workers, default_workers)
     for doc_path in DOC_OUTPUTS:
         _write_text(doc_path, docs_content)
@@ -310,6 +370,7 @@ def main() -> int:
             )
 
     _write_text(COMPOSE_PATH, _render_compose(workers))
+    _write_text(COMPOSE_PATH.with_name("docker-compose.workers.audio-gpu.yml"), gpu_compose)
     return 0
 
 
