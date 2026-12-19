@@ -986,7 +986,8 @@ def _parse_model(
     if not isinstance(payload, (Mapping, model)):
         raise NotesMoodboardStudioContractError(f"{label} must be an object")
     try:
-        return model.model_validate(payload)
+        parsed: ContractModel = model.model_validate(payload)
+        return parsed
     except ValidationError as exc:
         raise NotesMoodboardStudioContractError(
             _safe_validation_error(label, exc)
@@ -1032,7 +1033,8 @@ def _validated_contract_model_dump(value: BaseModel, label: str) -> dict[str, An
     for model in _CONTRACT_MODEL_TYPES:
         if isinstance(value, model):
             validated = _parse_model(model, value, label)
-            return validated.model_dump(mode="json")
+            data: dict[str, Any] = validated.model_dump(mode="json")
+            return data
     raise NotesMoodboardStudioContractError(
         f"{label} cannot contain unsupported model values"
     )
