@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage
 
 
@@ -41,13 +43,46 @@ def test_normalize_anthropic_usage_separates_cache_write_read_and_normal_input()
         },
     )
 
-    assert normalized.input_tokens == 100
+    assert normalized.input_tokens == 180
     assert normalized.output_tokens == 25
-    assert normalized.total_tokens == 125
+    assert normalized.total_tokens == 205
     assert normalized.cached_input_tokens == 70
     assert normalized.cache_read_input_tokens == 70
     assert normalized.cache_write_input_tokens == 10
-    assert normalized.billable_input_tokens == 20
+    assert normalized.billable_input_tokens == 100
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openrouter", "llama.cpp"])
+@pytest.mark.parametrize("field", ["prompt_tokens", "input_tokens"])
+def test_cache_details_partition_an_already_totaled_prompt(provider, field):
+    usage = {
+        field: 180,
+        f"{field}_details": {"cached_tokens": 70, "cache_creation_tokens": 10},
+        "output_tokens": 25,
+    }
+    normalized = normalize_llm_usage(provider=provider, usage=usage)
+    assert (normalized.input_tokens, normalized.total_tokens, normalized.billable_input_tokens) == (180, 205, 100)
+    assert (normalized.cache_read_input_tokens, normalized.cache_write_input_tokens) == (70, 10)
+
+
+@pytest.mark.parametrize("prompt", [None, 100, 180])
+def test_native_cache_totals_are_idempotent_when_recounted_for_the_ledger(prompt):
+    usage = {
+        "input_tokens": 100,
+        "cache_read_input_tokens": 70,
+        "cache_creation_input_tokens": 10,
+        "prompt_tokens": None,
+        "output_tokens": 25,
+    }
+    normalized = normalize_llm_usage(
+        provider="anthropic", usage=usage, prompt_tokens=prompt, total_tokens=prompt + 25 if prompt else None
+    )
+    assert (normalized.input_tokens, normalized.total_tokens, normalized.billable_input_tokens) == (180, 205, 100)
+
+
+def test_native_uncached_usage_still_charges_ordinary_input_only():
+    normalized = normalize_llm_usage(provider="anthropic", usage={"input_tokens": 100, "output_tokens": 25})
+    assert (normalized.input_tokens, normalized.total_tokens, normalized.billable_input_tokens) == (100, 125, 100)
 
 
 def test_normalize_gemini_usage_extracts_cached_content_and_thought_tokens() -> None:
@@ -100,7 +135,8 @@ def test_normalize_openrouter_and_local_openai_compatible_usage() -> None:
     assert openrouter.raw_usage_metadata["provider"] == "anthropic"
     assert openrouter_anthropic.cached_input_tokens == 70
     assert openrouter_anthropic.cache_write_input_tokens == 10
-    assert openrouter_anthropic.billable_input_tokens == 20
+    assert (openrouter_anthropic.input_tokens, openrouter_anthropic.total_tokens) == (180, 205)
+    assert openrouter_anthropic.billable_input_tokens == 100
     for provider in ("llama.cpp", "vllm"):
         local = normalize_llm_usage(
             provider=provider,
@@ -269,3 +305,17 @@ def test_a_non_anthropic_provider_has_no_speed_or_inference_geo() -> None:
     normalized = normalize_llm_usage(provider="openai", usage={"prompt_tokens": 5, "speed": "fast", "inference_geo": "us"})
 
     assert (normalized.speed, normalized.inference_geo) == ("", "")
+
+
+def test_normalized_cache_counts_can_be_reused_without_growing_the_prompt():
+    normalized = normalize_llm_usage(
+        provider="anthropic",
+        usage={
+            "input_tokens": 100,
+            "cache_read_input_tokens": 70,
+            "cache_creation_input_tokens": 10,
+            "output_tokens": 25,
+        },
+    )
+    replay = normalize_llm_usage(provider="anthropic", usage=normalized.to_dict())
+    assert (replay.input_tokens, replay.total_tokens, replay.billable_input_tokens) == (180, 205, 100)

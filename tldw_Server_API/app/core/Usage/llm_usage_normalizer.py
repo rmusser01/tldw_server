@@ -95,6 +95,24 @@ class NormalizedLLMUsage:
         }
 
 
+def has_disjoint_cache_tokens(usage: Mapping[str, Any] | None) -> bool:
+    """Native Messages cache counters are separate from input_tokens (ADR-075).
+
+    OpenAI-compatible responses include cached tokens in prompt_tokens or
+    report a breakdown under input_tokens_details. Match shape even when a
+    proxy such as OpenRouter passes through a native response.
+    """
+    return bool(
+        usage
+        and usage.get("prompt_tokens") is None
+        and usage.get("input_tokens") is not None
+        and "cache_write_input_tokens" not in usage  # NormalizedLLMUsage.to_dict() already includes all input.
+        and not usage.get("input_tokens_details")
+        and not usage.get("prompt_tokens_details")
+        and _usage_int(usage, "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+
+
 def normalize_llm_usage(
     *,
     provider: str,
@@ -150,17 +168,7 @@ def normalize_llm_usage(
     service_tier = _usage_str(usage_mapping, "service_tier")
     reported_cost_usd = _openrouter_reported_cost(usage_mapping) if "openrouter" in provider_key else None
 
-    if "anthropic" in provider_key:
-        speed = _usage_str(usage_mapping, "speed")
-        inference_geo = _usage_str(usage_mapping, "inference_geo")
-        cache_write_input_tokens = _usage_int(usage_mapping, "cache_creation_input_tokens")
-        cache_read_input_tokens = _usage_int(usage_mapping, "cache_read_input_tokens")
-        cached_input_tokens = cache_read_input_tokens
-        # The 1-hour share of the writes (billed at 2x input, the rest at 1.25x); never more than the writes.
-        cache_write_1h_input_tokens = min(
-            _usage_int(usage_mapping, "cache_creation.ephemeral_1h_input_tokens"), cache_write_input_tokens
-        )
-    elif "google" in provider_key or "gemini" in provider_key:
+    if "google" in provider_key or "gemini" in provider_key:
         cache_read_input_tokens = _usage_int(usage_mapping, "cachedContentTokenCount", "cached_content_token_count")
         cached_input_tokens = cache_read_input_tokens
         if completion_tokens is None and _usage_int(usage_mapping, "completion_tokens", "output_tokens") == 0:
@@ -189,11 +197,24 @@ def normalize_llm_usage(
         )
         cached_input_tokens = max(cached_input_tokens, cache_read_input_tokens)
 
+    if "anthropic" in provider_key:
+        speed = _usage_str(usage_mapping, "speed")
+        inference_geo = _usage_str(usage_mapping, "inference_geo")
+        # The 1-hour share of the writes (billed at 2x input, the rest at 1.25x); never more than the writes.
+        cache_write_1h_input_tokens = min(
+            _usage_int(usage_mapping, "cache_creation.ephemeral_1h_input_tokens"), cache_write_input_tokens
+        )
+
     total = _first_int(
         total_tokens,
         _usage_int(usage_mapping, "total_tokens", "totalTokenCount", "total_token_count"),
     )
-    if total <= 0:
+    if has_disjoint_cache_tokens(usage_mapping):
+        # Rebuild from the original fields, since the caller may already have
+        # counted the full prompt before sending the native usage to the ledger.
+        input_tokens = _usage_int(usage_mapping, "input_tokens") + cache_read_input_tokens + cache_write_input_tokens
+        total = input_tokens + output_tokens
+    elif total <= 0:
         total = max(0, input_tokens) + max(0, output_tokens)
 
     normal_rate_input_tokens = max(0, input_tokens - cache_read_input_tokens - cache_write_input_tokens)
@@ -452,4 +473,4 @@ def _bound_raw_usage_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     return bounded
 
 
-__all__ = ["NormalizedLLMUsage", "normalize_llm_usage", "usage_with_service_tier"]
+__all__ = ["NormalizedLLMUsage", "has_disjoint_cache_tokens", "normalize_llm_usage", "usage_with_service_tier"]

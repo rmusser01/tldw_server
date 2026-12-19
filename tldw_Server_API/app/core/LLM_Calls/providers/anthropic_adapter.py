@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
@@ -373,6 +374,39 @@ class AnthropicAdapter(ChatProvider):
         return payload
 
     @staticmethod
+    def _usage_block(usage: dict[str, Any]) -> dict[str, Any]:
+        """Use the full prompt for both streaming and non-streaming completions."""
+        # Native input_tokens excludes cache reads and writes (ADR-075).
+        counts = {
+            key: value
+            for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            if isinstance(value := usage.get(key), int) and not isinstance(value, bool) and value >= 0
+        }
+        prompt_tokens = counts.pop("input_tokens", None)
+        completion_tokens = counts.pop("output_tokens", None)
+        if counts:
+            prompt_tokens = (prompt_tokens or 0) + sum(counts.values())
+        # Billing facts the cost uses: the 5-minute / 1-hour split of the writes (TASK-13878), fast mode and
+        # US-only inference (TASK-13885). Not token counts, so not part of prompt_tokens.
+        breakdown = {key: usage[key] for key in ("cache_creation", "speed", "inference_geo") if usage.get(key)}
+        return {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": (prompt_tokens or 0) + (completion_tokens or 0),
+            **counts,
+            **breakdown,
+        }
+
+    @staticmethod
+    def _usage_chunk(usage: dict[str, Any]) -> Iterable[str]:
+        """Emit the cumulative usage once, even when an upstream error ends the stream."""
+        if usage:
+            block = AnthropicAdapter._usage_block(usage)
+            usage.clear()
+            if block["prompt_tokens"] is not None or block["completion_tokens"] is not None:
+                yield sse_data({"choices": [], "usage": block})
+
+    @staticmethod
     def _normalize_to_openai_shape(data: dict[str, Any]) -> dict[str, Any]:
         # Best-effort shaping of Anthropic "message" into OpenAI-like chat completion
         if not (isinstance(data, dict) and data.get("type") == "message"):
@@ -419,25 +453,7 @@ class AnthropicAdapter(ChatProvider):
         }
         usage = data.get("usage") or {}
         if isinstance(usage, dict):
-            # input_tokens is only the uncached remainder; prompt_tokens is the whole prompt, as in OpenAI's usage (ADR-075).
-            cache = {
-                key: usage[key]
-                for key in ("cache_creation_input_tokens", "cache_read_input_tokens")
-                if isinstance(usage.get(key), int)
-            }
-            # Billing facts the cost uses: the 5-minute / 1-hour split of the writes (TASK-13878), fast mode and
-            # US-only inference (TASK-13885). Not token counts, so not part of prompt_tokens.
-            breakdown = {key: usage[key] for key in ("cache_creation", "speed", "inference_geo") if usage.get(key)}
-            prompt_tokens = usage.get("input_tokens")
-            if cache:
-                prompt_tokens = (prompt_tokens or 0) + sum(cache.values())
-            shaped["usage"] = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": usage.get("output_tokens"),
-                "total_tokens": (prompt_tokens or 0) + (usage.get("output_tokens") or 0),
-                **cache,
-                **breakdown,
-            }
+            shaped["usage"] = AnthropicAdapter._usage_block(usage)
         shaped["provider_response"] = data
         return shaped
 
@@ -482,6 +498,7 @@ class AnthropicAdapter(ChatProvider):
             payload, _cache_intent_diagnostic = apply_billing_prompt_cache_intent(self.name, payload, request)
             payload = merge_extra_body(payload, request)
             headers = merge_extra_headers(headers, request)
+            usage: dict[str, Any] = {}
             try:
                 resolved_timeout = self._resolve_timeout(request, timeout)
                 with http_client_factory(timeout=resolved_timeout) as client:
@@ -519,6 +536,12 @@ class AnthropicAdapter(ChatProvider):
                             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
                                 continue
                             ev_type = ev.get("type")
+                            if ev_type in {"message_start", "message_delta"}:
+                                # Input arrives on message_start. Deltas carry cumulative output.
+                                source = ev.get("message") if ev_type == "message_start" else ev
+                                counts = source.get("usage") if isinstance(source, dict) else None
+                                if isinstance(counts, dict):
+                                    usage.update({k: v for k, v in counts.items() if v is not None})
                             if ev_type == "content_block_start":
                                 cb = ev.get("content_block", {})
                                 if cb.get("type") == "tool_use":
@@ -574,9 +597,14 @@ class AnthropicAdapter(ChatProvider):
                                     })
                         for block in tool_states.values():
                             yield from block.finish()
+                        yield from self._usage_chunk(usage)
                         yield from finalize_stream(response=resp)
                 return
+            except ChatAPIError:
+                yield from self._usage_chunk(usage)
+                raise
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS as e:
+                yield from self._usage_chunk(usage)
                 self._raise_sanitized_provider_failure(e, phase="stream")
         # If native HTTP is explicitly disabled, raise a clear error rather than
         # delegating to legacy paths to avoid recursion and mixed behaviors.
