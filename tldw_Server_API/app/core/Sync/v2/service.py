@@ -5294,7 +5294,7 @@ class SyncV2Service:
                     client_envelope_id=envelope.client_envelope_id,
                     domain=envelope.domain,
                     entity_id=envelope.object_id,
-                    conflict_type="stale_base_state",
+                    conflict_type="whole_object_conflict" if envelope.domain == "notes.note" else "stale_base_state",
                     message="Sync object changed after request preflight",
                 )
                 try:

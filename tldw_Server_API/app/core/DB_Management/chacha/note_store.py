@@ -166,6 +166,10 @@ class CapturedNoteSourceChanged(ConflictError):
     """The physical parent or a committed first-successor receipt no longer matches."""
 
 
+class SyncNoteSourceChanged(ConflictError):
+    """A local edit displaced the expected Sync parent or its committed successor."""
+
+
 class NoteStore:
     """Focused persistence seam for note CRUD operations."""
 
@@ -570,6 +574,64 @@ class NoteStore:
             )
             return True
 
+    @staticmethod
+    def _successor_receipt(successor_identity: tuple[object, ...], row: Mapping[str, object]) -> str:
+        """Bind a journal identity to the exact physical Note it projected."""
+        # Timestamps distinguish native rewrites with otherwise identical postimages.
+        fields = dict(row)
+        for key in ("created_at", "last_modified"):
+            if isinstance(fields[key], datetime):
+                stamp = fields[key]
+                fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
+        data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
+        return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
+
+    @contextmanager
+    def guard_sync_note_successor(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        note_id: str,
+        parent_version: int,
+        active_parent_payload: Mapping[str, object] | None,
+        successor_identity: tuple[object, ...],
+    ) -> Iterator[bool]:
+        """Check the product base and commit one rolling receipt with the edit.
+
+        The Sync dataset fence orders successors. The product row lock also
+        protects against local writers that do not participate in that fence.
+        """
+        before = self._locked_source_row(conn, note_id)
+        if before is None:
+            raise SyncNoteSourceChanged("Sync Note parent is missing", entity="notes")
+        key = "sync-note-head:" + hashlib.sha256(json.dumps([dataset_id, note_id]).encode()).hexdigest()
+        params = (self._ctx.db.owner_user_id, key)
+        prior = conn.execute(
+            "SELECT request_fingerprint FROM notes_provenance_receipts WHERE owner_user_id=? AND request_key=?",
+            params,
+        ).fetchone()
+        if prior is not None and prior["request_fingerprint"] == self._successor_receipt(successor_identity, before):
+            yield False
+            return
+        # A local move to Trash advances only the product version. Sync still
+        # owns the live head until a purge publishes its tombstone or a peer edits it.
+        if before["version"] != parent_version and not (
+            active_parent_payload is not None
+            and self._matches_captured_source(before, parent_version + 1, True, active_parent_payload)
+        ):
+            raise SyncNoteSourceChanged("Sync Note parent has changed", entity="notes")
+        yield True
+        after = self._locked_source_row(conn, note_id)
+        if after is None:
+            raise SyncNoteSourceChanged("Sync Note successor is missing", entity="notes")
+        conn.execute(
+            """INSERT INTO notes_provenance_receipts(owner_user_id, request_key, request_fingerprint)
+               VALUES (?, ?, ?) ON CONFLICT(owner_user_id, request_key) DO UPDATE SET
+               request_fingerprint=excluded.request_fingerprint""",
+            (*params, self._successor_receipt(successor_identity, after)),
+        )
+
     @contextmanager
     def guard_captured_note_successor(
         self,
@@ -590,16 +652,6 @@ class NoteStore:
             else None
         )
 
-        def receipt(row: Mapping[str, object]) -> str:
-            # Timestamps distinguish native rewrites with otherwise identical postimages.
-            fields = dict(row)
-            for key in ("created_at", "last_modified"):
-                if isinstance(fields[key], datetime):
-                    stamp = fields[key]
-                    fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
-            data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
-            return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
-
         def changed() -> CapturedNoteSourceChanged:
             return CapturedNoteSourceChanged("Captured Note source changed", entity="notes")
 
@@ -611,7 +663,7 @@ class NoteStore:
         ).fetchone()
         prior = existing["receipt"] if existing is not None else None
         if prior != marker:
-            if prior != receipt(before):
+            if prior != self._successor_receipt(successor_identity, before):
                 raise changed()
             yield False
             return
@@ -621,7 +673,7 @@ class NoteStore:
         after = self._locked_source_row(conn, note_id)
         if after is None:
             raise changed()
-        committed = receipt(after)
+        committed = self._successor_receipt(successor_identity, after)
         if marker is None:
             conn.execute(
                 "INSERT INTO notes_sync_first_create_receipts(note_id,owner_user_id,receipt) VALUES(?,?,?)",
