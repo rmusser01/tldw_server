@@ -5,13 +5,16 @@ Provides endpoints for running and managing benchmarks.
 """
 
 import asyncio
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_rate_limiter_dep
+import tldw_Server_API.app.core.Evaluations.benchmark_loaders as _benchmark_loaders
+import tldw_Server_API.app.core.Evaluations.benchmark_registry as _benchmark_registry
+import tldw_Server_API.app.core.Evaluations.evaluation_manager as _evaluation_manager
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota_on_own_key
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
     get_eval_request_user,
@@ -20,9 +23,6 @@ from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_MANAGE, EVALS_READ
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-import tldw_Server_API.app.core.Evaluations.benchmark_loaders as _benchmark_loaders
-import tldw_Server_API.app.core.Evaluations.benchmark_registry as _benchmark_registry
-import tldw_Server_API.app.core.Evaluations.evaluation_manager as _evaluation_manager
 
 # Create router
 router = APIRouter(prefix="/benchmarks", tags=["benchmarks"])
@@ -363,42 +363,56 @@ async def run_benchmark(
         ) from e
 
 
-# Special endpoint for SimpleQA with its grading system
+class SimpleQAAnswer(BaseModel):
+    """Reference and candidate for one SimpleQA judgment."""
+
+    expected_answer: str = Field(min_length=1, pattern=r"\S")
+    model_response: str = Field(min_length=1, pattern=r"\S")
+
+
+class SimpleQAResponse(BaseModel):
+    """A completed SimpleQA judgment."""
+
+    question: str
+    grade: Literal["correct", "incorrect", "not_attempted"]
+    explanation: str
+
+
 @router.post(
     "/simpleqa/evaluate",
     dependencies=[Depends(require_eval_permissions(EVALS_MANAGE))],
 )
 async def evaluate_simpleqa(
-    question: str = Query(..., description="The question to ask"),
-    api_name: str = Query("openai", description="API to use"),
+    answer: SimpleQAAnswer,
+    question: str = Query(..., min_length=1, pattern=r"\S"),
+    api_name: str = Query("openai", min_length=1, pattern=r"\S", description="Grading provider"),
     strict_grading: bool = Query(True, description="Use strict grading"),
-    user_id: str = Depends(get_rate_limiter_dep)
-):
-    """
-    Evaluate a single SimpleQA-style question.
-
-    Returns the three-grade classification: correct, incorrect, or not_attempted.
-    """
+    current_user: User = Depends(get_eval_request_user),
+) -> SimpleQAResponse:
+    """Grade one supplied answer against a reference using the selected provider."""
     try:
+        from tldw_Server_API.app.core.Evaluations.qa_recipe_runner import QAProviderFailure, grade_simpleqa_response
         from tldw_Server_API.app.core.Evaluations.simpleqa_eval import SimpleQAEvaluation
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="SimpleQA grader unavailable") from exc
 
-        SimpleQAEvaluation(
-            grading_model=api_name,
-            strict_grading=strict_grading
+    provider = canonical_provider_name(api_name)
+    own_key = await enforce_llm_quota_on_own_key(current_user.id, provider)
+    try:
+        result = await grade_simpleqa_response(
+            SimpleQAEvaluation(grading_model=provider, strict_grading=strict_grading),
+            question,
+            answer.expected_answer,
+            answer.model_response,
+            provider_credentials=own_key,
         )
-
-        # This would need to be integrated with the actual model calling
-        # For now, return a placeholder
-        return {
-            "question": question,
-            "grade": "not_implemented",
-            "explanation": "SimpleQA evaluation endpoint placeholder",
-            "note": "Full implementation requires model integration"
-        }
-
-    except Exception as e:
+        if result["grade"] is None:
+            raise HTTPException(status_code=502, detail="SimpleQA grader returned no grade")
+        return SimpleQAResponse(question=question, grade=result["grade"], explanation=result["explanation"])
+    except QAProviderFailure as exc:
+        raise HTTPException(status_code=502, detail="SimpleQA grading failed") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
         logger.error("SimpleQA evaluation failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Evaluation failed"
-        ) from e
+        raise HTTPException(status_code=500, detail="Evaluation failed") from exc

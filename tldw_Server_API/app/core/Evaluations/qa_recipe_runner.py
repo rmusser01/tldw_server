@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.Evaluations.benchmark_recipes import Generation, Q
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
 from tldw_Server_API.app.core.Evaluations.qa_benchmark_helper import QAEvaluation
 from tldw_Server_API.app.core.Evaluations.simpleqa_eval import SimpleQAEvaluation
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
     normalize_provider,
@@ -17,6 +18,10 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call_async
 from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content, raise_if_content_filtered
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+)
 
 
 def select_questions(rows: Iterable[dict], recipe: QARecipe | SimpleQARecipe, limit: int | None) -> list[dict]:
@@ -65,15 +70,27 @@ def select_questions(rows: Iterable[dict], recipe: QARecipe | SimpleQARecipe, li
     return selected
 
 
-class _ProviderFailure(Exception):
+class QAProviderFailure(Exception):
     """A provider failed to return usable text for one sample."""
 
 
 async def _complete(
-    prompt: str, provider: str, key: str | None, surface: str, generation: Generation, system_prompt: str | None = None
+    prompt: str,
+    provider: str,
+    key: str | None,
+    surface: str,
+    generation: Generation,
+    system_prompt: str | None = None,
+    *,
+    provider_credentials: ProviderCallCredentials | None = None,
 ) -> tuple[str, dict]:
     provider = normalize_provider(provider)
-    app_config = ensure_app_config()
+    extra_kwargs: dict[str, Any] = {}
+    if provider_credentials is None:
+        app_config = ensure_app_config()
+    else:
+        app_config = provider_credentials.app_config or {}
+        extra_kwargs[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
     model = resolve_provider_model(provider, app_config)
     messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
     messages.append({"role": "user", "content": prompt})
@@ -90,22 +107,47 @@ async def _complete(
             stream=False,
             app_config=app_config,
             llm_surface=surface,
+            **extra_kwargs,
         )
         raise_if_content_filtered(response)
+    except (LLMPolicyRefusal, LLMQuotaExceededError):
+        raise
     except Exception as exc:  # noqa: BLE001 -- external adapters have provider-specific exception types
-        raise _ProviderFailure(f"Provider call failed ({type(exc).__name__})") from exc
+        raise QAProviderFailure(f"Provider call failed ({type(exc).__name__})") from exc
     text = extract_response_content(response)
     if not isinstance(text, str) or not text.strip():
-        raise _ProviderFailure("provider returned no text")
+        raise QAProviderFailure("provider returned no text")
     if (
         isinstance(response, dict)
         and response.get("choices")
         and response["choices"][0].get("finish_reason") == "length"
     ):
-        raise _ProviderFailure("provider returned a truncated answer")
+        raise QAProviderFailure("provider returned a truncated answer")
     if isinstance(response, dict):
         model = response.get("model") or model
     return text, {"provider": provider, "model": model}
+
+
+async def grade_simpleqa_response(
+    scorer: SimpleQAEvaluation,
+    question: str,
+    expected: str,
+    answer: str,
+    *,
+    judge_key: str | None = None,
+    temperature: float = 0.0,
+    provider_credentials: ProviderCallCredentials | None = None,
+) -> dict[str, Any]:
+    """Judge a supplied answer once. Leave an unparseable grade unscored."""
+    reply, _ = await _complete(
+        scorer.grading_prompt(question, expected, answer),
+        scorer.grading_model,
+        judge_key,
+        "internal.eval_judge",
+        Generation(temperature=temperature),
+        provider_credentials=provider_credentials,
+    )
+    return scorer.parse_grading_response(reply, require_grade=True)
 
 
 async def _grade_factuality(
@@ -116,15 +158,14 @@ async def _grade_factuality(
     ):
         result = {"grade": "not_attempted", "explanation": "Matched a configured non-attempt phrase."}
     else:
-        params = recipe.evaluation_params
-        reply, _ = await _complete(
-            scorer.grading_prompt(question, expected, answer),
-            params.grading_model,
-            judge_key,
-            "internal.eval_judge",
-            Generation(temperature=params.grading_temperature),
+        result = await grade_simpleqa_response(
+            scorer,
+            question,
+            expected,
+            answer,
+            judge_key=judge_key,
+            temperature=recipe.evaluation_params.grading_temperature,
         )
-        result = scorer.parse_grading_response(reply, require_grade=True)
     grade = result["grade"]
     result["score"] = getattr(recipe.grading.scoring, grade) if grade is not None else None
     return result
@@ -183,9 +224,12 @@ async def evaluate_questions(
             else:
                 scored = await _grade_factuality(scorer, recipe, question, expected, answer, judge_key)
             result.update(scored)
-        except _ProviderFailure as exc:
+        except QAProviderFailure as exc:
             # A failed call or missing grade is unscored, following the evaluation CLI's existing result contract.
             result.update(score=None, explanation=str(exc))
+        except LLMPolicyRefusal as exc:
+            detail = getattr(exc, "detail", None) or str(exc) or "Provider call failed (LLMPolicyRefusal)"
+            result.update(score=None, explanation=detail)
         return result
 
     for index, row in enumerate(rows, start=1):
