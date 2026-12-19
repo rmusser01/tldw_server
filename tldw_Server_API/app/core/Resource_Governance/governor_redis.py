@@ -177,6 +177,21 @@ def _window_members(category: str, limit: int, units: int = 0) -> tuple[int, int
     return quantum, (int(limit) + quantum - 1) // quantum, (int(units) + quantum - 1) // quantum
 
 
+def _reserved_units(
+    request: RGRequest,
+    policy: dict[str, Any],
+    members: dict[str, dict[tuple[str, str], list[str]]],
+) -> dict[str, int]:
+    """Bound each refundable debit by requested units and the smallest replicated charge."""
+    reserved: dict[str, int] = {}
+    for category, scopes in members.items():
+        requested = int((request.categories.get(category) or {}).get("units") or 0)
+        quantum = _window_members(category, int((policy.get(category) or {}).get("per_min") or 0))[0]
+        counts = [len(entries) for entries in scopes.values()]
+        reserved[category] = min(requested, min(counts) * quantum) if counts else requested
+    return reserved
+
+
 # Slack on a window key's TTL for clock skew between workers and Redis.
 _WINDOW_TTL_MARGIN_S = 5
 
@@ -1991,6 +2006,7 @@ class RedisResourceGovernor(ResourceGovernor):
         # Real Redis has already acquired every live key. Mirror those leases locally
         # and count any leases that the stub or an unavailable backend must hold here.
         concurrency_members: dict[str, dict[tuple[str, str], list[str]]] = {}
+        lease_limits_by_category = {}
         concurrency_failed = False
         concurrency_failed_category: str | None = None
         async with self._concurrency_lock:
@@ -2007,6 +2023,7 @@ class RedisResourceGovernor(ResourceGovernor):
                     # Missing max_concurrent is unbounded; mirror memory's semantics (spec §4).
                     continue
 
+                lease_limits_by_category[category] = limit
                 if live_reserved:
                     planned = added_members[category]
                 else:
@@ -2134,27 +2151,23 @@ class RedisResourceGovernor(ResourceGovernor):
                 return daily_denial, None
 
         # Persist handle
+        published = False
         try:
-            # Persist actual reserved amounts per category (in request units, e.g. tokens)
-            # based on members added; commit() computes refunds against these.
-            reserved_by_cat: dict[str, int] = {}
-            for cat, scopes in added_members.items():
-                counts = [len(mems) for mems in scopes.values()]
-                req_units = int((req.categories.get(cat) or {}).get("units") or 0)
-                quantum = _window_members(cat, int((pol.get(cat) or {}).get("per_min") or 0))[0]
-                reserved_by_cat[cat] = min(req_units, min(counts) * quantum) if counts else req_units
+            reserved_by_cat = _reserved_units(req, pol, added_members)
             await client.hset(
                 self._keys.handle(handle_id),
                 mapping={
                     "entity": req.entity,
                     "policy_id": policy_id,
                     "categories": json.dumps(reserved_by_cat),
+                    "token_quantum": str(_window_members("tokens", _rate_window(pol, "tokens")[0])[0]),
                     "created_at": str(now),
                     "members": json.dumps({
                         cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()
                     }),
                 },
             )
+            published = True
             await client.expire(self._keys.handle(handle_id), 86400)
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
@@ -2217,6 +2230,8 @@ class RedisResourceGovernor(ResourceGovernor):
             pass
         # Also keep local map for best-effort release in tests / single-process
         self._local_handles[handle_id] = {
+            "unpublished": not published,
+            "limits": lease_limits_by_category,
             "entity": req.entity,
             "policy_id": policy_id,
             "categories": {cat: int(cnt) for cat, cnt in (reserved_by_cat if 'reserved_by_cat' in locals() else {}).items()},
@@ -2225,353 +2240,294 @@ class RedisResourceGovernor(ResourceGovernor):
 
         return dec, handle_id
 
+    def _lease_members(self, data: dict[str, Any]) -> dict[str, tuple[str, str, list[str]]]:
+        """Map the exact lease keys charged at admission to their category, scope and members."""
+        members = data["members"]
+        if isinstance(members, str):
+            members = json.loads(members)
+        leases = {}
+        for category in ("streams", "jobs"):
+            for scope, ids in members.get(category, {}).items():
+                sc, ev = scope.split(":", 1)
+                key = self._keys.lease(data["policy_id"], category, sc, ev)
+                leases[key] = (category, sc, ids)
+        return leases
+
+    def _settlement(
+        self, data: dict[str, str], amounts: dict[str, int] | None, *, final: bool
+    ) -> tuple[dict[str, str], dict[str, list[str]], list[str]]:
+        """Compute outstanding window units, exact removals and refunded categories."""
+        policy_id = data["policy_id"]
+        categories = json.loads(data["categories"])
+        members = json.loads(data["members"])
+        carry = int(data.get("token_carry", 0))
+        removals: dict[str, list[str]] = {}
+        refunded = []
+        for category in ("requests", "tokens"):
+            reserved = categories.get(category, 0)
+            if final:
+                delta = reserved - int((amounts or {}).get(category, reserved))
+            else:
+                delta = reserved if amounts is None else int(amounts.get(category, 0))
+            units = max(0, min(delta, reserved))
+            if not units:
+                continue
+            refunded.append(category)
+            categories[category] -= units
+            count = units
+            if category == "tokens":
+                # Preserve downward rounding across multiple partial refunds, even
+                # when policy reload changes the size of a newly reserved quantum.
+                quantum = int(data.get("token_quantum", 0))
+                if not quantum:
+                    quantum = _window_members(category, _rate_window(self._get_policy(policy_id), category)[0])[0]
+                count, carry = divmod(units + carry, quantum)
+            for scope, ids in members.get(category, {}).items():
+                if count and ids:
+                    sc, ev = scope.split(":", 1)
+                    removals[self._keys.win(policy_id, category, sc, ev)] = ids[-count:]
+                    del ids[-count:]
+        if final:
+            for key, (_, _, ids) in self._lease_members(data).items():
+                removals[key] = ids
+        return {
+            "categories": json.dumps(categories),
+            "members": json.dumps(members),
+            "token_carry": str(carry),
+        }, removals, refunded
+
+    async def _settle(
+        self, handle_id: str, amounts: dict[str, int] | None, op_id: str | None, *, final: bool
+    ) -> None:
+        """Serialize refunds and commit by handle, including the refund replay marker."""
+        hkey = self._keys.handle(handle_id)
+        marker = f"refund:{op_id}" if op_id and not final else None
+        try:
+            client = await self._client_get()
+            # Go through the normal client first so an outage respects the connection cooldown.
+            data = await client.hgetall(hkey)
+            if not data:
+                return
+            if getattr(client, "_tldw_is_stub", False) or client.__class__.__name__ == "InMemoryAsyncRedis":
+                # Stub commands operate synchronously under its own lock.
+                if marker and marker in data:
+                    return
+                updates, removals, refunded = self._settlement(data, amounts, final=final)
+                for key, ids in removals.items():
+                    for member in ids:
+                        await client.zrem(key, member)
+                if final:
+                    await client.delete(hkey)
+                else:
+                    if marker:
+                        updates[marker] = "1"
+                    await client.hset(hkey, mapping=updates)
+            else:
+                from redis.exceptions import WatchError
+
+                while True:
+                    async with client.pipeline() as pipe:
+                        try:
+                            await pipe.watch(hkey)
+                            data = await pipe.hgetall(hkey)
+                            if not data or (marker and marker in data):
+                                return
+                            updates, removals, refunded = self._settlement(data, amounts, final=final)
+                            pipe.multi()
+                            for key, ids in removals.items():
+                                pipe.zrem(key, *ids)
+                            if final:
+                                pipe.delete(hkey)
+                            else:
+                                if marker:
+                                    updates[marker] = "1"
+                                pipe.hset(hkey, mapping=updates)
+                            await pipe.execute()
+                            break
+                        except WatchError:
+                            continue
+        except _RG_NONCRITICAL_EXCEPTIONS as exc:
+            log_redis_failure(self._keys.ns, exc)
+            return
+        finally:
+            if final:
+                local = self._local_handles.pop(handle_id, None)
+                if local:
+                    self._release_local_leases(local)
+
+        reg = self._reg()
+        if reg:
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                scope = self._parse_entity(data["entity"])[0] if final else "entity"
+                reason = "commit_diff" if final else "explicit_refund"
+                for category in refunded:
+                    labels = _labels(category=category, scope=scope, reason=reason, policy_id=data["policy_id"])
+                    reg.increment("rg_refunds_total", 1, labels)
+                    if rg_metrics_entity_label_enabled():
+                        reg.increment(
+                            "rg_refunds_by_entity_total", 1, {**labels, "entity": hash_entity(data["entity"])}
+                        )
+
+    def _release_local_leases(self, data: dict[str, Any]) -> None:
+        """Drop this worker's own accounting even when Redis is unavailable (ADR-078)."""
+        for key, (category, scope, ids) in self._lease_members(data).items():
+            bucket = self._stub_leases.get(key, {})
+            for member in ids:
+                bucket.pop(member, None)
+            self._lease_gauge(key, category, scope, data["policy_id"])
+
+    def _lease_gauge(self, key: str, category: str, scope: str, policy_id: str) -> None:
+        """Publish the worker's current lease count without affecting ownership."""
+        reg = self._reg()
+        if reg:
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                active = self._stub_lease_purge_and_count(key=key, now=self._time())
+                reg.set_gauge(
+                    "rg_concurrency_active", float(active), _labels(category=category, scope=scope, policy_id=policy_id)
+                )
+
     async def commit(self, handle_id: str, actuals: dict[str, int] | None = None, op_id: str | None = None) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
+        if self._stub_delegate is not None and (handle_id in self._fallback_handles or self._use_stub_rate()):
             await self._stub_delegate.commit(handle_id, actuals, op_id)
             self._fallback_handles.discard(handle_id)
             return
-        # Delegate in explicit stub-rate mode
-        if self._use_stub_rate():
-            await self._stub_delegate.commit(handle_id, actuals, op_id)  # type: ignore[union-attr]
-            return
-        # Use native logic for both real Redis and in-memory stub.
-        client = await self._client_get()
-        commit_op_key = self._op_key("commit", op_id) if op_id else None
-        if commit_op_key:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                prev = await client.get(self._keys.op(commit_op_key))
-                if prev:
-                    rec = json.loads(prev)
-                    if rec.get("type") == "commit" and rec.get("handle_id") == handle_id:
-                        return
-        try:
-            hkey = self._keys.handle(handle_id)
-            try:
-                data = await client.hgetall(hkey)
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                # Redis is down: release from this process's copy, or the lease blocks its slot until TTL.
-                data = None
-            if not data:
-                data = self._local_handles.get(handle_id) or {}
-                if not data:
-                    return
-            policy_id = data.get("policy_id") or "default"
-            entity = data.get("entity") or ""
-            entity_scope, entity_value = self._parse_entity(entity)
-            entity = data.get("entity") or data.get("entity") or ""
-            entity_scope, entity_value = self._parse_entity(entity)
-            pol = self._get_policy(policy_id)
-            cats_raw = data.get("categories")
-            cats = json.loads(cats_raw or "{}") if isinstance(cats_raw, str) else dict(cats_raw or {})
-            members_raw = data.get("members")
-            try:
-                members = json.loads(members_raw or "{}") if isinstance(members_raw, str) else (members_raw or {})
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                members = {}
-            # Release concurrency leases for this handle
-            now = self._time()
-            # Always attempt to release known concurrency categories based on policy,
-            # regardless of what was persisted in the handle's categories map.
-            for category in ("streams", "jobs"):
-                try:
-                    # A request-limited lease (TASK-13435) has no policy block; its members say it exists.
-                    if not (pol.get(category) or members.get(category)):
-                        continue
-                except _RG_NONCRITICAL_EXCEPTIONS:
-                    continue
-
-                for sc, ev in self._scope_pairs(pol, entity_scope, entity_value):
-                    key = self._keys.lease(policy_id, category, sc, ev)
-                    scope_key = f"{sc}:{ev}"
-                    members_list: list[str] = []
-                    try:
-                        members_list = list((members.get(category) or {}).get(scope_key) or [])
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        members_list = []
-                    if not members_list:
-                        members_list = [f"{handle_id}:{sc}:{ev}"]
-                    # Remove leases for this handle in stub map and real Redis
-                    try:
-                        bucket = self._stub_leases.get(key)
-                        if bucket is not None:
-                            for mem in members_list:
-                                bucket.pop(mem, None)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    try:
-                        for mem in members_list:
-                            await client.zrem(key, mem)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    reg = self._reg()
-                    if reg:
-                        try:
-                            active = self._stub_lease_purge_and_count(key=key, now=now)
-                            reg.set_gauge(
-                                "rg_concurrency_active",
-                                float(active),
-                                _labels(category=category, scope=sc, policy_id=policy_id),
-                            )
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
-            # Handle refunds for requests/tokens based on actuals
-            try:
-                actuals = actuals or {}
-                for category, reserved in list(cats.items()):
-                    if category not in ("requests", "tokens"):
-                        continue
-                    requested_actual = int(actuals.get(category, reserved))
-                    requested_actual = max(0, min(requested_actual, reserved))
-                    refund_units = max(0, reserved - requested_actual)
-                    if refund_units <= 0:
-                        continue
-                    # Remove reserved members to reflect commit(actuals) difference
-                    # Metrics: refund path via commit difference
-                    reg = self._reg()
-                    if reg:
-                        try:
-                            reg.increment(
-                                "rg_refunds_total",
-                                1,
-                                _labels(category=category, scope=entity_scope, reason="commit_diff", policy_id=policy_id),
-                            )
-                            if rg_metrics_entity_label_enabled():
-                                try:
-                                    ent_h = hash_entity(entity)
-                                    reg.increment(
-                                        "rg_refunds_by_entity_total",
-                                        1,
-                                        {"category": category, "scope": entity_scope, "reason": "commit_diff", "policy_id": policy_id, "entity": ent_h},
-                                    )
-                                except _RG_NONCRITICAL_EXCEPTIONS:
-                                    pass
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    # Remove up to refund_members members per scope (LIFO of what we added);
-                    # tokens round down so a partial quantum is never refunded.
-                    quantum = _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
-                    refund_members = refund_units // quantum
-                    scope_map = members.get(category) or {}
-                    for key_scope, mem_list in scope_map.items():
-                        try:
-                            sc, ev = key_scope.split(":", 1)
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            continue
-                        key = self._keys.win(policy_id, category, sc, ev)
-                        # Pop last N members to reduce usage
-                        to_remove = []
-                        take = min(refund_members, len(mem_list))
-                        for _ in range(take):
-                            to_remove.append(str(mem_list.pop()))
-                        if to_remove:
-                            await self._zrem_members(key=key, members=to_remove)
-                        # Fallback: if we still need to refund more but local list is shorter,
-                        # remove additional members matching this handle_id prefix.
-                        remaining = refund_members - take
-                        if remaining > 0:
-                            try:
-                                client = await self._client_get()
-                                all_members = []
-                                try:
-                                    all_members = await client.zrange(key, 0, -1)
-                                except _RG_NONCRITICAL_EXCEPTIONS:
-                                    all_members = []
-                                prefix = f"{handle_id}:{sc}:{ev}:"
-                                candidates = [m for m in (all_members or []) if isinstance(m, str) and m.startswith(prefix)]
-                                # Remove from the end (newest first)
-                                extra = candidates[-remaining:]
-                                if extra:
-                                    await self._zrem_members(key=key, members=list(extra))
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                pass
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                pass
-
-            # Delete handle record
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                await client.delete(hkey)
-            self._local_handles.pop(handle_id, None)
-        except _RG_NONCRITICAL_EXCEPTIONS as e:
-            if self._fail_mode == "fail_open":
-                return
-            logger.debug(f"commit failed: {e}")
-            return
-
-        if commit_op_key:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                await client.set(self._keys.op(commit_op_key), json.dumps({"type": "commit", "handle_id": handle_id}), ex=86400)
+        await self._settle(handle_id, actuals, op_id, final=True)
 
     async def refund(self, handle_id: str, deltas: dict[str, int] | None = None, op_id: str | None = None) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
+        if self._stub_delegate is not None and (handle_id in self._fallback_handles or self._use_stub_rate()):
             await self._stub_delegate.refund(handle_id, deltas, op_id)
             return
-        # Delegate in explicit stub-rate mode
-        if self._use_stub_rate():
-            await self._stub_delegate.refund(handle_id, deltas, op_id)  # type: ignore[union-attr]
-            return
-        # Use native logic for both real Redis and in-memory stub.
-        client = await self._client_get()
-        refund_op_key = self._op_key("refund", op_id) if op_id else None
-        if refund_op_key:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                prev = await client.get(self._keys.op(refund_op_key))
-                if prev:
-                    rec = json.loads(prev)
-                    if rec.get("type") == "refund" and rec.get("handle_id") == handle_id:
-                        return
-        try:
-            hkey = self._keys.handle(handle_id)
-            data = await client.hgetall(hkey)
-            if not data:
-                data = self._local_handles.get(handle_id) or {}
-                if not data:
-                    return
-            policy_id = data.get("policy_id") or "default"
-            pol = self._get_policy(policy_id)
-            members_raw = data.get("members")
-            try:
-                members = json.loads(members_raw or "{}") if isinstance(members_raw, str) else (members_raw or {})
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                members = {}
-            deltas = deltas or {}
-            for category, delta in deltas.items():
-                if category not in ("requests", "tokens"):
-                    continue
-                # Members to remove; tokens round down so a partial quantum is never refunded.
-                units = max(0, int(delta)) // _window_members(category, int((pol.get(category) or {}).get("per_min") or 0))[0]
-                if units <= 0:
-                    continue
-                # Remove reserved members for this handle to reflect refund request
-                scope_map = members.get(category) or {}
-                for key_scope, mem_list in scope_map.items():
-                    try:
-                        sc, ev = key_scope.split(":", 1)
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        continue
-                    key = self._keys.win(policy_id, category, sc, ev)
-                    to_remove = []
-                    take = min(units, len(mem_list))
-                    for _ in range(take):
-                        to_remove.append(str(mem_list.pop()))
-                    if to_remove:
-                        await self._zrem_members(key=key, members=to_remove)
-                    remaining = units - take
-                    if remaining > 0:
-                        try:
-                            client = await self._client_get()
-                            all_members = []
-                            try:
-                                all_members = await client.zrange(key, 0, -1)
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                all_members = []
-                            prefix = f"{handle_id}:{sc}:{ev}:"
-                            candidates = [m for m in (all_members or []) if isinstance(m, str) and m.startswith(prefix)]
-                            extra = candidates[-remaining:]
-                            if extra:
-                                await self._zrem_members(key=key, members=list(extra))
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
-            # Emit metrics for explicit refund requests (low-cardinality)
-            reg = self._reg()
-            if reg:
+        await self._settle(handle_id, deltas, op_id, final=False)
+
+    async def _can_renew(
+        self,
+        reader: Any,
+        leases: dict[str, tuple[str, str, list[str]]],
+        recovery: dict[str, Any] | None,
+        *,
+        stub: bool,
+    ) -> bool:
+        """Every original member must be live. Only an unpublished offline lease may join a free slot."""
+        deadlines = []
+        for key, (category, _, ids) in leases.items():
+            missing = 0
+            for member in ids:
+                score = await reader.zscore(key, member)
+                if score is None:
+                    missing += 1
+                else:
+                    deadlines.append(float(score))
+            if missing:
+                if not recovery:
+                    return False
+                now = self._time()
+                if stub:
+                    await reader.zremrangebyscore(key, float("-inf"), now)
+                    count = await reader.zcard(key)
+                else:
+                    count = await reader.zcount(key, f"({now}", "+inf")
+                if count + missing > recovery["limits"][category]:
+                    return False
+        now = self._time()
+        if recovery and not self._local_leases_live(leases):
+            return False
+        return all(deadline > now for deadline in deadlines)
+
+    async def _renew_redis_leases(
+        self,
+        client: Any,
+        hkey: str,
+        leases: dict[str, tuple[str, str, list[str]]],
+        ttl: int,
+        recovery: dict[str, Any] | None,
+    ) -> bool:
+        """Validate and extend every member under WATCH so a replacement wins over a late heartbeat."""
+        restored = {}
+        if recovery:
+            # ADR-078. Publish only the outstanding offline leases, including the
+            # handle a peer needs to release them. Never reconstruct window debits.
+            categories = {k: v for k, v in recovery["categories"].items() if k in ("jobs", "streams")}
+            restored = {
+                "entity": recovery["entity"],
+                "policy_id": recovery["policy_id"],
+                "categories": json.dumps(categories),
+                "members": json.dumps({k: recovery["members"][k] for k in categories}),
+                "created_at": str(self._time()),
+            }
+        if getattr(client, "_tldw_is_stub", False) or client.__class__.__name__ == "InMemoryAsyncRedis":
+            if not await self._can_renew(client, leases, recovery, stub=True):
+                return False
+            deadline = self._time() + ttl
+            for key, (_, _, ids) in leases.items():
+                await client.zadd(key, dict.fromkeys(ids, deadline))
+            if restored:
+                await client.hset(hkey, mapping=restored)
+                await client.expire(hkey, 86400)
+            return True
+
+        from redis.exceptions import WatchError
+
+        while True:
+            async with client.pipeline() as pipe:
                 try:
-                    for category, delta in (deltas or {}).items():
-                        if int(delta or 0) > 0 and category in ("requests", "tokens"):
-                            reg.increment(
-                                "rg_refunds_total",
-                                1,
-                                _labels(category=category, scope="entity", reason="explicit_refund", policy_id=policy_id),
-                            )
-                            if rg_metrics_entity_label_enabled():
-                                try:
-                                    # Try to read entity from handle record
-                                    data = await client.hgetall(hkey)
-                                    entity = data.get("entity") if isinstance(data, dict) else None
-                                    ent_h = hash_entity(str(entity or ""))
-                                    reg.increment(
-                                        "rg_refunds_by_entity_total",
-                                        1,
-                                        {"category": category, "scope": "entity", "reason": "explicit_refund", "policy_id": policy_id, "entity": ent_h},
-                                    )
-                                except _RG_NONCRITICAL_EXCEPTIONS:
-                                    pass
-                except _RG_NONCRITICAL_EXCEPTIONS:
-                    pass
+                    await pipe.watch(hkey, *leases)
+                    if not await pipe.exists(hkey) and not recovery:
+                        return False
+                    if not await self._can_renew(pipe, leases, recovery, stub=False):
+                        return False
+                    deadline = self._time() + ttl
+                    pipe.multi()
+                    for key, (_, _, ids) in leases.items():
+                        pipe.zadd(key, dict.fromkeys(ids, deadline))
+                    if restored:
+                        pipe.hset(hkey, mapping=restored)
+                        pipe.expire(hkey, 86400)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
 
-            if refund_op_key:
-                await client.set(self._keys.op(refund_op_key), json.dumps({"type": "refund", "handle_id": handle_id}), ex=3600)
-        except _RG_NONCRITICAL_EXCEPTIONS:
-            pass
-
-    async def renew(self, handle_id: str, ttl_s: int) -> None:
-        if handle_id in self._fallback_handles and self._stub_delegate is not None:
-            await self._stub_delegate.renew(handle_id, ttl_s)
-            return
-        # Delegate in explicit stub-rate mode
-        if self._use_stub_rate():
-            await self._stub_delegate.renew(handle_id, ttl_s)  # type: ignore[union-attr]
-            return
-        # Use native logic for both real Redis and in-memory stub.
-        client = await self._client_get()
+    async def renew(self, handle_id: str, ttl_s: int) -> bool:
+        if self._stub_delegate is not None and (handle_id in self._fallback_handles or self._use_stub_rate()):
+            return await self._stub_delegate.renew(handle_id, ttl_s)
+        ttl = max(1, int(ttl_s))
+        local = self._local_handles.get(handle_id)
+        hkey = self._keys.handle(handle_id)
         try:
-            hkey = self._keys.handle(handle_id)
-            try:
-                data = await client.hgetall(hkey)
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                data = None
-            if not data:
-                # Redis is down, or never saw a lease taken during an outage: renew this process's copy,
-                # or the lease lapses after its TTL while still held.
-                data = self._local_handles.get(handle_id)
-            if not data:
-                return
-            policy_id = data.get("policy_id") or "default"
-            entity = data.get("entity") or ""
-            entity_scope, entity_value = self._parse_entity(entity)
-            pol = self._get_policy(policy_id)
-            cats_raw = data.get("categories")
-            cats = json.loads(cats_raw or "{}") if isinstance(cats_raw, str) else dict(cats_raw or {})
-            members_raw = data.get("members")
-            try:
-                members = json.loads(members_raw or "{}") if isinstance(members_raw, str) else (members_raw or {})
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                members = {}
+            client = await self._client_get()
+            data = await client.hgetall(hkey)
+            recovery = local if not data and local and local.get("unpublished") else None
+            data = data or recovery
+            leases = self._lease_members(data) if data else {}
+            if not leases or not await self._renew_redis_leases(client, hkey, leases, ttl, recovery):
+                if local:
+                    self._release_local_leases(local)
+                return False
+            if recovery:
+                recovery["unpublished"] = False
+        except _RG_NONCRITICAL_EXCEPTIONS as exc:
+            log_redis_failure(self._keys.ns, exc)
+            if not local:
+                return False
+            leases = self._lease_members(local)
+            if not self._local_leases_live(leases):
+                return False
+        if local and handle_id in self._local_handles:
             now = self._time()
-            for category in cats:
-                if category in ("streams", "jobs"):
-                    # Refresh only the buckets the reservation charged: a request-limited
-                    # lease (TASK-13435) charged the caller's bucket, never `global`.
-                    charged = [tuple(scope_key.split(":", 1)) for scope_key in (members.get(category) or {})]
-                    for sc, ev in charged or self._scope_pairs(pol, entity_scope, entity_value):
-                        key = self._keys.lease(policy_id, category, sc, ev)
-                        scope_key = f"{sc}:{ev}"
-                        members_list: list[str] = []
-                        try:
-                            members_list = list((members.get(category) or {}).get(scope_key) or [])
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            members_list = []
-                        if not members_list:
-                            members_list = [f"{handle_id}:{sc}:{ev}"]
-                        # Update real Redis ZSET (best-effort)
-                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                            await client.zadd(key, {mem: now + max(1, int(ttl_s)) for mem in members_list})
-                        # Update stub TTL and gauge
-                        try:
-                            bucket = self._stub_leases.setdefault(key, {})
-                            for mem in members_list:
-                                bucket[mem] = float(now + max(1, int(ttl_s)))
-                            reg = self._reg()
-                            if reg:
-                                active = self._stub_lease_purge_and_count(key=key, now=now)
-                                reg.set_gauge(
-                                    "rg_concurrency_active",
-                                    float(active),
-                                    _labels(category=category, scope=sc, policy_id=policy_id),
-                                )
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
-        except _RG_NONCRITICAL_EXCEPTIONS:
-            pass
+            for key, (category, scope, ids) in leases.items():
+                bucket = self._stub_leases.setdefault(key, {})
+                bucket.update(dict.fromkeys(ids, now + ttl))
+                self._lease_gauge(key, category, scope, local["policy_id"])
+        return True
+
+    def _local_leases_live(self, leases: dict[str, tuple[str, str, list[str]]]) -> bool:
+        """An outage permits only timely heartbeats for leases held by this worker."""
+        now = self._time()
+        return bool(leases) and all(
+            self._stub_leases.get(key, {}).get(member, now) > now
+            for key, (_, _, ids) in leases.items()
+            for member in ids
+        )
 
     async def release(self, handle_id: str) -> None:
         if handle_id in self._fallback_handles and self._stub_delegate is not None:
