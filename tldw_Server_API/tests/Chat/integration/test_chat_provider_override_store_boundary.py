@@ -117,7 +117,7 @@ def test_legacy_chat_key_resolver_cannot_bypass_unhealthy_override_store(
     monkeypatch.setattr(
         config_llm_providers,
         "get_api_keys",
-        lambda: {"openai": "configured-static-key"},
+        lambda **_: {"openai": "configured-static-key"},
     )
     overrides_module.set_llm_provider_overrides_cache_for_tests(
         {"openai": LLMProviderOverride(provider="openai", api_key="stale-key")},

@@ -15,12 +15,17 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
+    canonical_builtin_llm_provider_name,
+)
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     ServerFallbackCredentials,
     merge_server_fallback_snapshot,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.Provider_Credentials.repos.llm_provider_overrides_repo import (
     AuthnzLLMProviderOverridesRepo,
 )
@@ -29,11 +34,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     fold_provider_credential_rows,
     loads_envelope,
 )
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
-    canonical_builtin_llm_provider_name,
-)
-from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model
-from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.testing import is_truthy
 
 
@@ -790,7 +790,7 @@ def _parse_override_row(row: dict[str, Any]) -> LLMProviderOverride:
 
 
 def _get_healthy_override_snapshot(
-    provider: str = "provider-overrides",
+    provider: str | None = None,
 ) -> dict[str, LLMProviderOverride]:
     """Return one verified snapshot or fail closed and trigger recovery."""
     global _OVERRIDE_CACHE_HEALTHY
@@ -818,14 +818,18 @@ def _get_healthy_override_snapshot(
         ):
             schedule_refresh = True
         cache_healthy = _OVERRIDE_CACHE_HEALTHY
-        snapshot = _copy_override_map(_OVERRIDE_CACHE)
+        if provider is None:
+            snapshot = _copy_override_map(_OVERRIDE_CACHE)
+        else:
+            override = _OVERRIDE_CACHE.get(provider)
+            snapshot = {provider: copy.deepcopy(override)} if override is not None else {}
 
     if schedule_refresh or not cache_healthy:
         _schedule_override_recovery()
     if not cache_healthy:
         raise ByokResolutionError(
             "credential_store_unavailable",
-            canonical_provider_name(provider),
+            canonical_provider_name(provider if provider is not None else "provider-overrides"),
         )
     return snapshot
 
