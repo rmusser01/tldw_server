@@ -3404,7 +3404,7 @@ def _resolve_chat_turn_context(
     db: CharactersRAGDB,
     conversation: dict[str, Any],
     settings_row: Any,
-    history_messages: list[dict[str, Any]],
+    history_messages: list[dict[str, Any]] | None = None,
     directed_character_id: Any = None,
 ) -> dict[str, Any]:
     settings = _extract_settings(settings_row)
@@ -3457,36 +3457,40 @@ def _resolve_chat_turn_context(
             active_participant = directed_participant
             directed_applied = True
 
-    if turn_taking_mode == "round_robin" and not directed_applied:
-        last_assistant_index: Optional[int] = None
-        for message in reversed(history_messages):
-            role = _map_sender_to_role_with_participants(
-                message.get("sender"),
-                primary_name,
-                participant_aliases,
-            )
-            if role != "assistant":
+    rotate = turn_taking_mode == "round_robin" and not directed_applied
+    check_greeting = bool(settings) and settings.get("greetingEnabled") is not False
+    character_greeting = check_greeting and len(participants) > 1 and _normalize_greeting_scope(settings) == "character"
+    prior_replies: list[dict[str, str]] = []
+    if rotate or check_greeting:
+        senders = (
+            db.message_store.iter_latest_senders(conversation["id"])
+            if history_messages is None
+            else (message.get("sender") for message in reversed(history_messages))
+        )
+        for sender in senders:
+            if not isinstance(sender, str):
                 continue
-            sender = message.get("sender")
-            if isinstance(sender, str):
+            if _map_sender_to_role_with_participants(sender, primary_name, participant_aliases) != "assistant":
+                continue
+            if rotate and not prior_replies:
                 sender_raw = sender.strip().lower()
+                index = participant_alias_to_index.get(sender_raw)
+                if index is None:
+                    index = participant_alias_to_index.get(sanitize_sender_name(sender).strip().lower(), 0)
+                # Legacy "assistant" always means the primary character.
                 if sender_raw == "assistant":
-                    last_assistant_index = 0
-                else:
-                    sender_sanitized = ""
-                    try:
-                        sender_sanitized = sanitize_sender_name(sender).strip().lower()
-                    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                        sender_sanitized = ""
-                    last_assistant_index = participant_alias_to_index.get(sender_raw)
-                    if last_assistant_index is None and sender_sanitized:
-                        last_assistant_index = participant_alias_to_index.get(sender_sanitized)
-            if last_assistant_index is None:
-                # Legacy messages may only store "assistant"; default to primary.
-                last_assistant_index = 0
-            break
-        if last_assistant_index is not None:
-            active_participant = participants[(last_assistant_index + 1) % len(participants)]
+                    index = 0
+                active_participant = participants[(index + 1) % len(participants)]
+
+            # Greeting checks need only the latest assistant and, for character
+            # scope, evidence of an earlier reply by the selected speaker.
+            matches_active = character_greeting and _message_sender_matches_character(
+                sender, active_participant["name"], primary_name
+            )
+            if not prior_replies or matches_active:
+                prior_replies.append({"sender": sender})
+            if not character_greeting or matches_active:
+                break
 
     return {
         "settings": settings,
@@ -3498,6 +3502,7 @@ def _resolve_chat_turn_context(
         "active_character": active_participant.get("character") or {},
         "turn_taking_mode": turn_taking_mode,
         "directed_character_applied": directed_applied,
+        "prior_replies": prior_replies,
         "directed_character_id": directed_id if directed_applied else None,
     }
 
@@ -5734,14 +5739,19 @@ async def get_chat_context(
 
         settings_row = db.get_conversation_settings(chat_id)
         history_messages, attachment_urls = await run_in_threadpool(
-            _chat_message_images.read_messages_with_images, db, chat_id, limit=1000, for_completions=True,
+            _chat_message_images.read_messages_with_images,
+            db,
+            chat_id,
+            limit=1000,
+            offset=None,
+            for_completions=True,
         )
         history_messages = [m for m in history_messages if not m.get('deleted')]
-        turn_context = _resolve_chat_turn_context(
+        turn_context = await run_in_threadpool(
+            _resolve_chat_turn_context,
             db=db,
             conversation=conversation,
             settings_row=settings_row,
-            history_messages=history_messages,
         )
         character = turn_context.get("active_character") or {}
         char_name = turn_context.get("active_character_name") or "Unknown"
@@ -5903,19 +5913,22 @@ async def prepare_chat_completion(
         )
 
         messages, attachment_urls = await run_in_threadpool(
-            _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, for_completions=True,
+            _chat_message_images.read_messages_with_images,
+            db,
+            chat_id,
+            limit=limit,
+            offset=offset if "offset" in body.model_fields_set else None,
+            for_completions=True,
         )
         # Filter deleted
         messages = [m for m in messages if not m.get('deleted')]
         paginated = messages
-        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-        history_messages = [m for m in history_messages if not m.get('deleted')]
 
-        turn_context = _resolve_chat_turn_context(
+        turn_context = await run_in_threadpool(
+            _resolve_chat_turn_context,
             db=db,
             conversation=conversation,
             settings_row=settings_row,
-            history_messages=history_messages,
             directed_character_id=body.directed_character_id,
         )
         if (
@@ -5990,7 +6003,7 @@ async def prepare_chat_completion(
             formatted,
             settings_row=settings_row,
             turn_context=turn_context,
-            history_messages=history_messages,
+            history_messages=turn_context["prior_replies"],
             user_name=user_name,
         )
         formatted = _inject_author_note_from_settings(
@@ -6466,16 +6479,18 @@ async def prompt_assembly_preview(
         )
         settings = _extract_settings(settings_row) if isinstance(settings_row, dict) else {}
 
-        messages = db.get_messages_for_conversation(chat_id, limit=body.limit, offset=body.offset) or []
-        messages = [m for m in messages if not m.get("deleted")]
-        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-        history_messages = [m for m in history_messages if not m.get("deleted")]
+        messages = await run_in_threadpool(
+            db.message_store.get_prompt_preview_messages,
+            chat_id,
+            body.limit,
+            body.offset if "offset" in body.model_fields_set else None,
+        )
 
-        turn_context = _resolve_chat_turn_context(
+        turn_context = await run_in_threadpool(
+            _resolve_chat_turn_context,
             db=db,
             conversation=conversation,
             settings_row=settings_row,
-            history_messages=history_messages,
             directed_character_id=body.directed_character_id,
         )
         if (
@@ -6546,7 +6561,7 @@ async def prompt_assembly_preview(
         if _should_inject_character_scoped_greeting(
             settings=settings,
             turn_context=turn_context,
-            history_messages=history_messages,
+            history_messages=turn_context["prior_replies"],
         ):
             greeting_text = _resolve_character_scoped_greeting(
                 settings=settings,
@@ -6558,7 +6573,7 @@ async def prompt_assembly_preview(
             formatted,
             settings_row=settings_row,
             turn_context=turn_context,
-            history_messages=history_messages,
+            history_messages=turn_context["prior_replies"],
             user_name=user_name,
         )
 
@@ -7057,13 +7072,11 @@ async def character_chat_completion(
             chat_id,
             owner_user_id=str(current_user.id),
         )
-        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-        history_messages = [m for m in history_messages if not m.get("deleted")]
-        turn_context = _resolve_chat_turn_context(
+        turn_context = await run_in_threadpool(
+            _resolve_chat_turn_context,
             db=db,
             conversation=conversation,
             settings_row=settings_row,
-            history_messages=history_messages,
             directed_character_id=body.directed_character_id,
         )
         if (
@@ -7123,7 +7136,12 @@ async def character_chat_completion(
                 raise _chat_completion_persist_sync_unsupported_error()
 
         messages, attachment_urls = await run_in_threadpool(
-            _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, for_completions=True,
+            _chat_message_images.read_messages_with_images,
+            db,
+            chat_id,
+            limit=limit,
+            offset=offset if "offset" in body.model_fields_set else None,
+            for_completions=True,
         )
         messages = [m for m in messages if not m.get("deleted")]
         paginated = messages
@@ -7190,7 +7208,7 @@ async def character_chat_completion(
             formatted,
             settings_row=settings_row,
             turn_context=turn_context,
-            history_messages=history_messages,
+            history_messages=turn_context["prior_replies"],
             user_name=user_name,
         )
         formatted = _inject_author_note_from_settings(
@@ -9246,14 +9264,11 @@ async def persist_streamed_assistant_message(
             resolved_turn_mode = "single"
         else:
             settings_row = db.get_conversation_settings(chat_id)
-            history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-            history_messages = [m for m in history_messages if not m.get("deleted")]
-
-            turn_context = _resolve_chat_turn_context(
+            turn_context = await run_in_threadpool(
+                _resolve_chat_turn_context,
                 db=db,
                 conversation=conversation,
                 settings_row=settings_row,
-                history_messages=history_messages,
                 directed_character_id=body.speaker_character_id,
             )
             if (

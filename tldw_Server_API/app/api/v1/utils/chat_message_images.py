@@ -118,7 +118,7 @@ def read_messages_with_images(
     chat_id: str,
     *,
     limit: int,
-    offset: int = 0,
+    offset: int | None = 0,
     include_deleted: bool = False,
     for_completions: bool = False,
     image_byte_limit: int = MAX_CHAT_ATTACHMENT_READ_BYTES,
@@ -129,7 +129,7 @@ def read_messages_with_images(
         db: Caller-owned database handle; this synchronous helper does not close it.
         chat_id: Conversation whose access the caller has already authorized.
         limit: Maximum message count in the page.
-        offset: Number of messages to skip.
+        offset: Number of oldest messages to skip, or None for the latest page.
         include_deleted: Include soft-deleted message rows when requested.
         for_completions: Remove only proven generated image-text placeholders.
         image_byte_limit: Maximum aggregate raw attachment bytes for this page.
@@ -146,7 +146,8 @@ def read_messages_with_images(
         messages = db.get_messages_for_conversation(
             chat_id,
             limit=limit,
-            offset=offset,
+            offset=offset or 0,
+            order_by_timestamp="DESC" if offset is None else "ASC",
             include_deleted=include_deleted,
             strict_images=True,
             image_byte_limit=image_byte_limit,
@@ -158,6 +159,8 @@ def read_messages_with_images(
             status_code=503,
             detail="Saved chat attachments could not be read completely. Retry loading the conversation.",
         ) from exc
+    if offset is None:
+        messages.reverse()
     attachment_urls = expand_message_images(
         db, messages, for_completions=for_completions, image_byte_limit=image_byte_limit,
     )
