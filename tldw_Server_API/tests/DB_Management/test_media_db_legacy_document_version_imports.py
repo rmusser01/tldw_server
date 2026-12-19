@@ -29,8 +29,8 @@ async def test_legacy_document_version_callers_use_extracted_wrapper(
 
     monkeypatch.setattr(
         media_db_api,
-        "fetch_keywords_for_media",
-        lambda db, media_id: ["alpha"],
+        "fetch_keywords_for_media_batch",
+        lambda db, media_ids: {mid: ["alpha"] for mid in media_ids},
     )
 
     def _fake_get_document_version(db_instance, media_id, version_number=None, include_content=False):
@@ -46,16 +46,19 @@ async def test_legacy_document_version_callers_use_extracted_wrapper(
         _fake_get_document_version,
     )
 
-    item = items_endpoint._media_row_to_item(
-        {
-            "id": 7,
-            "title": "Tagged item",
-            "url": "https://example.com/story",
-            "content": "",
-            "type": "article",
-        },
+    [item] = items_endpoint._media_rows_to_items(
+        [
+            {
+                "id": 7,
+                "analysis_content": "summary-7",
+                "safe_metadata": '{"published_at":"2024-01-01"}',
+                "title": "Tagged item",
+                "url": "https://example.com/story",
+                "content": "",
+                "type": "article",
+            }
+        ],
         db=object(),
-        domain_filter=None,
     )
     assert item is not None
     assert item.tags == ["alpha"]
@@ -65,10 +68,13 @@ async def test_legacy_document_version_callers_use_extracted_wrapper(
     class StubMediaDb:
         def search_media_db(self, **kwargs):
             assert kwargs["media_ids_filter"] == [7]
+            assert kwargs["include_analysis"]  # nosec B101
             return (
                 [
                     {
                         "id": 7,
+                        "analysis_content": "summary-7",
+                        "safe_metadata": {"published_at": "2024-01-01"},
                         "title": "Tagged item",
                         "url": "https://example.com/story",
                         "content": "",
