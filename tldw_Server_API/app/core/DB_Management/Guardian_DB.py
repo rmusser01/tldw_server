@@ -679,6 +679,8 @@ class GuardianDB:
                         ON guardian_household_member_invites(member_draft_id);
                     CREATE INDEX IF NOT EXISTS idx_ghmi_status
                         ON guardian_household_member_invites(status);
+                    CREATE INDEX IF NOT EXISTS idx_ghmi_member_created
+                        ON guardian_household_member_invites(member_draft_id, created_at);
                 """)
                 self._ensure_optional_indexes(conn)
                 # This final step owns the connection until close. Keep valid child
@@ -2751,6 +2753,46 @@ class GuardianDB:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _tracker_invite_from_row(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
+        """Reflect elapsed or invalid deadlines without changing the persisted invite."""
+        invite = dict(row)
+        if invite["status"] in ("ready", "sent") and invite["expires_at"] is not None:
+            try:
+                expiry = datetime.fromisoformat(invite["expires_at"])
+                if expiry.tzinfo is None:
+                    expiry = expiry.replace(tzinfo=timezone.utc)
+                if expiry <= now:
+                    invite["status"] = "expired"
+            except (ValueError, TypeError, OverflowError):
+                invite["status"] = "expired"
+        return invite
+
+    def list_household_tracker_invites(self, household_draft_id: str) -> list[dict[str, Any]]:
+        """Project only the most recently inserted invite at each dependent's latest timestamp."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT i.id, i.member_draft_id, i.status, i.delivery_channel, i.delivery_target,
+                           i.last_sent_at, i.accepted_at, i.expires_at
+                    FROM guardian_household_member_drafts AS m
+                    JOIN guardian_household_member_invites AS i ON i.rowid = (
+                        SELECT h.rowid FROM guardian_household_member_invites AS h
+                        WHERE h.member_draft_id = m.id AND h.household_draft_id = m.household_draft_id
+                        ORDER BY h.created_at DESC, h.rowid DESC
+                        LIMIT 1
+                    )
+                    WHERE m.household_draft_id = ? AND m.role = 'dependent'
+                    """,
+                    (household_draft_id,),
+                ).fetchall()
+                now = datetime.fromisoformat(_utcnow_iso())
+                return [self._tracker_invite_from_row(row, now) for row in rows]
+            finally:
+                conn.close()
+
     def list_household_member_invites(
         self,
         household_draft_id: str,
@@ -2787,7 +2829,7 @@ class GuardianDB:
                 row = conn.execute(
                     """SELECT * FROM guardian_household_member_invites
                        WHERE member_draft_id = ?
-                       ORDER BY created_at DESC
+                       ORDER BY created_at DESC, rowid DESC
                        LIMIT 1""",
                     (member_draft_id,),
                 ).fetchone()
