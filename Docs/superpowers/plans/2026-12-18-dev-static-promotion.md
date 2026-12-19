@@ -4,7 +4,7 @@ TASK-16564 applies ADR-324. No new ADR is needed. The release workflow and metad
 
 1. Reproduce the full promotion comparison. Complete. The 63567b25bdc comparison with main c786f6fdd81 identified 936 mypy and 183 Ruff regressions grouped by file and rule.
 2. Bring the tested runtime repairs to dev and restore type information lost across module splits. Implemented.
-3. Check the affected runtime suites and static comparisons with dev and main. In progress.
+3. Check the affected runtime suites and static comparisons with dev and main. Complete.
 4. Land the reviewed cleanup through the dev queue. Refresh the promotion, qualify its exact tree, and verify the main merge and publication. Pending.
 
 ## Verification before the dev PR
@@ -33,3 +33,11 @@ ADR required: no. The changes apply ADR-324 and ADR-325. The requester authorize
 - Retain the real Jobs lease and await incident persistence. The Jobs and moderation rerun passed 90 cases. Chat and RAG passed 238 cases after comparing measured outputs to the fixtures.
 - Use the production guarded websocket entry point in the privacy fixture. The old class import failed before the server started. All 147 offline checks passed. Docker scenarios need the rebuilt image in CI.
 - Isolate Python bootstrap from the checkout, restrict cache writes to protected pushes, and use event-specific checkout commits. Workflow tests passed 358 cases. CATS passed 78 cases. Confirm the security scan on the new commit.
+
+## Review and final comparison
+
+- Qodo reported that the workspace ran out of credits. Independent Superpowers review caught two missing entry points. The recovery controller now re-exports the original objects, and packaged extension options register Calendar. Both regressions reproduced before repair. Add invalid-event and workspace-switch coverage for Studio. Verify that preview history stores only image metadata and stale chat callbacks stop on teardown.
+- Node 20 Vitest passed 496 tests across 19 affected shared UI files and 40 across five web files. Subsequent overlapping runs passed 21 route, 87 Studio and 215 capture cases. The shared lint run checked 6,983 files with zero new failures. Web lint reported 198 warnings and zero errors. Full and strict web typechecks, admin typecheck and import cycle checks passed.
+- The isolated dev suite passed 117 tests. Ruff and mypy reported no new findings on dev (1,115 and 840 files) and main (5,427 and 2,235 files). The full architecture and CI contract rerun passed 2,806 tests with two skips. Recovery and wire checks passed 673 cases. The pinned OpenAPI export matched dev exactly at 2,394 paths and 3,635 schemas.
+- Bandit compared 808 original and 848 changed files without scan errors. Production findings fell from 130 to 128. The bookmark seed warning moved with the existing query. Additional assertion findings were confined to tests. A separate scan of the recovery shim and wire annotations was clean.
+- The rebase onto dev through #5009 preserved all seven patches. The three incoming files cover Jobs connection options and their regression test and task. Keep release artifacts and human review of changed protected files on #5884.
