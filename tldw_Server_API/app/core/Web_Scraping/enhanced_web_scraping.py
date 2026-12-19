@@ -254,6 +254,7 @@ def _default_rules_path() -> str:
 
 
 from .contracts.execution import CrawlReport, DiscoveryResult, PageData
+from .cookie_scope import browser_cookies, cookie_items, cookie_map, select_cookies, with_route_cookies
 from .jobs.models import JobPriority, ScrapingJob
 from .jobs.models import JobStatus as JobStatus
 from .jobs.queue import ProcessLocalJobQueue
@@ -443,6 +444,23 @@ class CookieManager:
         self._per_host_limit = int(per_host_limit)
         self._load_cookies()
 
+    def for_owner(self, user_id: str | int | None) -> Optional["CookieManager"]:
+        """Only single-user deployments can use the unassigned legacy jar."""
+        from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
+
+        if is_single_user_mode():
+            return self
+        if user_id is None or not str(user_id).strip():
+            return None
+        # An opaque filename keeps even non-numeric IDs outside the path grammar.
+        key = hashlib.sha256(str(user_id).encode()).hexdigest()
+        return CookieManager(self.storage_path.with_name(f"{self.storage_path.stem}.{key}.json"))
+
+    def owner_snapshot(self, user_id: str | int | None) -> dict[str, list[dict[str, Any]]]:
+        """Capture only the authenticated principal's records before queue admission."""
+        manager = self.for_owner(user_id)
+        return manager._snapshot() if manager is not None else {}
+
     def _load_cookies(self):
         """Load cookies from storage"""
         if self.storage_path.exists():
@@ -463,13 +481,16 @@ class CookieManager:
 
     def add_cookies(self, domain: str, cookies: list[dict[str, Any]]):
         """Add cookies for a domain"""
-        self._cookies[domain] = cookies
+        self._cookies[domain] = deepcopy(cookies)
         self._save_cookies()
 
     def get_cookies(self, url: str) -> Optional[list[dict[str, Any]]]:
-        """Get cookies for a URL"""
-        domain = urlparse(url).netloc
-        return self._cookies.get(domain)
+        """Get applicable cookies for a URL within this profile."""
+        return list(select_cookies(url, (), self._cookies)) or None
+
+    def registered_names(self, domain: str) -> list[dict[str, str]]:
+        """Management reads expose only names from the exact registration."""
+        return [{"name": item["name"]} for item in cookie_items(self._cookies.get(domain, ()))]
 
     def _snapshot(self) -> dict[str, list[dict[str, Any]]]:
         """Detach the trusted jar once; never serialize it into a job or report."""
@@ -682,7 +703,7 @@ class ScrapingJobQueue(ProcessLocalJobQueue):
         """Keep instance rate waits inside accepted ownership before page dispatch."""
         parent = self._canonical_parent() if execute is None else None
         if parent is not None:
-            job = replace(job, metadata=parent._controlled_job_options(job.url, job.metadata))
+            job = replace(job, metadata=parent._controlled_job_options(job.url, job.metadata, job.user_id))
         if execute is None or self.parent_scraper is None:
             return await super().submit_page(job, controls=controls, execute=execute)
         limiter = getattr(self.parent_scraper, "rate_limiter", None)
@@ -795,63 +816,6 @@ class EnhancedWebScraper:
         return default
 
     @staticmethod
-    def _normalize_cookie_map(custom_cookies: Optional[list[dict[str, Any]]]) -> dict[str, str]:
-        cookies_map: dict[str, str] = {}
-        if not custom_cookies:
-            return cookies_map
-        for cookie in custom_cookies:
-            if not isinstance(cookie, dict):
-                continue
-            if "name" in cookie and "value" in cookie:
-                cookies_map[str(cookie["name"])] = str(cookie["value"])
-            else:
-                for key, value in cookie.items():
-                    cookies_map[str(key)] = str(value)
-        return cookies_map
-
-    @staticmethod
-    def _merge_cookie_maps(
-        custom_cookies: Optional[list[dict[str, Any]]],
-        plan_cookies: Optional[dict[str, str]],
-    ) -> list[dict[str, Any]]:
-        merged = EnhancedWebScraper._normalize_cookie_map(custom_cookies)
-        if plan_cookies:
-            merged.update({str(k): str(v) for k, v in plan_cookies.items()})
-        return [{"name": k, "value": v} for k, v in merged.items()]
-
-    @staticmethod
-    def _normalize_playwright_cookies(
-        url: str,
-        custom_cookies: Optional[list[dict[str, Any]]],
-    ) -> list[dict[str, Any]]:
-        cookies_list: list[dict[str, Any]] = []
-        if not custom_cookies:
-            return cookies_list
-        parsed = urlparse(url)
-        base_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url
-        for cookie in custom_cookies:
-            if not isinstance(cookie, dict):
-                continue
-            if "name" in cookie and "value" in cookie:
-                cookies_list.append(
-                    {
-                        "name": str(cookie["name"]),
-                        "value": str(cookie["value"]),
-                        "url": base_url,
-                    }
-                )
-            else:
-                for key, value in cookie.items():
-                    cookies_list.append(
-                        {
-                            "name": str(key),
-                            "value": str(value),
-                            "url": base_url,
-                        }
-                    )
-        return cookies_list
-
-    @staticmethod
     def _parse_proxy_for_playwright(proxy_url: str) -> Optional[dict[str, str]]:
         if not proxy_url:
             return None
@@ -907,14 +871,8 @@ class EnhancedWebScraper:
         url: str,
         custom_cookies: Optional[list[dict[str, Any]]],
     ) -> Optional[dict[str, str]]:
-        cookies: dict[str, str] = {}
-        stored = self.cookie_manager.get_cookies(url)
-        if stored:
-            cookies.update(self._normalize_cookie_map(stored))
-        custom_map = self._normalize_cookie_map(custom_cookies)
-        if custom_map:
-            cookies.update(custom_map)
-        return cookies or None
+        selected = select_cookies(url, custom_cookies or (), self.cookie_manager.owner_snapshot(None))
+        return cookie_map(selected) or None
 
     def _resolve_scrape_plan(
         self, url: str, *, configuration: Mapping[str, Any] | None = None
@@ -1199,7 +1157,9 @@ class EnhancedWebScraper:
             cluster_settings = getattr(plan, "cluster_settings", None)
             postprocess_markdown = is_default_handler
 
-            merged_cookies = self._merge_cookie_maps(custom_cookies, getattr(plan, "cookies", {}))
+            merged_cookies = with_route_cookies(
+                select_cookies(url, custom_cookies or ()), getattr(plan, "cookies", {}) or {}
+            )
             headers = self._build_plan_headers(
                 getattr(plan, "ua_profile", "chrome_120_win"),
                 getattr(plan, "extra_headers", {}),
@@ -1506,7 +1466,9 @@ class EnhancedWebScraper:
         if headers_copy:
             await context.set_extra_http_headers(headers_copy)
 
-        pw_cookies = self._normalize_playwright_cookies(url, custom_cookies)
+        pw_cookies = browser_cookies(
+            url, select_cookies(url, custom_cookies or (), self.cookie_manager.owner_snapshot(None))
+        )
         if pw_cookies:
             await context.add_cookies(pw_cookies)
 
@@ -1896,19 +1858,19 @@ class EnhancedWebScraper:
 
         return _owned_adapter_page(run)
 
-    def _controlled_job_options(self, url: str, options: Mapping[str, Any]) -> dict[str, Any]:
+    def _controlled_job_options(
+        self, url: str, options: Mapping[str, Any], user_id: str | None
+    ) -> dict[str, Any]:
         """Byte-admit selected execution settings, keeping opaque callback inputs intact."""
-        from .orchestration.crawl import _selected_cookies
-
         copied = deepcopy(dict(options))
         if "configuration" not in copied:
             copied["configuration"] = deepcopy(self.config)
         if "selected_cookies" not in copied:
             copied["selected_cookies"] = list(
-                _selected_cookies(
+                select_cookies(
                     url,
                     tuple(copied.get("custom_cookies") or ()),
-                    {urlparse(url).netloc: self.cookie_manager.get_cookies(url)},
+                    self.cookie_manager.owner_snapshot(user_id),
                 )
             )
         return copied
@@ -1943,8 +1905,7 @@ class EnhancedWebScraper:
         canonical = isinstance(self.job_queue, ScrapingJobQueue) and self.job_queue._canonical_parent() is self
         if canonical:
             metadata["configuration"] = deepcopy(self.config)
-        stored = self.cookie_manager._snapshot() if canonical else {}
-        from .orchestration.crawl import _selected_cookies
+        stored = self.cookie_manager.owner_snapshot(user_id) if canonical else {}
 
         owner = str(user_id) if user_id is not None else None
 
@@ -1958,7 +1919,7 @@ class EnhancedWebScraper:
                 metadata={
                     **metadata,
                     "selected_cookies": list(
-                        _selected_cookies(
+                        select_cookies(
                             url,
                             tuple(metadata.get("custom_cookies") or ()),
                             stored,
@@ -2096,7 +2057,7 @@ class EnhancedWebScraper:
                     "custom_cookies": custom_cookies,
                     "user_agent": user_agent,
                     "custom_headers": custom_headers,
-                    "stored_cookies_by_netloc": self.cookie_manager._snapshot(),
+                    "stored_cookies_by_netloc": self.cookie_manager.owner_snapshot(user_id),
                 },
                 hooks=CrawlHooks(url_filter=url_filter, on_progress=progress),
                 queue=self.job_queue,

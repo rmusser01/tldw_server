@@ -28,6 +28,7 @@ from ..browser_transport import (
 from ..contracts.conversion import _to_plain
 from ..contracts.execution import CrawlReport, DiscoveryResult, PageData
 from ..contracts.requests import CrawlRequest
+from ..cookie_scope import cookie_map, select_cookies
 from ..crawl.discovery import discover, normalize_reference, resolve_reference, url_bytes
 from ..crawl.engine import run_crawl
 from ..crawl.models import CheckpointPort, CrawlHooks, CrawlLimits, CrawlPlan, FrontierEntry, TraversalDecision
@@ -302,24 +303,6 @@ class ProfileTraversalPolicy:
         return TraversalDecision()
 
 
-def _selected_cookies(
-    url: str, explicit: tuple[Mapping[str, Any], ...], stored: Mapping[str, Any]
-) -> tuple[Mapping[str, Any], ...]:
-    """Use the existing exact netloc lookup, never flatten or normalize jar scope."""
-    merged: dict[str, dict[str, Any]] = {}
-    for source in (stored.get(urlsplit(url).netloc) or (), explicit):
-        for item in source:
-            if not isinstance(item, Mapping):
-                continue
-            if "name" in item and "value" in item:
-                name, value = str(item["name"]), str(item["value"])
-                merged[name] = {**item, "name": name, "value": value}
-            else:
-                for name, value in item.items():
-                    merged[str(name)] = {"name": str(name), "value": str(value)}
-    return tuple(merged.values())
-
-
 def _queued_crawl_page(
     handle: WorkHandle[PageData], *, entry: FrontierEntry, context: CrawlContext
 ) -> WorkHandle[PageData]:
@@ -413,6 +396,12 @@ async def execute_crawl(
     hooks = hooks or CrawlHooks()
     cookies = article._snapshot_cookies(private.get("custom_cookies"))
     stored = private.get("stored_cookies_by_netloc") or {}
+
+    def selected_for(url: str) -> tuple[dict[str, Any], ...]:
+        # Batch seeds are individual caller-selected origins, unlike discovered links.
+        source = None if profile == "enhanced_batch" else request.base_url
+        return select_cookies(url, cookies, stored, base_url=source)
+
     requested_agent = private.get("user_agent") or (private.get("custom_headers") or {}).get("User-Agent")
     header_copy = dict(private.get("custom_headers") or {})
     default_agent = (
@@ -467,16 +456,7 @@ async def execute_crawl(
             request_context=RuntimeRequestContext(source=profile, stage="discovery", user_id=request.context.user_id),
         )
         current_headers = dict(headers)
-        current_cookies = {
-            str(item["name"]): str(item.get("value", ""))
-            for item in _selected_cookies(url, cookies, stored)
-            if item.get("name")
-            and (
-                not item.get("domain")
-                or urlsplit(url).hostname == str(item["domain"]).lstrip(".")
-                or (urlsplit(url).hostname or "").endswith("." + str(item["domain"]).lstrip("."))
-            )
-        }
+        current_cookies = selected_for(url)
         for _ in range(11):
             context.check()
             url_bytes(url, plan)
@@ -495,7 +475,7 @@ async def execute_crawl(
                 FetchRequest(
                     url=url,
                     headers=current_headers,
-                    cookies=current_cookies,
+                    cookies=cookie_map(select_cookies(url, current_cookies)),
                     timeout=context.cap_timeout(10),
                     allow_redirects=False,
                     max_response_bytes=article.ArticleLimits.from_mapping(config).max_article_bytes,
@@ -509,7 +489,7 @@ async def execute_crawl(
             if urlsplit(target).scheme not in {"http", "https"}:
                 raise article.ArticleFailure("fetch_error", "redirect")
             if article._redirect_crosses_credential_boundary(url, target):
-                current_headers, current_cookies = article._redirect_boundary_headers(current_headers), {}
+                current_headers, current_cookies = article._redirect_boundary_headers(current_headers), ()
             url = target
         raise article.ArticleFailure("fetch_error", "redirect")
 
@@ -527,7 +507,7 @@ async def execute_crawl(
     def start_entry(entry: FrontierEntry, execution: Mapping[str, Any] | None = None) -> WorkHandle[PageData]:
         """Return ownership before canonical routing, acquisition or extraction."""
         page_config, page_headers, page_cookies = (
-            (config, headers, _selected_cookies(entry.url, cookies, stored))
+            (config, headers, selected_for(entry.url))
             if execution is None
             else (execution["configuration"], execution["custom_headers"], execution["custom_cookies"])
         )
@@ -648,7 +628,7 @@ async def execute_crawl(
                         "configuration": config,
                         "custom_headers": headers,
                         "user_agent": requested_agent,
-                        "custom_cookies": _selected_cookies(url, cookies, stored),
+                        "custom_cookies": selected_for(url),
                         "crawl_options": plan.options,
                     }
                 ),

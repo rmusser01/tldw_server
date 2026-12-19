@@ -50,6 +50,7 @@ from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
 from tldw_Server_API.app.core.Web_Scraping.scraper_router import DEFAULT_HANDLER, ScraperRouter
 
 from ..contracts.execution import DiscoveryResult, PageData
+from ..cookie_scope import cookie_map, select_cookies, with_route_cookies
 from ..runtime.controls import PageControls, ParentControls, PhysicalWork, WorkHandle, owned_to_thread, physical_work
 
 _FETCH_TIMEOUT_SECONDS = 15.0
@@ -174,7 +175,7 @@ class _PreparedArticle:
     plan: ArticlePlan
     advised_backend: str
     advised_method: str
-    cookies: Mapping[str, str]
+    cookies: tuple[Mapping[str, Any], ...]
     policy_config: Mapping[str, Any]
     preflight_payload: dict[str, Any] | None
     http_only: bool = False
@@ -492,7 +493,7 @@ async def _fetch_lightweight(
     plan: ArticlePlan,
     *,
     url: str,
-    cookies: Mapping[str, str],
+    cookies: tuple[Mapping[str, Any], ...],
     policy_config: Mapping[str, Any],
     backend: str,
     timeout: float = _FETCH_TIMEOUT_SECONDS,
@@ -521,7 +522,7 @@ async def _fetch_lightweight(
     async def fetch_backend(selected_backend: str) -> tuple[FetchResponse, str]:
         current_url = url
         current_headers = dict(plan.headers)
-        current_cookies = dict(cookies)
+        current_cookies = cookies
         seen_urls = {current_url}
 
         for redirect_count in range(DEFAULT_MAX_REDIRECTS + 1):
@@ -532,7 +533,7 @@ async def _fetch_lightweight(
                         selected_backend,
                         current_url,
                         current_headers,
-                        current_cookies,
+                        cookie_map(select_cookies(current_url, current_cookies)),
                     ),
                 )
             except ValueError as exc:
@@ -580,7 +581,7 @@ async def _fetch_lightweight(
 
             if _redirect_crosses_credential_boundary(current_url, target_url):
                 current_headers = _redirect_boundary_headers(current_headers)
-                current_cookies = {}
+                current_cookies = ()
             current_url = target_url
 
         raise ArticleFailure("fetch_error", "redirect")
@@ -1009,16 +1010,12 @@ async def _prepare_article(
             advised_backend, advised_method = "httpx", "trafilatura"
             plan = replace(plan, proxies={}, impersonate=None)
 
-    cookies: dict[str, str] = {}
-    for cookie in custom_cookies or ():
-        if isinstance(cookie, Mapping) and "name" in cookie and "value" in cookie:
-            cookies[str(cookie["name"])] = str(cookie["value"])
-    cookies.update({str(key): str(value) for key, value in plan.cookies.items()})
+    cookies = with_route_cookies(select_cookies(url, custom_cookies or ()), plan.cookies)
     return _PreparedArticle(
         plan=plan,
         advised_backend=advised_backend,
         advised_method=advised_method,
-        cookies=MappingProxyType(cookies),
+        cookies=_snapshot_cookies(cookies),
         policy_config=policy_config,
         preflight_payload=preflight_payload,
         http_only=fallback,

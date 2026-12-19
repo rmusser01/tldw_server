@@ -292,6 +292,32 @@ attempts use the same admission, preflight analysis/advice, acquisition, extract
 discovery and result conversion. Discovery retains the acquired document's request,
 final and parent URLs without a second unauthenticated fetch.
 
+### Stored scraping cookies
+
+Both methods on `/api/v1/web-scraping/cookies/{domain}` require a platform
+administrator. POST replaces the exact registration in that administrator's
+profile. An empty list clears it. GET returns cookie names and a count for the
+exact registration, including any explicit port. Values are omitted.
+
+- In `single_user` mode, the scraper keeps using `Databases/webscraper/cookies.json`.
+- In `multi_user` mode, it selects `cookies.<sha256-of-owner-id>.json` in that
+  directory using the authenticated owner's ID. Anonymous jobs receive no stored
+  cookies. Hashing the filename does not encrypt its contents.
+- On upgrade, multi-user deployments ignore the old shared file. Review the
+  existing registrations locally. Each administrator should re-register only
+  the cookies they own using POST under their own identity. Retire the old file
+  according to local retention policy before switching back to single-user mode,
+  which would otherwise reuse it. Restrict filesystem access to all jar files.
+
+Simple stored name/value pairs apply to the registered host and explicit port.
+An explicit cookie domain may include subdomains of that registration unless
+`hostOnly` is true. Both backends check the path boundary, HTTPS requirement
+and expiry (Unix seconds, with `-1` for a session cookie). Name conflicts favor
+the more specific applicable domain, then the longest matching path within a
+registration. Explicit caller cookies override stored values and routing rules
+take final precedence. Simple caller cookies apply to each supplied batch URL
+and stay on the seed origin during discovery. See [ADR-341](../ADR/341-scraping-cookie-ownership.md).
+
 ### Phase 5 Ownership And Limits
 
 The seven profiles remain distinct: `legacy_recursive`, `enhanced_recursive`,
