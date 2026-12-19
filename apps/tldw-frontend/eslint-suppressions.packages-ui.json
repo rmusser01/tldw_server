@@ -4066,7 +4066,7 @@
   },
   "packages/ui/src/services/tldw/TldwApiClient.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 184
+      "count": 91
     }
   },
   "packages/ui/src/services/tldw/TldwAuth.ts": {

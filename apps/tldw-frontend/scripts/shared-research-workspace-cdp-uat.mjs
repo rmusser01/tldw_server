@@ -1552,10 +1552,10 @@ const commonTransitionOperations = ({ apiUrl, contextName, targetPath, webUrl })
     path: "/__nextjs_font/geist-latin.woff2",
   }),
   ...[
-    ["webui-font-arimo", "/fonts/arimo.ttf"],
-    ["webui-font-inter-semibold", "/fonts/inter-semibold.ttf"],
-    ["webui-font-inter-medium", "/fonts/inter-medium.ttf"],
-    ["webui-font-inter-regular", "/fonts/inter-regular.ttf"],
+    ["webui-font-arimo", "/fonts/arimo.woff2"],
+    ["webui-font-inter-semibold", "/fonts/inter-semibold.woff2"],
+    ["webui-font-inter-medium", "/fonts/inter-medium.woff2"],
+    ["webui-font-inter-regular", "/fonts/inter-regular.woff2"],
   ].map(([name, pathname]) =>
     declaredTransitionOperation({
       contextName,
