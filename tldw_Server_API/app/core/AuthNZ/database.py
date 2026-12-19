@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import re
 import sqlite3
@@ -833,6 +834,14 @@ class _GuardedSQLiteConnection:
 
     async def cursor(self) -> _GuardedSQLiteCursor:
         return _GuardedSQLiteCursor(await self._connection.cursor(), self)
+
+    async def enable_sha256(self) -> None:
+        """Hash a SQL blob on the SQLite worker before returning a query result."""
+
+        def sha256(value: bytes) -> bytes:
+            return hashlib.sha256(value).digest()
+
+        await self._connection.create_function("tldw_sha256", 1, sha256, deterministic=True)
 
     async def enable_utc_timestamp_comparison(self) -> None:
         """Compare historical ISO timestamps with offsets at Python datetime precision."""
