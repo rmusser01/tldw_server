@@ -144,7 +144,8 @@ class DummySessionManager:
 class DummyCommandRouter:
     """Voice command router stub for testing."""
 
-    def __init__(self) -> None:
+    def __init__(self, session_manager: DummySessionManager) -> None:
+        self.session_manager = session_manager
         self.processed_commands: List[str] = []
 
     async def process_command(
@@ -154,11 +155,16 @@ class DummyCommandRouter:
         session_id: str,
         db: Any = None,
         persona_id: Optional[str] = None,
+        *,
+        on_intent: Any,
+        on_action_start: Any,
     ) -> tuple[Any, str]:
         """Process a command and return a dummy result."""
-        from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType
+        from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType, ParsedIntent, VoiceIntent
 
         self.processed_commands.append(text)
+        await on_intent(ParsedIntent(intent=VoiceIntent(action_type=ActionType.LLM_CHAT, raw_text=text)))
+        await on_action_start(ActionType.LLM_CHAT)
 
         result = ActionResult(
             success=True,
@@ -212,7 +218,7 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
 
     # Create instances
     session_manager = DummySessionManager()
-    command_router = DummyCommandRouter()
+    command_router = DummyCommandRouter(session_manager)
     registry = DummyRegistry()
 
     # Mock getters

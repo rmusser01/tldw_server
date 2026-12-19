@@ -6,7 +6,8 @@
 #######################################################################################################################
 import asyncio
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any, Optional
 from urllib.parse import urljoin
 
 from loguru import logger
@@ -39,6 +40,9 @@ from .schemas import (
 )
 from .session import VoiceSessionManager, get_voice_session_manager
 from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
+
+_ActionHandler = Callable[[VoiceIntent, VoiceSessionContext], Awaitable[ActionResult]]
+_ActionStart = Callable[[ActionType], Awaitable[None]]
 
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _EXTERNAL_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
@@ -153,7 +157,7 @@ class VoiceCommandRouter:
         self.workflow_handler = workflow_handler or get_voice_workflow_handler()
 
         # Custom action handlers
-        self._custom_handlers: dict[str, Callable] = {}
+        self._custom_handlers: dict[str, _ActionHandler] = {}
         self._register_builtin_handlers()
 
     def _register_builtin_handlers(self) -> None:
@@ -170,7 +174,7 @@ class VoiceCommandRouter:
     def register_custom_handler(
         self,
         action_name: str,
-        handler: Callable,
+        handler: _ActionHandler,
     ) -> None:
         """
         Register a custom action handler.
@@ -190,6 +194,9 @@ class VoiceCommandRouter:
         metadata: Optional[dict[str, Any]] = None,
         db: Optional[Any] = None,
         persona_id: Optional[str] = None,
+        *,
+        on_intent: Optional[Callable[[ParsedIntent], Awaitable[None]]] = None,
+        on_action_start: Optional[_ActionStart] = None,
     ) -> tuple[ActionResult, str]:
         """
         Process a voice command through the full pipeline.
@@ -200,6 +207,9 @@ class VoiceCommandRouter:
             session_id: Optional existing session ID
             metadata: Optional command metadata
             db: Optional CharactersRAGDB instance for persistence/analytics
+            persona_id: Optional persona scope for command lookup
+            on_intent: Receive the parsed intent and matched command name for this turn
+            on_action_start: Await immediately before dispatch, including after approval
 
         Returns:
             Tuple of (ActionResult, session_id)
@@ -270,12 +280,15 @@ class VoiceCommandRouter:
                 f"(method={parsed.match_method}, confidence={parsed.intent.confidence:.2f})"
             )
 
-            # Execute action
+            if on_intent:
+                await on_intent(parsed)
+
             result = await self._execute_intent(
                 parsed.intent,
                 session,
                 db=db,
                 persona_id=persona_id,
+                on_action_start=on_action_start,
             )
 
             # Add assistant response to history
@@ -316,16 +329,9 @@ class VoiceCommandRouter:
             if db and parsed:
                 event = None
                 try:
-                    command_name = None
-                    if parsed.intent.command_id:
-                        cmd = self.registry.get_command(
-                            parsed.intent.command_id,
-                            user_id,
-                            persona_id=persona_id,
-                        )
-                        command_name = cmd.name if cmd else None
-                    if not command_name:
-                        command_name = parsed.intent.action_config.get("action") or parsed.intent.action_type.value
+                    command_name = (
+                        parsed.command_name or parsed.intent.action_config.get("action") or parsed.intent.action_type.value
+                    )
 
                     event = {
                         "command_id": parsed.intent.command_id,
@@ -667,6 +673,7 @@ class VoiceCommandRouter:
         *,
         db: Optional[Any] = None,
         persona_id: str | None = None,
+        on_action_start: Optional[_ActionStart] = None,
     ) -> ActionResult:
         """Execute an intent and return the result."""
 
@@ -679,10 +686,14 @@ class VoiceCommandRouter:
                 response_text=self._get_confirmation_prompt(intent),
             )
 
-        # Route to appropriate handler based on action type
         if intent.action_type == ActionType.CUSTOM:
-            return await self._execute_custom(intent, session, db=db, persona_id=persona_id)
-        elif intent.action_type == ActionType.MCP_TOOL:
+            return await self._execute_custom(
+                intent, session, db=db, persona_id=persona_id, on_action_start=on_action_start
+            )
+
+        if on_action_start:
+            await on_action_start(intent.action_type)
+        if intent.action_type == ActionType.MCP_TOOL:
             return await self._execute_mcp_tool(intent, session)
         elif intent.action_type == ActionType.WORKFLOW:
             return await self._execute_workflow(intent, session)
@@ -717,6 +728,7 @@ class VoiceCommandRouter:
         *,
         db: Optional[Any] = None,
         persona_id: str | None = None,
+        on_action_start: Optional[_ActionStart] = None,
     ) -> ActionResult:
         """Execute a custom action."""
         external_command = self._get_external_connection_command(
@@ -725,6 +737,8 @@ class VoiceCommandRouter:
             persona_id=persona_id,
         )
         if external_command is not None:
+            if on_action_start:
+                await on_action_start(intent.action_type)
             return await self._execute_external_connection_action(
                 intent=intent,
                 session=session,
@@ -736,7 +750,12 @@ class VoiceCommandRouter:
         action = intent.action_config.get("action", "")
 
         handler = self._custom_handlers.get(action)
+        if handler == self._handle_confirmation:
+            # A yes/no reply is control input. Only the approved action actually starts.
+            return await self._handle_confirmation(intent, session, on_action_start=on_action_start)
         if handler:
+            if on_action_start:
+                await on_action_start(intent.action_type)
             return await handler(intent, session)
 
         return ActionResult(
@@ -1284,6 +1303,8 @@ Respond conversationally and get straight to the point."""
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        on_action_start: Optional[_ActionStart] = None,
     ) -> ActionResult:
         """Handle confirmation response."""
         confirmed = intent.action_config.get("confirmed", False)
@@ -1302,7 +1323,7 @@ Respond conversationally and get straight to the point."""
         if confirmed:
             # Execute the pending intent
             pending.requires_confirmation = False  # Prevent loop
-            return await self._execute_intent(pending, session)
+            return await self._execute_intent(pending, session, on_action_start=on_action_start)
         else:
             return ActionResult(
                 success=True,
