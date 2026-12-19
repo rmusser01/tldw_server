@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import sys
+import types
+import unittest.mock
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -40,6 +42,47 @@ def test_smoke_package_exports_canonical_protocol_and_errors() -> None:
     assert McpSmokeTransport is CanonicalTransport  # nosec B101
     assert McpSmokeClientError is CanonicalClientError  # nosec B101
     assert McpSmokeTransportError is CanonicalTransportError  # nosec B101
+
+
+def test_report_scans_environment_once_and_refreshes_between_renders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Share one longest-first replacement list across steps, traces and metadata."""
+    from mcp_unified.smoke import reporting
+
+    values = [("SHORT_TOKEN", "example-prefix"), ("LONG_TOKEN", "example-prefix-suffix")]
+    items = unittest.mock.Mock(return_value=values)
+    monkeypatch.setattr(reporting, "os", types.SimpleNamespace(environ=types.SimpleNamespace(items=items)))
+    nested = {"groups": [["ordinary"] * 10 for _ in range(10)]}
+    report = reporting.SmokeReport(
+        transport="stdio",
+        metadata={"profile_id": "example-prefix-suffix", **nested},
+        steps=[reporting.SmokeStepReport(name="test", ok=True, detail={"message": "example-prefix-suffix"})],
+        traces=[reporting.SmokeTraceSummary(request_id="1", detail=nested)],
+    )
+    first = reporting.report_to_json(report)
+    assert first["profile_id"] == "[redacted]"  # nosec B101
+    assert "-suffix" not in repr(first)  # nosec B101
+    assert items.call_count == 1  # nosec B101
+
+    values[1] = ("LONG_TOKEN", "replacement-value")
+    report.metadata["profile_id"] = "replacement-value"
+    second = reporting.report_to_json(report)
+    assert second["profile_id"] == "[redacted]"  # nosec B101
+    assert items.call_count == 2  # nosec B101
+
+
+def test_standalone_redaction_scans_once_per_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tool samples and standalone details bounded."""
+    from mcp_unified.smoke import reporting
+
+    items = unittest.mock.Mock(return_value=[("TEST_TOKEN", "sample-value")])
+    monkeypatch.setattr(reporting, "os", types.SimpleNamespace(environ=types.SimpleNamespace(items=items)))
+    payload = {"tools": [{"name": "sample-value"}] * 20, "note": "a" * 15, "extra": ["x", "y"]}
+    summary = reporting.summarize_result(payload, max_text_chars=10)
+    assert summary["tools_sample"] == ["[redacted]"] * reporting.MAX_SEQUENCE_ITEMS  # nosec B101
+    assert summary["note"] == "aaaaaaaaaa...[truncated 5 chars]"  # nosec B101
+    assert items.call_count == 1  # nosec B101
+    assert "sample-value" not in repr(reporting.redact_detail(payload))  # nosec B101
+    assert items.call_count == 2  # nosec B101
 
 
 def test_smoke_report_redacts_sensitive_details(monkeypatch: pytest.MonkeyPatch) -> None:
