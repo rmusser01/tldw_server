@@ -11,7 +11,6 @@ from pydantic import BaseModel
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.api.v1.schemas.vn_script_schemas import (
     VNScriptAuthoringCatalogResponse,
     VNScriptAuthoringGraphResponse,
@@ -43,6 +42,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_script_schemas import (
     VNScriptVersionPolicyEvaluateResponse,
     VNScriptVersionResponse,
 )
+from tldw_Server_API.app.api.v1.utils.vn_pagination import bound_vn_pagination, vn_pagination_payload
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -200,11 +200,11 @@ def list_scripts(
     service: VNScriptService = Depends(_service),
 ) -> VNScriptListResponse:
     """List owned VN scripts."""
-    bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
+    bounded_limit, bounded_offset = bound_vn_pagination(limit, offset)
     rows, total = service.list_scripts(limit=bounded_limit, offset=bounded_offset, include_drafts=False)
     return VNScriptListResponse(
         items=[VNScriptResponse.model_validate(row) for row in rows],
-        **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
+        **vn_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
     )
 
 
@@ -631,13 +631,13 @@ def list_versions(
 ) -> VNScriptVersionListResponse:
     """List published script versions."""
     try:
-        bounded_limit, bounded_offset = _bounded_pagination(limit, offset)
+        bounded_limit, bounded_offset = bound_vn_pagination(limit, offset)
         rows, total = service.list_versions(script_id, limit=bounded_limit, offset=bounded_offset)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
     return VNScriptVersionListResponse(
         items=[VNScriptVersionResponse.model_validate(row) for row in rows],
-        **_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
+        **vn_pagination_payload(limit=bounded_limit, offset=bounded_offset, total=total),
     )
 
 
@@ -731,29 +731,6 @@ def evaluate_version_policy(
         )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
-
-
-def _bounded_pagination(limit: int, offset: int) -> tuple[int, int]:
-    return max(1, min(int(limit), 100)), max(0, int(offset))
-
-
-def _pagination_payload(*, limit: int, offset: int, total: int) -> dict[str, Any]:
-    next_offset = offset + limit
-    has_more = next_offset < total
-    return {
-        "limit": limit,
-        "offset": offset,
-        "total": total,
-        "has_more": has_more,
-        "next_offset": next_offset if has_more else None,
-        "pagination": OffsetPaginationMeta(
-            limit=limit,
-            offset=offset,
-            total=total,
-            has_more=has_more,
-            next_offset=next_offset if has_more else None,
-        ),
-    }
 
 
 async def _resolve_request_profiles(
