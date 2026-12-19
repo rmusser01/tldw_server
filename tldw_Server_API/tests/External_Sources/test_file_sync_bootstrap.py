@@ -2,11 +2,13 @@
 
 import asyncio
 import base64
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from secrets import token_bytes, token_urlsafe
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from weakref import WeakSet
 
 import aiosqlite
 import httpx
@@ -327,8 +329,15 @@ async def test_page_interruption_retries_entire_catalog(catalog):
     job = await c.run(source)
     assert job["status"] in {"pending", "queued", "scheduled"}
     assert not (await c.state(source))["last_bootstrap_at"]
-    assert await c.inventory(source) == []
+    if c.provider == "drive":
+        assert await c.inventory(source) == [("a", "1", 1)]
+        assert json.loads(job["progress_message"])["processed"] == 1
+        assert (await c.state(source))["bootstrap_cursor"] == "1"
+    else:
+        # Only the final Graph page can resolve repeated items and tombstones.
+        assert await c.inventory(source) == []
     assert (await c.run(source, retry=job["id"]))["status"] == "completed"
+    assert c.remote.transfers.count("a") == 1
     assert await c.inventory(source) == [("a", "1", 1), ("b", "1", 1)]
     assert (await c.run(source))["status"] == "completed"
     assert await c.inventory(source) == [("a", "2", 2), ("b", "1", 1)]
@@ -361,7 +370,9 @@ async def test_transfer_interruption_preserves_completed_siblings_on_restart(cat
     assert not (await c.state(source))["last_bootstrap_at"]
     assert await c.inventory(source) == [("a", "1", 1), ("c", "1", 1)]
     c.remote.fail_file = None
+    c.remote.transfers.clear()
     assert (await c.run(source, retry=job["id"]))["status"] == "completed"
+    assert c.remote.transfers == ["b"]
     assert await c.inventory(source) == [("a", "1", 1), ("b", "1", 1), ("c", "1", 1)]
 
 
@@ -508,6 +519,185 @@ async def test_drive_root_source_deduplicates_overlapping_catchup_change(catalog
     assert await c.inventory(source) == [("a", "2", 2), ("b", "1", 1)]
     assert c.remote.transfers.count("b") == 1
     assert c.content() == [
+        ("a.txt", "a revision 1"),
+        ("a.txt", "a revision 2"),
+        ("b.txt", "b revision 1"),
+    ]
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+async def test_drive_rescan_streams_pages_and_only_skips_proven_revisions(catalog, monkeypatch):
+    source = await catalog.create()
+    events = []
+    revision = "1"
+
+    async def list_files(self, account, parent, *, page_size, cursor):
+        page = int(cursor or 1)
+        events.append(("page", page))
+        rows = []
+        for ident in (("stable", "changed"), ("weak", "checksum", "blank"), ("degraded",))[page - 1]:
+            row = {"id": ident, "name": ident + ".txt", "mimeType": "text/plain", "modifiedTime": "2026-01-01"}
+            if ident == "checksum":
+                row["md5Checksum"] = "same"
+            elif ident == "blank":
+                row["remote_revision"] = " "
+            elif ident != "weak":
+                row["remote_revision"] = revision if ident == "changed" else "1"
+            rows.append(row)
+        return rows, str(page + 1) if page < 3 else None
+
+    async def download(self, account, ident, **kwargs):
+        events.append(("download", ident))
+        content_revision = revision if ident in {"changed", "weak", "blank"} else "1"
+        return f"{ident} {content_revision}".encode()
+
+    convert = worker._convert_document_bytes_to_text
+
+    async def convert_file(**kwargs):
+        events.append(("convert", kwargs["name"]))
+        return await convert(**kwargs)
+
+    monkeypatch.setattr(google_drive.GoogleDriveConnector, "list_files", list_files)
+    monkeypatch.setattr(google_drive.GoogleDriveConnector, "download_file", download)
+    monkeypatch.setattr(worker, "_convert_document_bytes_to_text", convert_file)
+    assert (await catalog.run(source))["status"] == "completed"
+    async with catalog.transaction() as db:
+        await svc.upsert_source_sync_state(db, source_id=source, needs_full_rescan=True)
+        await svc.upsert_external_item_binding(
+            db, source_id=source, provider="drive", external_id="degraded", sync_status="degraded"
+        )
+    revision = "2"
+    events.clear()
+    job = await catalog.run(source)
+    assert job["status"] == "completed"
+    assert events == [
+        ("page", 1),
+        ("download", "changed"),
+        ("convert", "changed.txt"),
+        ("page", 2),
+        ("download", "weak"),
+        ("convert", "weak.txt"),
+        ("download", "checksum"),
+        ("convert", "checksum.txt"),
+        ("download", "blank"),
+        ("convert", "blank.txt"),
+        ("page", 3),
+        ("download", "degraded"),
+        ("convert", "degraded.txt"),
+    ]
+    assert job["result"]["total"] == 6
+    assert await catalog.inventory(source) == [
+        ("blank", None, 2),
+        ("changed", "2", 2),
+        ("checksum", "same", 1),
+        ("degraded", "1", 1),
+        ("stable", "1", 1),
+        ("weak", None, 2),
+    ]
+    async with catalog.transaction() as db:
+        repaired = await svc.get_external_item_binding(db, source_id=source, provider="drive", external_id="degraded")
+    assert repaired["sync_status"] == "active"
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+@pytest.mark.parametrize("recursive", [True, False])
+async def test_wide_drive_releases_filtered_pages_and_visits_folders_once(catalog, monkeypatch, recursive):
+    class PageMarker:
+        """A value retained as long as any file from a page remains in memory."""
+
+    source = await catalog.create(recursive=recursive)
+    folders = [str(i) for i in range(256)]
+    listing = []
+    markers: WeakSet[PageMarker] = WeakSet()
+    retained = []
+
+    async def list_files(self, account, parent, *, page_size, cursor):
+        listing.append(parent)
+        if parent == "selected":
+            return [{"id": name, "is_folder": True} for name in [*folders, *folders]], None
+        retained.append(len(markers))
+        marker = PageMarker()
+        markers.add(marker)
+        return [
+            {"id": "selected", "is_folder": True},
+            {"id": parent + ".txt", "size": 10**12, "marker": marker},
+        ], None
+
+    monkeypatch.setattr(google_drive.GoogleDriveConnector, "list_files", list_files)
+    monkeypatch.setattr(svc, "get_policy", AsyncMock(return_value={"max_file_size_mb": 1}))
+    job = await catalog.run(source)
+    assert job["status"] == "completed"
+    assert listing == (["selected", *folders] if recursive else ["selected"])
+    assert not catalog.remote.transfers
+    assert max(retained, default=0) <= 1
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+async def test_drive_rebinds_legacy_cache_entry_even_when_revision_and_content_match(catalog):
+    from hashlib import sha256
+
+    source = await catalog.create(remote_id="a", source_type="file")
+    async with catalog.transaction() as db:
+        await svc.record_ingested_item(
+            db,
+            source_id=source,
+            provider="drive",
+            external_id="a",
+            name="a.txt",
+            mime="text/plain",
+            size=12,
+            version="1",
+            modified_at=None,
+            content_hash=sha256(b"a revision 1").hexdigest(),
+        )
+    assert (await catalog.run(source))["status"] == "completed"
+    assert catalog.remote.transfers == ["a"]
+    assert await catalog.inventory(source) == [("a", "1", 1)]
+    assert catalog.content() == [("a.txt", "a revision 1")]
+
+
+@pytest.mark.parametrize("catalog", ["drive"], indirect=True)
+async def test_binding_read_failure_retries_without_losing_other_pages(catalog, monkeypatch):
+    source = await catalog.create()
+    read = svc.get_external_item_binding
+
+    async def read_binding(db, **kwargs):
+        if kwargs["external_id"] == "a":
+            raise sqlite3.OperationalError("binding unavailable")
+        return await read(db, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(svc, "get_external_item_binding", read_binding)
+        job = await catalog.run(source)
+
+    assert job["status"] in {"pending", "queued", "scheduled"}
+    assert json.loads(job["progress_message"])["failed"] == 1
+    assert not (await catalog.state(source))["last_bootstrap_at"]
+    assert catalog.remote.transfers == ["b", "c"]
+    assert (await catalog.run(source, retry=job["id"]))["status"] == "completed"
+    assert catalog.remote.transfers == ["b", "c", "a"]
+
+
+@pytest.mark.parametrize("catalog", ["onedrive"], indirect=True)
+async def test_graph_weak_etag_needs_content_hash_even_when_unchanged(catalog, monkeypatch):
+    source = await catalog.create(recursive=False)
+    graph_item = catalog.remote.graph_item
+
+    def weak_tag(ident, *args, **kwargs):
+        item = graph_item(ident, *args, **kwargs)
+        if ident == "a":
+            item["eTag"] = 'W/"same"'
+        return item
+
+    monkeypatch.setattr(catalog.remote, "graph_item", weak_tag)
+    assert (await catalog.run(source))["status"] == "completed"
+    catalog.remote.transfers.clear()
+    catalog.remote.serving_delta = True
+    async with catalog.transaction() as db:
+        await svc.upsert_source_sync_state(db, source_id=source, needs_full_rescan=True)
+    assert (await catalog.run(source))["status"] == "completed"
+    assert catalog.remote.transfers == ["a"]
+    assert catalog.content() == [
         ("a.txt", "a revision 1"),
         ("a.txt", "a revision 2"),
         ("b.txt", "b revision 1"),
