@@ -106,6 +106,17 @@ mcp-unified-smoke --help
 mcp-unified-smoke inprocess --json-report -
 ```
 
+The HTTP smoke client checks the decoded response size as chunks arrive.
+The default limit is 1 MiB. An oversized JSON-RPC response fails with
+`response_too_large`. The client closes HTTP error responses before retrying
+eligible requests.
+
+The optional real LLM step in `--scenario real-world` expects a nonblank
+string in `choices[0].message.content`. Invalid JSON or an unusable first
+choice fails the step and the report with `real_llm_invalid_response`.
+A successful step reports completion metadata only. Without provider
+configuration the step is skipped, including in strict mode.
+
 ### Embed The Strict Stdio Server
 
 The public `mcp_unified.gateway` API supports these exact protocol profiles:
