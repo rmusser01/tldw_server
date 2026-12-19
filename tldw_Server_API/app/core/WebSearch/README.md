@@ -11,6 +11,11 @@ Do not add new providers or endpoint behavior here. New work should target the
 live `Web_Scraping.WebSearch_APIs` path unless a migration plan explicitly
 switches production callers to this package.
 
+Both entry points share prompt construction, summarization and the Searx HTML
+parser. The parser accepts both `div.result` and `article.result` and skips
+entries without a link. Each module resolves its own analyzer at call time.
+Bing remains a legacy adapter. Only the live workflow accepts a result selector.
+
 ## 2. Descriptive of Current Feature Set
 
 - Purpose: Legacy web search and aggregation helpers with optional LLM-powered subquery generation, relevance scoring, and final-answer synthesis.

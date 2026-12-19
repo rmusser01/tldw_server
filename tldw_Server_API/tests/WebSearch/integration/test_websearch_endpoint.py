@@ -1,6 +1,6 @@
 """
 Integration test for /api/v1/research/websearch endpoint.
-Allows sanitized provider/network failures due to environment variability.
+Use local provider fixtures to exercise the endpoint offline.
 """
 
 import os
@@ -61,7 +61,13 @@ def client_with_user():
     mini_app.dependency_overrides.clear()
 
 
-def test_websearch_minimal(client_with_user: TestClient):
+def test_websearch_minimal(client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from tldw_Server_API.app.core.Web_Scraping.search import dispatch
+
+    def search(**kwargs):
+        return [{"title": "Paris", "href": "https://example.test/paris", "body": kwargs["keywords"]}]
+
+    monkeypatch.setattr(dispatch, "search_web_duckduckgo", search)
     client = client_with_user
     payload = {
         "query": "what is the capital of france",
@@ -70,11 +76,11 @@ def test_websearch_minimal(client_with_user: TestClient):
         "aggregate": False,
     }
     resp = client.post("/api/v1/research/websearch", json=payload)
-    assert resp.status_code in (200, 500, 502)
-    if resp.status_code == 200:
-        data = resp.json()
-        assert "web_search_results_dict" in data
-        assert "sub_query_dict" in data
+    assert resp.status_code == 200
+    data = resp.json()
+    [result] = data["web_search_results_dict"]["results"]
+    assert result["content"] == payload["query"]
+    assert "sub_query_dict" in data
 
 
 def test_websearch_aggregate_path(client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch):
