@@ -5,9 +5,9 @@ import contextlib
 import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from itertools import chain
-from tempfile import SpooledTemporaryFile
 from typing import Any, BinaryIO, Callable, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
@@ -2831,7 +2831,7 @@ def export_flashcards(
         # Prepare the entire snapshot on this sync worker. A slow or disconnected
         # reader then owns only the completed spool, and a late DB error is still HTTP 500.
         with contextlib.ExitStack() as files:
-            output = files.enter_context(SpooledTemporaryFile(max_size=1024 * 1024))
+            output = files.enter_context(tempfile.SpooledTemporaryFile(max_size=1024 * 1024))
             with chacha_operation(independent=True), contextlib.closing(db.flashcard_store.iter_flashcard_export_pages(
                 deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=include_workspace_items,
                 tag=tag, q=q,

@@ -127,6 +127,11 @@ def workflow_artifact_retention_days() -> int | None:
     return int(raw) if raw is not None else 30
 
 
+def file_storage_path_env() -> str:
+    """Resolve the live storage override, treating whitespace as no override."""
+    return (resolve(("FILE_STORAGE_PATH",)).value or "").strip()
+
+
 def sync_database_url() -> str:
     return (resolve(("SYNC_V2_DATABASE_URL",)).value or "").strip()
 

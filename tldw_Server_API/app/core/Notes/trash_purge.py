@@ -51,7 +51,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
     legacy_attachment_base_directory,
     legacy_attachment_note_directory,
 )

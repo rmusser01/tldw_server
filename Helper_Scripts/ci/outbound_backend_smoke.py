@@ -90,7 +90,7 @@ async def serve_until_stop(stop: Path) -> None:
     import uvicorn
 
     from tldw_Server_API.app import main
-    from tldw_Server_API.scripts.run_server_guarded_mcp import GuardedSlidesWebSocketProtocol
+    from tldw_Server_API.scripts.run_server_guarded_mcp import guarded_websocket
 
     if not Path(main.__file__).resolve().is_relative_to(Path.cwd()):
         raise SmokeError("backend_import_outside_fixture")
@@ -111,7 +111,7 @@ async def serve_until_stop(stop: Path) -> None:
 
     server = uvicorn.Server(uvicorn.Config(
         application, host=HOST, port=PORT, workers=1, lifespan="on", proxy_headers=False,
-        ws=GuardedSlidesWebSocketProtocol, ws_per_message_deflate=False,
+        ws=guarded_websocket, ws_per_message_deflate=False,
         loop="asyncio", access_log=False, timeout_graceful_shutdown=12,
     ))
 

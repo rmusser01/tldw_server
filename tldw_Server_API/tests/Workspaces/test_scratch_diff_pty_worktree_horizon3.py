@@ -586,7 +586,12 @@ def test_cross_workspace_idor_rejected_for_worktrees_and_terminals(
 
     isolated_pty_mgr = PTYSessionManager()
     monkeypatch.setattr(ws_endpoints, "_PTY_MANAGER", isolated_pty_mgr)
-    monkeypatch.setattr(ws_endpoints, "SubagentWorktreeService", lambda user_id: SubagentWorktreeService(user_id=user_id, orchestration_db=orch_db))
+
+    def database_for_user(user_id: int) -> OrchestrationDB:
+        assert user_id == 7
+        return orch_db
+
+    monkeypatch.setattr(OrchestrationDB, "for_user", staticmethod(database_for_user))
 
     app = FastAPI()
     app.include_router(workspaces_router, prefix="/api/v1/workspaces")

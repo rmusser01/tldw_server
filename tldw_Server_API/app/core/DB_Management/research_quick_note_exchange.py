@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.DB_Management import managed_media_originals as media_originals
 from tldw_Server_API.app.core.DB_Management import notes_purge_cleanup as purge
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management import research_chat_exchange as chat
@@ -14,21 +14,17 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_tags
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_note_origin import origin_namespace, portable_origin
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import _bindings, _ledger
-from tldw_Server_API.app.core.Sync.v2 import media_originals
-from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.materializers.satisfied_tombstone import held_by_another_dataset
-from tldw_Server_API.app.core.Sync.v2.notes_first_link import capture_existing_note_head
-from tldw_Server_API.app.core.Sync.v2.notes_provenance import source_note_payload
-from tldw_Server_API.app.core.Sync.v2.server_origin import canonical_payload_hash
-from tldw_Server_API.app.core.Sync_Contracts.owned_workspaces import encoded, fingerprint
-from tldw_Server_API.app.core.Sync_Contracts.research_quick_notes import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.owned_workspaces import encoded, fingerprint
+from tldw_Server_API.app.core.Utils.sync_wire.research_quick_notes import (
     FEATURE,
     MAX_BYTES,
     MAX_NOTES,
     validate_link,
     validate_record,
 )
-from tldw_Server_API.app.core.Sync_Contracts.research_sources import canonical_id
+from tldw_Server_API.app.core.Utils.sync_wire.research_sources import canonical_id
 
 
 def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True):
@@ -135,11 +131,7 @@ def _promote(service, db, dataset, device, epoch, uid, *, media_for_owner):
                     raise BookmarkConflict
                 entry = validate_link({"note_id": uid, "tags": sorted(tags), "sources": [], "messages": messages})
                 _references(db, conn, dataset, device, ws, entry, targets)
-                _, size = canonical_payload_hash(
-                    source_note_payload({"title": row["title"], "content": row["content"]})
-                )
-                if size > service.settings.max_envelope_payload_bytes:
-                    raise ValueError
+                service.require_note_payload_fits({"title": row["title"], "content": row["content"]})
             except (ValueError, TypeError) as exc:
                 raise BookmarkConflict from exc
             native.append((row, entry))
@@ -187,8 +179,8 @@ def _publish_native(service, db, dataset, workspace, links):
         if note is None:
             raise BookmarkConflict
         try:
-            result = capture_existing_note_head(
-                service=service, note_db=db, dataset=dataset, user_id=db.owner_user_id, note=note
+            result = service.capture_existing_note_head(
+                note_db=db, dataset=dataset, user_id=db.owner_user_id, note=note
             )
         except SyncStoreError as exc:
             if str(exc) == "notes_first_link_source_changed":
@@ -215,7 +207,7 @@ def _note_target(service, db, conn, dataset, note_id):
         or state.object_revision != row["version"]
         or state.object_hash != head.payload_hash
         or any(row[k] != head.payload.get(k) for k in ("content", "title", "conversation_id", "message_id"))
-        or held_by_another_dataset(service.store, dataset_id=dataset, domain="notes.note", object_id=note_id)
+        or service.note_held_by_another_dataset(dataset_id=dataset, note_id=note_id)
     ):
         raise BookmarkConflict
     roots = purge._roots(service.store.db, None, dataset, note_id)

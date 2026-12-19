@@ -19,7 +19,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 
 # Dependencies for user-specific database access
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import chunking as _chunking
 from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     ApplyTemplateRequest,
     ApplyTemplateResponse,
@@ -31,6 +30,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateValidationError,
     TemplateValidationResponse,
 )
+from tldw_Server_API.app.api.v1.utils import chunking_execution
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier, TemplateLearner
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import (
@@ -436,8 +436,8 @@ async def apply_template(
         # Parse template JSON
         template_config = json.loads(template_data['template_json'])
 
-        template, options = _chunking._prepare_saved_template(template_data, template_config, request.override_options or {})
-        chunks = await _chunking._execute_saved_template(request.text, template, options, http_request, current_user)
+        template, options = chunking_execution.prepare_saved_template(template_data, template_config, request.override_options or {})
+        chunks = await chunking_execution.execute_saved_template(request.text, template, options, http_request, current_user)
         # Format according to include_metadata
         if include_metadata:
             out_chunks = chunks  # already List[Dict]

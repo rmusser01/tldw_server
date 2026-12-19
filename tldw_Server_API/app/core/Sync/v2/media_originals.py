@@ -5,17 +5,30 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import stat
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from tempfile import TemporaryFile
 from uuid import uuid4
 
 from fastapi import HTTPException
 
+from tldw_Server_API.app.core.DB_Management import managed_media_originals
+from tldw_Server_API.app.core.DB_Management.managed_media_originals import (
+    _PostgresSession,
+    device_selected,
+)
+from tldw_Server_API.app.core.DB_Management.managed_media_originals import (
+    entry as _entry,
+)
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
+from tldw_Server_API.app.core.Sync_Contracts.media_original_contract import (
+    attachment_identity as attachment_identity,
+)
+from tldw_Server_API.app.core.Sync_Contracts.media_original_contract import (
+    fingerprint,
+    validate_record,
+)
 
-from .media_original_contract import attachment_identity, fingerprint, validate_record
 from .models import SyncDomain
 
 DOMAIN: SyncDomain = "media.item"
@@ -91,19 +104,6 @@ def enable_domain(service, user: str, dataset: str, device: str):
             )
 
 
-class _PostgresSession:
-    """Use the native Media connection adapter and enforce the same actor as the request."""
-
-    def __init__(self, db, raw, user):
-        self.db, self.raw = db, raw
-        if raw.execute("SELECT current_setting('app.current_user_id',true) AS actor").fetchone()["actor"] != user:
-            raise HTTPException(403, "Library owner and content session differ.")
-        raw.execute("SELECT pg_advisory_xact_lock(hashtextextended('tldw-media-original/'||%s,0))", (user,))
-
-    def execute(self, sql, params=()):
-        return self.db._execute_with_connection(self.raw, sql, params)
-
-
 def database_ready(db) -> bool:
     from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_managed_originals import ready
 
@@ -112,8 +112,11 @@ def database_ready(db) -> bool:
 
 @contextmanager
 def owner_session(db, user):
-    with db.transaction() as raw:
-        yield _PostgresSession(db, raw, user) if db.backend_type.name == "POSTGRESQL" else raw
+    try:
+        with managed_media_originals.owner_session(db, user) as conn:
+            yield conn
+    except managed_media_originals.MediaOwnerMismatch as exc:
+        raise HTTPException(403, str(exc)) from exc
 
 
 def enable_owner(db, user: str, dataset: str, device: str):
@@ -171,42 +174,14 @@ def enable_owner(db, user: str, dataset: str, device: str):
                 WHERE user_id=CAST(m.owner_user_id AS TEXT))); END""")  # nosec B608
 
 
-def device_selected(conn, user, dataset, device) -> bool:
-    return bool(
-        (
-            isinstance(conn, _PostgresSession)
-            or conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_original_enrollments'"
-            ).fetchone()
-        )
-        and conn.execute(
-            "SELECT 1 FROM media_original_enrollments WHERE user_id=? AND dataset=? AND device=?",
-            (user, dataset, device),
-        ).fetchone()
-    )
-
-
 def storage_for(user: str, media_id: int, uid: str, key: str):
-    """Resolve only a product-owned key belonging to this user and the named catalog row."""
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    """Resolve the backend only after verifying the native Media owner and key."""
     from tldw_Server_API.app.core.Storage import FileSystemStorage, get_storage_backend
 
-    if not isinstance(key, str) or "\\" in key or "\x00" in key:
-        raise ValueError("Unowned original file")
-    parts = PurePosixPath(key).parts
-    if "/".join(parts) != key or any(p in (".", "..") for p in parts):
-        raise ValueError("Unowned original file")
-    if len(parts) == 4 and parts[:2] == (user, "media") and parts[2] in (str(media_id), "sync-" + uid):
-        storage = get_storage_backend()
-    elif len(parts) == 3 and parts[:2] == ("imported_media", f"media_{media_id}"):
-        storage = FileSystemStorage(DatabasePaths.resolve_user_base_directory(user))
-    else:
-        raise ValueError("Unowned original file")
-    # Native path keys never traverse a link to another row or another tenant.
+    root = managed_media_originals.imported_root(user, media_id, uid, key)
+    storage = get_storage_backend() if root is None else FileSystemStorage(root)
     if isinstance(storage, FileSystemStorage):
-        candidate = storage.base_path.joinpath(*parts)
-        if candidate.resolve() != candidate:
-            raise ValueError("Unowned original file")
+        managed_media_originals.checked_path(storage.base_path, key)
     return storage
 
 
@@ -219,64 +194,6 @@ async def _registered_chunks(storage, key):
     with handle:
         while chunk := await asyncio.to_thread(handle.read, 256 * 1024):
             yield chunk
-
-
-def _entry(conn, user: str, uid: str):
-    event = conn.execute(
-        "SELECT seq,personal,purged FROM media_original_events WHERE media_uuid=? ORDER BY seq DESC LIMIT 1", (uid,)
-    ).fetchone()
-    if event is None:
-        return None
-    seq = event["seq"]
-    row = conn.execute(
-        """SELECT * FROM Media WHERE uuid=? AND COALESCE(visibility,'personal')='personal' AND org_id IS NULL AND team_id IS NULL
-                      AND system_operation_id IS NULL AND (CAST(owner_user_id AS TEXT)=? OR
-                      (owner_user_id IS NULL AND (? OR client_id=?)))""",
-        (uid, user, not isinstance(conn, _PostgresSession), user),
-    ).fetchone()
-    if not event["personal"]:
-        return None
-    if row is None or row["deleted"]:
-        if row is None and not event["purged"]:
-            return None
-        record: dict[str, object] = {"media_uuid": uid, "state": "purged"}
-        key = None
-    else:
-        file = conn.execute(
-            """SELECT * FROM MediaFiles WHERE media_id=? AND file_type='original' AND NOT deleted
-                            ORDER BY id DESC LIMIT 1""",
-            (row["id"],),
-        ).fetchone()
-        if file is None:
-            return None
-        mime = file["mime_type"] or "application/octet-stream"
-        digest = "sha256:" + str(file["checksum"] or "").removeprefix("sha256:")
-        original = {
-            "filename": file["original_filename"],
-            "content_type": mime,
-            "size_bytes": file["file_size"],
-            "payload_hash": digest,
-            "attachment_id": attachment_identity(uid, digest, mime),
-        }
-        record = {
-            "media_uuid": uid,
-            "state": "trash" if row["is_trash"] else "active",
-            "title": row["title"],
-            "author": row["author"] or None,
-            "media_type": row["type"],
-            "original": original,
-        }
-        key = file["storage_path"]
-        storage = storage_for(user, row["id"], uid, key)
-        try:
-            status = (storage.base_path / key).stat()
-        except FileNotFoundError:
-            return None
-        if not stat.S_ISREG(status.st_mode) or status.st_nlink != 1 or status.st_size != original["size_bytes"]:
-            return None
-    validate_record(record)
-    entry = {"seq": seq, "record": record}
-    return {**entry, "head": fingerprint(entry)}, key, row["id"] if row else None
 
 
 def inventory(db, user: str, dataset: str, device: str, *, after: int, limit: int):
@@ -457,9 +374,9 @@ async def apply_write(service, db, user, dataset, device, mutation, record, expe
             from tldw_Server_API.app.core.config import usage_quotas_enabled
 
             if usage_quotas_enabled():
-                from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+                from tldw_Server_API.app.core import new_storage_quota_service
 
-                allowed, _ = await StorageQuotaService().check_quota(int(user), original["size_bytes"])
+                allowed, _ = await new_storage_quota_service().check_quota(int(user), original["size_bytes"])
                 if not allowed:
                     raise HTTPException(413, "Library original exceeds the native storage quota.")
             with TemporaryFile() as spool:

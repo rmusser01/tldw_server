@@ -149,7 +149,8 @@ from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (  # noqa: E402
     normalize_scheduler_settings,
     simulate_review_transition,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (  # noqa: E402
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     NotesMoodboardStudioContractError,
     notes_moodboard_note_object_hash,
     notes_moodboard_object_hash,
@@ -157,13 +158,12 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
     parse_notes_moodboard_v1,
     placement_object_id,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     canonical_json_bytes as canonical_moodboard_studio_json_bytes,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     legacy_source_diagnostic as moodboard_studio_legacy_source_diagnostic,
 )
-from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
 #
 ########################################################################################################################

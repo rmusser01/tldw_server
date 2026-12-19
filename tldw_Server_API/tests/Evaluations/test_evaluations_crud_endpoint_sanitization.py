@@ -141,13 +141,7 @@ def _user() -> User:
 
 
 def _patch_failing_service(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(evaluations_crud, "logger", logger_stub)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
-        lambda _user_id: _ExplodingEvaluationService(),
-    )
-    return logger_stub
+    return _patch_service(monkeypatch, _ExplodingEvaluationService())
 
 
 def _create_request() -> CreateEvaluationRequest:

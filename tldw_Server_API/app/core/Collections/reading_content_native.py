@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict
 from tldw_Server_API.app.core.Collections.utils import find_highlight_span
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict
 
 
 class PendingRepresentation(Exception):
@@ -47,7 +47,7 @@ def _note_target(service, dataset, uid):
     if state is None or state.deleted:
         raise PendingRepresentation
     native_db = getattr(service.materializers.get("notes.note"), "note_db", None)
-    if native_db is None or not native_db.get_note_by_id(uid):
+    if native_db is None or not native_db.note_store.get_note_by_id(uid):
         raise PendingRepresentation
     return uid
 

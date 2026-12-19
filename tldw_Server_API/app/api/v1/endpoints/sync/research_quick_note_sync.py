@@ -11,6 +11,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
 from tldw_Server_API.app.core.DB_Management import research_quick_note_exchange as store
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NotFoundError
+from tldw_Server_API.app.core.DB_Management.managed_media_originals import MediaOwnerMismatch
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
 from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import LedgerUnavailable
 from tldw_Server_API.app.core.DB_Management.notes_purge_cleanup import replica_hold
@@ -45,6 +46,8 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
             if product is not db:
                 require_existing_product_owner(product)
             yield home, product
+        except MediaOwnerMismatch as exc:
+            raise HTTPException(403, str(exc)) from exc
         except bindings.BookmarkEpochError:
             raise HTTPException(412, "The workspace database has changed.") from None
         except bindings.BookmarkSelectionError:

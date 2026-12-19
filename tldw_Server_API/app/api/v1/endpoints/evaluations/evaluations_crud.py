@@ -8,7 +8,6 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.utils.evaluations_creation import keyed_create
 from pydantic import BaseModel, ConfigDict, Field
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import rbac_rate_limit, TokenScopeGuard, User
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota_on_own_key
@@ -31,6 +30,7 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     RunResponse,
     UpdateEvaluationRequest,
 )
+from tldw_Server_API.app.api.v1.utils import evaluations_creation
 from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_MANAGE, EVALS_READ
 from tldw_Server_API.app.core.Evaluations.audit_adapter import MandatoryAuditWriteError
@@ -100,7 +100,7 @@ async def create_evaluation(
             'metadata': model_dump_compat(eval_request.metadata) if eval_request.metadata else None,
         }
         if idempotency_key:
-            row = await keyed_create(svc, "evaluation", idempotency_key, identity.created_by, payload, response)
+            row = await evaluations_creation.keyed_create(svc, "evaluation", idempotency_key, identity.created_by, payload, response)
             return EvaluationResponse(**row)
         evaluation = await svc.create_evaluation(**payload, created_by=identity.created_by)
         return EvaluationResponse(**evaluation)
@@ -319,7 +319,7 @@ async def create_run(
         dataset_override = model_dump_compat(request.dataset_override) if request.dataset_override else None
         webhook_url = request.webhook_url
         if idempotency_key:
-            run = await keyed_create(
+            run = await evaluations_creation.keyed_create(
                 svc,
                 "run",
                 idempotency_key,

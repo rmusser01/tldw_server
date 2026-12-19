@@ -16,6 +16,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import SOURCE_FEATURE_VN_ASSETS
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
@@ -69,7 +70,6 @@ from tldw_Server_API.app.core.VN_Assets.storage import (
     unlink_vn_asset_storage_file,
     vn_asset_source_ref,
 )
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 
 class VNAssetGenerationWorker:

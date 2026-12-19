@@ -216,6 +216,7 @@ if TYPE_CHECKING:
         PersonalContextPublicationRelayStore,
         PublicationSourceRow,
     )
+    from tldw_Server_API.app.core.Sync_Contracts.native_note_edits import NativeNoteProduct
 
 from .store import PersonalContextAuthorityScan, SyncRetentionAcknowledgments, SyncV2Store
 
@@ -2653,13 +2654,86 @@ class SyncV2Service:
         page = observe_notes_page(self.store, db, dataset_id, device_id, offset=offset, limit=limit)
         return self._first_link_cursor_receipt(page, user_id, dataset_id, include_retired_cursor)
 
+    def prepare_note_edit(
+        self, user_id: str, note_db: NativeNoteProduct, current: Mapping[str, object],
+    ) -> bool:
+        """Verify an observed product row against the owner's selected journal."""
+        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+        dataset = self._profile_manager()._default_personal_dataset(user_id)
+        return dataset is not None and isinstance(note_db, CharactersRAGDB) and self.capture_existing_note_head(
+            note_db=note_db, dataset=dataset, user_id=user_id, note=current
+        ) in {"projected", "captured"}
+
+    def resume_note_edit(
+        self, user_id: str, note_id: str, operation: str, require_receipt: Callable[[Any], None],
+    ) -> bool:
+        """Replay only the pending journal entry attributed to this native receipt."""
+        from .materializers.guarded_product_mutation import GuardedProductMutation
+        from .server_origin_batch import materialize_accepted_mutation_group, server_origin_mutation_batch_group_id
+
+        dataset = self._profile_manager()._default_personal_dataset(user_id)
+        if dataset is None:
+            return False
+        group_id = server_origin_mutation_batch_group_id(
+            dataset_id=dataset.dataset_id, source="research-workspace-note-edit", idempotency_key=operation
+        )
+        group = self.store.list_mutation_group(dataset.dataset_id, group_id)
+        if len(group) != 1 or group[0].apply_status not in {"pending", "failed"} or group[0].object_id != note_id:
+            return False
+        replay = GuardedProductMutation(
+            "notes.note", note_id, require_receipt, lambda conn, saved_id: None, committed_receipt=lambda conn: True
+        )
+        return materialize_accepted_mutation_group(
+            service=self, dataset=dataset, envelopes=group, guarded_mutations=(replay,)
+        ).fully_applied
+
+    def project_note_edit(
+        self, *, user_id: str, note_id: str, operation: str, fields: Mapping[str, object],
+        revision: int, before: Callable[[Any], None], after: Callable[[Any, str], None],
+    ) -> bool:
+        """Keep membership checks and receipt writes inside the guarded Notes projection."""
+        from .materializers.guarded_product_mutation import GuardedProductMutation
+        from .server_origin_batch import ServerOriginMutationStep, capture_server_origin_mutation_batch
+
+        source = "research-workspace-note-edit"
+        step = ServerOriginMutationStep(
+            domain="notes.note", operation="upsert", object_id=note_id, payload=fields,
+            object_revision=revision, routing_metadata={"source": source},
+        )
+        return capture_server_origin_mutation_batch(
+            service=self, user_id=user_id, source=source, idempotency_key=operation, steps=(step,),
+            guarded_mutation=GuardedProductMutation("notes.note", note_id, before, after),
+        ).fully_applied
+
+    def require_note_payload_fits(self, note: Mapping[str, object]) -> None:
+        """Validate a native Note before promotion commits its new product identity."""
+        from .notes_provenance import source_note_payload
+        from .server_origin import canonical_payload_hash
+
+        _, size = canonical_payload_hash(source_note_payload(note))
+        if size > self.settings.max_envelope_payload_bytes:
+            raise ValueError("Note exceeds the envelope payload limit")
+
+    def note_held_by_another_dataset(self, *, dataset_id: str, note_id: str) -> bool:
+        """Check ownership of an unlabelled native Note across the owner's journals."""
+        from .materializers.satisfied_tombstone import held_by_another_dataset
+
+        return held_by_another_dataset(self.store, dataset_id=dataset_id, domain="notes.note", object_id=note_id)
+
+    def capture_existing_note_head(
+        self, *, note_db: CharactersRAGDB, dataset: SyncDataset, user_id: str, note: Mapping[str, Any],
+    ) -> str:
+        """Publish an observed native Note through the same first-link checks as bulk capture."""
+        from .notes_first_link import capture_existing_note_head
+
+        return capture_existing_note_head(service=self, note_db=note_db, dataset=dataset, user_id=user_id, note=note)
+
     def capture_notes_first_link_page(
         self, *, user_id: str, dataset_id: str, device_id: str, after_note_id: str | None, limit: int,
         include_retired_cursor: bool = False,
     ) -> dict[str, object]:
         """Capture current full rows after the supplied Note ID, checking the current head on every retry."""
-        from .notes_first_link import capture_existing_note_head
-
         if (
             type(limit) is not int
             or not 1 <= limit <= 100
@@ -2673,7 +2747,7 @@ class SyncV2Service:
             note = db.note_store.get_note_by_id(note_id, include_deleted=True)
             if note is None:
                 raise SyncStoreError("notes_first_link_source_changed")
-            outcome = capture_existing_note_head(service=self, note_db=db, dataset=dataset, user_id=user_id, note=note)
+            outcome = self.capture_existing_note_head(note_db=db, dataset=dataset, user_id=user_id, note=note)
             counts[outcome] += 1
             counts["trashed"] += int(bool(note["deleted"]))
             # Each Note commits independently. Recheck admission before reading

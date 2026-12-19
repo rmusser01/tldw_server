@@ -9,7 +9,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-from tldw_Server_API.app.core.Sync_Contracts.errors import SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 
 from . import notes_purge_attachments as attachments
 from .backends.base import BackendType
@@ -349,9 +349,9 @@ def semantic_disposal_pending(service, dataset, note_ids) -> bool:
 
 
 def _product_for(owner):
-    from tldw_Server_API.app.core.Sync.v2.factory import _chacha_notes_db_for_user
+    from .sync_owner_storage import chacha_notes_db_for_user
 
-    product = _chacha_notes_db_for_user(owner)
+    product = chacha_notes_db_for_user(owner)
     if str(product.owner_user_id) != owner:
         raise LedgerUnavailable("Unverified product Notes owner")
     return product
@@ -624,7 +624,7 @@ def repair_home(home, owner, dataset, binding, page, *, connection=None):
 
 def require_writable_envelope(sync, connection, envelope):
     """Under the dataset writer lock, reserve erased Notes, their references and prior request identities."""
-    from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
+    from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncNotePurgedError
 
     from .notes_deletion_home import NotesDeletionHome, _bindings
 

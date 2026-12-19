@@ -17,7 +17,6 @@ from typing import Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core import recovery_fence
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.conversation_preference_restore_guard import (
     POSTGRES_PREFERENCE_PROBE_ARGS,
@@ -29,6 +28,7 @@ from tldw_Server_API.app.core.DB_Management.conversation_preference_restore_guar
 # Local Imports:
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Utils import recovery_fence
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_relative_path
 

@@ -3,7 +3,7 @@
 import base64
 import json
 
-from ...Sync_Contracts.research_quick_notes import token
+from ...Utils.sync_wire.research_quick_notes import token
 from ..ChaChaNotes_DB import ConflictError
 
 _MESSAGE = "research-message-id:"

@@ -11,6 +11,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
 from tldw_Server_API.app.core.DB_Management import research_source_exchange as store
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, NotFoundError
+from tldw_Server_API.app.core.DB_Management.managed_media_originals import MediaOwnerMismatch
 from tldw_Server_API.app.core.DB_Management.media_db.api import MediaDbSession
 from tldw_Server_API.app.core.Sync.v2.media_originals import available as originals_available
 
@@ -33,6 +34,8 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
             if not originals_available(service):
                 raise bindings.BookmarkSelectionError
             yield
+        except MediaOwnerMismatch as exc:
+            raise HTTPException(403, str(exc)) from exc
         except bindings.BookmarkEpochError:
             raise HTTPException(412, "The workspace database has changed.") from None
         except bindings.BookmarkSelectionError:

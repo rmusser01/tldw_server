@@ -8,18 +8,25 @@ import os
 from base64 import urlsafe_b64encode
 from collections.abc import Mapping
 from functools import lru_cache
-from threading import RLock
 
-from cachetools import LRUCache, cached
+from cachetools import cached
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.DB_Management.sync_owner_storage import (
+    _sync_store_key,
+    _sync_store_lock,
+    _sync_stores,
+    sync_v2_storage_exists_for_user,
+)
+from tldw_Server_API.app.core.DB_Management.sync_owner_storage import (
+    chacha_notes_db_for_user as _chacha_notes_db_for_user,
+)
 from tldw_Server_API.app.core.DB_Management.sync_storage_target import SyncStorageTarget, sync_storage_target_for_user
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
@@ -432,27 +439,10 @@ def _personal_context_service_for_user(user_id: str) -> PersonalContextService:
     return PersonalContextService(PersonalContextRepository(database))
 
 
-_sync_stores: LRUCache = LRUCache(maxsize=256)
-_sync_store_lock = RLock()
-
-
-def _sync_store_key(user_id: str, target: SyncStorageTarget) -> tuple[str, SyncStorageTarget]:
-    return user_id, target
-
-
 @cached(cache=_sync_stores, key=_sync_store_key, lock=_sync_store_lock, info=True)
 def _sync_v2_store_for_user(user_id: str, target: SyncStorageTarget) -> SyncV2Store:
     """Cache initialized stores and expose the hit counts used by Sync certification."""
     return SyncV2Store(SyncDatabase(user_id=user_id, storage_target=target))
-
-
-def sync_v2_storage_exists_for_user(user_id: str) -> bool:
-    """Probe the persistent target or active memory cache without initializing either."""
-    target = sync_storage_target_for_user(user_id)
-    if target.in_memory:
-        with _sync_store_lock:
-            return _sync_store_key(user_id, target) in _sync_stores
-    return target.available()
 
 
 def existing_sync_v2_service_for_user(user_id: str) -> SyncV2Service | None:
@@ -467,14 +457,6 @@ def existing_sync_v2_service_for_user(user_id: str) -> SyncV2Service | None:
     if not target.available():
         return None
     return _service_from_store(user_id, _sync_v2_store_for_user(user_id, target))
-
-
-@lru_cache(maxsize=256)
-def _chacha_notes_db_for_user(user_id: str) -> CharactersRAGDB:
-    db_path = DatabasePaths.get_chacha_db_path(user_id)
-    # lgtm[py/path-injection]: db_path is resolved through DatabasePaths user storage normalization.
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    return CharactersRAGDB(db_path=str(db_path), client_id=str(user_id))
 
 
 @lru_cache(maxsize=256)

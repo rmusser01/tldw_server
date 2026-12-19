@@ -78,7 +78,9 @@ from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
+    InvalidStoragePathError,
     LLMQuotaExceededError,
+    StorageUnavailableError,
     TemplateValidationError,
     WatchlistSourceConflictError,
 )
@@ -5337,14 +5339,18 @@ async def _build_briefing_projection(
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-    return WatchlistBriefingProjection.model_validate(
-        build_briefing_projection(
+    try:
+        projection = build_briefing_projection(
             occurrence=occurrence,
             watchlists_db=watchlists_db,
             collections_db=collections_db,
             audio=audio,
         )
-    )
+    except InvalidStoragePathError as exc:
+        raise HTTPException(status_code=400, detail="invalid_path") from exc
+    except StorageUnavailableError as exc:
+        raise HTTPException(status_code=500, detail="storage_unavailable") from exc
+    return WatchlistBriefingProjection.model_validate(projection)
 
 
 async def _owned_briefing_context(

@@ -4,10 +4,14 @@ import base64
 import hashlib
 import time
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict
 from tldw_Server_API.app.core.DB_Management.chacha.chat_files import read_files, save_files
-from tldw_Server_API.app.core.Sync.v2.chat_files import validate_image
-from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_TOTAL_BYTES, descriptors, validate_descriptor
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import (
+    MAX_TOTAL_BYTES,
+    descriptors,
+    validate_descriptor,
+    validate_image,
+)
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import CHUNK_BYTES, attachment_scope, fingerprint
 
 _STAGING_SECONDS = 24 * 60 * 60

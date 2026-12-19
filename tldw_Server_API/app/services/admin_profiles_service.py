@@ -12,7 +12,6 @@ from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.org_deps import ROLE_HIERARCHY
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileBatchResponse,
     UserProfileBulkUpdateRequest,
@@ -75,8 +74,8 @@ from tldw_Server_API.app.core.UserProfiles.update_service import (
 from tldw_Server_API.app.core.UserProfiles.user_profile_catalog import load_user_profile_catalog
 from tldw_Server_API.app.services import admin_scope_service
 
-REQUIRED_ADMIN_RANK = ROLE_HIERARCHY.get("admin", 3)
-REQUIRED_TEAM_ADMIN_RANK = ROLE_HIERARCHY.get("lead", 2)
+REQUIRED_ADMIN_RANK = admin_scope_service.REQUIRED_ADMIN_RANK
+REQUIRED_TEAM_ADMIN_RANK = admin_scope_service.REQUIRED_TEAM_ADMIN_RANK
 # Imported, not restated: see AuthNZ/platform_admin.py for why there is one copy.
 _PLATFORM_ADMIN_ROLES = PLATFORM_ADMIN_ROLES
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py

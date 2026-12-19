@@ -15,6 +15,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.Notifications import NotificationsService
 from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
@@ -26,7 +27,6 @@ from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
-from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
 
 _EXTERNAL_ADAPTERS = ("email", "chatbook")
 
@@ -291,7 +291,7 @@ def _output_content(user_id: int, output: Any) -> str:
     storage_path = str(getattr(output, "storage_path", None) or "").strip()
     if not storage_path:
         raise BriefingArtifactsNotReadyError("briefing_text_artifact_missing")
-    path: Path = _resolve_output_path_for_user(user_id, storage_path)
+    path: Path = resolve_output_path_for_user(user_id, storage_path)
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:

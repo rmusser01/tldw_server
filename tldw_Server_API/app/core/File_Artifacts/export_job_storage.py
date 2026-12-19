@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
 
 
 def install_export_file(destination: Path, *, content: bytes | None = None, source: Path | None = None) -> None:

@@ -13,12 +13,13 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, TypeGuard, get_args
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TypeGuard, get_args
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 from loguru import logger
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.artifact_storage import (
     AudioStudioArtifactPathError,
@@ -49,7 +50,9 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConversionError, AudioConversionLimitError, AudioConverter
-from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
 READY_EXPORT_FAILURE_CODE = "audio_studio_ready_export_failed"
 _SAMPLE_RATE = 48_000
