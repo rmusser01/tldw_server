@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -215,52 +217,66 @@ async def test_admin_rbac_scope_enforcement_uses_root_compat_shim(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_admin_kanban_fts_maintenance_closes_db(monkeypatch) -> None:
+@pytest.mark.parametrize("action", ["optimize", "rebuild"])
+async def test_admin_kanban_fts_maintenance_uses_one_worker(monkeypatch, action: str) -> None:
     from tldw_Server_API.app.api.v1.endpoints.admin import admin_rbac
 
-    calls: list[object] = []
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    progressed = threading.Event()
+    calls: list[tuple[object, int]] = []
 
     class _FakeKanbanDB:
+        def __init__(self, user_id: int) -> None:
+            calls.append((("open", user_id), threading.get_ident()))
+
+        def _maintain(self, operation: str) -> None:
+            calls.append((operation, threading.get_ident()))
+            # Only the event loop can unblock the simulated disk operation.
+            loop.call_soon_threadsafe(progressed.set)
+            if not progressed.wait(timeout=2):
+                pytest.fail("Kanban maintenance blocked the serving event loop")
+
         def optimize_fts(self) -> None:
-            calls.append("optimize")
+            self._maintain("optimize")
+
+        def rebuild_fts(self) -> None:
+            self._maintain("rebuild")
 
         def close(self) -> None:
-            calls.append("close")
+            calls.append(("close", threading.get_ident()))
 
     async def _fake_scope_check(principal, target_user_id: int, *, require_hierarchy: bool) -> None:
-        calls.append(
-            {
-                "principal": principal,
-                "target_user_id": target_user_id,
-                "require_hierarchy": require_hierarchy,
-            }
-        )
+        calls.append(((principal, target_user_id, require_hierarchy), threading.get_ident()))
 
     monkeypatch.setattr(admin_rbac, "_enforce_admin_user_scope", _fake_scope_check)
-    monkeypatch.setattr(admin_rbac, "_get_kanban_db_for_user_id", lambda user_id: _FakeKanbanDB())
+    monkeypatch.setattr(admin_rbac, "_get_kanban_db_for_user_id", _FakeKanbanDB)
 
     principal = SimpleNamespace(user_id=1)
-    response = await admin_rbac.admin_kanban_fts_maintenance(
-        "optimize",
-        user_id=42,
-        principal=principal,
-    )
+    response = await admin_rbac.admin_kanban_fts_maintenance(action, user_id=42, principal=principal)
 
-    assert response.status == "ok"
+    assert response.model_dump() == {"user_id": 42, "action": action, "status": "ok"}
+    worker = calls[1][1]
+    assert worker != loop_thread
     assert calls == [
-        {"principal": principal, "target_user_id": 42, "require_hierarchy": True},
-        "optimize",
-        "close",
+        ((principal, 42, True), loop_thread),
+        (("open", 42), worker),
+        (action, worker),
+        ("close", worker),
     ]
 
 
 @pytest.mark.asyncio
-async def test_admin_kanban_fts_maintenance_closes_db_when_operation_fails(monkeypatch) -> None:
+@pytest.mark.parametrize("denied", [True, False], ids=["scope_denied", "rebuild_failed"])
+async def test_admin_kanban_fts_maintenance_cleanup_on_failure(monkeypatch, denied: bool) -> None:
     from tldw_Server_API.app.api.v1.endpoints.admin import admin_rbac
 
     calls: list[str] = []
 
     class _FakeKanbanDB:
+        def __init__(self, user_id: int) -> None:
+            calls.append("open")
+
         def rebuild_fts(self) -> None:
             calls.append("rebuild")
             raise admin_rbac.KanbanDBError("boom")
@@ -270,9 +286,11 @@ async def test_admin_kanban_fts_maintenance_closes_db_when_operation_fails(monke
 
     async def _fake_scope_check(*_args, **_kwargs) -> None:
         calls.append("scope")
+        if denied:
+            raise HTTPException(status_code=403, detail="Out of scope")
 
     monkeypatch.setattr(admin_rbac, "_enforce_admin_user_scope", _fake_scope_check)
-    monkeypatch.setattr(admin_rbac, "_get_kanban_db_for_user_id", lambda user_id: _FakeKanbanDB())
+    monkeypatch.setattr(admin_rbac, "_get_kanban_db_for_user_id", _FakeKanbanDB)
 
     with pytest.raises(HTTPException) as exc_info:
         await admin_rbac.admin_kanban_fts_maintenance(
@@ -282,7 +300,7 @@ async def test_admin_kanban_fts_maintenance_closes_db_when_operation_fails(monke
         )
 
     assert exc_info.value.status_code == 500
-    assert calls == ["scope", "rebuild", "close"]
+    assert calls == (["scope"] if denied else ["scope", "open", "rebuild", "close"])
 
 
 def test_admin_backend_detector_is_loaded_via_root_compat_shim(monkeypatch) -> None:
