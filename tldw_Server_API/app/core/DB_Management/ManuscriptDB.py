@@ -23,7 +23,8 @@ optimistic-locking and soft-delete conventions.
 import hashlib  # noqa: E402
 import json  # noqa: E402
 import uuid  # noqa: E402
-from collections.abc import Mapping, Sequence  # noqa: E402
+from collections.abc import Iterator, Mapping, Sequence  # noqa: E402
+from contextlib import contextmanager, nullcontext  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 from typing import Any  # noqa: E402
 
@@ -389,16 +390,47 @@ class ManuscriptDBHelper:
             raise InputError(f"{deleted_label}{label} '{entity_id}' not found")
         return self._entity_row_to_dict(entity_type, row)
 
-    def _version_payload_for(self, entity_type: str, entity_id: str) -> dict[str, Any]:
+    def _require_active_ancestors(self, conn: Any, entity_type: str, row: dict[str, Any]) -> None:
+        """Require a complete active hierarchy before creating a version or restoring trash."""
+        if entity_type == "project":
+            return
+        project_id = row["project_id"]
+        active = self._project_is_active(conn, project_id)
+        part_id = row.get("part_id")
+        if active and entity_type == "scene":
+            chapter = conn.execute(
+                "SELECT part_id FROM manuscript_chapters WHERE id = ? AND project_id = ? AND deleted = 0",
+                (row["chapter_id"], project_id),
+            ).fetchone()
+            active = chapter is not None
+            if chapter is not None:
+                part_id = chapter["part_id"]
+        if active and part_id is not None:
+            active = conn.execute(
+                "SELECT 1 FROM manuscript_parts WHERE id = ? AND project_id = ? AND deleted = 0",
+                (part_id, project_id),
+            ).fetchone() is not None
+        if not active:
+            table, label = self._validate_entity_type(entity_type)
+            raise ConflictError(
+                f"{label.title()} {row['id']!r} has a missing or deleted parent.",
+                entity=table,
+                entity_id=row["id"],
+            )
+
+    def _version_payload_for(self, conn: Any, entity_type: str, entity_id: str) -> dict[str, Any]:
+        """Read metadata and ordered children under the same project lock as the insert."""
         table, label = self._validate_version_entity_type(entity_type)
-        with self.db.transaction() as conn:
-            row = conn.execute(
-                f"SELECT * FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            owner = conn.execute(
+                f"SELECT project_id FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
                 (entity_id,),
             ).fetchone()
-            if row is None:
+            if owner is None:
                 raise InputError(f"{label} '{entity_id}' not found")
-            data = self._entity_row_to_dict(entity_type, row)
+            self._lock_project_in_txn(conn, owner["project_id"])
+        data = self._fetch_entity_row(conn, entity_type, entity_id, deleted=False)
+        self._require_active_ancestors(conn, entity_type, data)
 
         normalized_type = self._normalize_entity_type(entity_type)
         if normalized_type == "scene":
@@ -415,7 +447,11 @@ class ManuscriptDBHelper:
                 "status": data.get("status") or "draft",
             }
         if normalized_type == "chapter":
-            scenes = self.list_scenes(entity_id)
+            scenes = conn.execute(
+                "SELECT id, content_plain FROM manuscript_scenes "
+                "WHERE chapter_id = ? AND project_id = ? AND deleted = 0 ORDER BY sort_order",
+                (entity_id, data["project_id"]),
+            ).fetchall()
             return {
                 "title": data["title"],
                 "project_id": data["project_id"],
@@ -425,25 +461,35 @@ class ManuscriptDBHelper:
                 "word_count": data.get("word_count") or 0,
                 "status": data.get("status") or "draft",
                 "scene_ids": [scene["id"] for scene in scenes],
-                "rendered_plain": "\n\n".join(scene.get("content_plain") or "" for scene in scenes).strip(),
+                "rendered_plain": "\n\n".join(scene["content_plain"] or "" for scene in scenes).strip(),
             }
 
-        chapters = self.list_chapters(data["project_id"], part_id=entity_id)
-        rendered_parts: list[str] = []
-        scene_ids: list[str] = []
-        for chapter in chapters:
-            scenes = self.list_scenes(chapter["id"])
-            scene_ids.extend(scene["id"] for scene in scenes)
-            rendered_parts.extend(scene.get("content_plain") or "" for scene in scenes)
+        # Keep empty chapters and the existing chapter order even when sort keys tie.
+        chapters = conn.execute(
+            "SELECT id FROM manuscript_chapters "
+            "WHERE project_id = ? AND part_id = ? AND deleted = 0 ORDER BY sort_order",
+            (data["project_id"], entity_id),
+        ).fetchall()
+        scenes = conn.execute(
+            "SELECT s.chapter_id, s.id, s.content_plain FROM manuscript_scenes s "
+            "JOIN manuscript_chapters c ON c.id = s.chapter_id AND c.project_id = s.project_id "
+            "WHERE c.project_id = ? AND c.part_id = ? AND c.deleted = 0 AND s.deleted = 0 "
+            "ORDER BY s.sort_order",
+            (data["project_id"], entity_id),
+        ).fetchall()
+        by_chapter: dict[str, list[Any]] = {chapter["id"]: [] for chapter in chapters}
+        for scene in scenes:
+            by_chapter[scene["chapter_id"]].append(scene)
+        ordered = [scene for group in by_chapter.values() for scene in group]
         return {
             "title": data["title"],
             "project_id": data["project_id"],
             "sort_order": data["sort_order"],
             "synopsis": data.get("synopsis"),
             "word_count": data.get("word_count") or 0,
-            "chapter_ids": [chapter["id"] for chapter in chapters],
-            "scene_ids": scene_ids,
-            "rendered_plain": "\n\n".join(rendered_parts).strip(),
+            "chapter_ids": list(by_chapter),
+            "scene_ids": [scene["id"] for scene in ordered],
+            "rendered_plain": "\n\n".join(scene["content_plain"] or "" for scene in ordered).strip(),
         }
 
     def _next_version_number(self, conn: Any, entity_type: str, entity_id: str) -> int:
@@ -494,6 +540,23 @@ class ManuscriptDBHelper:
                 "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
                 (f"manuscript_project:{project_id}",),
             ).fetchone()
+
+    @contextmanager
+    def _read_snapshot(self) -> Iterator[Any]:
+        """Pin a consistent view without reserving SQLite's writer or ending caller work."""
+        if self.db.backend_type == BackendType.SQLITE:
+            conn = self.db.get_connection()
+            if conn.in_transaction:
+                yield conn
+            else:
+                with conn:
+                    conn.execute("BEGIN DEFERRED")
+                    yield conn
+            return
+
+        with self.db.transaction(preserve_existing=True) as conn:
+            self._set_pg_repeatable_read_if_fresh(conn)
+            yield conn
 
     def _set_pg_repeatable_read_if_fresh(self, conn: Any) -> None:
         """Use a consistent snapshot for standalone PostgreSQL context reads."""
@@ -703,7 +766,7 @@ class ManuscriptDBHelper:
 
     def get_project(self, project_id: str) -> dict[str, Any] | None:
         """Fetch a single project by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = conn.execute(
                 "SELECT * FROM manuscript_projects WHERE id = ? AND deleted = 0",
                 (project_id,),
@@ -849,13 +912,13 @@ class ManuscriptDBHelper:
 
     def get_part(self, part_id: str) -> dict[str, Any] | None:
         """Fetch a part by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(conn, "manuscript_parts", part_id)
         return dict(row) if row else None
 
     def list_parts(self, project_id: str) -> list[dict[str, Any]]:
         """List all non-deleted parts for a project ordered by sort_order."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
@@ -1014,7 +1077,7 @@ class ManuscriptDBHelper:
 
     def get_chapter(self, chapter_id: str) -> dict[str, Any] | None:
         """Fetch a chapter by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(conn, "manuscript_chapters", chapter_id)
         return dict(row) if row else None
 
@@ -1039,7 +1102,7 @@ class ManuscriptDBHelper:
             )
             params = (project_id,)
 
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(sql, params).fetchall()
@@ -1208,13 +1271,13 @@ class ManuscriptDBHelper:
 
         The returned dict has ``content_json`` deserialized into ``content``.
         """
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(conn, "manuscript_scenes", scene_id)
         return self._scene_row_to_dict(dict(row)) if row else None
 
     def list_scenes(self, chapter_id: str) -> list[dict[str, Any]]:
         """List non-deleted scenes for a chapter ordered by sort_order."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             chapter_row = conn.execute(
                 "SELECT project_id FROM manuscript_chapters WHERE id = ? AND deleted = 0",
                 (chapter_id,),
@@ -1500,20 +1563,11 @@ class ManuscriptDBHelper:
         if data.get("target_type") == "scene":
             scene_row = scene_rows.get(str(data["target_id"])) if scene_rows is not None else None
             if scene_rows is None:
-                owns_conn = conn is None
-                if owns_conn:
-                    tx = self.db.transaction()
-                    conn = tx.__enter__()
-                else:
-                    tx = None
-                try:
-                    scene_row = conn.execute(
+                with self._read_snapshot() if conn is None else nullcontext(conn) as reader:
+                    scene_row = reader.execute(
                         "SELECT id, content_plain, version FROM manuscript_scenes WHERE id = ? AND deleted = 0",
                         (data["target_id"],),
                     ).fetchone()
-                finally:
-                    if owns_conn and tx is not None:
-                        tx.__exit__(None, None, None)
             if scene_row is not None:
                 derived = derive_scene_anchor_status(
                     data,
@@ -1631,7 +1685,7 @@ class ManuscriptDBHelper:
 
     def get_annotation(self, annotation_id: str) -> dict[str, Any] | None:
         """Fetch a non-deleted annotation by ID."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = conn.execute(
                 _GET_ANNOTATION_SQL,
                 (annotation_id,),
@@ -1680,7 +1734,7 @@ class ManuscriptDBHelper:
             source,
         ]
 
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return [], 0
             if anchor_status is None:
@@ -1828,7 +1882,7 @@ class ManuscriptDBHelper:
         """Return candidates that do not duplicate existing or retained annotations."""
         if not candidates:
             return []
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             existing_rows = conn.execute(
                 """
                 SELECT target_type, target_id, category, source, body, selected_text,
@@ -1849,13 +1903,13 @@ class ManuscriptDBHelper:
         return retained
 
     def create_version(self, entity_type: str, entity_id: str, *, label: str | None = None) -> dict[str, Any]:
-        """Create a manual manuscript/chapter/scene snapshot."""
+        """Capture an active entity and allocate its version number in one write transaction."""
         normalized_type = self._normalize_entity_type(entity_type)
         self._validate_version_entity_type(normalized_type)
-        payload = self._version_payload_for(normalized_type, entity_id)
         version_id = self._uuid()
         now = self._now()
         with self.db.transaction() as conn:
+            payload = self._version_payload_for(conn, normalized_type, entity_id)
             version_number = self._next_version_number(conn, normalized_type, entity_id)
             conn.execute(
                 """
@@ -1921,7 +1975,7 @@ class ManuscriptDBHelper:
         normalized_type = self._normalize_entity_type(entity_type)
         version = self.get_version(normalized_type, entity_id, version_number)
         payload = version["payload"]
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             current = self._fetch_entity_row(conn, normalized_type, entity_id, deleted=False)
         resolved_expected = int(current["version"] if expected_version is None else expected_version)
 
@@ -1983,7 +2037,7 @@ class ManuscriptDBHelper:
             ]
         )
         records: list[dict[str, Any]] = []
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             for kind, table, _label in entities:
                 rows = conn.execute(
                     f"SELECT * FROM {table} WHERE deleted = 1 ORDER BY last_modified DESC",  # nosec B608
@@ -2001,7 +2055,7 @@ class ManuscriptDBHelper:
         *,
         expected_version: int | None = None,
     ) -> dict[str, Any]:
-        """Restore a soft-deleted project/manuscript/chapter/scene record."""
+        """Restore a soft-deleted record after all its ancestors have been restored."""
         normalized_type = self._normalize_entity_type(entity_type)
         table, label = self._validate_entity_type(normalized_type)
         now = self._now()
@@ -2017,34 +2071,7 @@ class ManuscriptDBHelper:
                     entity=table,
                     entity_id=entity_id,
                 )
-            try:
-                if normalized_type in {"manuscript", "part"}:
-                    self._fetch_entity_row(conn, "project", row["project_id"], deleted=False)
-                elif normalized_type == "chapter":
-                    self._fetch_entity_row(conn, "project", row["project_id"], deleted=False)
-                    if row.get("part_id"):
-                        parent = self._fetch_entity_row(conn, "part", row["part_id"], deleted=False)
-                        if parent["project_id"] != row["project_id"]:
-                            raise ConflictError(
-                                f"{label.title()} {entity_id!r} restore failed (parent project mismatch).",
-                                entity=table,
-                                entity_id=entity_id,
-                            )
-                elif normalized_type == "scene":
-                    self._fetch_entity_row(conn, "project", row["project_id"], deleted=False)
-                    parent = self._fetch_entity_row(conn, "chapter", row["chapter_id"], deleted=False)
-                    if parent["project_id"] != row["project_id"]:
-                        raise ConflictError(
-                            f"{label.title()} {entity_id!r} restore failed (parent project mismatch).",
-                            entity=table,
-                            entity_id=entity_id,
-                        )
-            except InputError as exc:
-                raise ConflictError(
-                    f"{label.title()} {entity_id!r} restore failed (parent missing or deleted).",
-                    entity=table,
-                    entity_id=entity_id,
-                ) from exc
+            self._require_active_ancestors(conn, normalized_type, row)
             next_version = int(row["version"]) + 1
             cur = conn.execute(
                 f"UPDATE {table} "  # nosec B608
@@ -2082,7 +2109,7 @@ class ManuscriptDBHelper:
 
     def get_all_scene_texts(self, project_id: str) -> list[str]:
         """Get all scene plain texts for a project in narrative order."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             return [s["content_plain"] for s in self._project_analysis_scenes(conn, project_id) if s["content_plain"]]
@@ -2131,21 +2158,21 @@ class ManuscriptDBHelper:
                 ],
             }
         """
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             parts = conn.execute(
-                "SELECT * FROM manuscript_parts "
+                "SELECT id, title, sort_order, word_count, version FROM manuscript_parts "
                 "WHERE project_id = ? AND deleted = 0 ORDER BY sort_order",
                 (project_id,),
             ).fetchall()
 
             chapters = conn.execute(
-                "SELECT * FROM manuscript_chapters "
+                "SELECT id, title, sort_order, part_id, word_count, status, version FROM manuscript_chapters "
                 "WHERE project_id = ? AND deleted = 0 ORDER BY sort_order",
                 (project_id,),
             ).fetchall()
 
             scenes = conn.execute(
-                "SELECT * FROM manuscript_scenes "
+                "SELECT id, title, sort_order, chapter_id, word_count, status, version FROM manuscript_scenes "
                 "WHERE project_id = ? AND deleted = 0 ORDER BY sort_order",
                 (project_id,),
             ).fetchall()
@@ -2201,13 +2228,13 @@ class ManuscriptDBHelper:
         if not escaped_query:
             return []
 
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             try:
                 rows = conn.execute(
                     """
-                    SELECT s.*,
+                    SELECT s.id, s.title, s.chapter_id, s.word_count, s.status,
                            snippet(manuscript_scenes_fts, 1, '<b>', '</b>', '...', 32) AS snippet
                     FROM manuscript_scenes_fts AS fts
                     JOIN manuscript_scenes AS s ON s.rowid = fts.rowid
@@ -2418,7 +2445,7 @@ class ManuscriptDBHelper:
 
     def get_character(self, character_id: str) -> dict[str, Any] | None:
         """Fetch a character by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(conn, "manuscript_characters", character_id)
         if not row:
             return None
@@ -2434,7 +2461,7 @@ class ManuscriptDBHelper:
         cast_group_filter: str | None = None,
     ) -> list[dict[str, Any]]:
         """List non-deleted characters for a project, optionally filtered."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             cur = conn.execute(
@@ -2623,7 +2650,7 @@ class ManuscriptDBHelper:
 
     def get_relationship(self, relationship_id: str) -> dict[str, Any] | None:
         """Fetch a relationship by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(
                 conn, "manuscript_character_relationships", relationship_id
             )
@@ -2631,7 +2658,7 @@ class ManuscriptDBHelper:
 
     def list_relationships(self, project_id: str) -> list[dict[str, Any]]:
         """List non-deleted relationships for a project."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
@@ -2718,7 +2745,7 @@ class ManuscriptDBHelper:
 
     def list_scene_characters(self, scene_id: str) -> list[dict[str, Any]]:
         """List characters linked to a scene, including name and role."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             scene_row = conn.execute(
                 "SELECT project_id FROM manuscript_scenes WHERE id = ? AND deleted = 0",
                 (scene_id,),
@@ -2784,7 +2811,7 @@ class ManuscriptDBHelper:
 
     def get_world_info(self, world_info_id: str) -> dict[str, Any] | None:
         """Fetch a world-info entry by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(
                 conn, "manuscript_world_info", world_info_id
             )
@@ -2808,7 +2835,7 @@ class ManuscriptDBHelper:
             where += " AND kind = ?"
             params.append(kind_filter)
 
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
@@ -2960,7 +2987,7 @@ class ManuscriptDBHelper:
 
     def list_scene_world_info(self, scene_id: str) -> list[dict[str, Any]]:
         """List world-info entries linked to a scene, including name and kind."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             scene_row = conn.execute(
                 "SELECT project_id FROM manuscript_scenes WHERE id = ? AND deleted = 0",
                 (scene_id,),
@@ -3015,7 +3042,7 @@ class ManuscriptDBHelper:
 
     def get_plot_line(self, plot_line_id: str) -> dict[str, Any] | None:
         """Fetch a plot line by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(
                 conn, "manuscript_plot_lines", plot_line_id
             )
@@ -3023,7 +3050,7 @@ class ManuscriptDBHelper:
 
     def list_plot_lines(self, project_id: str) -> list[dict[str, Any]]:
         """List non-deleted plot lines for a project ordered by sort_order."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
@@ -3151,7 +3178,7 @@ class ManuscriptDBHelper:
 
     def get_plot_event(self, event_id: str) -> dict[str, Any] | None:
         """Fetch a plot event by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(
                 conn, "manuscript_plot_events", event_id
             )
@@ -3159,7 +3186,7 @@ class ManuscriptDBHelper:
 
     def list_plot_events(self, plot_line_id: str) -> list[dict[str, Any]]:
         """List non-deleted plot events for a plot line ordered by sort_order."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             plot_line_row = self._fetch_active_project_owned_row(
                 conn,
                 "manuscript_plot_lines",
@@ -3302,7 +3329,7 @@ class ManuscriptDBHelper:
 
     def get_plot_hole(self, plot_hole_id: str) -> dict[str, Any] | None:
         """Fetch a plot hole by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = self._fetch_active_project_owned_row(
                 conn, "manuscript_plot_holes", plot_hole_id
             )
@@ -3321,7 +3348,7 @@ class ManuscriptDBHelper:
             where += " AND status = ?"
             params.append(status_filter)
 
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
@@ -3455,7 +3482,7 @@ class ManuscriptDBHelper:
 
     def get_citation(self, citation_id: str) -> dict[str, Any] | None:
         """Fetch a citation by ID; returns *None* if missing or deleted."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = conn.execute(
                 "SELECT * FROM manuscript_citations WHERE id = ? AND deleted = 0",
                 (citation_id,),
@@ -3473,7 +3500,7 @@ class ManuscriptDBHelper:
 
     def list_citations(self, scene_id: str) -> list[dict[str, Any]]:
         """List non-deleted citations for a scene."""
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             scene_row = conn.execute(
                 "SELECT project_id FROM manuscript_scenes WHERE id = ? AND deleted = 0",
                 (scene_id,),
@@ -3578,8 +3605,7 @@ class ManuscriptDBHelper:
 
     def get_analysis_context(self, scope_type: str, scope_id: str) -> ManuscriptAnalysisContext | None:
         """Capture the complete input under a short transaction, released before generation."""
-        with self.db.transaction() as conn:
-            self._set_pg_repeatable_read_if_fresh(conn)
+        with self._read_snapshot() as conn:
             characters = world = ""
             if scope_type == "scene":
                 scene = self._fetch_active_project_owned_row(conn, "manuscript_scenes", scope_id)
@@ -3682,7 +3708,7 @@ class ManuscriptDBHelper:
 
         The ``result_json`` column is deserialized into a ``result`` key.
         """
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             row = conn.execute(
                 "SELECT * FROM manuscript_ai_analyses WHERE id = ? AND deleted = 0",
                 (analysis_id,),
@@ -3708,7 +3734,7 @@ class ManuscriptDBHelper:
 
         By default stale analyses are excluded unless *include_stale* is True.
         """
-        with self.db.transaction() as conn:
+        with self._read_snapshot() as conn:
             if not self._project_is_active(conn, project_id):
                 return []
             rows = conn.execute(
