@@ -726,6 +726,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_writing_manuscripts_import.py
               tldw_Server_API/tests/Writing/test_writing_owner_postgres.py
               tldw_Server_API/tests/Writing/test_writing_tokenizer_sanitizers.py
+              tldw_Server_API/tests/Writing/test_tokenizer_values_and_calls.py
               tldw_Server_API/tests/Writing/test_manuscript_reorder_contract.py
           - name: gap-verified-11
             paths: >-
@@ -2599,6 +2600,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_writing_manuscripts_import.py
               tldw_Server_API/tests/Writing/test_writing_owner_postgres.py
               tldw_Server_API/tests/Writing/test_writing_tokenizer_sanitizers.py
+              tldw_Server_API/tests/Writing/test_tokenizer_values_and_calls.py
               tldw_Server_API/tests/Writing/test_manuscript_reorder_contract.py
           - name: gap-verified-11
             paths: >-

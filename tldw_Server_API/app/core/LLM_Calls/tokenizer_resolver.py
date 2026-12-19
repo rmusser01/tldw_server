@@ -10,6 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
+from numbers import Integral
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qsl, quote, quote_plus, urlparse
@@ -254,10 +255,7 @@ class ProviderNativeTokenizerHTTPAdapter:
             raw_tokens = data.get("token_ids")
         if not isinstance(raw_tokens, list):
             raise TokenizerUnavailable("Provider-native tokenizer response missing token ids")
-        try:
-            return [int(token_id) for token_id in raw_tokens]
-        except Exception as exc:
-            raise TokenizerUnavailable("Provider-native tokenizer returned invalid token ids") from exc
+        return validate_token_ids(raw_tokens)
 
     def decode(self, token_ids: list[int]) -> str:
         payload: dict[str, Any] = {"tokens": [int(token_id) for token_id in token_ids]}
@@ -271,36 +269,52 @@ class ProviderNativeTokenizerHTTPAdapter:
         raise TokenizerUnavailable("Provider-native detokenize response missing text payload")
 
 
-def _coerce_int(value: Any) -> int | None:
+def parse_token_value(value: Any) -> int | None:
+    """Accept nonnegative integers without rounding or interpreting booleans as IDs."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, int):
-        return int(value)
+    if isinstance(value, Integral):
+        parsed = int(value)
+        return parsed if parsed >= 0 else None
     if isinstance(value, float):
-        if not math.isfinite(value):
-            return None
-        if not value.is_integer():
-            return None
-        return int(value)
+        return int(value) if math.isfinite(value) and value >= 0 and value.is_integer() else None
     if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        if stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit()):
+        text = value.strip()
+        digits = text[1:] if text.startswith(("+", "-")) else text
+        if digits.isdecimal():
             try:
-                return int(stripped)
-            except Exception:
+                parsed = int(text)
+            except ValueError:
                 return None
+            return parsed if parsed >= 0 else None
     return None
+
+
+_coerce_int = parse_token_value
+
+
+def validate_token_ids(values: Any) -> list[int]:
+    """Normalize a complete token sequence, rejecting malformed provider output."""
+    if isinstance(values, (str, bytes, dict)):
+        raise TokenizerUnavailable("Tokenizer returned invalid token ids")
+    result = []
+    for value in values:
+        token = parse_token_value(value)
+        if token is None:
+            raise TokenizerUnavailable("Tokenizer returned invalid token ids")
+        result.append(token)
+    return result
 
 
 def _extract_int_value(payload: Any, keys: tuple[str, ...]) -> int | None:
     if isinstance(payload, dict):
         for key in keys:
             if key in payload:
-                parsed = _coerce_int(payload.get(key))
-                if parsed is not None:
-                    return parsed
+                # A malformed primary count must not fall through to a secondary metric.
+                parsed = _coerce_int(payload[key])
+                if parsed is None:
+                    raise TokenizerUnavailable("Provider tokenizer returned an invalid token count")
+                return parsed
         for value in payload.values():
             nested = _extract_int_value(value, keys)
             if nested is not None:
@@ -536,13 +550,7 @@ class CohereTokenizerHTTPAdapter(_HTTPJSONAdapterBase):
             raw_tokens = data.get("token_ids")
         if not isinstance(raw_tokens, list):
             raise TokenizerUnavailable("Cohere tokenize response missing token ids")
-        converted: list[int] = []
-        for token_id in raw_tokens:
-            parsed = _coerce_int(token_id)
-            if parsed is None:
-                raise TokenizerUnavailable("Cohere tokenize response returned invalid token ids")
-            converted.append(int(parsed))
-        return converted
+        return validate_token_ids(raw_tokens)
 
     def decode(self, token_ids: list[int]) -> str:
         payload: dict[str, Any] = {"tokens": [int(token_id) for token_id in token_ids]}
@@ -903,11 +911,7 @@ def _runtime_probe_exact_resolution(
                 encoded = encode_fn(str(probe_text or ""), disallowed_special=())
             except TypeError:
                 encoded = encode_fn(str(probe_text or ""))
-            if not isinstance(encoded, list):
-                encoded = list(encoded)
-            for token_id in encoded[:16]:
-                if _coerce_int(token_id) is None:
-                    raise TokenizerUnavailable("Provider tokenizer runtime probe returned invalid token ids")
+            validate_token_ids(encoded)
     except Exception as exc:
         return _unavailable_resolution(
             strict_mode_effective=bool(resolution.strict_mode_effective),
@@ -951,8 +955,8 @@ def _resolve_tiktoken_encoding_or_default_cached(model: str) -> Any:
     if model:
         try:
             return tiktoken.encoding_for_model(model)
-        except Exception:  # noqa: BLE001 - any resolution failure degrades to the default
-            pass
+        except Exception as exc:  # noqa: BLE001 - any resolution failure degrades to the default
+            logger.debug("Using default tokenizer after model lookup failed ({})", type(exc).__name__)
     return tiktoken.get_encoding("cl100k_base")
 
 
