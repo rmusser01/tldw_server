@@ -62,6 +62,13 @@ Preflight is advisory and fail-open for extraction. Primary policy admission is
 blocking and happens before analyzer or acquisition network work. Explicit route
 and configuration choices override analyzer advice. Cancellation propagates.
 
+Async admission offloads the central URL policy check and allows two seconds
+including executor queue time. Unresolved targets are denied before robots
+handling in both modes. An admitted target retains its checked IPv4 and IPv6
+addresses for this operation. Robots admission reuses that decision and
+requires matching addresses to reuse a cached document. Transports, redirects
+and new targets still require fresh checks.
+
 ### Web Search Ownership
 
 `WebSearch_APIs.py` remains the compatibility import path for existing callers.
