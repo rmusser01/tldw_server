@@ -634,11 +634,6 @@
     "params": 14,
     "reason": null
   },
-  "tldw_Server_API.app.core.Prompt_Management.prompt_studio.monitoring:PromptStudioMetrics._register_metrics": {
-    "lines": 360,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Prompt_Management.prompt_studio.services.jobs_worker:_handle_job": {
     "lines": 433,
     "params": 2,
