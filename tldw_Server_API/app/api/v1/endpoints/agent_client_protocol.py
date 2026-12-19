@@ -1388,21 +1388,22 @@ async def acp_session_stream(
         await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
         await stream.start()
 
-        # Define send callback for broadcasting
+        # Sequenced notifications reach the runner callback and the bus. On
+        # reconnect use the bus order, retaining the runner channel for direct
+        # replies, pending cards, and unsequenced broadcasts.
+        mirrored_types = {"update", "permission_request", "ask_user_request"}
+
         async def _send_callback(message: dict[str, Any]) -> None:
+            if reconnect_broadcaster is not None and "sequence" in message:
+                if message.get("type") in mirrored_types:
+                    return
+                payload = message.get("payload")
+                if isinstance(payload, dict) and payload.get("type") in mirrored_types:
+                    message = {**payload, "sequence": message["sequence"]}
             await stream.send_json(message)
+
         send_callback = _send_callback
-
         outgoing = stream
-
-        # Register this WebSocket with the session.
-        # NOTE: client.register_websocket uses the runner's internal
-        # broadcast mechanism which does not currently expose a
-        # from_sequence parameter.  Replay of missed events on
-        # reconnect requires wiring a WSBroadcaster with the
-        # session's shared event bus.  For now we pass
-        # last_sequence through when a bus-backed broadcaster is
-        # available; otherwise fall back to the existing path.
         bus = get_session_event_bus(session_id)
         if bus is not None and last_sequence > 0:
             from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (

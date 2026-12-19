@@ -4,10 +4,78 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections import deque
+from collections.abc import Iterator
+from itertools import islice
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEvent
+from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEvent, AgentEventKind
+
+
+class SessionEventQueue(asyncio.Queue[AgentEvent]):
+    """Read replay pages from the ring until caught up, then accept live pushes."""
+
+    def __init__(self, bus: SessionEventBus, from_sequence: int, maxsize: int) -> None:
+        super().__init__(maxsize=maxsize)
+        self.replay_bus = bus if from_sequence > 0 else None
+        self._cursor = from_sequence
+        if self.replay_bus is not None:
+            self._fill_page(self.replay_bus)
+
+    def get_nowait(self) -> AgentEvent:
+        """Refill synchronously when the last item leaves a replay page."""
+        event = super().get_nowait()
+        if self.replay_bus is not None and self.empty():
+            self._fill_page(self.replay_bus)
+        return event
+
+    def initial_replay(self) -> Iterator[AgentEvent]:
+        """Drain the initial backlog before giving the queue to a live reader.
+
+        Refill *after* the caller sends each page. Even a single slow send can
+        span more than one page of publishes. Stop at the original tail so a
+        busy session cannot postpone the WebSocket handshake indefinitely.
+        """
+        if self.replay_bus is None:
+            return
+        through = self.replay_bus.current_sequence
+        while self.replay_bus is not None:
+            event = super().get_nowait()
+            yield event
+            if self.replay_bus is not None and self.empty():
+                self._fill_page(self.replay_bus)
+            if event.sequence >= through:
+                break
+
+    def _fill_page(self, bus: SessionEventBus) -> None:
+        """Switch to live delivery only when the cursor has reached the current tail."""
+        if self._cursor > bus.current_sequence:
+            self.replay_bus = None
+            return
+
+        first = bus.min_sequence or bus.current_sequence + 1
+        if self._cursor < first:
+            self.put_nowait(
+                AgentEvent(
+                    session_id=bus._session_id,
+                    kind=AgentEventKind.ERROR,
+                    sequence=first - 1,
+                    payload={
+                        "code": "replay_gap",
+                        "requested_sequence": self._cursor,
+                        "available_sequence": first,
+                    },
+                )
+            )
+            self._cursor = first
+
+        # Publishing and page refill never yield. Events published while a page
+        # drains are picked up by the next refill, including an exactly full page.
+        for event in islice(bus._buffer, self._cursor - first, None):
+            if self.full():
+                break
+            self.put_nowait(event)
+            self._cursor = event.sequence + 1
 
 
 class SessionEventBus:
@@ -28,7 +96,7 @@ class SessionEventBus:
         self._subscriber_queue_size = subscriber_queue_size
         self._sequence: int = 0
         self._buffer: deque[AgentEvent] = deque(maxlen=max_buffer)
-        self._subscribers: dict[str, asyncio.Queue[AgentEvent]] = {}
+        self._subscribers: dict[str, SessionEventQueue] = {}
 
     # ------------------------------------------------------------------
     # Properties
@@ -69,7 +137,7 @@ class SessionEventBus:
         self,
         consumer_id: str,
         from_sequence: int = 0,
-    ) -> asyncio.Queue[AgentEvent]:
+    ) -> SessionEventQueue:
         """Create a bounded queue for *consumer_id* and optionally replay history.
 
         Parameters
@@ -77,35 +145,23 @@ class SessionEventBus:
         consumer_id:
             Unique identifier for the subscriber.
         from_sequence:
-            If > 0, replay buffered events starting at this sequence number.
+            Positive cursors replay inclusively in queue-sized pages. A missing
+            range emits a replay_gap error before the next retained event.
 
         Returns
         -------
         asyncio.Queue that will receive future (and replayed) events.
         """
-        queue: asyncio.Queue[AgentEvent] = asyncio.Queue(
-            maxsize=self._subscriber_queue_size,
-        )
+        queue = SessionEventQueue(self, from_sequence, self._subscriber_queue_size)
+        self.unsubscribe(consumer_id)
         self._subscribers[consumer_id] = queue
-
-        if from_sequence > 0:
-            for ev in self._buffer:
-                if ev.sequence >= from_sequence:
-                    try:
-                        queue.put_nowait(ev)
-                    except asyncio.QueueFull:
-                        logger.warning(
-                            "Replay overflow for subscriber {} at seq {}",
-                            consumer_id,
-                            ev.sequence,
-                        )
-                        break
-
         return queue
 
     def unsubscribe(self, consumer_id: str) -> None:
         """Remove *consumer_id* so it no longer receives events."""
-        self._subscribers.pop(consumer_id, None)
+        queue = self._subscribers.pop(consumer_id, None)
+        if queue is not None:
+            queue.replay_bus = None
 
     # ------------------------------------------------------------------
     # Snapshot / replay
@@ -124,6 +180,8 @@ class SessionEventBus:
     def _distribute(self, event: AgentEvent) -> None:
         """Push *event* to every subscriber queue (non-blocking)."""
         for consumer_id, queue in self._subscribers.items():
+            if queue.replay_bus is not None:
+                continue
             try:
                 queue.put_nowait(event)
             except asyncio.QueueFull:

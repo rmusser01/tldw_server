@@ -480,7 +480,17 @@ webhook errors are sanitized to stable public error codes.
   (echoed as `x-api-key`)
 
 **Query Parameters:**
-- `last_sequence` - replay buffered events after this sequence on reconnect
+- `last_sequence` - replay buffered events **starting at** this sequence on reconnect.
+  Zero (the default) selects live delivery only. To resume after event N, request N+1.
+  Each reconnect owns its subscription. Disconnecting one observer leaves the others attached.
+
+The session SSE stream (`last_event_id`) and multiplex `stream_open` (`last_sequence`)
+use the same inclusive cursor. All three transports page through retained history
+using the bounded subscriber queue, then switch to live delivery. If history has expired, an `error`
+event with payload code `replay_gap` reports `requested_sequence` and
+`available_sequence` before streaming resumes at the first available sequence.
+Refresh session state if you need the missing range. Replay is local to the
+running server and does not replace persisted session history.
 
 **Server → Client Messages:**
 
