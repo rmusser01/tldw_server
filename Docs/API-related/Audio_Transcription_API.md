@@ -406,6 +406,8 @@ failopen_cap_minutes = 5.0
   - Raw binary WebSocket frames and Float32 wire audio are invalid in protocol v1.
   - Finalize/reset/stop controls remain valid after config: `{ "type": "commit" }`, `{ "type": "reset" }`, `{ "type": "stop" }`
 - If no client `model` is provided, the server uses `[STT-Settings].default_streaming_transcription_model` (default: `auto`, resolving to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` remains accepted).
+- To save a live transcript, set `persist_transcript` to `true` and supply the destination `media_id` in the config frame. Each write updates the same transcript for this stream. A storage failure sends one warning and transcription continues.
+- Set `persist_partial_transcript` to `false` for final writes only. Otherwise `AUDIO_STREAM_TRANSCRIBE_PARTIAL_INTERVAL_S` limits partial writes (default 2 seconds). This interval leaves live frames and final writes unaffected. Send `stop` to flush the transcript before closing.
 - Streaming model-init fallback to Whisper is opt-in via `[STT-Settings].streaming_fallback_to_whisper=true`; default is fail-fast.
 - Server messages include:
     - `{ "type": "status", "message": "Authenticated" }` or `"Authenticated (JWT)"`
