@@ -156,14 +156,17 @@ class FakePrivilegeMapService(PrivilegeMapService):
             {"org_id": "acme", "user_id": "user-3", "membership_role": "member"},
         ]
 
-    async def _fetch_users(self):
-        return list(self.sample_users)
+    async def _fetch_users(self, *, user_ids=None, expand=True):
+        return [u for u in self.sample_users if user_ids is None or str(u["id"]) in user_ids]
 
-    async def _fetch_team_memberships(self):
-        return list(self.sample_memberships)
+    async def _fetch_team_memberships(self, *, team_id=None, org_id=None):
+        return [
+            m for m in self.sample_memberships
+            if (team_id is None or m["team_id"] == team_id) and (org_id is None or m["org_id"] == org_id)
+        ]
 
-    async def _fetch_org_memberships(self):
-        return list(self.sample_org_memberships)
+    async def _fetch_org_memberships(self, *, org_id):
+        return [m for m in self.sample_org_memberships if m["org_id"] == org_id]
 
 
 @pytest.fixture()
