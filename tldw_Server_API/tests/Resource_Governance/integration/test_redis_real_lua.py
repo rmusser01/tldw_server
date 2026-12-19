@@ -412,19 +412,25 @@ async def test_cancelled_handle_publication_returns_all_live_capacity(real_redis
     client = await gov._client_get()
     written = asyncio.Event()
 
+    store = gov._store_handle
+
     async def pause_handle(*args, **kwargs):
+        await store(*args, **kwargs)
         written.set()
         await asyncio.Future()
 
     req = RGRequest(entity="user:publish", categories={"requests": {"units": 1}, "jobs": {"units": 1}}, tags={"policy_id": "p"})
     with monkeypatch.context() as patch:
-        patch.setattr(client, "hset", pause_handle)
+        patch.setattr(gov, "_store_handle", pause_handle)
         task = asyncio.create_task(gov.reserve(req, op_id=op_id))
         await asyncio.wait_for(written.wait(), timeout=5)
         assert await ledger.total_for_day("user", "publish", "requests") == 1
+        (key,) = await gov._scan_keys(f"{rg_unique_ns}:handle:*")
+        assert await client.ttl(key) > 0
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+    assert not await client.exists(key)
     for sc, ev in (("global", "*"), ("user", "publish")):
         assert await client.zcard(gov._keys.win("p", "requests", sc, ev)) == 0
         assert await client.zcard(gov._keys.lease("p", "jobs", sc, ev)) == 0
