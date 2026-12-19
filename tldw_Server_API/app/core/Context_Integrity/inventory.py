@@ -17,9 +17,9 @@ from tldw_Server_API.app.core.Context_Integrity.models import (
     ContextAssetSource,
     ContextIntegrityFinding,
 )
+from tldw_Server_API.app.core.skill_bundle_format import is_skill_bundle_file
 
 _PROMPT_SUFFIXES = {".md", ".yaml", ".yml", ".json", ".txt"}
-_SKILL_TEXT_SUFFIXES = {".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -476,7 +476,7 @@ def _read_skill_file_map_fd(
                 os.close(child_fd)
             continue
 
-        if path.suffix.lower() not in _SKILL_TEXT_SUFFIXES:
+        if not is_skill_bundle_file(relative):
             continue
 
         content = _read_regular_file_from_dir_fd(
@@ -554,7 +554,7 @@ def _read_skill_file_map_portable(
             )
             continue
 
-        if path.suffix.lower() not in _SKILL_TEXT_SUFFIXES:
+        if not is_skill_bundle_file(relative):
             continue
 
         content = _read_regular_file_portable(

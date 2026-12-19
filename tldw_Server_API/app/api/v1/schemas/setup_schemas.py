@@ -518,6 +518,9 @@ class SetupInstallStep(BaseModel):
 class SetupInstallStatusResponse(BaseModel):
     """Current setup installation plan status."""
 
+    operation_id: str | None = None
+    updated_at: str | None = None
+
     status: str
     plan: dict[str, Any] | None = None
     started_at: str | None = None

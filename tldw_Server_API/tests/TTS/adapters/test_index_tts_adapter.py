@@ -465,7 +465,6 @@ def test_streaming_chunk_conversion_error_log_sanitizes_exception_text(adapter):
         def __array__(self, dtype=None):
             raise RuntimeError(raw_marker)
 
-    writer = MagicMock()
     result = None
     messages, sink_id = _capture_index_tts_logs(level="WARNING")
 
@@ -473,14 +472,12 @@ def test_streaming_chunk_conversion_error_log_sanitizes_exception_text(adapter):
         result = adapter._convert_stream_chunk(
             BadChunk(),
             index_tts_mod.AudioNormalizer(),
-            writer,
             target_sample_rate=adapter.STREAM_SAMPLE_RATE,
         )
     finally:
         index_tts_mod.logger.remove(sink_id)
 
-    assert result == b""
-    writer.write_chunk.assert_not_called()
+    assert result is None
     rendered_logs = "\n".join(messages)
     assert "IndexTTS2 streaming chunk conversion error" in rendered_logs
     assert "RAW_INDEX_TTS_CHUNK_CONVERSION_SECRET_MARKER" not in rendered_logs
@@ -498,21 +495,19 @@ def test_streaming_numpy_resample_fallback_log_sanitizes_exception_text(adapter,
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr("builtins.__import__", fail_torchaudio_import)
-    writer = MagicMock()
-    writer.write_chunk.return_value = b"chunk"
     messages, sink_id = _capture_index_tts_logs(level="WARNING")
 
     try:
         result = adapter._convert_stream_chunk(
             np.ones(16, dtype=np.int16),
             index_tts_mod.AudioNormalizer(),
-            writer,
             target_sample_rate=16000,
         )
     finally:
         index_tts_mod.logger.remove(sink_id)
 
-    assert result == b"chunk"
+    assert result.dtype == np.int16
+    assert result.size == round(16 * 16000 / adapter.STREAM_SAMPLE_RATE)
     rendered_logs = "\n".join(messages)
     assert "IndexTTS2 streaming using numpy resample fallback" in rendered_logs
     assert "RAW_INDEX_TTS_RESAMPLE_FALLBACK_SECRET_MARKER" not in rendered_logs
@@ -535,21 +530,19 @@ def test_streaming_interpolation_failure_log_sanitizes_exception_text(adapter, m
 
     monkeypatch.setattr("builtins.__import__", fail_torchaudio_import)
     monkeypatch.setattr(index_tts_mod.np, "interp", fail_interp)
-    writer = MagicMock()
-    writer.write_chunk.return_value = b"chunk"
     messages, sink_id = _capture_index_tts_logs(level="WARNING")
 
     try:
         result = adapter._convert_stream_chunk(
             np.ones(16, dtype=np.int16),
             index_tts_mod.AudioNormalizer(),
-            writer,
             target_sample_rate=16000,
         )
     finally:
         index_tts_mod.logger.remove(sink_id)
 
-    assert result == b"chunk"
+    assert result.dtype == np.int16
+    assert result.size == 16
     rendered_logs = "\n".join(messages)
     assert "IndexTTS2 streaming interpolation failed" in rendered_logs
     assert "RAW_INDEX_TTS_RESAMPLE_FALLBACK_SECRET_MARKER" not in rendered_logs

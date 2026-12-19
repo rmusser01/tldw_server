@@ -7,6 +7,7 @@ import os
 from collections.abc import Mapping
 from copy import deepcopy
 from enum import Enum
+from types import SimpleNamespace
 from typing import Any, Optional, Union
 
 #
@@ -53,8 +54,8 @@ _TTS_REGISTRY_ADAPTER_EXCEPTIONS: tuple[type[BaseException], ...] = (
     TTSError,
 ) + _TTS_REGISTRY_NONCRITICAL_EXCEPTIONS
 
-# How long a caller that only wants some ready provider (the capability listings behind GET /audio/health
-# and /audio/providers, failover and best-adapter selection) waits for one provider's adapter. The
+# How long a caller that only wants some ready provider (the active capability listings behind
+# GET /audio/providers, failover and best-adapter selection) waits for one provider's adapter. The
 # registry's own listings measure it from the start of the provider's load, not from their own call.
 _CAPABILITY_LISTING_TIMEOUT_SECONDS = 5.0
 
@@ -1133,6 +1134,47 @@ class TTSAdapterRegistry:
                     self._schedule_retry(provider_key)
 
         return capabilities
+
+    def snapshot_capabilities(self, *, include_disabled: bool = True) -> list[dict[str, Any]]:
+        """Inspect registration and cached metadata without loading or retrying providers."""
+        statuses = self._base.get_status_map()
+        cached = self._base.get_cached_adapters()
+        entries = []
+        for name, status in statuses.items():
+            if not include_disabled and status == RegistryProviderStatus.DISABLED:
+                continue
+            # Infrastructure keys are dashed. Audio metadata and load generations
+            # use the canonical TTS key (e.g. kitten_tts or qwen3_tts).
+            provider = self.resolve_provider_key(name) or name
+            availability = status.value
+            caps = None
+            if status == RegistryProviderStatus.ENABLED:
+                adapter = cached.get(name)
+                if adapter is not None:
+                    caps = adapter.capabilities
+                    if adapter.status != ProviderStatus.AVAILABLE:
+                        availability = adapter.status.value
+                elif (provider, self._adapter_generations.get(provider, 0)) in self._initializations:
+                    availability = ProviderStatus.INITIALIZING.value
+            entries.append({"provider": provider, "availability": availability, "capabilities": caps})
+        return entries
+
+    def get_kokoro_health_context(self) -> Optional[Union[TTSAdapter, SimpleNamespace]]:
+        """Read the existing runtime or the configuration needed for cold diagnostics."""
+        provider = TTSProvider.KOKORO.value
+        if self._base.get_status(provider) != RegistryProviderStatus.ENABLED:
+            return None
+        adapter = self._base.get_cached_adapters().get(provider)
+        if adapter is not None:
+            return adapter
+        cfg = self._get_provider_config(provider)
+        return SimpleNamespace(
+            use_onnx=cfg.get("kokoro_use_onnx", False),
+            device=cfg.get("kokoro_device") or "unknown",
+            model_path=cfg.get("kokoro_model_path"),
+            voices_json=cfg.get("kokoro_voices_json"),
+            config={"kokoro_espeak_lib": cfg.get("kokoro_espeak_lib")},
+        )
 
     async def list_capabilities(self, *, include_disabled: bool = True) -> list[dict[str, Any]]:
         """

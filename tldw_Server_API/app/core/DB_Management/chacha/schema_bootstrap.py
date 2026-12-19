@@ -12,8 +12,14 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
-from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import (
+    message_order_schema,
+    postgres_schema,
+    schema_sql,
+    sqlite_schema,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps, study_pack_jobs
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ExternalConnection, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     POSTGRES_CORE_INDEX_STATEMENTS,
     require_moodboard_migration_complete,
@@ -1065,6 +1071,17 @@ def _verify_ingestion_receipt_owner_policy(ctx, conn: Any) -> None:
     raise SchemaError("Ingestion sink receipt owner policy drifted.")
 
 
+def _require_chat_schema_owner(ctx: Any, conn: Any) -> None:
+    """Restrict repairs of unversioned chat relations to the schema owner."""
+    owns_marker = ctx.backend.execute(
+        "SELECT pg_has_role(current_user, relowner, 'USAGE') "
+        "FROM pg_catalog.pg_class WHERE oid = 'db_schema_version'::regclass",
+        connection=conn,
+    ).scalar
+    if not owns_marker:
+        raise SchemaError("Chat auxiliary relations require schema-owner initialization.")
+
+
 def _postgres_schema_is_current(
     ctx,
     conn: Any,
@@ -1072,6 +1089,7 @@ def _postgres_schema_is_current(
     repair_fts: bool = False,
     repair_flashcard_sessions: bool = False,
     repair_receipts: bool = False,
+    repair_chat_metadata: bool = False,
 ) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
@@ -1089,6 +1107,48 @@ def _postgres_schema_is_current(
         )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
+    if current_version >= 99:
+        from .migrations.postgres_sync_history import postgres_history
+
+        postgres_history(ctx, conn, 99, require_outbox=current_version >= 108)
+        if current_version >= 100:
+            from .owned_workspace_schema import verify_postgres
+
+            verify_postgres(ctx, conn)
+        if current_version >= 101:
+            from .research_source_schema import verify_postgres as verify_research_sources
+
+            verify_research_sources(ctx, conn)
+        if current_version >= 102:
+            from .research_quick_note_schema import verify_postgres as verify_quick_notes
+
+            verify_quick_notes(ctx, conn)
+        if current_version >= 103:
+            from .research_chat_schema import verify_postgres as verify_research_chat
+
+            verify_research_chat(ctx, conn)
+        if current_version >= 104:
+            from .research_chat_details_schema import verify_postgres as verify_research_chat_details
+
+            verify_research_chat_details(ctx, conn)
+            # A restored target may predate the sidecar. Probing a missing
+            # table directly would abort the transaction before owner repair.
+            if not ctx.backend.execute(
+                "SELECT to_regclass('message_metadata') IS NOT NULL", connection=conn,
+            ).scalar:
+                _require_chat_schema_owner(ctx, conn)
+                if not repair_chat_metadata:
+                    return False
+                ctx.db.ensure_message_metadata_table(connection=conn, force=True)
+            ctx.backend.execute(
+                "SELECT message_id,tool_calls_json,extra_json,last_modified FROM message_metadata LIMIT 0",
+                connection=conn,
+            )
+            ctx.db._message_metadata_table_ready = True
+        if current_version >= 105:
+            from .research_studio_schema import verify_postgres as verify_research_studio
+
+            verify_research_studio(ctx, conn, files=current_version >= 106, history=current_version >= 107)
     if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
         ctx, conn, repair=repair_receipts,
     ):
@@ -1149,6 +1209,9 @@ def _postgres_schema_is_current(
 
         if not postgres_review_session_scope_ready(ctx, conn, repair=repair_flashcard_sessions):
             return False
+        message_order_schema.verify_postgres_message_order_privileges(ctx.backend, conn)
+    if current_version >= 93:
+        postgres_steps.verify_postgres_v93_catalog(ctx, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
         register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
@@ -1187,13 +1250,19 @@ def _initialize_schema_postgres(ctx):
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
         if _postgres_schema_is_current(
             ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
-            repair_receipts=True,
+            repair_receipts=True, repair_chat_metadata=True,
         ):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             return
         schema_exists = backend.table_exists('db_schema_version', connection=conn)
 
+        if target_version >= 99:
+            from .migrations.postgres_sync_history import verify_postgres_predecessor
+
+            initial_version = postgres_schema._get_schema_version_postgres(ctx, conn) if schema_exists else 0
+            if initial_version < 93:
+                verify_postgres_predecessor(ctx, conn, initial_version)
         if not schema_exists:
             postgres_schema._apply_schema_v4_postgres(ctx, conn)
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
@@ -1202,6 +1271,19 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(  # noqa: TRY003
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
+        if target_version >= 99 and 93 <= current_version <= 99:
+            from .migrations.postgres_sync_history import upgrade_postgres
+
+            upgrade_postgres(ctx, conn, current_version)
+            for source in range(99, target_version):
+                getattr(postgres_steps, postgres_steps.POSTGRES_STEPS[source])(ctx, conn)
+            ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
+            if not _postgres_schema_is_current(
+                ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
+                repair_receipts=True, repair_chat_metadata=True,
+            ):
+                raise SchemaError("Joined PostgreSQL schema failed readiness verification.")
+            return
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 
@@ -1254,7 +1336,8 @@ def _initialize_schema_postgres(ctx):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             _postgres_schema_is_current(
-                ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_receipts=True,
+                ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
+                repair_receipts=True, repair_chat_metadata=True,
             )
             return
 
@@ -1587,3 +1670,37 @@ def _initialize_schema_postgres(ctx):
                 current_version,
                 target_version,
             )
+
+
+def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
+    """Validate the current target on open and repair older lazy relations under the migration lock."""
+    def ready(conn: Any) -> bool:
+        return ctx.backend.execute(
+            """SELECT NOT EXISTS (
+                   SELECT 1 FROM (VALUES
+                        ('conversation_settings', 'r'), ('message_metadata', 'r'),
+                        ('persona_live_voice_session_summaries', 'r'), ('persona_setup_events', 'r'),
+                        ('idx_persona_live_voice_session_summaries_persona_time', 'i'),
+                        ('idx_persona_setup_events_event_key', 'i'), ('idx_persona_setup_events_persona_created', 'i')
+                   ) AS required(name, kind)
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                       WHERE n.nspname = current_schema() AND c.relname = required.name AND c.relkind::text = required.kind
+                   )
+               )""",
+            connection=conn,
+        ).scalar
+
+    with ctx.backend.transaction() as conn:
+        if ready(conn):
+            return
+    with postgres_schema_migration(ctx.backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
+        if ready(conn):
+            return
+        _require_chat_schema_owner(ctx, conn)
+        ctx.db.ensure_message_metadata_table(connection=conn, force=True)
+        ctx.db._ensure_conversation_settings_table(connection=conn)
+        ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)
+        # The persona store uses its facade transaction so an existing caller keeps ownership.
+        with chacha_operation(independent=True, bindings=(ExternalConnection(ctx.db, conn, ctx.backend),)):
+            ctx.db._ensure_persona_setup_events_table(force=True)

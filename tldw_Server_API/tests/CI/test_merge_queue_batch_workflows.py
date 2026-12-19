@@ -113,8 +113,8 @@ def test_both_queue_entry_points_pass_the_batch_switches():
 # tried up to LINE_READ_ATTEMPTS times on a transient error, waiting LINE_RETRY_S between tries. Until that
 # change is on this branch these are its values; once it is, the module's own constants are used.
 LINE_DEFAULTS = {"LINE_PAGE_SIZE": 25, "LINE_READ_ATTEMPTS": 3, "LINE_RETRY_S": (5, 15)}
-# 171 PRs were open into dev on 2026-11-30; this leaves room to grow. read_prs's own cap (40 pages, 1000
-# PRs) is not a line this repository has, and would be a budget no runner should be held for.
+# Model ten pages that exhaust every retry. A run that times out must never make
+# a decision from a partial list, regardless of the number of open PRs.
 OPEN_PRS = 250
 # GitHub ends a GraphQL request after 10 s (the 502s of 2026-11-30): the slowest a failed try can be.
 GRAPHQL_LIMIT_S = 10

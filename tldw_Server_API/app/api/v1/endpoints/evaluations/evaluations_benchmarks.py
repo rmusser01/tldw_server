@@ -127,26 +127,14 @@ async def run_benchmark(
                 detail=f"Evaluator not implemented for benchmark type: {config.evaluation_type}",
             )
 
-        # Do not force config.dataset_source globally; benchmark-specific loaders
-        # decide whether to use packaged defaults or an explicit source.
-        dataset = _benchmark_loaders.load_benchmark_dataset(benchmark_name, limit=request.limit)
+        dataset = await _benchmark_loaders.load_benchmark_dataset_async(
+            benchmark_name, config=config, limit=request.limit, filter_categories=request.filter_categories
+        )
         if not dataset:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Failed to load dataset for benchmark '{benchmark_name}'",
             )
-
-        if request.filter_categories:
-            allowed = {str(item) for item in request.filter_categories}
-            dataset = [
-                item
-                for item in dataset
-                if (
-                    str(item.get("category")) in allowed
-                    or str(item.get("topic")) in allowed
-                    or str(item.get("domain")) in allowed
-                )
-            ]
 
         evaluation_manager = _get_evaluation_manager_for_user(identity)
         results = []
@@ -163,6 +151,7 @@ async def run_benchmark(
                     evaluation_prompt=eval_data["evaluation_prompt"],
                     input_data=eval_data["input_data"],
                     scoring_criteria=eval_data["scoring_criteria"],
+                    require_grade=eval_data.get("require_grade", False),
                     api_name=request.api_name,
                     provider_credentials=own_key,
                 )

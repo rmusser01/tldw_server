@@ -8,7 +8,7 @@ tldw-agent is a native messaging host that bridges your browser extension to loc
 
 ### Features
 
-- **Filesystem operations**: List, read, write files and apply patches
+- **Filesystem operations**: List, read, write and manage files
 - **Code search**: Fast grep and glob with ripgrep-like behavior
 - **Git integration**: Status, diff, log, branch, add, commit
 - **Command execution**: Allowlisted commands for tests, linters, formatters
@@ -147,16 +147,19 @@ agent:
 | `git.log` | Recent commits |
 | `git.branch` | Branch information |
 
+Both `fs.read` and `search.grep` accept individual text lines up to the workspace file limit (`workspace.max_file_size_bytes`). Reads return an error for oversized or unreadable files. Grep reports the counts in `skipped_too_large` and `skipped_unreadable`, including unavailable search paths in the latter. It keeps earlier matches if a later read fails. The `max_results` budget applies across all paths. Lines and byte columns are one-based.
+
 ### Tier 1: Write (requires approval)
 
 | Tool | Description |
 |------|-------------|
 | `fs.write` | Write content to file |
-| `fs.apply_patch` | Apply unified diff |
 | `fs.mkdir` | Create directory |
 | `fs.delete` | Delete file/directory |
 | `git.add` | Stage files |
 | `git.commit` | Create commit |
+
+The native host does not support `fs.apply_patch`. Older clients that call it receive the existing unsupported result. Use `fs.write` to replace the full file after approval.
 
 ### Tier 2: Execute (requires explicit approval)
 

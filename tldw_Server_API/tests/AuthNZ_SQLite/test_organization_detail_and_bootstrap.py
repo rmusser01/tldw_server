@@ -134,7 +134,7 @@ async def test_failed_membership_lookup_does_not_create_a_workspace(pool, monkey
     async def failed_read(*args, **kwargs):
         raise RuntimeError("controlled membership read failure")
 
-    monkeypatch.setattr(orgs_teams, "list_memberships_for_user", failed_read)
+    monkeypatch.setattr(orgs_teams, "list_active_scope_memberships_for_user", failed_read)
     await auth._ensure_user_org_membership(owner, "lookup")
     assert await pool.fetchval("SELECT COUNT(*) FROM organizations WHERE owner_user_id=?", owner) == 0
 

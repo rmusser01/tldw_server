@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -11,13 +13,17 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.Ingestion_Sources.attempt import jobs_scope, terminal_job
-from tldw_Server_API.app.core.Ingestion_Sources.jobs import enqueue_ingestion_source_job
+from tldw_Server_API.app.core.Ingestion_Sources.jobs import DOMAIN, ingestion_sources_queue, schedule_command
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     finish_source_sync_job,
+    get_schedule_occurrence,
+    get_source_by_id,
     list_sources_for_scheduler,
     lock_source_state,
+    reserve_schedule_occurrence,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.operations.contracts import IdempotentOperationCommand
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 _NONCRITICAL_EXCEPTIONS = (
@@ -37,6 +43,78 @@ def _scan_interval_seconds() -> int:
     except _NONCRITICAL_EXCEPTIONS:
         value = 300
     return max(30, value)
+
+
+def _now_seconds() -> int:
+    return int(time.time())
+
+
+def _cadence_seconds(config: Any) -> int:
+    minutes = config.get("interval_minutes") if isinstance(config, dict) else None
+    return minutes * 60 if type(minutes) is int and minutes > 0 else _scan_interval_seconds()
+
+
+_TERMINAL = {"completed", "failed", "cancelled", "quarantined"}
+# Leave room for Jobs' minimum 30-day receipt lifetime even for very large user intervals.
+_LAST_DISPATCH_SECOND = 253402300799 - 30 * 86400
+
+
+async def _reserve_due(pool, jm, source_id: int, user_id: int) -> IdempotentOperationCommand | None:
+    """Choose one slot under the source lock, then publish to Jobs after catalog commit."""
+    async with pool.transaction() as db:
+        state = await lock_source_state(db, source_id)
+        source = await get_source_by_id(db, source_id=source_id, user_id=user_id, for_update=True)
+        if not source or not source["enabled"] or not source["schedule_enabled"]:
+            return None
+        previous = state.get("active_job_id")
+        if previous:
+            if not await asyncio.to_thread(terminal_job, jm, previous):
+                return None
+            await finish_source_sync_job(db, source_id=source_id, job_id=previous, outcome="interrupted")
+
+        now = _now_seconds()
+        cadence = _cadence_seconds(source["schedule_config"])
+        last = await get_schedule_occurrence(db, source_id)
+        anchor = None
+        if last:
+            command = schedule_command(source_id=source_id, user_id=user_id, **last)
+            admitted = await asyncio.to_thread(jm.replay_idempotent_operation, command)
+            if admitted is None and now <= last["dispatch_until"]:
+                return command
+            if admitted and admitted.job["status"] not in _TERMINAL:
+                return None
+            anchor = last["due_at"]
+        else:
+            active, latest = await asyncio.to_thread(
+                jm.get_keyed_job_activity,
+                idempotency_key=f"ingestion_source_schedule:{source_id}",
+                domain=DOMAIN,
+                job_type="scheduled_sync",
+                owner_user_id=str(user_id),
+            )
+            if active:
+                return None
+            if latest is not None:
+                created = datetime.fromisoformat(str(latest))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                anchor = int(created.timestamp())
+        due_at = now
+        if anchor is not None:
+            elapsed = now - anchor
+            if elapsed < cadence:
+                return None
+            due_at = anchor + elapsed // cadence * cadence
+        queue = ingestion_sources_queue()
+        dispatch_until = min(_LAST_DISPATCH_SECOND, now + max(86400, cadence))
+        await reserve_schedule_occurrence(db, source_id, due_at, queue, dispatch_until)
+        return schedule_command(
+            source_id=source_id,
+            user_id=user_id,
+            due_at=due_at,
+            queue=queue,
+            dispatch_until=dispatch_until,
+        )
 
 
 class _IngestionSourcesScheduler:
@@ -84,29 +162,18 @@ class _IngestionSourcesScheduler:
             user_id = int(source["user_id"])
             try:
                 with jobs_scope(user_id):
+                    jm = jm or await asyncio.to_thread(JobManager)
                     previous = source.get("active_job_id")
-                    if previous:
-                        jm = jm or JobManager()
-                        if not await asyncio.to_thread(terminal_job, jm, previous):
-                            continue
-                        async with pool.transaction() as db:
-                            state = await lock_source_state(db, source_id)
-                            if (state.get("active_job_id") != previous or
-                                    not await asyncio.to_thread(terminal_job, jm, previous)):
-                                continue
-                            await finish_source_sync_job(db, source_id=source_id, job_id=previous, outcome="interrupted")
-                    await asyncio.to_thread(
-                        enqueue_ingestion_source_job,
-                        user_id=user_id,
-                        source_id=source_id,
-                        job_type="scheduled_sync",
-                        idempotency_key=f"ingestion_source_schedule:{source_id}",
-                    )
-            except _NONCRITICAL_EXCEPTIONS as exc:
+                    if previous and not await asyncio.to_thread(terminal_job, jm, previous):
+                        continue
+                    command = await _reserve_due(pool, jm, source_id, user_id)
+                    if command is not None:
+                        await asyncio.to_thread(jm.admit_idempotent_operation, command)
+            except Exception as exc:  # noqa: BLE001 - isolate each source after a catalog or Jobs failure
                 logger.warning(
-                    "Ingestion sources scheduler enqueue failed for source_id={}: {}",
+                    "Ingestion sources scheduler enqueue failed for source_id={} ({})",
                     source_id,
-                    exc,
+                    type(exc).__name__,
                 )
 
 

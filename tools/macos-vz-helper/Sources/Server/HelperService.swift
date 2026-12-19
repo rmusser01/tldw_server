@@ -4,6 +4,25 @@ import Foundation
 struct HostFacts {
     let isMacOS: Bool
     let isAppleSilicon: Bool
+
+    static let current: HostFacts = {
+        var host = utsname()
+        guard uname(&host) == 0 else { return detect(machine: "") }
+        let machine = withUnsafeBytes(of: host.machine) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return detect(machine: machine)
+    }()
+
+    static func detect(machine: String) -> HostFacts {
+        #if os(macOS)
+            // Match the process architecture and aliases used by Python vz_host_facts().
+            let arch = machine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return HostFacts(isMacOS: true, isAppleSilicon: arch == "arm64" || arch == "aarch64")
+        #else
+            return HostFacts(isMacOS: false, isAppleSilicon: false)
+        #endif
+    }
 }
 
 enum HelperServiceError: Error {
@@ -44,7 +63,7 @@ final class HelperService {
     private let metadataDateFormatter = ISO8601DateFormatter()
 
     init(
-        hostFacts: HostFacts = HostFacts(isMacOS: true, isAppleSilicon: true),
+        hostFacts: HostFacts = .current,
         templateValidator: TemplateValidator = TemplateValidator(),
         registry: VMRegistry = VMRegistry(),
         vmManager: VZLinuxVMManager? = nil,

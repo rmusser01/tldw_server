@@ -9,7 +9,7 @@ and values are stored by identity (nothing is copied or coerced).
 This module imports nothing from ``unified_pipeline``, so any module may import its names.
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Optional
@@ -55,6 +55,7 @@ class RuntimeHandles:
     notes_db_path: Optional[str] = None
     character_db_path: Optional[str] = None
     kanban_db_path: Optional[str] = None
+    evaluation_query_embedder: Callable[[str], Awaitable[list[float]]] | None = None
     evaluation_fixed_base: bool = False
     evaluation_corpus_index: Any = None  # Internal, owned by one background recipe attempt.
     sql_retriever: Any = None
@@ -264,6 +265,7 @@ class VerificationOptions:
     numeric_precision_mode: Literal['standard', 'strict', 'academic'] = 'standard'
     doc_only_verification: bool = False
     generate_verification_report: bool = False
+    answer_override: Optional[str] = None  # read from **kwargs
     enable_faithfulness_eval: bool = False
     claims_budget_usd: Any = None  # read from **kwargs
     claims_budget_tokens: Any = None  # read from **kwargs
@@ -408,8 +410,9 @@ class RagRunConfig:
 
 
 def hidden_kwarg_values(**kwargs: Any) -> dict[str, Any]:
-    """The 13 keys the pipeline reads from ``**kwargs``, each with the default it has always had."""
+    """The 14 keys the pipeline reads from ``**kwargs``, each with the default it has always had."""
     return {
+        "answer_override": kwargs.get("answer_override"),
         "chat_dictionaries_db_path": kwargs.get("chat_dictionaries_db_path"),
         "claims_budget_strict": kwargs.get("claims_budget_strict"),
         "claims_budget_tokens": kwargs.get("claims_budget_tokens"),

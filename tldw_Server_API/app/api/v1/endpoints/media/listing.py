@@ -16,6 +16,7 @@ from fastapi import (
     status,
 )
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
@@ -31,10 +32,10 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.media_collections import resolve_collection_media_ids
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     count_trashed_media,
     fetch_keywords_for_media_batch,
@@ -44,6 +45,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
 
@@ -231,8 +234,17 @@ async def list_media_keywords(
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
     normalized_query = str(query or "").strip()
+
+    def read_in_worker() -> list[str]:
+        with db.worker_connection_scope():
+            return _api.search_keywords(db, query=normalized_query, limit=limit)
+
     try:
-        keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
+        if isinstance(db, MediaDbSession) and db.can_offload_read():
+            keywords = await run_in_threadpool(read_in_worker)
+        else:
+            # Preserve the caller's transaction, private SQLite anchor, or injected reader.
+            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
     except (DatabaseError, InputError) as exc:
         logger.error("Failed to search media keywords" if normalized_query else "Failed to list media keywords")
         raise map_db_error_to_http(
@@ -241,6 +253,30 @@ async def list_media_keywords(
         ) from exc
 
     return {"keywords": keywords}
+
+
+def _email_media_filters(params: SearchRequest) -> dict[str, Any]:
+    """Translate supported media constraints before counting and paging email rows."""
+    if params.fields != ["title", "content"]:
+        raise ValueError("Custom fields are unsupported in email operator mode.")
+    if params.boost_fields:
+        raise ValueError("boost_fields are unsupported in email operator mode.")
+    if params.date_range and params.date_range.keys() - {"start_date", "end_date"}:
+        raise ValueError("date_range supports start_date and end_date in email operator mode.")
+    options: dict[str, Any] = {}
+    if params.must_have:
+        options["must_have_keywords"] = params.must_have
+    if params.must_not_have:
+        options["must_not_have_keywords"] = params.must_not_have
+    if params.date_range:
+        options["date_range"] = params.date_range
+    if params.sort_by and params.sort_by != "relevance":
+        if params.sort_by not in {
+            "date_asc", "date_desc", "title_asc", "title_desc", "last_modified_asc", "last_modified_desc",
+        }:
+            raise ValueError("Unsupported sort_by in email operator mode.")
+        options["sort_by"] = params.sort_by
+    return options
 
 
 def _should_delegate_media_search_to_email(
@@ -358,32 +394,6 @@ def _media_listing_response(
     return payload
 
 
-def resolve_collection_media_ids(current_user: User, collection_id: int) -> list[int]:
-    """Resolve ordered unique saved media IDs belonging to a user-owned Media Collection."""
-    user_id = getattr(current_user, "id", None)
-    if user_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User identification required for collection filtering.",
-        )
-    try:
-        collections_db = CollectionsDatabase.for_user(user_id=user_id)
-        collection = collections_db.get_media_collection(int(collection_id), include_items=True)
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Media collection not found",
-        ) from exc
-    seen: set[int] = set()
-    ordered_ids: list[int] = []
-    for item in collection.items or []:
-        mid = getattr(item, "media_id", None)
-        if isinstance(mid, int) and mid > 0 and mid not in seen:
-            seen.add(mid)
-            ordered_ids.append(mid)
-    return ordered_ids
-
-
 _resolve_collection_media_ids = resolve_collection_media_ids
 
 
@@ -459,6 +469,7 @@ async def list_media_endpoint(
                     results_per_page=results_per_page,
                     include_trash=False,
                     include_deleted=False,
+                    picker_only=True,
                 )
                 total_pages = ceil(total_items / results_per_page) if results_per_page > 0 and total_items > 0 else 0
                 current_page = page
@@ -674,18 +685,18 @@ async def search_by_metadata(
     ),
     field: Optional[str] = Query(
         None,
-        description="Single filter field",
+        description="Literal scalar metadata key, indexed identifier, or discovery provider identifier",
     ),
     op: Optional[str] = Query(
         "icontains",
-        description="Operator: eq|contains|icontains|startswith|endswith",
+        description="eq|contains|icontains|startswith|endswith. Named metadata uses literal text. icontains ignores case.",
     ),
     value: Optional[str] = Query(
         None,
         description="Single filter value",
     ),
     match_mode: str = Query("all", description="all|any"),
-    group_by_media: bool = Query(True),
+    group_by_media: bool = Query(True, description="Return the latest matching version for each media item"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     q: Optional[str] = Query(
@@ -1086,67 +1097,36 @@ async def search_media_items(
             search_params=search_params,
             email_operator_enabled=email_operator_enabled,
         )
-        if items_data is not None:
-            pass
-        elif use_email_operator_bridge:
-            if allowed_collection_ids is not None:
-                matched_email_items: list[dict[str, Any]] = []
-                batch_limit = 500
-                batch_offset = 0
-                while True:
-                    email_rows, raw_email_total = db.search_email_messages(
-                        query=query_text_for_match,
-                        include_deleted=False,
-                        limit=batch_limit,
-                        offset=batch_offset,
-                    )
-                    if not email_rows:
-                        break
-                    for row in email_rows:
-                        media_id_raw = row.get("media_id")
-                        try:
-                            media_id = int(media_id_raw)
-                        except (TypeError, ValueError):
-                            continue
-                        if media_id not in allowed_collection_ids:
-                            continue
-                        title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
-                        matched_email_items.append(
-                            {
-                                "id": media_id,
-                                "title": str(title_value),
-                                "type": "email",
-                            }
-                        )
-                    batch_offset += len(email_rows)
-                    if len(email_rows) < batch_limit or (raw_email_total and batch_offset >= raw_email_total):
-                        break
-                total_items = len(matched_email_items)
-                start_idx = (page - 1) * results_per_page
-                items_data = matched_email_items[start_idx : start_idx + results_per_page]
-            else:
-                email_rows, total_items = db.search_email_messages(
+        email_filters = _email_media_filters(search_params) if use_email_operator_bridge else {}
+        if items_data is None and use_email_operator_bridge:
+            start_idx = (page - 1) * results_per_page
+            scoped = allowed_collection_ids is not None
+            batch_limit = 500 if scoped else results_per_page
+            batch_offset = 0 if scoped else start_idx
+            matched_email_items: list[dict[str, Any]] = []
+            while True:
+                email_rows, raw_email_total = db.search_email_messages(
                     query=query_text_for_match,
                     include_deleted=False,
-                    limit=results_per_page,
-                    offset=(page - 1) * results_per_page,
+                    limit=batch_limit,
+                    offset=batch_offset,
+                    **email_filters,
                 )
-                items_data = []
                 for row in email_rows:
-                    media_id_raw = row.get("media_id")
                     try:
-                        media_id = int(media_id_raw)
+                        media_id = int(row.get("media_id"))
                     except (TypeError, ValueError):
                         continue
+                    if allowed_collection_ids is not None and media_id not in allowed_collection_ids:
+                        continue
                     title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
-                    items_data.append(
-                        {
-                            "id": media_id,
-                            "title": str(title_value),
-                            "type": "email",
-                        }
-                    )
-        else:
+                    matched_email_items.append({"id": media_id, "title": str(title_value), "type": "email"})
+                batch_offset += len(email_rows)
+                if not scoped or len(email_rows) < batch_limit or batch_offset >= raw_email_total:
+                    break
+            total_items = len(matched_email_items) if scoped else raw_email_total
+            items_data = matched_email_items[start_idx : start_idx + results_per_page] if scoped else matched_email_items
+        elif items_data is None:
             items_data, total_items = _api.search_media(
                 db,
                 search_query=query_text_for_match,
@@ -1162,6 +1142,7 @@ async def search_media_items(
                 results_per_page=results_per_page,
                 include_trash=False,
                 include_deleted=False,
+                picker_only=True,
             )
 
         formatted_items = [
@@ -1213,30 +1194,20 @@ async def search_media_items(
                 headers={"ETag": etag},
             )
         except Exception as ve:
-            logger.debug(
-                "Data causing validation error in search: items_count={}, " "pagination={}",
-                len(formatted_items),
-                pagination_info.model_dump_json(indent=2) if pagination_info else "None",
-            )
             logger.error(
-                f"Pydantic validation error creating MediaListResponse for search: {ve}",
-                exc_info=True,
+                "Media search response creation failed (result_count={}, error_type={})",
+                len(formatted_items),
+                exception_type_for_log(ve),
             )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Internal server error: Response creation failed.",
             ) from ve
     except InputError as exc:
-        logger.warning(
-            f"Invalid email operator query for media search bridge: {exc}",
-            exc_info=True,
-        )
-        raise map_db_error_to_http(exc) from exc
+        logger.warning("Invalid email operator query for media search (error_type={})", exception_type_for_log(exc))
+        raise map_db_error_to_http(exc, log_error=False) from exc
     except ValueError as ve:
-        logger.warning(
-            f"Invalid parameters for media search: {ve}",
-            exc_info=True,
-        )
+        logger.warning("Invalid media search parameters (error_type={})", exception_type_for_log(ve))
         raise HTTPException(
             status_code=HTTP_422_UNPROCESSABLE,
             detail=str(ve),
@@ -1246,14 +1217,12 @@ async def search_media_items(
         raise map_db_error_to_http(
             exc,
             default_detail="A database error occurred during the search.",
+            log_error=False,
         ) from exc
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error(
-            f"Unexpected error in search_media_items endpoint: {exc}",
-            exc_info=True,
-        )
+        logger.error("Unexpected media search failure (error_type={})", exception_type_for_log(exc))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected internal server error occurred.",

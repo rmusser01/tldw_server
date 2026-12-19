@@ -1,5 +1,5 @@
 import React, { useState } from "react"
-import { AlertTriangle, ExternalLink } from "lucide-react"
+import { AlertTriangle, ChevronDown, ExternalLink } from "lucide-react"
 import { Link } from "react-router-dom"
 import {
   BLOCKED_STATE_LABEL,
@@ -335,7 +335,7 @@ export const WorkspaceCapabilityRemediation: React.FC<
   return (
     <details
       data-testid="workspace-capability-remediation"
-      className="mb-2 rounded-md border border-border/70 bg-surface2/45 text-xs text-text"
+      className="group mb-2 rounded-md border border-border/70 bg-surface2/45 text-xs text-text"
     >
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 marker:hidden">
         <span className="inline-flex min-w-0 items-center gap-2">
@@ -350,6 +350,10 @@ export const WorkspaceCapabilityRemediation: React.FC<
             {summaryLabel}
           </span>
         </span>
+        <ChevronDown
+          className="h-3.5 w-3.5 shrink-0 text-text-muted transition-transform group-open:rotate-180 motion-reduce:transition-none"
+          aria-hidden="true"
+        />
       </summary>
       <div className="grid gap-1 border-t border-border/60 p-2 sm:grid-cols-2">
         {items.map((item) => (

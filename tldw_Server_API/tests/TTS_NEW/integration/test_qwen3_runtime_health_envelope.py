@@ -9,7 +9,7 @@ from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 
 
 class _FakeRegistry:
-    def list_capabilities(self, include_disabled=True):
+    def snapshot_capabilities(self, include_disabled=True):
         assert include_disabled is True
         return [
             {

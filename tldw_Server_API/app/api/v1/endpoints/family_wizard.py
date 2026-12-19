@@ -3,11 +3,12 @@ Family Guardrails Wizard API endpoints.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_registration_service_dep, get_request_user, User
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_registration_service_dep, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.guardian_deps import (
     get_guardian_db_for_user,
     get_guardian_db_for_user_id,
@@ -18,8 +19,8 @@ from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     GuardrailPlanDraftCreate,
     GuardrailPlanDraftResponse,
     HouseholdDraftCreate,
-    HouseholdDraftSnapshotResponse,
     HouseholdDraftResponse,
+    HouseholdDraftSnapshotResponse,
     HouseholdDraftUpdate,
     HouseholdInviteAcceptClaimRequest,
     HouseholdInviteAcceptRegisterRequest,
@@ -28,15 +29,21 @@ from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
     HouseholdInviteTrackerItemResponse,
     HouseholdInviteTrackerResponse,
     HouseholdMemberDraftCreate,
-    HouseholdMemberInviteResponse,
     HouseholdMemberDraftResponse,
-    ResendPendingInvitesRequest,
-    ResendPendingInvitesResponse,
+    HouseholdMemberInviteResponse,
     RelationshipDraftCreate,
     RelationshipDraftResponse,
+    ResendPendingInvitesRequest,
+    ResendPendingInvitesResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.guardian_schemas import DetailResponse
-from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
+from tldw_Server_API.app.core.AuthNZ.exceptions import RegistrationError
+from tldw_Server_API.app.core.DB_Management.Guardian_DB import (
+    GuardianDB,
+    InviteConflict,
+    InviteRegistration,
+    InviteUnavailable,
+)
 from tldw_Server_API.app.core.Moderation.family_wizard_materializer import (
     materialize_pending_plans_for_relationship,
 )
@@ -179,8 +186,15 @@ def _tracker_item_from_rows(
     )
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+@contextmanager
+def _invite_errors() -> Iterator[None]:
+    """Keep token expiry distinct from competing mutations."""
+    try:
+        yield
+    except InviteUnavailable as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+    except InviteConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _guardian_db_for_invite_token(token: str) -> GuardianDB:
@@ -195,8 +209,17 @@ def _complete_household_invite_acceptance(
     invite: dict,
     resolved_user_id: str,
     *,
-    was_existing_user: bool,
+    registration: InviteRegistration | None = None,
 ) -> HouseholdInviteAcceptResponse:
+    with _invite_errors(), db.household_invite_transaction():
+        db.accept_household_member_invite(invite["id"], resolved_user_id, registration)
+        return _apply_household_acceptance(db, invite, resolved_user_id, registration is None)
+
+
+def _apply_household_acceptance(
+    db: GuardianDB, invite: dict, resolved_user_id: str, was_existing_user: bool,
+) -> HouseholdInviteAcceptResponse:
+    """Resolve the member, relationship, plans and household in the same transaction."""
     member = db.get_household_member_draft(invite["member_draft_id"])
     household = db.get_household_draft(invite["household_draft_id"])
     if not member or not household:
@@ -217,7 +240,7 @@ def _complete_household_invite_acceptance(
             raise HTTPException(status_code=409, detail="Guardian member draft is not provisioned")
         if not relationship_id:
             try:
-                relationship = db.create_relationship(
+                created = db.create_relationship(
                     guardian_user_id=guardian_member["user_id"],
                     dependent_user_id=resolved_user_id,
                     relationship_type=relationship_draft["relationship_type"],
@@ -225,21 +248,26 @@ def _complete_household_invite_acceptance(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
-            relationship_id = relationship.id
-        db.accept_relationship(relationship_id)
-        db.link_relationship_draft(
+            relationship_id = created.id
+        else:
+            relationship = db.get_relationship(relationship_id)
+            if (
+                not relationship or relationship.guardian_user_id != guardian_member["user_id"]
+                or relationship.dependent_user_id != resolved_user_id
+            ):
+                raise InviteConflict("Invite does not match the pending relationship")
+        if not db.accept_relationship(relationship_id):
+            raise InviteConflict("Relationship is no longer pending")
+        if not db.link_relationship_draft(
             relationship_draft_id=relationship_draft["id"],
             relationship_id=relationship_id,
             status="active",
-        )
+        ):
+            raise InviteConflict("Relationship draft is no longer available")
 
-    db.resolve_household_member_draft_user(member["id"], resolved_user_id)
+    if not db.resolve_household_member_draft_user(member["id"], resolved_user_id):
+        raise InviteConflict("Invite member is no longer available")
     db.resolve_guardrail_plan_drafts_for_member(member["id"], resolved_user_id)
-    db.update_household_member_invite_status(
-        invite["id"],
-        status="accepted",
-        accepted_at=_now_iso(),
-    )
 
     materialized_plan_count = 0
     if relationship_id:
@@ -248,12 +276,15 @@ def _complete_household_invite_acceptance(
             relationship_id=relationship_id,
             actor_user_id=resolved_user_id,
         )
-        materialized_plan_count = int(result.get("materialized_count", 0))
+        if result["failed_count"]:
+            raise HTTPException(status_code=500, detail="Wizard plan materialization failed")
+        materialized_plan_count = int(result["materialized_count"])
 
-    db.update_household_draft(
+    if not db.update_household_draft(
         household["id"],
         status="active" if materialized_plan_count > 0 else "invites_pending",
-    )
+    ):
+        raise InviteConflict("Household is no longer available")
 
     return HouseholdInviteAcceptResponse(
         household_draft_id=household["id"],
@@ -348,25 +379,37 @@ async def accept_household_invite_register(
     invite = db.get_household_member_invite_by_token(body.token)
     if not invite:
         raise HTTPException(status_code=404, detail="Invite not found")
-    if invite["status"] not in ("ready", "sent"):
-        raise HTTPException(status_code=410, detail="Invite is no longer redeemable")
-    member = db.get_household_member_draft(invite["member_draft_id"])
-    if not member:
-        raise HTTPException(status_code=404, detail="Invite member draft not found")
+    identity = {"username": body.username, "email": str(body.email).lower(), "password": body.password}
+    with _invite_errors():
+        registration = db.reserve_invite_registration(invite["id"], body.username, identity["email"])
 
-    user_info = await registration_service.register_user(
-        username=body.username,
-        email=str(body.email).lower(),
-        password=body.password,
-        registration_code=None,
-    )
-    resolved_user_id = str(user_info["user_id"])
-    return _complete_household_invite_acceptance(
-        db,
-        invite,
-        resolved_user_id,
-        was_existing_user=False,
-    )
+    completed = rejected = False
+    try:
+        user_id = None
+        if registration.retry:
+            try:
+                user_id = await registration_service.registered_user_id(
+                    registration.user_uuid, **identity
+                )
+            except RegistrationError as exc:
+                raise HTTPException(status_code=409, detail="Cannot resume registration") from exc
+        if user_id is None:
+            try:
+                account = await registration_service.register_user(
+                    **identity, registration_code=None, reserved_user_uuid=registration.user_uuid,
+                )
+            except RegistrationError:
+                # Only an unambiguous first rejection releases the identity binding.
+                rejected = not registration.retry
+                raise
+            user_id = str(account["user_id"])
+        response = _complete_household_invite_acceptance(db, invite, user_id, registration=registration)
+        completed = True
+        return response
+    finally:
+        if not completed:
+            # Includes cancellation after AuthNZ committed but before its response arrived.
+            db.release_invite_registration(registration, rejected=rejected)
 
 
 @router.post(
@@ -388,7 +431,6 @@ def accept_household_invite_claim(
         db,
         invite,
         str(user.id),
-        was_existing_user=True,
     )
 
 
@@ -525,21 +567,18 @@ def provision_household_member_invite(
     if not member.get("invite_required", True):
         raise HTTPException(status_code=400, detail="Member draft does not require an invite")
 
-    latest_invite = db.get_latest_household_member_invite_for_member(member_id)
-    if latest_invite and latest_invite["status"] in ("ready", "sent"):
-        return _invite_from_row(latest_invite)
-
-    invite_id = db.create_household_member_invite(
-        household_draft_id=draft_id,
-        member_draft_id=member_id,
-        delivery_channel="email" if member.get("email") else "guardian_copy",
-        delivery_target=member.get("email"),
-        status="ready",
-    )
-    invite = db.get_household_member_invite(invite_id)
-    if not invite:
-        raise HTTPException(status_code=500, detail="Failed to provision invite")
-    return _invite_from_row(invite)
+    with _invite_errors(), db.household_invite_transaction():
+        invite_id = db.create_household_member_invite(
+            household_draft_id=draft_id,
+            member_draft_id=member_id,
+            delivery_channel="email" if member.get("email") else "guardian_copy",
+            delivery_target=member.get("email"),
+            status="ready",
+        )
+        invite = db.get_household_member_invite(invite_id)
+        if not invite:
+            raise HTTPException(status_code=500, detail="Failed to provision invite")
+        return _invite_from_row(invite)
 
 
 @router.post(
@@ -770,22 +809,18 @@ def resend_household_member_invite(
 ):
     """Resend one existing household member invite."""
     _require_owned_draft(db, draft_id, _user_id(user))
-    invite = db.get_household_member_invite(invite_id)
-    if not invite or invite["household_draft_id"] != draft_id:
-        raise HTTPException(status_code=404, detail="Invite not found")
-    if invite["status"] in ("accepted", "revoked"):
-        raise HTTPException(status_code=409, detail="Invite cannot be resent in its current state")
-    touched = db.update_household_member_invite_status(
-        invite_id,
-        status="sent",
-        increment_resend_count=True,
-    )
-    if not touched:
-        raise HTTPException(status_code=500, detail="Failed to resend invite")
-    invite = db.get_household_member_invite(invite_id)
-    if not invite:
-        raise HTTPException(status_code=500, detail="Invite not found after resend")
-    return _invite_from_row(invite)
+    with db.household_invite_transaction():
+        invite = db.get_household_member_invite(invite_id)
+        if not invite or invite["household_draft_id"] != draft_id:
+            raise HTTPException(status_code=404, detail="Invite not found")
+        if not db.update_household_member_invite_status(
+            invite_id, status="sent", increment_resend_count=True,
+        ):
+            raise HTTPException(status_code=409, detail="Invite cannot be resent in its current state")
+        invite = db.get_household_member_invite(invite_id)
+        if not invite:
+            raise HTTPException(status_code=500, detail="Invite not found after resend")
+        return _invite_from_row(invite)
 
 
 @router.post(
@@ -800,17 +835,15 @@ def reissue_household_member_invite(
 ):
     """Rotate an expired or invalid invite and return the replacement invite."""
     _require_owned_draft(db, draft_id, _user_id(user))
-    invite = db.get_household_member_invite(invite_id)
-    if not invite or invite["household_draft_id"] != draft_id:
-        raise HTTPException(status_code=404, detail="Invite not found")
-    try:
+    with _invite_errors(), db.household_invite_transaction():
+        invite = db.get_household_member_invite(invite_id)
+        if not invite or invite["household_draft_id"] != draft_id:
+            raise HTTPException(status_code=404, detail="Invite not found")
         replacement_id = db.reissue_household_member_invite(invite_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    replacement = db.get_household_member_invite(replacement_id)
-    if not replacement:
-        raise HTTPException(status_code=500, detail="Failed to reissue invite")
-    return _invite_from_row(replacement)
+        replacement = db.get_household_member_invite(replacement_id)
+        if not replacement:
+            raise HTTPException(status_code=500, detail="Failed to reissue invite")
+        return _invite_from_row(replacement)
 
 
 @router.post(
@@ -855,6 +888,14 @@ def resend_pending_invites(
             skipped_member_draft_ids=[],
         )
 
+    with db.household_invite_transaction():
+        return _resend_pending_invites(db, draft_id, requested_member_ids, requested_user_ids)
+
+
+def _resend_pending_invites(
+    db: GuardianDB, draft_id: str, requested_member_ids: list[str], requested_user_ids: list[str],
+) -> ResendPendingInvitesResponse:
+    """Resolve IDs and count each distinct invitation once under the writer lock."""
     members = db.list_household_member_drafts(draft_id)
     member_by_id = {member["id"]: member for member in members if member["role"] == "dependent"}
     member_by_dependent_user_id = {
@@ -868,66 +909,37 @@ def resend_pending_invites(
     resent_member_draft_ids: list[str] = []
     skipped_member_draft_ids: list[str] = []
 
-    for dependent_user_id in requested_user_ids:
-        member = member_by_dependent_user_id.get(dependent_user_id)
-        if not member:
-            skipped_user_ids.append(dependent_user_id)
+    seen_members: set[str] = set()
+    targets = [
+        (user_id, member_by_dependent_user_id.get(user_id), skipped_user_ids)
+        for user_id in requested_user_ids
+    ]
+    targets.extend(
+        (member_id, member_by_id.get(member_id), skipped_member_draft_ids)
+        for member_id in requested_member_ids
+    )
+    for requested_id, member, skipped in targets:
+        if not member or not member.get("invite_required", True) or member["invite_status"] == "accepted":
+            skipped.append(requested_id)
             continue
-        if not member.get("invite_required", True):
-            skipped_user_ids.append(dependent_user_id)
+        member_id = member["id"]
+        if member_id in seen_members:
             continue
-        latest_invite = db.get_latest_household_member_invite_for_member(member["id"])
-        if not latest_invite:
-            invite_id = db.create_household_member_invite(
-                household_draft_id=draft_id,
-                member_draft_id=member["id"],
-                delivery_channel="email" if member.get("email") else "guardian_copy",
-                delivery_target=member.get("email"),
-                status="ready",
-            )
-            latest_invite = db.get_household_member_invite(invite_id)
-        if not latest_invite or latest_invite["status"] in ("accepted", "revoked", "expired"):
-            skipped_user_ids.append(dependent_user_id)
-            continue
-        touched = db.update_household_member_invite_status(
-            latest_invite["id"],
-            status="sent",
-            increment_resend_count=True,
-        )
-        if not touched:
-            skipped_user_ids.append(dependent_user_id)
-            continue
-        resent_user_ids.append(dependent_user_id)
-        resent_member_draft_ids.append(member["id"])
-
-    for member_id in requested_member_ids:
-        member = member_by_id.get(member_id)
-        if not member:
-            skipped_member_draft_ids.append(member_id)
-            continue
-        if not member.get("invite_required", True):
-            skipped_member_draft_ids.append(member_id)
-            continue
+        seen_members.add(member_id)
         latest_invite = db.get_latest_household_member_invite_for_member(member_id)
-        if not latest_invite:
+        if latest_invite:
+            invite_id = latest_invite["id"]
+        else:
             invite_id = db.create_household_member_invite(
                 household_draft_id=draft_id,
                 member_draft_id=member_id,
                 delivery_channel="email" if member.get("email") else "guardian_copy",
                 delivery_target=member.get("email"),
-                status="ready",
             )
-            latest_invite = db.get_household_member_invite(invite_id)
-        if not latest_invite or latest_invite["status"] in ("accepted", "revoked", "expired"):
-            skipped_member_draft_ids.append(member_id)
-            continue
-        touched = db.update_household_member_invite_status(
-            latest_invite["id"],
-            status="sent",
-            increment_resend_count=True,
-        )
-        if not touched:
-            skipped_member_draft_ids.append(member_id)
+        if not db.update_household_member_invite_status(
+            invite_id, status="sent", increment_resend_count=True,
+        ):
+            skipped.append(requested_id)
             continue
         resent_member_draft_ids.append(member_id)
         if member.get("user_id"):

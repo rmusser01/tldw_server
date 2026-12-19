@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ from ..network_policy import (
     delete_rules_by_label,
     expand_allowlist_to_targets,
 )
-from ..streams import get_hub
+from ..streams import RunStreamHub, get_hub
 from .resource_limits import (
     collect_runner_artifacts,
     docker_resource_limits,
@@ -57,6 +58,51 @@ def docker_available() -> bool:
     return shutil.which("docker") is not None
 
 
+class _DockerLogFollower:
+    """Own one Docker logs child and its bounded stdout/stderr readers."""
+
+    def __init__(self, cid: str, run_id: str, hub: RunStreamHub, limit: int) -> None:
+        self.total = 0
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._drain, args=(run_id, hub, limit), daemon=True)
+        self._process = subprocess.Popen(["docker", "logs", "-f", cid], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self._thread.start()
+        except RuntimeError:
+            with self._process:
+                self._process.kill()
+            raise
+
+    def _drain(self, run_id: str, hub: RunStreamHub, limit: int) -> None:
+        """Keep draining through EOF, including bytes buffered when the child exits."""
+        try:
+            self.total = drain_process_output(
+                self._process,
+                lambda chunk: hub.publish_stdout(run_id, chunk, limit),
+                lambda chunk: hub.publish_stderr(run_id, chunk, limit),
+            )
+        except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("Docker log drain failed run_id={}, error={}", run_id, type(exc).__name__)
+        finally:
+            with contextlib.suppress(*_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                self._process.wait()
+
+    def finish(self) -> None:
+        """Allow final output, then stop a stuck CLI. Cancellation and wait may race."""
+        with self._lock:
+            self._thread.join(timeout=1)
+            if self._thread.is_alive():
+                with contextlib.suppress(*_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                    self._process.terminate()
+                self._thread.join(timeout=0.5)
+            if self._thread.is_alive():
+                with contextlib.suppress(*_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                    self._process.kill()
+                self._thread.join(timeout=1)
+            if self._thread.is_alive():
+                logger.warning("Docker log follower did not exit after kill")
+
+
 class DockerRunner:
     """Docker-based sandbox runner with full container lifecycle management.
 
@@ -73,36 +119,17 @@ class DockerRunner:
         return is_truthy(v)
 
     @staticmethod
-    def _redact_docker_command(cmd: list[str]) -> list[str]:
-        redacted: list[str] = []
-        idx = 0
-        while idx < len(cmd):
-            token = cmd[idx]
-            if token.startswith("--env="):
-                assignment = token.split("=", 1)[1]
-                redacted.append(f"--env={DockerRunner._redact_env_assignment(assignment)}")
-                idx += 1
-                continue
-            redacted.append(token)
-            if token in {"-e", "--env"} and idx + 1 < len(cmd):
-                assignment = str(cmd[idx + 1])
-                redacted.append(DockerRunner._redact_env_assignment(assignment))
-                idx += 2
-                continue
-            idx += 1
-        return redacted
-
-    @staticmethod
-    def _redact_env_assignment(assignment: str) -> str:
-        if "=" not in assignment:
-            return assignment
-        key = assignment.split("=", 1)[0].strip() or "<env>"
-        return f"{key}=<redacted>"
-
-    @staticmethod
-    def _format_docker_failure(action: str, exc: subprocess.CalledProcessError, cmd: list[str]) -> str:
-        redacted_cmd = " ".join(DockerRunner._redact_docker_command([str(part) for part in cmd]))
-        return f"{action} failed (exit {exc.returncode}; cmd: {redacted_cmd})"
+    def _log_create(run_id: str, image: str, pids: int, workspace_mb: int, log_bytes: int) -> None:
+        """Report launch settings without copying user inputs or host paths into logs."""
+        logger.info(
+            "Sandbox runtime=docker stage=create run_id={run_id} image_ref_sha256={image_hash} "
+            "pids_limit={pids} workspace_mb={workspace_mb} log_bytes={log_bytes}",
+            run_id=run_id,
+            image_hash=hashlib.sha256(image.encode()).hexdigest(),
+            pids=pids,
+            workspace_mb=workspace_mb,
+            log_bytes=log_bytes,
+        )
 
     @staticmethod
     def _docker_version() -> str | None:
@@ -127,6 +154,7 @@ class DockerRunner:
     _active_lock = threading.RLock()
     _egress_lock = threading.RLock()
     _active_cid: dict[str, str] = {}
+    _active_logs: dict[str, _DockerLogFollower] = {}
     _egress_net: dict[str, str | None] = {}
     _egress_label: dict[str, str] = {}
     _KILL_CONFIRM_TIMEOUT_SEC = 1.0
@@ -180,10 +208,27 @@ class DockerRunner:
         cls._cleanup_egress_resources(net, label, cleanup_rules=cleanup_rules)
 
     @classmethod
+    def _start_logs(cls, run_id: str, cid: str, hub: RunStreamHub, limit: int) -> _DockerLogFollower | None:
+        """Register the follower for cancellation unless the container has already gone."""
+        with cls._active_lock:
+            if cls._active_cid.get(run_id) != cid:
+                return None
+            try:
+                follower = _DockerLogFollower(cid, run_id, hub, limit)
+            except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Docker log startup failed run_id={}, error={}", run_id, type(exc).__name__)
+                return None
+            cls._active_logs[run_id] = follower
+            return follower
+
+    @classmethod
     def _clear_run_tracking(cls, run_id: str) -> None:
         """Remove active container and egress bookkeeping for a finished run."""
         with cls._active_lock:
             cls._active_cid.pop(run_id, None)
+            follower = cls._active_logs.pop(run_id, None)
+        if follower is not None:
+            follower.finish()
         with cls._egress_lock:
             cls._egress_net.pop(run_id, None)
             cls._egress_label.pop(run_id, None)
@@ -250,15 +295,7 @@ class DockerRunner:
             return True
 
     def start_run(self, run_id: str, spec: RunSpec, session_workspace: str | None = None) -> RunStatus:
-        env_keys = sorted(str(key) for key in (spec.env or {}))
-        logger.debug(
-            "DockerRunner.start_run called runtime={} image={!r} command_len={} env_keys={} network_policy={!r}",
-            spec.runtime,
-            spec.base_image,
-            len(spec.command or []),
-            env_keys,
-            spec.network_policy,
-        )
+        logger.debug("Sandbox runtime=docker stage=prepare run_id={}", run_id)
         # Fake mode for tests/CI without Docker
         if self._truthy(os.getenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC")):
             now = datetime.utcnow()
@@ -433,7 +470,7 @@ class DockerRunner:
             try:
                 staged_input_tmpdir.cleanup()
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to clean Docker staged inputs for run {run_id}: {exc}")
+                logger.debug("Failed to clean Docker staged inputs run_id={}, error={}", run_id, type(exc).__name__)
             staged_input_tmpdir = None
             staged_input_dir = None
 
@@ -442,7 +479,9 @@ class DockerRunner:
             try:
                 os.chmod(path, 0o755)  # nosec B103
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to chmod Docker staged input directory {path!r}: {exc}")
+                logger.debug(
+                    "Failed to chmod Docker staged input directory run_id={}, error={}", run_id, type(exc).__name__
+                )
 
         def _normalize_staged_parent_dirs(path: str, root_dir: str) -> None:
             """Normalize every staged directory from the staging root to the target path."""
@@ -452,13 +491,15 @@ class DockerRunner:
             try:
                 rel_path = os.path.relpath(path_abs, root_abs)
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to normalize Docker staged input path {path!r}: {exc}")
+                logger.debug(
+                    "Failed to normalize Docker staged input path run_id={}, error={}", run_id, type(exc).__name__
+                )
                 _normalize_staged_dir(path_abs)
                 return
             if rel_path == ".":
                 return
             if rel_path == os.pardir or rel_path.startswith(os.pardir + os.sep):
-                logger.debug(f"Skipping chmod normalization outside Docker staged root {path!r}")
+                logger.debug("Skipping chmod normalization outside Docker staged root run_id={}", run_id)
                 return
             current = root_abs
             for part in rel_path.split(os.sep):
@@ -472,7 +513,9 @@ class DockerRunner:
             try:
                 os.chmod(path, 0o644)  # nosec B103
             except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to chmod Docker staged input file {path!r}: {exc}")
+                logger.debug(
+                    "Failed to chmod Docker staged input file run_id={}, error={}", run_id, type(exc).__name__
+                )
 
         def _safe_workspace_path(path: str) -> str:
             """Return a relative destination path safe for staging under /workspace."""
@@ -487,15 +530,17 @@ class DockerRunner:
                 for fname in files:
                     src_path = os.path.join(root, fname)
                     if os.path.islink(src_path):
-                        logger.debug(f"Skipping symlinked Docker staged workspace input {src_path!r}")
+                        logger.debug("Skipping symlinked Docker staged workspace input run_id={}", run_id)
                         continue
                     src_real = os.path.realpath(src_path)
                     try:
                         if os.path.commonpath([base_real, src_real]) != base_real:
-                            logger.debug(f"Skipping Docker staged workspace input outside base dir {src_path!r}")
+                            logger.debug("Skipping Docker staged workspace input outside base dir run_id={}", run_id)
                             continue
                     except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(f"Skipping Docker staged workspace input {src_path!r}: {exc}")
+                        logger.debug(
+                            "Skipping Docker staged workspace input run_id={}, error={}", run_id, type(exc).__name__
+                        )
                         continue
                     rel_path = fname if rel_root == "." else os.path.join(rel_root, fname)
                     safe_rel_path = _safe_workspace_path(rel_path)
@@ -506,7 +551,9 @@ class DockerRunner:
                     try:
                         shutil.copy2(src_path, dst_path, follow_symlinks=False)
                     except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(f"Skipping unreadable Docker staged workspace input {src_path!r}: {exc}")
+                        logger.debug(
+                            "Skipping unreadable Docker staged workspace input run_id={}, error={}", run_id, type(exc).__name__
+                        )
                         continue
                     _normalize_staged_file(dst_path)
 
@@ -554,7 +601,7 @@ class DockerRunner:
         # Working dir
         cmd += ["-w", "/workspace"]
 
-        # Env vars (non-secret)
+        # Environment values belong only in the subprocess arguments.
         env: dict[str, str] = spec.env or {}
         for k, v in env.items():
             # basic sanitization: avoid newlines
@@ -620,13 +667,13 @@ class DockerRunner:
         if max_log <= 0:
             max_log = 10 * 1024 * 1024
         cmd[2:2] = ["--log-driver", "local", "--log-opt", f"max-size={max_log}", "--log-opt", "max-file=1"]
-        logger.info(f"Starting docker run: {' '.join(self._redact_docker_command(cmd))}")
+        self._log_create(run_id, image, pids_limit, ws_cap, max_log)
         started = datetime.utcnow()
         hub = get_hub()
 
         try:
             remaining = max(1, int((deadline - datetime.utcnow()).total_seconds()))
-            cid = subprocess.check_output(cmd, text=True, timeout=remaining).strip()
+            cid = subprocess.check_output(cmd, text=True, timeout=remaining, stderr=subprocess.DEVNULL).strip()
         except FileNotFoundError:
             _cleanup_staged_inputs()
             self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
@@ -660,10 +707,10 @@ class DockerRunner:
             _cleanup_staged_inputs()
             self._cleanup_egress_resources(egress_net_name, egress_label, cleanup_rules=False)
             self._clear_run_tracking(run_id)
-            failure = self._format_docker_failure("docker create", e, cmd)
+            failure = f"docker create failed (exit {e.returncode}, run_id={run_id})"
             if security_opts:
-                raise RuntimeError(f"{failure} with configured security options") from e
-            raise RuntimeError(failure) from e
+                raise RuntimeError(f"{failure} with configured security options") from None
+            raise RuntimeError(failure) from None
 
         # Register container for cancellation
         try:
@@ -797,24 +844,6 @@ class DockerRunner:
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS:
             baseline_cpu_sec = None
 
-        # Stream logs via docker logs -f
-        log_bytes_local = 0
-        def _pump_logs():
-            nonlocal log_bytes_local
-            try:
-                p = subprocess.Popen(["docker", "logs", "-f", cid], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                log_bytes_local = drain_process_output(
-                    p,
-                    lambda chunk: hub.publish_stdout(run_id, chunk, max_log),
-                    lambda chunk: hub.publish_stderr(run_id, chunk, max_log),
-                )
-                p.wait(timeout=5)
-            except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as _:
-                return
-
-        tlog = threading.Thread(target=_pump_logs, daemon=True)
-        tlog.start()
-
         # If interactive, start stdin pump using docker exec to forward bytes to PID 1 stdin
         stdin_thread = None
         if interactive:
@@ -885,6 +914,7 @@ class DockerRunner:
 
         # Wait for container to finish
         timeout_sec = spec.timeout_sec or 300
+        follower = self._start_logs(run_id, cid, hub, max_log)
         try:
             waited = subprocess.run(["docker", "wait", cid], capture_output=True, text=True, timeout=timeout_sec)
             try:
@@ -904,9 +934,11 @@ class DockerRunner:
 
             # Kill, compute stats, then remove
             with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.check_call(["docker", "kill", cid])
+                subprocess.check_call(["docker", "kill", cid], timeout=5)
             exit_code = None
             finished = datetime.utcnow()
+            if follower is not None:
+                follower.finish()
             # CPU time: prefer cgroup delta if baseline captured; use pre-kill snapshot first
             final_cpu: int | None = prekill_cpu
             if final_cpu is None:
@@ -945,10 +977,13 @@ class DockerRunner:
             if not _remove_container():
                 return _unconfirmed_backend_status()
             raise RuntimeError(f"docker wait failed: {exc}") from exc
+        finally:
+            if follower is not None:
+                follower.finish()
+                with self._active_lock:
+                    if self._active_logs.get(run_id) is follower:
+                        self._active_logs.pop(run_id)
 
-        # Join logs thread
-        with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
-            tlog.join(timeout=1)
         # Ensure stdin thread is finished as well
         if stdin_thread is not None:
             with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
@@ -983,7 +1018,7 @@ class DockerRunner:
                         with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                             shutil.rmtree(host_ws, ignore_errors=True)
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Artifact collection failed: {e}")
+            logger.debug("Artifact collection failed run_id={}, error={}", run_id, type(e).__name__)
 
         phase = RunPhase.completed if exit_code == 0 else RunPhase.failed
         msg = "Docker execution finished" if exit_code == 0 else f"Docker execution failed (exit={exit_code})"
@@ -991,7 +1026,7 @@ class DockerRunner:
         try:
             total_log = int(get_hub().get_log_bytes(run_id))
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-            total_log = int(log_bytes_local)
+            total_log = follower.total if follower is not None else 0
         art_bytes = 0
         try:
             if artifacts_map:

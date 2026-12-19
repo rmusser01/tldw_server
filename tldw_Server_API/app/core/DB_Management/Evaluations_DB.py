@@ -24,11 +24,18 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import (
+    DELETE_SCORE_INPUTS,
+    DELETE_SCORE_RUNS,
+    SCORE_TABLES,
+    ensure_score_tables,
+    update_score_run,
+)
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestDefinitionConflict,
     EmbeddingsABTestConfig,
 )
+from tldw_Server_API.app.core.DB_Management.evaluation_creation import CREATE_RECEIPTS_DDL, RECEIPT_RLS_DDL
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
@@ -390,18 +397,8 @@ class EvaluationsDatabase:
         return backend.backend_type if backend else BackendType.SQLITE
 
     def _resolve_backend(self) -> tuple[Optional[DatabaseBackend], bool]:
-        try:
-            cfg = load_comprehensive_config()
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-
-        try:
-            backend = get_content_backend(cfg)
-        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-            return None, False
-        if backend is None:
-            return None, False
-        return backend, backend.backend_type == BackendType.POSTGRESQL
+        backend = get_content_backend(load_comprehensive_config())
+        return backend, backend is not None and backend.backend_type == BackendType.POSTGRESQL
 
     def _backend_target_key(self, backend: Optional[DatabaseBackend]) -> str | None:
         return backend_target_key(backend)
@@ -657,6 +654,8 @@ class EvaluationsDatabase:
                 """
             )
 
+            cursor.execute(CREATE_RECEIPTS_DDL)
+
             # Embeddings A/B test tables
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtests (
@@ -670,7 +669,7 @@ class EvaluationsDatabase:
                     notes TEXT
                 )
             """)
-            cursor.execute(SCORE_RUNS_DDL)
+            ensure_score_tables(cursor.execute)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
                     arm_id TEXT PRIMARY KEY,
@@ -1140,7 +1139,10 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
-            + SCORE_RUNS_DDL
+            + CREATE_RECEIPTS_DDL
+            + ";\n"
+            + RECEIPT_RLS_DDL
+            + ";\n".join(SCORE_TABLES)
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
         )
@@ -1214,24 +1216,32 @@ class EvaluationsDatabase:
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO evaluations (id, name, description, eval_type, eval_spec,
-                                       dataset_id, created_by, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                eval_id,
-                name,
-                description,
-                eval_type,
-                json.dumps(eval_spec),
-                dataset_id,
-                created_by,
-                json.dumps(metadata) if metadata else None
-            ))
+            self.insert_evaluation(cursor, eval_id, name, description, eval_type, eval_spec, dataset_id, created_by, metadata)
             conn.commit()
 
         logger.info(f"Created evaluation: {eval_id}")
         return eval_id
+
+    @staticmethod
+    def insert_evaluation(
+        cursor: Any, eval_id: str, name: str, description: str | None, eval_type: str,
+        eval_spec: dict[str, Any], dataset_id: str | None, created_by: str | None, metadata: dict[str, Any] | None,
+    ) -> None:
+        """Insert on the caller's Evaluations transaction."""
+        cursor.execute("""
+            INSERT INTO evaluations (id, name, description, eval_type, eval_spec,
+                                   dataset_id, created_by, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            eval_id,
+            name,
+            description,
+            eval_type,
+            json.dumps(eval_spec),
+            dataset_id,
+            created_by,
+            json.dumps(metadata) if metadata else None
+        ))
 
     def get_evaluation(self, eval_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get evaluation by ID"""
@@ -1684,7 +1694,14 @@ class EvaluationsDatabase:
                 """,
                 (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
             ).fetchone()
-            if not donor or not collection_exists(donor["collection_name"]):
+            # A concurrent refresh must not substitute a different shape or evidence after validation.
+            if not donor or donor["dimensions"] != candidate["dimensions"]:
+                return None
+            if dimensions is not None and dimensions != donor["dimensions"]:
+                return None
+            if any(self._json_maybe(donor[key]) != self._json_maybe(candidate[key]) for key in ("metadata_json", "stats_json")):
+                return None
+            if not collection_exists(donor["collection_name"]):
                 return None
             if donor["arm_id"] == arm_id:
                 conn.execute(
@@ -2106,6 +2123,25 @@ class EvaluationsDatabase:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
 
+    def bind_abtest_score_inputs(self, test_id: str, run_key: str, identity: str, owner: str) -> bool:
+        """Pin arm identities before scoring. Legacy partial scores have no provable input identity."""
+        with self._abtest_collection_transaction(owner) as conn:
+            conn.execute(
+                """INSERT INTO embedding_abtest_score_inputs (test_id, run_key, identity_json)
+                   SELECT test_id, run_key, ? FROM embedding_abtest_score_runs
+                   WHERE test_id = ? AND run_key = ? AND NOT completed
+                   AND NOT EXISTS (
+                       SELECT 1 FROM embedding_abtest_results
+                       WHERE test_id = ? AND substr(result_id, 1, ?) = ?
+                   ) ON CONFLICT (test_id, run_key) DO NOTHING""",
+                (identity, test_id, run_key, test_id, len(run_key), run_key),
+            )
+            row = conn.execute(
+                "SELECT identity_json FROM embedding_abtest_score_inputs WHERE test_id = ? AND run_key = ?",
+                (test_id, run_key),
+            ).fetchone()
+            return bool(row and row["identity_json"] == identity)
+
     def get_abtest_run_scores(self, test_id: str, result_prefix: str) -> list[dict[str, Any]]:
         """Load measured pairs from one scoring execution without their retrieval payloads."""
         if self._abtest_store:
@@ -2237,6 +2273,7 @@ class EvaluationsDatabase:
 
     def _delete_abtest_rows(self, conn, test_id: str, delete_idempotency: bool, owner: str | None) -> int:
         """Delete children first for historic foreign keys without ON DELETE CASCADE."""
+        conn.execute(DELETE_SCORE_INPUTS, (test_id,))
         conn.execute(DELETE_SCORE_RUNS, (test_id,))
         children = conn.execute("DELETE FROM embedding_abtest_results WHERE test_id = ?", (test_id,)).rowcount
         children += conn.execute("DELETE FROM embedding_abtest_queries WHERE test_id = ?", (test_id,)).rowcount
@@ -2524,21 +2561,29 @@ class EvaluationsDatabase:
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO evaluation_runs (id, eval_id, status, target_model, config, webhook_url)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                run_id,
-                eval_id,
-                "pending",
-                target_model,
-                json.dumps(config) if config else None,
-                webhook_url
-            ))
+            self.insert_run(cursor, run_id, eval_id, target_model, config, webhook_url)
             conn.commit()
 
         logger.info(f"Created run: {run_id} for evaluation: {eval_id}")
         return run_id
+
+    @staticmethod
+    def insert_run(
+        cursor: Any, run_id: str, eval_id: str, target_model: str | None, config: dict[str, Any] | None,
+        webhook_url: str | None,
+    ) -> None:
+        """Insert on the caller's Evaluations transaction."""
+        cursor.execute("""
+            INSERT INTO evaluation_runs (id, eval_id, status, target_model, config, webhook_url)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            run_id,
+            eval_id,
+            "pending",
+            target_model,
+            json.dumps(config) if config else None,
+            webhook_url
+        ))
 
     def get_run(self, run_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get run by ID"""
@@ -2739,9 +2784,10 @@ class EvaluationsDatabase:
         description: Optional[str],
         created_by: Optional[str],
         metadata: Optional[dict[str, Any]],
+        dataset_id: str | None = None,
     ) -> tuple[str, int]:
         """Insert on the caller's transaction and return the ID and persisted creation version."""
-        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
+        dataset_id = dataset_id or f"dataset_{uuid.uuid4().hex[:12]}"
         cursor.execute("""
             INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING created_at

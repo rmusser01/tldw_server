@@ -111,6 +111,24 @@ export function getVNAssetItemPreview(packId: number, itemId: number, config?: A
   return apiClient.get(`${VN_ASSETS_BASE}/packs/${packId}/items/${itemId}/preview`, { ...config, responseType: 'blob' });
 }
 
+export function uploadVNDerivedAsset(
+  packId: number,
+  source: VNAssetItem,
+  image: Blob,
+  requestKey: string,
+  config: ApiRequestConfig,
+  depthSlotId?: number,
+): Promise<VNAssetItem> {
+  const form = new FormData();
+  form.set('slot_id', String(depthSlotId ?? source.slot_id));
+  form.set('variant_index', String(depthSlotId ? 0 : source.variant_index));
+  form.set('idempotency_key', requestKey);
+  if (depthSlotId) form.set('parent_item_id', String(source.id));
+  else form.set('sprite_cutout', 'true');
+  form.set('file', image, depthSlotId ? 'depth' : 'sprite');
+  return apiClient.post(`${VN_ASSETS_BASE}/packs/${packId}/items/upload`, form, config);
+}
+
 export function reviewVNAssetItem(
   packId: number,
   itemId: number,

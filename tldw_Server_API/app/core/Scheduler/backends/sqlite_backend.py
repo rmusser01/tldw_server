@@ -6,7 +6,7 @@ Optimized for development and single-user deployments.
 import asyncio
 import json
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -32,7 +32,7 @@ def _utc_timestamp(value: str) -> Optional[str]:
 class SQLiteBackend(QueueBackend):
     """
     SQLite backend implementation with optimizations:
-    - INSERT OR IGNORE for idempotency
+    - Transactional owner-scoped idempotency
     - 2-query dependency resolution (no N+1)
     - Write-ahead logging for concurrency
     - JSON text for compatibility
@@ -52,7 +52,10 @@ class SQLiteBackend(QueueBackend):
         # Connection pool for read operations
         self._read_pool: list[aiosqlite.Connection] = []
         self._read_pool_size = getattr(config, 'sqlite_pool_size', 5)
-        self._pool_lock = asyncio.Lock()
+        self._pool_changed = asyncio.Condition()
+        self._active_reads = 0
+        self._accepting_reads = False
+        self._lifecycle_lock = asyncio.Lock()
 
         # Separate connection for write operations
         self._write_conn: Optional[aiosqlite.Connection] = None
@@ -74,18 +77,29 @@ class SQLiteBackend(QueueBackend):
 
     @asynccontextmanager
     async def _get_read_connection(self):
-        """Get a connection from the read pool"""
-        async with self._pool_lock:
-            if not self._read_pool:
-                # Fallback to main connection if pool is empty
-                yield self._connection
-            else:
-                conn = self._read_pool.pop()
-                try:
-                    yield conn
-                finally:
-                    # Return connection to pool
+        """Limit active readers without holding the pool lock during SQL."""
+        async with self._pool_changed:
+            try:
+                await self._pool_changed.wait_for(
+                    lambda: not self._accepting_reads or self._active_reads < max(1, self._read_pool_size)
+                )
+            except BaseException:
+                if self._accepting_reads and self._active_reads < max(1, self._read_pool_size):
+                    self._pool_changed.notify()
+                raise
+            if not self._accepting_reads:
+                raise ConnectionError("SQLite read pool is closed")
+            # A disabled pool retains the single, serialized main-connection fallback.
+            conn = self._read_pool.pop() if self._read_pool_size > 0 else self._connection
+            self._active_reads += 1
+        try:
+            yield conn
+        finally:
+            async with self._pool_changed:
+                if self._read_pool_size > 0 and conn is not None:
                     self._read_pool.append(conn)
+                self._active_reads -= 1
+                self._pool_changed.notify()
 
     async def _get_write_connection(self):
         """Get the write connection (no context manager, uses lock directly)"""
@@ -93,9 +107,18 @@ class SQLiteBackend(QueueBackend):
 
     async def connect(self) -> None:
         """Initialize database connections and create schema"""
-        if self._connection:
-            return
+        async with self._lifecycle_lock:
+            if self._accepting_reads:
+                return
+            try:
+                await self._open_connections()
+            except BaseException:
+                await self._close_connections()
+                raise
+            self._accepting_reads = True
 
+    async def _open_connections(self) -> None:
+        """Prepare every connection and the schema before admitting readers."""
         # Ensure directory exists for file-based database
         if self.db_path != ':memory:':
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -143,23 +166,35 @@ class SQLiteBackend(QueueBackend):
             raise ConnectionError(f"SQLite connection failed: {e}") from e
 
     async def disconnect(self) -> None:
-        """Close all database connections"""
-        # Close read pool
-        for conn in self._read_pool:
-            await conn.close()
-        self._read_pool.clear()
+        """Stop admission, wake queued readers, and drain active leases before closing."""
+        async with self._lifecycle_lock:
+            self._accepting_reads = False
+            # Do not let a cancelled shutdown expose partially closed state to connect().
+            cleanup = asyncio.create_task(self._drain_and_close())
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
 
-        # Close write connection
-        if self._write_conn:
-            await self._write_conn.close()
-            self._write_conn = None
-
-        # Close main connection
-        if self._connection:
-            await self._connection.close()
-            self._connection = None
-
+    async def _drain_and_close(self) -> None:
+        """Keep connections alive until the last reader and writer have finished."""
+        async with self._pool_changed:
+            self._pool_changed.notify_all()
+            await self._pool_changed.wait_for(lambda: self._active_reads == 0)
+        async with self._lock:
+            await self._close_connections()
         logger.info("SQLite backend disconnected")
+
+    async def _close_connections(self) -> None:
+        """Attempt every close, including after partial startup or a failed close."""
+        async with AsyncExitStack() as cleanup:
+            for conn in (self._connection, self._write_conn, *self._read_pool):
+                if conn is not None:
+                    cleanup.push_async_callback(conn.close)
+            self._read_pool.clear()
+            self._write_conn = None
+            self._connection = None
 
     async def create_schema(self) -> None:
         """Create database schema (idempotent)"""
@@ -219,11 +254,6 @@ class SQLiteBackend(QueueBackend):
             ON tasks(julianday(scheduled_at))
             WHERE scheduled_at IS NOT NULL AND status = 'queued';
 
-        -- CRITICAL: Unique index for idempotency with INSERT OR IGNORE
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_idempotency
-            ON tasks(idempotency_key)
-            WHERE idempotency_key IS NOT NULL;
-
         -- For efficient keyset pagination during migration
         CREATE INDEX IF NOT EXISTS idx_migration
             ON tasks(id)
@@ -278,6 +308,17 @@ class SQLiteBackend(QueueBackend):
             metadata TEXT
         );
 
+        -- Keep compact receipts across operator queue clearing. Both the receipt
+        -- and task roll back if the rest of this INSERT fails.
+        CREATE TABLE IF NOT EXISTS recurring_task_receipts (task_id TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS reserve_recurring_task BEFORE INSERT ON tasks
+        WHEN CASE WHEN json_valid(NEW.metadata) THEN NEW.id = json_extract(NEW.metadata, '$.recurring_task_id') END
+        BEGIN
+            SELECT RAISE(ABORT, 'recurring task already admitted')
+                WHERE EXISTS (SELECT 1 FROM recurring_task_receipts WHERE task_id = NEW.id);
+            INSERT INTO recurring_task_receipts(task_id) VALUES (NEW.id);
+        END;
+
         -- Schema version for migrations
         CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER PRIMARY KEY,
@@ -289,65 +330,37 @@ class SQLiteBackend(QueueBackend):
         """
 
         async with self._lock:
-            await self._connection.executescript(schema)
-            await self._connection.commit()
+            conn = self._connection
+            if conn is None:
+                raise ConnectionError("SQLite backend is not connected")
+            await conn.executescript(schema)
+            await conn.commit()
 
-            # Backfill metadata column for existing deployments if missing
-            cursor = await self._connection.execute("PRAGMA table_info(tasks)")
-            columns = await cursor.fetchall()
-            column_names = {col[1] for col in columns}
-            if 'metadata' not in column_names:
+        async with self.transaction():
+            # The generated column also scopes pre-existing raw keys without rewriting their rows.
+            cursor = await self._connection.execute("PRAGMA table_xinfo(tasks)")
+            columns = {col[1] for col in await cursor.fetchall()}
+            if "metadata" not in columns:
                 await self._connection.execute("ALTER TABLE tasks ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
-                await self._connection.commit()
+            if "idempotency_owner" not in columns:
+                await self._connection.execute("""
+                    ALTER TABLE tasks ADD COLUMN idempotency_owner TEXT GENERATED ALWAYS AS (
+                        COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.user_id') END, '')
+                    ) VIRTUAL
+                """)
+            await self._connection.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_task_owner_key
+                ON tasks(idempotency_key, idempotency_owner) WHERE idempotency_key IS NOT NULL
+            """)
+            await self._connection.execute("DROP INDEX IF EXISTS idx_idempotency")
+            await self._connection.execute("INSERT OR IGNORE INTO schema_version(version) VALUES (2)")
 
     async def enqueue(self, task: Task) -> str:
-        """Add a task to the queue"""
-        # Check idempotency
-        if task.idempotency_key:
-            existing = await self.fetchval(
-                "SELECT id FROM tasks WHERE idempotency_key = ?",
-                task.idempotency_key
-            )
-            if existing:
-                logger.debug(f"Task with idempotency_key {task.idempotency_key} already exists")
-                return existing
-
-        # Insert task
-        await self.execute("""
-            INSERT INTO tasks (
-                id, queue_name, handler, payload, priority, status,
-                scheduled_at, expires_at, max_retries, retry_count,
-                retry_delay, timeout, depends_on, idempotency_key,
-                created_at, queued_at, payload_ref, metadata
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-            task.id,
-            task.queue_name,
-            task.handler,
-            json.dumps(task.payload) if task.payload else None,
-            task.priority,
-            TaskStatus.QUEUED.value,
-            task.scheduled_at.isoformat() if task.scheduled_at else None,
-            task.expires_at.isoformat() if task.expires_at else None,
-            task.max_retries,
-            task.retry_count,
-            task.retry_delay,
-            task.timeout,
-            json.dumps(task.depends_on) if task.depends_on else None,
-            task.idempotency_key,
-            datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-            datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-            task.payload_ref,
-            json.dumps(task.metadata) if task.metadata else '{}'
-        )
-
-        return task.id
+        """Return the durable ID chosen by the same transaction as a batch admission."""
+        return (await self.bulk_enqueue([task]))[0]
 
     async def bulk_enqueue(self, tasks: list[Task]) -> list[str]:
-        """
-        Efficiently enqueue multiple tasks using INSERT OR IGNORE.
-        This avoids N+1 queries for idempotency checks.
-        """
+        """Insert tasks and resolve all keyed receipts under one SQLite write lock."""
         if not tasks:
             return []
 
@@ -375,24 +388,35 @@ class SQLiteBackend(QueueBackend):
                 json.dumps(task.metadata) if task.metadata else '{}'
             ))
 
-        # Single atomic bulk insert with conflict handling
-        async with self._lock:
-            cursor = await self._connection.executemany("""
-                INSERT OR IGNORE INTO tasks (
+        keys = [(task.idempotency_key, task.idempotency_owner) for task in tasks if task.idempotency_key is not None]
+        async with self.transaction():
+            await self._connection.executemany("""
+                INSERT INTO tasks (
                     id, queue_name, handler, payload, priority, status,
                     scheduled_at, expires_at, max_retries, retry_count,
                     retry_delay, timeout, depends_on, idempotency_key,
                     created_at, queued_at, payload_ref, metadata
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
             """, values)
+            if not keys:
+                return [task.id for task in tasks]
 
-            await self._connection.commit()
+            # Use one bound set regardless of batch size and return only the requested owners.
+            cursor = await self._connection.execute("""
+                SELECT tasks.idempotency_key, tasks.idempotency_owner, tasks.id
+                FROM json_each(?) AS requested JOIN tasks
+                  ON tasks.idempotency_key = json_extract(requested.value, '$[0]')
+                 AND tasks.idempotency_owner = json_extract(requested.value, '$[1]')
+            """, (json.dumps(keys),))
+            canonical = {(key, owner): task_id for key, owner, task_id in await cursor.fetchall()}
+            return [
+                canonical[task.idempotency_key, task.idempotency_owner] if task.idempotency_key is not None else task.id
+                for task in tasks
+            ]
 
-            inserted_count = cursor.rowcount
-            logger.info(f"Bulk inserted {inserted_count} tasks (duplicates ignored)")
-
-            # Return IDs of tasks (SQLite doesn't tell us which were ignored)
-            return [task.id for task in tasks]
+    async def _has_occurrence_receipt(self, task_id: str) -> bool:
+        return bool(await self.fetchval("SELECT 1 FROM recurring_task_receipts WHERE task_id = ?", task_id))
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """
@@ -646,12 +670,14 @@ class SQLiteBackend(QueueBackend):
             return await self._row_to_task(row)
         return None
 
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
-        """Get task ID by idempotency key"""
-        return await self.fetchval(
-            "SELECT id FROM tasks WHERE idempotency_key = ?",
-            idempotency_key
-        )
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
+        """Get the scoped task, or an unambiguous legacy lookup when the owner is omitted."""
+        if owner_id is not None:
+            return await self.fetchval(
+                "SELECT id FROM tasks WHERE idempotency_key = ? AND idempotency_owner = ?", idempotency_key, owner_id
+            )
+        rows = await self.fetch("SELECT id FROM tasks WHERE idempotency_key = ? LIMIT 2", idempotency_key)
+        return rows[0]["id"] if len(rows) == 1 else None
 
     async def update_task(self, task: Task) -> bool:
         """Update task"""

@@ -1,8 +1,10 @@
 """Reading digest recovery through the scheduler and authenticated owner-scoped routes."""
 
 import asyncio
+from datetime import datetime, timezone
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -484,5 +486,124 @@ async def test_shared_postgres_pool_timeout_keeps_existing_timers(pg_restricted_
         assert registered(scheduler) == original
         await scheduler._rescan_once()
         assert set(registered(scheduler)) == {(1, "active")}
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_recurring_rescan_preserves_digest_objects_without_history_writes(stores, monkeypatch):
+    scheduler, dbs, _ = stores
+    seed(dbs[22], [("digest", "research", True)])
+    await scheduler.start()
+    try:
+        first = registered(scheduler)[22, "digest"]
+        due = first.next_run_time
+        writes = Mock(wraps=dbs[22].record_reading_digest_timer_page)
+        monkeypatch.setattr(dbs[22], "record_reading_digest_timer_page", writes)
+        await scheduler._rescan_once()
+        writes.assert_not_called()
+        assert registered(scheduler)[22, "digest"] is first and first.next_run_time == due
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+async def test_recurring_rescan_only_updates_changed_reminders(stores, monkeypatch):
+    from tldw_Server_API.app.services import reminders_scheduler as reminders
+    from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
+
+    _, dbs, _ = stores
+    db = dbs[22]
+    scheduler = reminders._RemindersScheduler()
+    monkeypatch.setattr(scheduler, "_get_db", dbs.__getitem__)
+    monkeypatch.setattr(reminders, "local_schedule_stores", lambda _: ScheduleStoreInventory({22}))
+
+    def create(kind="recurring"):
+        return db.create_reminder_task(
+            title="Review", body=None, schedule_kind=kind, timezone="UTC",
+            run_at="2090-05-04T09:00:00.123456Z" if kind == "one_time" else None,
+            cron=CRON if kind == "recurring" else None,
+        )
+
+    recurring, once, edit, disable, delete = create(), create("one_time"), create(), create(), create()
+    await scheduler.start()
+    try:
+        aps = scheduler._aps
+        jobs = {job.id: (job, job.next_run_time) for job in aps.get_jobs()}
+        assert set(jobs) == {recurring, once, edit, disable, delete}
+        writes = Mock(wraps=db.update_reminder_task)
+        monkeypatch.setattr(db, "update_reminder_task", writes)
+        await scheduler._rescan_once()
+        writes.assert_not_called()
+        for sid, (job, due) in jobs.items():
+            assert aps.get_job(sid) is job and job.next_run_time == due
+
+        # APS advances recurring jobs before the callback claims the previous slot.
+        # A rescan in that gap must leave the pending claim intact.
+        prior = db.get_reminder_task(recurring).next_run_at
+        aps.modify_job(recurring, next_run_time=datetime(2090, 1, 1, tzinfo=timezone.utc))
+        await scheduler._rescan_once()
+        assert db.get_reminder_task(recurring).next_run_at == prior
+        writes.assert_not_called()
+
+        db.update_reminder_task(disable, {"enabled": False})
+        db.delete_reminder_task(delete)
+        db.update_reminder_task(edit, {"cron": "0 9 * * *"})
+        db.update_reminder_task(once, {"run_at": "2090-05-04T09:00:00.123457Z"})
+        db.update_reminder_task(recurring, {"title": "Review again"})
+        new = create()
+        writes.reset_mock()
+        await scheduler._rescan_once()
+        assert {job.id for job in aps.get_jobs()} == {recurring, once, edit, new}
+        assert aps.get_job(recurring) is jobs[recurring][0]
+        assert aps.get_job(once).next_run_time.microsecond == 123457
+        assert aps.get_job(edit).next_run_time.hour == 9
+        assert sorted(call.args[0] for call in writes.call_args_list) == sorted([edit, once, new])
+
+        db.update_reminder_task(edit, {"cron": "1-59/5 9 * * *"})
+        await scheduler._rescan_once()
+        original = aps.get_job(edit)
+        db.update_reminder_task(edit, {"cron": "1-59/7 9 * * *"})
+        await scheduler._rescan_once()
+        assert aps.get_job(edit) is not original
+        at = datetime(2030, 1, 1, 9, 2, tzinfo=timezone.utc)
+        assert aps.get_job(edit).trigger.get_next_fire_time(None, at).minute == 8
+    finally:
+        await scheduler.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("advanced", [False, True])
+async def test_changed_reminder_retries_failed_due_time_without_replacing_timer(stores, monkeypatch, advanced):
+    """A failed edit must not leave the old due time attached to the new trigger."""
+    from tldw_Server_API.app.services import reminders_scheduler as reminders
+    from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
+
+    _, dbs, _ = stores
+    db = dbs[22]
+    scheduler = reminders._RemindersScheduler()
+    monkeypatch.setattr(scheduler, "_get_db", dbs.__getitem__)
+    monkeypatch.setattr(reminders, "local_schedule_stores", lambda _: ScheduleStoreInventory({22}))
+    task_id = db.create_reminder_task(
+        title="Review", body=None, schedule_kind="one_time", timezone="UTC",
+        run_at="2090-05-04T09:00:00Z", cron=None,
+    )
+    await scheduler.start()
+    try:
+        previous = db.get_reminder_task(task_id).next_run_at
+        db.update_reminder_task(task_id, {"run_at": "2090-05-03T09:00:00Z"})
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "update_reminder_task", Mock(side_effect=DatabaseError("busy")))
+            await scheduler._rescan_once()
+        job = scheduler._aps.get_job(task_id)
+        due = job.next_run_time.isoformat()
+        assert previous != due
+        assert db.get_reminder_task(task_id).next_run_at == previous
+        if advanced:
+            # A different worker has advanced the stored slot since the failure.
+            db.update_reminder_task(task_id, {"next_run_at": STAMP})
+        await scheduler._rescan_once()
+        assert scheduler._aps.get_job(task_id) is job
+        assert db.get_reminder_task(task_id).next_run_at == (STAMP if advanced else due)
     finally:
         await scheduler.stop()

@@ -360,7 +360,9 @@ def test_message_store_metadata_and_citations_roundtrip(db):
     metadata_map = store.get_message_metadata_map([first_message_id, second_message_id, "missing-id"])
     assert sorted(metadata_map.keys()) == sorted([first_message_id, second_message_id])
 
-    # get_conversation_citations not yet extracted to MessageStore — tested via CharactersRAGDB directly
+    citations = store.get_conversation_citations(conversation_id)
+    assert [doc["message_ids"] for doc in citations] == [[first_message_id, second_message_id], [first_message_id]]
+    assert db["db"].get_conversation_citations(conversation_id) == citations
 
 
 def test_message_store_rag_context_helpers_latest_and_since(db):
