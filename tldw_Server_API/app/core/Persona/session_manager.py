@@ -695,6 +695,16 @@ class SessionManager:
                 "turns": turns,
             }
 
+    @property
+    def max_sessions_per_user(self) -> int:
+        """Upper bound for the matching connection-local session cache."""
+        return self._max_sessions_per_user
+
+    @property
+    def session_ttl_seconds(self) -> int:
+        """Idle lifetime shared with per-socket state."""
+        return self._session_ttl_seconds
+
 
 _singleton: SessionManager | None = None
 

@@ -44,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.audio_schemas import (
 )
 from tldw_Server_API.app.core.Audio.error_payloads import _maybe_debug_details
 from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC, EXPECTED_REDIS_EXC
+from tldw_Server_API.app.core.Audio.speech_model_lifetime import prepare_speech_resource, release_speech_resource
 from tldw_Server_API.app.core.Audio.streaming_exceptions import QuotaExceeded
 from tldw_Server_API.app.core.Audio.streaming_service import (
     CHAT_HISTORY_MAX_MESSAGES,
@@ -59,8 +60,10 @@ from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     INTERNAL_CHAT_SETTINGS_KEYS,
 )
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
-    await_bounded_daemon_with_timeout,
-    await_owned_worker,
+    await_bounded_daemon_with_timeout as await_bounded_daemon_with_timeout,
+)
+from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    await_owned_worker as await_owned_worker,
 )
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     PROVIDER_STREAM_ERROR_MESSAGES,
@@ -272,6 +275,7 @@ async def _await_child_task(task: Any) -> None:
         logger.debug("audio child task failed error_type={}", type(exc).__name__)
 
 AUDIO_STREAM_FACTORY_TIMEOUT_SECONDS = 300.0
+AUDIO_CHAT_SPEECH_LOAD_TIMEOUT_SECONDS = 30.0
 AUDIO_STREAM_ITERATOR_TIMEOUT_SECONDS = 5.0
 AUDIO_STREAM_NEXT_TIMEOUT_SECONDS = 300.0
 AUDIO_STREAM_CLOSE_TIMEOUT_SECONDS = 0.05
@@ -1787,6 +1791,32 @@ def _resolve_voice_chat_session_id(
     return session_id, persistence_session_id
 
 
+async def _report_chat_model_error(
+    stream: Any, config: Any, request_id: str, stt_metrics_provider: str, exc: Exception,
+) -> None:
+    """Preserve the structured failure response for unavailable or timed-out speech models."""
+    emit_stt_error_total(
+        endpoint="audio.chat.stream",
+        provider=stt_metrics_provider,
+        reason="model_unavailable",
+    )
+    logger.error("Streaming transcriber init failed error_type={}", type(exc).__name__)
+    if stream:
+        data_payload = {
+            "model": config.model,
+            "variant": getattr(config, "model_variant", None),
+            "request_id": request_id,
+        }
+        details = _maybe_debug_details(exc)
+        if details:
+            data_payload["details"] = details
+        await stream.error(
+            "model_unavailable",
+            "Failed to initialize streaming transcriber",
+            data=data_payload,
+        )
+
+
 @ws_router.websocket("/chat/stream")
 async def websocket_audio_chat_stream(
     websocket: WebSocket,
@@ -1884,6 +1914,8 @@ async def websocket_audio_chat_stream(
     active_turn_cancelled = False
     active_turn_task: Optional[asyncio.Task] = None
     active_tts_sender_task: Optional[asyncio.Task] = None
+    transcriber: Any = None
+    loaded_detector: Any = None
     turn_sequence = 0
     acquired_stream = False
 
@@ -2116,32 +2148,15 @@ async def websocket_audio_chat_stream(
 
         # Initialize STT transcriber + VAD gate
         try:
-            TranscriberCls = _load_audio_streaming_unified_attr("UnifiedStreamingTranscriber")
-            transcriber = TranscriberCls(config)
-            transcriber.initialize()
+            transcriber = await prepare_speech_resource(
+                lambda: _load_audio_streaming_unified_attr("UnifiedStreamingTranscriber")(config),
+                initialize=True,
+                timeout=AUDIO_CHAT_SPEECH_LOAD_TIMEOUT_SECONDS,
+            )
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
             stt_request_status = "model_unavailable"
             stt_session_close_reason = "error"
-            emit_stt_error_total(
-                endpoint="audio.chat.stream",
-                provider=stt_metrics_provider,
-                reason="model_unavailable",
-            )
-            logger.error(f"Streaming transcriber init failed: {exc}", exc_info=True)
-            if _outer_stream:
-                data_payload = {
-                    "model": config.model,
-                    "variant": getattr(config, "model_variant", None),
-                    "request_id": request_id,
-                }
-                details = _maybe_debug_details(exc)
-                if details:
-                    data_payload["details"] = details
-                await _outer_stream.error(
-                    "model_unavailable",
-                    "Failed to initialize streaming transcriber",
-                    data=data_payload,
-                )
+            await _report_chat_model_error(_outer_stream, config, request_id, stt_metrics_provider, exc)
             return
 
         turn_detector: Optional[Any] = None
@@ -2166,15 +2181,19 @@ async def websocket_audio_chat_stream(
         if config.enable_vad:
             try:
                 vad_status = "fail_open"
-                SileroCls = _load_audio_streaming_unified_attr("SileroTurnDetector")
-                turn_detector = SileroCls(
-                    sample_rate=config.sample_rate,
-                    enabled=True,
-                    vad_threshold=config.vad_threshold,
-                    min_silence_ms=config.vad_min_silence_ms,
-                    turn_stop_secs=config.vad_turn_stop_secs,
-                    min_utterance_secs=config.vad_min_utterance_secs,
+                loaded_detector = await prepare_speech_resource(
+                    lambda: _load_audio_streaming_unified_attr("SileroTurnDetector")(
+                        sample_rate=config.sample_rate,
+                        enabled=True,
+                        vad_threshold=config.vad_threshold,
+                        min_silence_ms=config.vad_min_silence_ms,
+                        turn_stop_secs=config.vad_turn_stop_secs,
+                        min_utterance_secs=config.vad_min_utterance_secs,
+                    ),
+                    initialize=False,
+                    timeout=AUDIO_CHAT_SPEECH_LOAD_TIMEOUT_SECONDS,
                 )
+                turn_detector = loaded_detector
                 if not turn_detector.available:
                     vad_warning_sent = True
                     await _send_vad_warning(
@@ -3482,6 +3501,13 @@ async def websocket_audio_chat_stream(
             active_turn_task.cancel()
         if active_tts_sender_task is not None and not active_tts_sender_task.done():
             active_tts_sender_task.cancel()
+        # The last turn resets its transcriber in finally. Do not release it concurrently.
+        if active_turn_task is not None and not active_turn_task.done():
+            await asyncio.gather(active_turn_task, return_exceptions=True)
+        if transcriber is not None:
+            await asyncio.to_thread(release_speech_resource, transcriber, "cleanup")
+        if loaded_detector is not None:
+            await asyncio.to_thread(release_speech_resource, loaded_detector, "reset")
         if stt_session_started:
             _stt_metrics.emit_stt_session_end_total(
                 provider=stt_metrics_provider,

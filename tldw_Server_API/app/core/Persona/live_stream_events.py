@@ -84,8 +84,10 @@ def _api_key_scope_allows(st: PersonaLiveStream, required_scope: Any) -> bool:
 
 def _next_ws_event_meta(st: PersonaLiveStream, session_id: str) -> dict[str, Any]:
     sid = _normalize_ws_identifier(session_id, fallback=st.default_session_id)
-    seq = st.ws_event_seq_by_session[sid]
-    st.ws_event_seq_by_session[sid] += 1
+    # Rejection notices for unknown IDs must not allocate per-session state.
+    seq = st.ws_event_seq_by_session.get(sid, 0)
+    if sid == st.default_session_id or sid in st.active_sessions:
+        st.ws_event_seq_by_session[sid] = seq + 1
     metadata = {
         "session_id": sid,
         "timestamp_ms": int(time.time() * 1000),
