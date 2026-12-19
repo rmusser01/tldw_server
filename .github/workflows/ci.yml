@@ -1296,6 +1296,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_search_boundaries.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
@@ -3121,6 +3122,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_search_boundaries.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
@@ -4665,6 +4667,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_provider_override_store_boundary.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_search_boundaries.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
