@@ -311,6 +311,11 @@ With `reuse_existing` enabled, each arm can reuse a collection from the same own
 
 The SQLite-to-PostgreSQL evaluations migration copies each score run with its input identity. Using `--skip-table` for `embedding_abtests`, `embedding_abtest_score_runs` or `embedding_abtest_score_inputs` keeps the entire destination A/B test family intact. Replacing a parent would otherwise delete its dependent scores or receipts. Other evaluation tables still migrate.
 
+Both limits in `config.limits` are optional. Deployment quotas still apply to the full submitted definition.
+
+- `max_docs` selects the first N entries in `media_ids` before reading any content. Missing and blank documents consume their positions. Collection reuse, document counts and hybrid filtering use the remaining IDs. A bounded run fails if no usable document remains. In test mode only, omitting IDs can supply up to N synthetic documents from query text.
+- `timeout_s` sets one elapsed-time budget per execution attempt, covering validation, reads, embedding, retrieval, reranking and significance. Expiry marks the test `failed` without a job retry. In-flight asynchronous model calls receive cancellation. Synchronous work can finish its current operation before detecting expiry. An expired build discards its unpublished vectors and keeps earlier complete arms available. Completion-only cleanup runs after successful scoring.
+
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
 

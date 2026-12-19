@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -24,11 +25,22 @@ class CorpusSnapshot:
     digest: str
 
 
-def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, user_id: str) -> CorpusSnapshot:
+def load_snapshot(
+    config: EmbeddingsABTestConfig,
+    media_db: MediaDbReadLike,
+    user_id: str,
+    *,
+    before_read: Callable[[], object] | None = None,
+) -> CorpusSnapshot:
     """Read and digest each source once, independent of arm count and selection order."""
     texts = []
     manifest: list[tuple[object, ...]] = []
-    for mid in sorted(set(config.media_ids)):
+    maximum = config.limits.max_docs if config.limits else None
+    # Select the requested prefix before deduplication. Missing sources consume their slots.
+    selected = sorted(set(config.media_ids)) if maximum is None else list(dict.fromkeys(config.media_ids[:maximum]))
+    for mid in selected:
+        if before_read is not None:
+            before_read()
         item = media_db.get_media_by_id(mid)
         if not item or item.get("deleted") or item.get("is_trash"):
             manifest.append((mid, "missing"))
@@ -36,7 +48,7 @@ def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, use
         raw = item.get("content")
         content = raw.get("content") if isinstance(raw, dict) else raw
         revision = [str(item.get(k) or "") for k in ("uuid", "version", "version_id", "content_hash")]
-        if not content:
+        if not content or (maximum is not None and not str(content).strip()):
             manifest.append((mid, "empty", revision))
             continue
         text = str(content)
@@ -45,10 +57,16 @@ def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, use
 
     # Never substitute synthetic queries for a deleted or unavailable selection.
     if not config.media_ids and env_flag_enabled("TESTING"):
-        for index, query in enumerate(config.queries):
+        for index, query in enumerate(config.queries[:maximum]):
+            if maximum is not None and not query.text.strip():
+                continue
             mid = 100000 + index
             texts.append((mid, query.text))
             manifest.append((mid, "synthetic", hashlib.sha256(query.text.encode()).hexdigest()))
+    if maximum is not None:
+        # Reordered selections with the same effective corpus share one snapshot.
+        texts.sort()
+        manifest.sort()
     return CorpusSnapshot(tuple(texts), _digest([str(user_id), manifest]))
 
 
