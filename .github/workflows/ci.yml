@@ -2047,6 +2047,7 @@ jobs:
               tldw_Server_API/tests/Services/test_main_reload_ownership.py
               tldw_Server_API/tests/Services/test_openapi_contracts.py
               tldw_Server_API/tests/Services/test_router_groups_contract.py
+              tldw_Server_API/tests/Services/test_minimal_optional_router_contract.py
           - name: platform-services-main-pollers
             paths: >-
               tldw_Server_API/tests/Services/test_main_shutdown_job_pollers.py
@@ -3787,6 +3788,7 @@ jobs:
               tldw_Server_API/tests/Services/test_main_reload_ownership.py
               tldw_Server_API/tests/Services/test_openapi_contracts.py
               tldw_Server_API/tests/Services/test_router_groups_contract.py
+              tldw_Server_API/tests/Services/test_minimal_optional_router_contract.py
           - name: platform-services-main-pollers
             paths: >-
               tldw_Server_API/tests/Services/test_main_shutdown_job_pollers.py
@@ -5325,6 +5327,7 @@ jobs:
               tldw_Server_API/tests/Services/test_main_reload_ownership.py
               tldw_Server_API/tests/Services/test_openapi_contracts.py
               tldw_Server_API/tests/Services/test_router_groups_contract.py
+              tldw_Server_API/tests/Services/test_minimal_optional_router_contract.py
           - name: platform-services-main-pollers
             paths: >-
               tldw_Server_API/tests/Services/test_main_shutdown_job_pollers.py
