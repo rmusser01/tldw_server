@@ -127,4 +127,3 @@ describe("ConversationBranching integration", () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 })
-

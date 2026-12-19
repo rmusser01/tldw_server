@@ -90,4 +90,3 @@ describe("executeKeyboardShortcuts", () => {
     expect(event.stopPropagation).not.toHaveBeenCalled()
   })
 })
-
