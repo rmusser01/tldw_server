@@ -42,6 +42,7 @@ GUARDED_TEST_SEAM_KEYS = _TEST_FLAG_KEYS + (
     "ENABLE_ADMIN_E2E_TEST_MODE",  # mounts the AuthNZ seed/reset test-support router
     "EVALUATIONS_TEST_DB_PATH",  # one evaluations DB for every user
     "JOBS_TEST_NOW_EPOCH",  # freezes the Jobs lease clock
+    "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK",  # lets admin webhooks deliver to loopback targets
 )
 GUARDED_TEST_SEAM_PREFIXES = ("RG_TEST_",)
 # Seams whose consumers use the raw value (a key, a URL, a path, an epoch), so any

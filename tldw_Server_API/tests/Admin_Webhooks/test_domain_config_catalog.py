@@ -308,13 +308,10 @@ def test_http_override_is_rejected_in_production() -> None:
 
 
 @pytest.mark.unit
-def test_e2e_loopback_requires_every_test_gate() -> None:
+def test_e2e_loopback_requires_the_http_dev_override() -> None:
     required = {
         "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK": "true",
         "TLDW_ADMIN_WEBHOOKS_ALLOW_HTTP_DEV": "true",
-        "ENABLE_ADMIN_E2E_TEST_MODE": "true",
-        "TEST_MODE": "true",
-        "PYTEST_CURRENT_TEST": "admin-ui-real-backend-e2e",
     }
 
     settings = AdminWebhookSettings.from_environment(required)
@@ -338,9 +335,17 @@ def test_e2e_loopback_is_rejected_in_production() -> None:
                 "ENVIRONMENT": "production",
                 "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK": "true",
                 "TLDW_ADMIN_WEBHOOKS_ALLOW_HTTP_DEV": "true",
-                "ENABLE_ADMIN_E2E_TEST_MODE": "true",
-                "TEST_MODE": "true",
-                "PYTEST_CURRENT_TEST": "admin-ui-real-backend-e2e",
+            }
+        )
+
+
+@pytest.mark.unit
+def test_e2e_loopback_without_http_dev_is_rejected_in_production() -> None:
+    with pytest.raises(ValueError, match="E2E_LOOPBACK"):
+        AdminWebhookSettings.from_environment(
+            {
+                "ENVIRONMENT": "production",
+                "TLDW_ADMIN_WEBHOOKS_E2E_LOOPBACK": "true",
             }
         )
 

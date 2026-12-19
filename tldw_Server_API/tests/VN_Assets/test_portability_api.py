@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
 from tldw_Server_API.app.api.v1.utils import storage_mutations
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_PACK_EXPORT_JOB_TYPE,
@@ -46,6 +47,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import (
     sha256_bytes,
 )
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.app.services import storage_quota_service
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\npreview-api-png"
 
@@ -1054,8 +1056,8 @@ def test_cleanup_interrupted_import_preserves_original_pack_and_removes_expired_
     async def get_storage() -> Storage:
         return storage
 
-    monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
-    monkeypatch.setattr(vn_assets.DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", get_storage)
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
     endpoint = f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup"
     current_user_id["value"] = 43
     assert client.post(endpoint).status_code == 404
@@ -1312,7 +1314,7 @@ def test_cleanup_import_commit_tolerates_expired_preview_oserror_and_preserves_t
     async def failing_expire(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("transient unlink failure")
 
-    monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
+    monkeypatch.setattr(storage_quota_service, "get_storage_service", get_storage)
     monkeypatch.setattr(vn_assets, "_expire_import_preview", failing_expire)
 
     cleanup_resp = client.post(f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup")

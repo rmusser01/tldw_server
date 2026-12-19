@@ -1235,13 +1235,13 @@ async def get_llamacpp_metrics_endpoint(llm_manager: LLMInferenceManager = Depen
         supervisor = getattr(llm_manager, "llamacpp_supervisor", None)
         managed = getattr(supervisor, "metrics", None)
         handler = getattr(llm_manager, "llamacpp", None)
-        get_metrics = getattr(handler, "get_metrics", None) or getattr(llm_manager, "get_metrics", None)
-        if get_metrics is None:
+        metrics_fn = getattr(handler, "get_metrics", None) or getattr(llm_manager, "get_metrics", None)
+        if metrics_fn is None:
             if managed is None:
                 raise _llamacpp_unavailable()
             metrics = {}
         else:
-            metrics = get_metrics()
+            metrics = metrics_fn()
             if inspect.isawaitable(metrics):
                 metrics = await metrics
         if isinstance(metrics, dict):

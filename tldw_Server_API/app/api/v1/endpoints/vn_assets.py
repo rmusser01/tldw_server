@@ -110,7 +110,7 @@ from tldw_Server_API.app.core.VN_Platform.idempotency import (
     canonical_multipart_payload_hash,
     canonical_payload_hash,
 )
-from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+from tldw_Server_API.app.services import storage_quota_service
 
 router = APIRouter(
     prefix="/vn-assets", tags=["vn-assets"], dependencies=[Depends(require_expected_user_if_present)]
@@ -179,12 +179,12 @@ def _service(
 
 
 async def _generated_files_repo() -> AuthnzGeneratedFilesRepo:
-    storage_service = await get_storage_service()
+    storage_service = await storage_quota_service.get_storage_service()
     return await storage_service.get_generated_files_repo()
 
 
 async def _storage_service() -> Any:
-    return await get_storage_service()
+    return await storage_quota_service.get_storage_service()
 
 
 async def _run_generation_operation(
@@ -1920,7 +1920,7 @@ async def cleanup_pack_import_commit(
     try:
         await discard_import_checkpoint(
             service.repo, import_id=import_id, owner_user_id=owner_user_id, abandoned=True,
-            storage=await get_storage_service() if records.get("checkpoint_version") == 1 else None,
+            storage=await _storage_service() if records.get("checkpoint_version") == 1 else None,
         )
     except ImportCleanupConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
