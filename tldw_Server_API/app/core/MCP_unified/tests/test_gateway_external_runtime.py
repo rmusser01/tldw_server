@@ -246,6 +246,21 @@ class BlockingConnectTransport(RecordingExternalTransport):
         self.connected = True
 
 
+class GatedDiscoveryTransport(RecordingExternalTransport):
+    """Hold a connected candidate before publication."""
+
+    def __init__(self) -> None:
+        super().__init__(server_id="research", tools=[ExternalToolDefinition(name="old")])
+        self.discovering = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list_tools(self) -> list[ExternalToolDefinition]:
+        """Let another lifecycle operation run during discovery."""
+        self.discovering.set()
+        await self.release.wait()
+        return await super().list_tools()
+
+
 class BlockingResourceListTransport(RecordingExternalTransport):
     """Fake transport that pauses resource discovery until released."""
 
@@ -1031,6 +1046,422 @@ async def test_external_runtime_start_does_not_block_status_snapshot_during_conn
 
     assert rows["servers"][0]["id"] == "research"
     assert rows["servers"][0]["status"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_stop_during_connect_skips_discovery() -> None:
+    candidate = BlockingConnectTransport(server_id="research")
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: candidate,
+    )
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(candidate.connect_started.wait(), 2)
+    try:
+        assert (await asyncio.wait_for(manager.stop_server("research"), 2))["ok"]
+    finally:
+        candidate.allow_connect.set()
+
+    with pytest.raises(GatewayExternalRuntimeError):
+        await start
+    assert candidate.list_tools_count == 0
+    assert candidate.close_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_stop_invalidates_pending_discovery(shutdown: bool) -> None:
+    candidate = GatedDiscoveryTransport()
+    audit = RecordingAuditStore()
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: candidate,
+        audit_store=audit,
+    )
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(candidate.discovering.wait(), 2)
+    try:
+        stop = manager.stop_all() if shutdown else manager.stop_server("research")
+        assert (await asyncio.wait_for(stop, 2))["ok"]
+    finally:
+        candidate.release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError) as exc:
+        await start
+    assert exc.value.reason_code == "external_server_start_failed"
+    assert candidate.close_count == 1
+    assert await manager.list_virtual_tools() == []
+    assert (await manager.list_runtime_servers())["servers"][0]["status"] == "stopped"
+    assert all(event.payload["reason_code"] != "external_server_started" for event in audit.events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("late_failure", [False, True])
+async def test_latest_start_wins_even_if_first_discovery_finishes_last(restart: bool, late_failure: bool) -> None:
+    first = GatedDiscoveryTransport()
+    first.fail_list = late_failure
+    latest = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="new")])
+    other = RecordingExternalTransport(server_id="docs", tools=[ExternalToolDefinition(name="read")])
+    candidates = iter([first, latest])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server(), _server(id="docs")]),
+        transport_factory=lambda server: other if server.id == "docs" else next(candidates),
+    )
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(first.discovering.wait(), 2)
+    try:
+        assert (await asyncio.wait_for(manager.start_server("docs"), 2))["ok"]
+        replace = manager.restart_server if restart else manager.start_server
+        assert (await asyncio.wait_for(replace("research"), 2))["ok"]
+    finally:
+        first.release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError):
+        await start
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == [
+        "ext.docs.read",
+        "ext.research.new",
+    ]
+    assert all(row["status"] == "healthy" for row in (await manager.list_runtime_servers())["servers"])
+    assert first.close_count == 1
+    assert latest.close_count == other.close_count == 0
+    await manager.stop_all()
+    assert latest.close_count == other.close_count == 1
+
+
+def _gate_close(
+    monkeypatch: pytest.MonkeyPatch, transport: RecordingExternalTransport
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Expose when close starts and let the test control when it finishes."""
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    close = transport.close
+
+    async def delayed_close() -> None:
+        closing.set()
+        await release.wait()
+        await close()
+
+    monkeypatch.setattr(transport, "close", delayed_close)
+    return closing, release
+
+
+@pytest.mark.asyncio
+async def test_stop_during_restart_close_prevents_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    active = RecordingExternalTransport(server_id="research")
+    replacement = RecordingExternalTransport(server_id="research")
+    transports = iter([active, replacement])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: next(transports),
+    )
+    await manager.start_server("research")
+    closing, release = _gate_close(monkeypatch, active)
+    restart = asyncio.create_task(manager.restart_server("research"))
+    await asyncio.wait_for(closing.wait(), 2)
+    try:
+        assert (await asyncio.wait_for(manager.stop_server("research"), 2))["ok"]
+    finally:
+        release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError):
+        await restart
+    assert active.close_count == 1
+    assert replacement.connect_count == 0
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_registry_lookup_prevents_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = InMemoryExternalRegistryStore([_server()])
+    lookup = asyncio.Event()
+    release = asyncio.Event()
+    get_server = registry.get_server
+
+    async def delayed_lookup(server_id: str) -> ExternalServerDefinition | None:
+        lookup.set()
+        await release.wait()
+        return await get_server(server_id)
+
+    monkeypatch.setattr(registry, "get_server", delayed_lookup)
+    candidate = RecordingExternalTransport(server_id="research")
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=lambda _: candidate)
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(lookup.wait(), 2)
+    try:
+        assert (await asyncio.wait_for(manager.stop_all(), 2))["ok"]
+    finally:
+        release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError):
+        await start
+    assert candidate.connect_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["stop", "restart", "shutdown"])
+async def test_reconcile_respects_later_lifecycle_operations_during_registry_lookup(
+    operation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=True), _server(id="docs", auto_start=True)])
+    lookup = asyncio.Event()
+    release = asyncio.Event()
+    list_servers = registry.list_server_definitions
+
+    async def delayed_list() -> list[ExternalServerDefinition]:
+        rows = await list_servers()
+        lookup.set()
+        await release.wait()
+        return rows
+
+    monkeypatch.setattr(registry, "list_server_definitions", delayed_list)
+    created: list[RecordingExternalTransport] = []
+
+    def factory(server: ExternalServerDefinition) -> RecordingExternalTransport:
+        transport = RecordingExternalTransport(server_id=server.id)
+        created.append(transport)
+        return transport
+
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=factory)
+    reconcile = asyncio.create_task(manager.reconcile())
+    await asyncio.wait_for(lookup.wait(), 2)
+    try:
+        if operation == "shutdown":
+            await manager.stop_all()
+        elif operation == "restart":
+            await manager.restart_server("research")
+        else:
+            await manager.stop_server("research")
+    finally:
+        release.set()
+    await reconcile
+
+    expected = {"shutdown": [], "stop": ["docs"], "restart": ["research", "docs"]}
+    assert [transport.server_id for transport in created] == expected[operation]
+    assert all(transport.list_tools_count == 1 for transport in created)
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older_target,newer_target", [(None, "research"), ("research", None)])
+@pytest.mark.parametrize("newer_finishes_first", [False, True])
+async def test_overlapping_reconciles_apply_only_newest_snapshot_per_server(
+    older_target: str | None,
+    newer_target: str | None,
+    newer_finishes_first: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=True), _server(id="docs", auto_start=True)])
+    research = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="lookup")])
+    docs = RecordingExternalTransport(server_id="docs", tools=[ExternalToolDefinition(name="read")])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=registry,
+        transport_factory=lambda server: docs if server.id == "docs" else research,
+    )
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    list_servers = registry.list_server_definitions
+
+    async def delayed_list() -> list[ExternalServerDefinition]:
+        # Capture the older snapshot immediately. Read the newer one on release.
+        if not entered[0].is_set():
+            rows = await list_servers()
+            entered[0].set()
+            await release[0].wait()
+            return rows
+        entered[1].set()
+        await release[1].wait()
+        return await list_servers()
+
+    monkeypatch.setattr(registry, "list_server_definitions", delayed_list)
+    if newer_finishes_first:
+        # An earlier disabled snapshot must not undo the newer refresh.
+        await manager.start_server("research")
+        registry.set_server(_server(enabled=False))
+    older = asyncio.create_task(manager.reconcile(older_target))
+    await asyncio.wait_for(entered[0].wait(), 2)
+    if newer_finishes_first:
+        registry.set_server(_server())
+    newer = asyncio.create_task(manager.reconcile(newer_target))
+    await asyncio.wait_for(entered[1].wait(), 2)
+    try:
+        if newer_finishes_first:
+            release[1].set()
+            await asyncio.wait_for(newer, 2)
+        else:
+            # The older start must not invalidate the newer disabled snapshot.
+            release[0].set()
+            await asyncio.wait_for(older, 2)
+            registry.set_server(_server(enabled=False))
+    finally:
+        for event in release:
+            event.set()
+        await asyncio.gather(older, newer)
+
+    expected = ["ext.docs.read"]
+    if newer_finishes_first:
+        expected.append("ext.research.lookup")
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == expected
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_newer_reconcile_revokes_autostart_during_discovery() -> None:
+    registry = InMemoryExternalRegistryStore([_server(auto_start=True)])
+    candidate = GatedDiscoveryTransport()
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=lambda _: candidate)
+    older = asyncio.create_task(manager.reconcile())
+    await asyncio.wait_for(candidate.discovering.wait(), 2)
+    try:
+        registry.set_server(_server(auto_start=False))
+        assert (await manager.reconcile("research"))["ok"]
+    finally:
+        candidate.release.set()
+        await older
+
+    assert candidate.close_count == 1
+    assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_error", [False, True])
+async def test_late_reconcile_refresh_preserves_newer_catalog(
+    late_error: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = RecordingExternalTransport(server_id="research")
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: transport,
+    )
+    await manager.start_server("research")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def list_tools() -> list[ExternalToolDefinition]:
+        if entered.is_set():
+            return [ExternalToolDefinition(name="new")]
+        entered.set()
+        await release.wait()
+        if late_error:
+            raise RuntimeError("late discovery error")
+        return [ExternalToolDefinition(name="old")]
+
+    monkeypatch.setattr(transport, "list_tools", list_tools)
+    older = asyncio.create_task(manager.reconcile())
+    await asyncio.wait_for(entered.wait(), 2)
+    try:
+        assert (await manager.reconcile("research"))["ok"]
+    finally:
+        release.set()
+        await older
+
+    assert [tool.virtual_name for tool in await manager.list_virtual_tools()] == ["ext.research.new"]
+    assert (await manager.list_runtime_servers())["servers"][0]["status"] == "healthy"
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_reconcile_invalidates_pending_discovery_for_removed_or_disabled_server(deleted: bool) -> None:
+    registry = InMemoryExternalRegistryStore([_server()])
+    candidate = GatedDiscoveryTransport()
+    manager = GatewayExternalRuntimeManager(external_registry_store=registry, transport_factory=lambda _: candidate)
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(candidate.discovering.wait(), 2)
+    try:
+        if deleted:
+            registry.delete_server("research")
+        else:
+            registry.set_server(_server(enabled=False))
+        assert (await asyncio.wait_for(manager.reconcile(), 2))["ok"]
+    finally:
+        candidate.release.set()
+
+    with pytest.raises(GatewayExternalRuntimeError) as exc:
+        await start
+    assert exc.value.reason_code == "external_server_start_failed"
+    assert candidate.close_count == 1
+    assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
+async def test_shutdown_continues_if_one_transport_close_is_cancelled() -> None:
+    class CancelledCloseTransport(RecordingExternalTransport):
+        async def close(self) -> None:
+            await super().close()
+            raise asyncio.CancelledError
+
+    docs = CancelledCloseTransport(server_id="docs")
+    research = RecordingExternalTransport(server_id="research", tools=[ExternalToolDefinition(name="lookup")])
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server(), _server(id="docs")]),
+        transport_factory=lambda server: docs if server.id == "docs" else research,
+    )
+    await manager.start_server("docs")
+    await manager.start_server("research")
+
+    result = await manager.stop_all()
+
+    assert result["errors"]["docs"]["error_type"] == "CancelledError"
+    assert result["stopped_servers"] == 1
+    assert docs.close_count == research.close_count == 1
+    assert await manager.list_virtual_tools() == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_shutdown_drains_active_servers_before_allowing_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    docs = RecordingExternalTransport(server_id="docs")
+    research = RecordingExternalTransport(server_id="research")
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server(), _server(id="docs")]),
+        transport_factory=lambda server: docs if server.id == "docs" else research,
+    )
+    await manager.start_server("docs")
+    await manager.start_server("research")
+    closing, release = _gate_close(monkeypatch, docs)
+    shutdown = asyncio.create_task(manager.stop_all())
+    await asyncio.wait_for(closing.wait(), 2)
+    try:
+        with pytest.raises(GatewayExternalRuntimeError):
+            await asyncio.wait_for(manager.start_server("docs"), 2)
+    finally:
+        shutdown.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await shutdown
+
+    assert docs.close_count == research.close_count == 1
+    assert (await manager.start_server("docs"))["ok"]
+    await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_superseded_start_waits_for_candidate_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    candidate = GatedDiscoveryTransport()
+    manager = GatewayExternalRuntimeManager(
+        external_registry_store=InMemoryExternalRegistryStore([_server()]),
+        transport_factory=lambda _: candidate,
+    )
+    closing, release = _gate_close(monkeypatch, candidate)
+    start = asyncio.create_task(manager.start_server("research"))
+    await asyncio.wait_for(candidate.discovering.wait(), 2)
+    await manager.stop_server("research")
+    candidate.release.set()
+    await asyncio.wait_for(closing.wait(), 2)
+    try:
+        for _ in range(2):
+            start.cancel()
+            await asyncio.sleep(0)  # Deliver each cancellation while close is blocked.
+            assert not start.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+    assert candidate.close_count == 1
 
 
 @pytest.mark.asyncio
