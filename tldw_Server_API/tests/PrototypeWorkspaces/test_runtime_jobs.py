@@ -571,6 +571,7 @@ async def test_branch_session_reports_rejected_queue_transition(repo, prototype_
             actor_user_id=1,
             expires_at="2000-01-01T00:00:00+00:00",
         )
+    assert await repo.list_sessions_for_workspace(workspace["id"]) == []
 
 
 @pytest.mark.asyncio
@@ -664,3 +665,231 @@ async def test_archived_workspace_blocks_snapshot_save(
             prototype_session_id=session["id"],
             snapshot_id="snap_archived_block",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("external", [False, True], ids=["owner", "external"])
+async def test_simultaneous_branch_requests_share_one_queued_session(
+    repo, prototype_db, tmp_path, monkeypatch, external
+):
+    """Hold SQLite's writer until both independent connections attempt their first write."""
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, _ = await _seed_branch_workspace(repo, prototype_db)
+    args = {"prototype_workspace_id": workspace["id"], "request_nonce": "same-request"}
+    if external:
+        actor = await repo.create_shared_actor(
+            prototype_workspace_id=workspace["id"],
+            share_link_id=71,
+            display_name="External reviewer",
+            runtime_policy_profile="locked_collab",
+        )
+        args.update(actor_type="external_collaborator", actor_shared_actor_id=actor["id"], share_link_id=71)
+    else:
+        args.update(actor_type="owner", actor_user_id=1)
+    path = tmp_path / "branch.db"
+    with closing(sqlite3.connect(path)) as seed:
+        prototype_db.backup(seed)
+
+    writes = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    configure = database.configure_sqlite_connection_async
+
+    async def observe_connection(conn, **kwargs):
+        await configure(conn, **kwargs)
+
+        def trace(sql):
+            if sql.lstrip().upper().startswith(("BEGIN IMMEDIATE", "INSERT INTO PROTOTYPE_SESSIONS")):
+                loop.call_soon_threadsafe(writes.put_nowait, id(conn))
+
+        await conn.set_trace_callback(trace)
+
+    async def request():
+        pool = database.DatabasePool(settings=SimpleNamespace())
+        pool.db_path = str(path)
+        pool._initialized = True
+        service = PrototypeWorkspaceService(repo=PrototypeWorkspacesRepo(pool))
+        return await service.create_or_reuse_branch_session(**args)
+
+    monkeypatch.setattr(database, "configure_sqlite_connection_async", observe_connection)
+    with closing(sqlite3.connect(path)) as lock:
+        lock.execute("PRAGMA journal_mode=WAL")
+        lock.execute("BEGIN IMMEDIATE")
+        requests = [asyncio.create_task(request()) for _ in range(2)]
+        try:
+            attempts = {await asyncio.wait_for(writes.get(), 5) for _ in range(2)}
+        finally:
+            lock.rollback()
+        results = await asyncio.gather(*requests)
+        assert len(attempts) == 2
+        assert sorted(row["created"] for row in results) == [False, True]
+        first, second = (row["session"] for row in results)
+        assert first["id"] == second["id"]
+        assert lock.execute("SELECT id, runtime_status FROM prototype_sessions").fetchall() == [(first["id"], "queued")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inactive", ["closed", "failed", "revoked", "expired"])
+async def test_pinned_bootstrap_rejects_inactive_session_and_replacement_gets_new_job(
+    repo, prototype_db, prototype_jobs, inactive
+):
+    from tldw_Server_API.app.core.exceptions import PrototypeTerminalRuntimeError
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base = await _seed_branch_workspace(repo, prototype_db)
+    service = PrototypeWorkspaceService(repo=repo)
+    args = {
+        "prototype_workspace_id": workspace["id"],
+        "actor_type": "owner",
+        "actor_user_id": 1,
+        "request_nonce": "retry-session",
+    }
+
+    async def request():
+        session = (await service.create_or_reuse_branch_session(**args))["session"]
+        job = await prototype_jobs.enqueue_branch_session_bootstrap(
+            **args, prototype_session_id=session["id"], base_snapshot_id=base["id"]
+        )
+        return session["id"], job
+
+    original, first = await request()
+    repeated, second = await request()
+    assert (original, first["id"]) == (repeated, second["id"])
+    if inactive == "revoked":
+        await repo.update_session_state(original, revoked_at=datetime.now(timezone.utc).isoformat())
+    elif inactive == "expired":
+        await repo.update_session_expiry(original, expires_at="2000-01-01T00:00:00Z")
+    else:
+        await repo.update_session_state(original, runtime_status=inactive)
+    replacement, third = await request()
+    assert original != replacement
+    assert first["id"] != third["id"]
+    with pytest.raises(PrototypeTerminalRuntimeError) as exc:
+        await handle_prototype_job(first, service=service)
+    assert exc.value.retryable is False
+    assert (await handle_prototype_job(third, service=service))["session_id"] == replacement
+    assert len(await repo.list_sessions_for_workspace(workspace["id"], include_revoked=True)) == 2
+
+
+@pytest.mark.asyncio
+async def test_legacy_bootstrap_retains_original_base_and_reuses_on_retry(repo, prototype_db):
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base = await _seed_branch_workspace(repo, prototype_db)
+    service = PrototypeWorkspaceService(repo=repo)
+    job = {
+        "job_type": "branch_session_bootstrap",
+        "payload": {
+            "prototype_workspace_id": workspace["id"],
+            "actor_type": "owner",
+            "actor_user_id": 1,
+            "base_snapshot_id": base["id"],
+            "request_nonce": "historic",
+        },
+    }
+    later = await repo.create_snapshot(
+        prototype_workspace_id=workspace["id"],
+        snapshot_id="new-base",
+        created_by_user_id=1,
+    )
+    await repo.update_workspace_state(workspace["id"], canonical_snapshot_id=later["id"])
+    first = await handle_prototype_job(job, service=service)
+    second = await handle_prototype_job(job, service=service)
+    assert first["created"] and not second["created"]
+    assert first["session_id"] == second["session_id"]
+    assert (await repo.get_session(first["session_id"]))["base_snapshot_id"] == base["id"]
+    current = await service.create_or_reuse_branch_session(
+        prototype_workspace_id=workspace["id"], actor_type="owner", actor_user_id=1
+    )
+    assert current["created"] and current["session"]["base_snapshot_id"] == later["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        {"prototype_session_id": None},
+        {"prototype_session_id": " "},
+        {"prototype_session_id": "missing-session"},
+        {"actor_user_id": None},
+        {"actor_user_id": True},
+        {"actor_user_id": 1.5},
+        {"actor_type": "internal_collaborator", "actor_user_id": 2},
+        {"share_link_id": 71},
+        {"base_snapshot_id": None},
+        {"base_snapshot_id": "other-base"},
+    ],
+)
+async def test_pinned_job_cannot_select_another_branch_or_create_one(repo, prototype_db, mismatch):
+    from tldw_Server_API.app.core.exceptions import PrototypeJobPayloadError, PrototypeTerminalRuntimeError
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base = await _seed_branch_workspace(repo, prototype_db)
+    service = PrototypeWorkspaceService(repo=repo)
+    owner = await service.create_or_reuse_branch_session(
+        prototype_workspace_id=workspace["id"], actor_type="owner", actor_user_id=1
+    )
+    reviewer = await service.create_or_reuse_branch_session(
+        prototype_workspace_id=workspace["id"], actor_type="internal_collaborator", actor_user_id=2
+    )
+    assert owner["session"]["id"] != reviewer["session"]["id"]
+    job = {
+        "job_type": "branch_session_bootstrap",
+        "payload": {
+            "prototype_workspace_id": workspace["id"],
+            "prototype_session_id": owner["session"]["id"],
+            "actor_type": "owner",
+            "actor_user_id": 1,
+            "base_snapshot_id": base["id"],
+            **mismatch,
+        },
+    }
+    with pytest.raises((PrototypeTerminalRuntimeError, PrototypeJobPayloadError)) as exc:
+        await handle_prototype_job(job, service=service)
+    assert exc.value.retryable is False
+    rows = await repo.list_sessions_for_workspace(workspace["id"], include_revoked=True)
+    assert {row["id"] for row in rows} == {owner["session"]["id"], reviewer["session"]["id"]}
+
+
+@pytest.mark.asyncio
+async def test_pinned_external_job_does_not_round_share_link_id(repo, prototype_db):
+    from tldw_Server_API.app.core.exceptions import PrototypeJobPayloadError
+    from tldw_Server_API.app.core.Prototype_Workspaces.jobs_worker import handle_prototype_job
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base = await _seed_branch_workspace(repo, prototype_db)
+    actor = await repo.create_shared_actor(
+        prototype_workspace_id=workspace["id"],
+        share_link_id=71,
+        display_name="External reviewer",
+        runtime_policy_profile="locked_collab",
+    )
+    service = PrototypeWorkspaceService(repo=repo)
+    identity = {
+        "prototype_workspace_id": workspace["id"],
+        "actor_type": "external_collaborator",
+        "actor_shared_actor_id": actor["id"],
+        "share_link_id": 71,
+    }
+    branch = await service.create_or_reuse_branch_session(**identity)
+    job = {
+        "job_type": "branch_session_bootstrap",
+        "payload": {
+            **identity,
+            "prototype_session_id": branch["session"]["id"],
+            "base_snapshot_id": base["id"],
+            "share_link_id": 71.5,
+        },
+    }
+    with pytest.raises(PrototypeJobPayloadError, match="share_link_id") as exc:
+        await handle_prototype_job(job, service=service)
+    assert exc.value.retryable is False
