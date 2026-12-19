@@ -1,4 +1,5 @@
 import React from "react";
+import { chatToolStateOwned } from "@/utils/chat-tool-state";
 import { useStorage } from "@plasmohq/storage/hook";
 
 type LogE2EDebug = (
@@ -30,6 +31,7 @@ export const usePromptPersistence = ({
 
   // Storage → Zustand sync
   React.useEffect(() => {
+    if (chatToolStateOwned()) return;
     if (
       !hydratedSystemPromptFromStorageRef.current &&
       storedSystemPrompt &&
@@ -62,6 +64,7 @@ export const usePromptPersistence = ({
 
   // Zustand → Storage sync
   React.useEffect(() => {
+    if (chatToolStateOwned()) return;
     const nextValue = selectedSystemPrompt ?? null;
     if (nextValue === storedSystemPromptRef.current) {
       return;

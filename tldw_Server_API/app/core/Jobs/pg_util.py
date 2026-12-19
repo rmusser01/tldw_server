@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import threading
+from collections.abc import MutableMapping
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
-# Cache negotiation results per host:port signature to avoid repeated probes
-_NEGOTIATED_OPTIONS_CACHE: dict[str, str] = {}
+from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
+
+# Only remember which candidate succeeded, never the DSN, password or caller options.
+_NEGOTIATED_OPTIONS_CACHE: MutableMapping[bytes, int] = LRUCache(maxsize=256)
+_OPTIONS_CACHE_LOCK = threading.Lock()
 
 
 def normalize_pg_dsn(
@@ -54,14 +60,12 @@ def _replace_options(dsn: str, options: str | None) -> str:
     return urlunparse(p._replace(query=new_query))
 
 
-def _dsn_signature(dsn: str) -> str:
-    try:
-        p = urlparse(dsn)
-        host = p.hostname or ""
-        port = p.port or 5432
-        return f"{host}:{port}"
-    except Exception:
-        return dsn
+def _dsn_signature(dsn: str, fallbacks: tuple[str | None, ...]) -> bytes:
+    """Distinguish connection targets and fallback policies, ignoring query order."""
+    parts = urlparse(dsn)
+    query = sorted(parse_qsl(parts.query, keep_blank_values=True))
+    canonical = urlunparse(parts._replace(query=urlencode(query)))
+    return hashlib.sha256(repr((canonical, fallbacks)).encode()).digest()
 
 
 def negotiate_pg_dsn(
@@ -82,7 +86,7 @@ def negotiate_pg_dsn(
         2) statement + lock
         3) statement only
         4) no options
-    - Cache the negotiated `options` per host:port to avoid repeated probes.
+    - Cache the successful candidate for each normalized connection request.
     - If psycopg is unavailable, return the normalized DSN.
     """
     if not dsn or not dsn.strip().lower().startswith("postgres"):
@@ -96,10 +100,13 @@ def negotiate_pg_dsn(
         idle_in_xact_timeout_ms=idle_in_xact_timeout_ms,
     )
 
-    sig = _dsn_signature(base)
-    cached = _NEGOTIATED_OPTIONS_CACHE.get(sig)
+    statement = f"-c statement_timeout={int(max(1, statement_timeout_ms))}"
+    fallbacks = (f"{statement} -c lock_timeout={int(max(1, lock_timeout_ms))}", statement, None)
+    sig = _dsn_signature(base, fallbacks)
+    with _OPTIONS_CACHE_LOCK:
+        cached = _NEGOTIATED_OPTIONS_CACHE.get(sig)
     if cached is not None:
-        return _replace_options(base, cached or None)
+        return base if cached == 0 else _replace_options(base, fallbacks[cached - 1])
 
     try:
         import psycopg  # type: ignore
@@ -113,42 +120,19 @@ def negotiate_pg_dsn(
         except Exception as e:  # pragma: no cover - specific to env
             return False, str(e)
 
-    ok, err = _try_connect(base)
-    if ok:
-        q = dict(parse_qsl(urlparse(base).query))
-        _NEGOTIATED_OPTIONS_CACHE[sig] = q.get("options", "")
-        return base
-
-    # Only attempt downgrades for GUC-related errors or server complaints
-    err_lc = (err or "").lower()
-    if "unrecognized configuration parameter" not in err_lc and "invalid value for parameter" not in err_lc:
-        # Connectivity/auth/other error; return normalized DSN
-        return base
-
-    # Progressive fallback candidates
-    (
-        f"-c statement_timeout={int(max(1, statement_timeout_ms))} "
-        f"-c lock_timeout={int(max(1, lock_timeout_ms))} "
-        f"-c idle_in_transaction_session_timeout={int(max(1, idle_in_xact_timeout_ms))}"
-    )
-    opts_stmt_lock = (
-        f"-c statement_timeout={int(max(1, statement_timeout_ms))} "
-        f"-c lock_timeout={int(max(1, lock_timeout_ms))}"
-    )
-    opts_stmt_only = f"-c statement_timeout={int(max(1, statement_timeout_ms))}"
-    candidates: list[str | None] = [opts_stmt_lock, opts_stmt_only, None]
-
-    for opt in candidates:
-        trial = _replace_options(base, opt)
-        ok2, err2 = _try_connect(trial)
-        if ok2:
-            _NEGOTIATED_OPTIONS_CACHE[sig] = opt or ""
+    # Probe outside the lock so a slow server cannot stall other callers.
+    trial = base
+    for index in range(len(fallbacks) + 1):
+        if index:
+            trial = _replace_options(base, fallbacks[index - 1])
+        ok, error = _try_connect(trial)
+        if ok:
+            with _OPTIONS_CACHE_LOCK:
+                _NEGOTIATED_OPTIONS_CACHE[sig] = index
             return trial
-        err_lc2 = (err2 or "").lower()
-        # If error no longer about config parameter, break early
-        if "unrecognized configuration parameter" not in err_lc2 and "invalid value for parameter" not in err_lc2:
+        message = error.lower()
+        if "unrecognized configuration parameter" not in message and "invalid value for parameter" not in message:
             break
 
-    # Could not negotiate; return the base DSN (fast-fail still applied)
-    _NEGOTIATED_OPTIONS_CACHE[sig] = dict(parse_qsl(urlparse(base).query)).get("options", "")
+    # A failed probe tells us nothing reusable about server capabilities.
     return base

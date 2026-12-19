@@ -91,6 +91,28 @@ last reviewer disconnects, outstanding permission requests resolve as cancelled.
 - New event consumer: add the consumer under `consumers/`, wire it to the event bus path, and cover fanout plus redaction behavior in `tests/Agent_Client_Protocol/`.
 - New permission behavior: update `governance_filter.py`, `tool_gate.py`, `permission_decision_service.py`, ACP endpoint tests, and MCP runner tests if tools are surfaced through MCP.
 
+## Webhook delivery and retries
+
+The ACP webhook receiver verifies the provider signature and owner on every
+request, including retries. Each trigger admits up to 60 distinct deliveries
+in a sliding minute. Set `ACP_WEBHOOK_MAX_PER_MINUTE` to a positive integer
+to override that limit on all replicas. Excess new deliveries receive HTTP 429.
+
+Receipts in the shared ACP sessions database (schema 20) last five minutes.
+All replicas must use the same SQLite file (`ACP_SESSIONS_DB_PATH`) and the
+same Scheduler queue for this guarantee. Separate copies do not coordinate.
+Upgrade replicas together because older binaries refuse newer schemas.
+
+GitHub delivery IDs identify retries, with the verified signature as fallback.
+Slack and generic deliveries use the verified timestamp-bound signature, so
+re-signing a message with a different timestamp counts as a new delivery.
+The receipt stores a digest of this identity and an opaque Scheduler key.
+A completed retry returns the original task ID. An in-flight retry receives
+HTTP 503. Failed submissions can retry immediately in the original rate slot.
+After 60 seconds an abandoned claim can be retried with the same Scheduler key.
+The next admission prunes expired receipts across triggers. Deleting a trigger
+removes its receipts.
+
 ## Extension Points
 
 - Add a new runner transport by starting with `adapters/base.py`, `stdio_adapter.py`, and `mcp_transport.py`.

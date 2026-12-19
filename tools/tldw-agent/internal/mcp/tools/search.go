@@ -1,13 +1,13 @@
 package tools
 
 import (
-	"bufio"
+	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tldw/tldw-agent/internal/config"
 	"github.com/tldw/tldw-agent/internal/types"
@@ -91,16 +91,22 @@ func (t *SearchTools) Grep(args map[string]interface{}) (*types.ToolResult, erro
 
 	matches := []GrepMatch{}
 	filesSearched := 0
+	tooLarge, unreadable := 0, 0
 
 	for _, searchPath := range searchPaths {
+		if len(matches) >= maxResults {
+			break
+		}
 		absPath, err := t.session.ResolvePath(searchPath)
 		if err != nil {
-			continue // Skip invalid paths
+			unreadable++
+			continue
 		}
 
 		err = filepath.WalkDir(absPath, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				return nil // Skip entries we can't access
+				unreadable++
+				return nil
 			}
 
 			// Skip directories
@@ -131,10 +137,16 @@ func (t *SearchTools) Grep(args map[string]interface{}) (*types.ToolResult, erro
 
 			// Search file
 			fileMatches, err := t.searchFile(path, re, maxResults-len(matches))
-			if err != nil {
-				return nil // Skip files we can't read
+			switch {
+			case errors.Is(err, errFileTooLarge):
+				tooLarge++
+			case err != nil:
+				unreadable++
+			default:
+				filesSearched++
 			}
 
+			// Preserve matches already observed if a later read failed.
 			// Convert paths to relative
 			root := t.session.Root()
 			for i := range fileMatches {
@@ -143,7 +155,6 @@ func (t *SearchTools) Grep(args map[string]interface{}) (*types.ToolResult, erro
 			}
 
 			matches = append(matches, fileMatches...)
-			filesSearched++
 
 			// Stop if we have enough matches
 			if len(matches) >= maxResults {
@@ -153,54 +164,42 @@ func (t *SearchTools) Grep(args map[string]interface{}) (*types.ToolResult, erro
 			return nil
 		})
 		if err != nil && err != filepath.SkipAll {
-			continue
+			unreadable++
 		}
 	}
 
 	return &types.ToolResult{
 		OK: true,
 		Data: map[string]interface{}{
-			"matches":        matches,
-			"total_matches":  len(matches),
-			"files_searched": filesSearched,
-			"truncated":      len(matches) >= maxResults,
+			"matches":            matches,
+			"total_matches":      len(matches),
+			"files_searched":     filesSearched,
+			"skipped_too_large":  tooLarge,
+			"skipped_unreadable": unreadable,
+			"truncated":          len(matches) >= maxResults,
 		},
 	}, nil
 }
 
 // searchFile searches a single file for the pattern.
 func (t *SearchTools) searchFile(path string, re *regexp.Regexp, maxMatches int) ([]GrepMatch, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	if maxMatches <= 0 {
+		return nil, nil
 	}
-	defer file.Close()
-
 	var matches []GrepMatch
-	scanner := bufio.NewScanner(file)
-	lineNum := 0
-
-	for scanner.Scan() {
-		lineNum++
-		line := scanner.Text()
-
-		// Find all matches in line
-		locs := re.FindAllStringIndex(line, -1)
-		for _, loc := range locs {
-			if len(matches) >= maxMatches {
-				return matches, nil
-			}
-
+	_, err := scanTextFile(path, t.config.Workspace.MaxFileSizeBytes, func(lineNum int, line string) bool {
+		for _, loc := range re.FindAllStringIndex(line, maxMatches-len(matches)) {
 			// Truncate preview if too long
 			preview := line
 			if len(preview) > 200 {
-				start := loc[0] - 50
-				if start < 0 {
-					start = 0
+				start := max(0, loc[0]-50)
+				end := min(len(line), loc[1]+50)
+				// Regex indices are byte offsets. Trim only the surrounding context.
+				for start < loc[0] && !utf8.RuneStart(line[start]) {
+					start++
 				}
-				end := loc[1] + 50
-				if end > len(line) {
-					end = len(line)
+				for end < len(line) && end > loc[1] && !utf8.RuneStart(line[end]) {
+					end--
 				}
 				preview = line[start:end]
 				if start > 0 {
@@ -218,9 +217,9 @@ func (t *SearchTools) searchFile(path string, re *regexp.Regexp, maxMatches int)
 				Preview: preview,
 			})
 		}
-	}
-
-	return matches, scanner.Err()
+		return len(matches) < maxMatches
+	})
+	return matches, err
 }
 
 // Glob finds files matching a glob pattern.

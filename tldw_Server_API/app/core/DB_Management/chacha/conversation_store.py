@@ -266,11 +266,8 @@ class ConversationStore:
         settings document. Version ``0`` means the caller observed no settings row.
         """
         try:
-            if conn is None:
-                self._ensure_conversation_settings_table()
             payload = json.dumps(settings)
-            transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
-            with transaction as transaction_conn:
+            with self._ctx.savepoint_transaction(conn=conn) as transaction_conn:
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
                     locked = transaction_conn.execute(
                         """
@@ -375,7 +372,6 @@ class ConversationStore:
     def get_conversation_settings(self, conversation_id: str) -> dict[str, Any] | None:
         """Fetch settings, returning None only for a missing row; raise on read failure."""
         try:
-            self._ensure_conversation_settings_table()
             cursor = self._ctx.execute_query(
                 "SELECT settings_json, settings_version, last_modified "
                 "FROM conversation_settings WHERE conversation_id = ?",
@@ -410,7 +406,6 @@ class ConversationStore:
         if not unique_ids:
             return settings_by_conversation_id
         try:
-            self._ensure_conversation_settings_table()
             for chunk_start in range(0, len(unique_ids), 500):
                 chunk = unique_ids[chunk_start:chunk_start + 500]
                 placeholders = ",".join("?" * len(chunk))
@@ -418,6 +413,7 @@ class ConversationStore:
                     "SELECT conversation_id, settings_json, settings_version, last_modified "
                     f"FROM conversation_settings WHERE conversation_id IN ({placeholders})",  # nosec B608 - placeholders only; values bound
                     tuple(chunk),
+                    read_only=True,
                 )
                 rows = cursor.fetchall()
                 for row in rows:
@@ -1594,7 +1590,7 @@ class ConversationStore:
         normalized_workspace_id = self._ctx.normalize_nullable_text(workspace_id)
         normalized_scope, normalized_workspace_id = self._normalize_scope(scope_type, normalized_workspace_id)
         query = (
-            f"SELECT COUNT(1) FROM conversations WHERE client_id = ? AND character_id = ? AND {deleted_clause} "  # nosec B608
+            f"SELECT COUNT(1) AS cnt FROM conversations WHERE client_id = ? AND character_id = ? AND {deleted_clause} "  # nosec B608
             "AND scope_type = ?"
         )
         params: list[Any] = [client_id, character_id, normalized_scope]
@@ -1604,12 +1600,7 @@ class ConversationStore:
         try:
             cursor = self._ctx.execute_query(query, tuple(params))
             row = cursor.fetchone()
-            if row is None:
-                return 0
-            try:
-                return int(row[0])
-            except (TypeError, KeyError, IndexError):
-                return int(row.get("COUNT(1)") or row.get("count") or 0)
+            return int(row["cnt"]) if row is not None else 0
         except CharactersRAGDBError as exc:
             logger.error(
                 f"Database error counting conversations for client_id {client_id} and character_id {character_id}: {exc}"

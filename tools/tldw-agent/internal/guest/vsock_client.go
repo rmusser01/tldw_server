@@ -9,12 +9,19 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"sync"
+	"syscall"
 	"time"
 )
 
 const defaultGuestVersion = "dev"
 
-var errGuestConnectionClosed = errors.New("guest transport connection closed")
+const (
+	defaultHandshakeTimeout = 5 * time.Second
+	defaultReconnectDelay   = 250 * time.Millisecond
+	maxReconnectDelay       = 2 * time.Second
+	maxTransportRetries     = 3
+)
 
 type VSockClientConfig struct {
 	VMID             string
@@ -56,40 +63,88 @@ func ShouldUseVSockMode() bool {
 	return os.Getenv("TLDW_AGENT_GUEST_HOST_VSOCK_PORT") != ""
 }
 
+// Run reconnects a ready guest without replaying any command from a lost stream.
 func (c *VSockClient) Run(ctx context.Context, server *Server) error {
 	reconnect := false
+	failures := 0
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-
-		conn, err := c.dialer.Dial(ctx, c.cfg.HostPort)
-		if err != nil {
-			return err
-		}
-
-		reader, err := c.primeConnection(ctx, conn, server, reconnect)
-		if err != nil {
-			_ = conn.Close()
-			return err
-		}
-
-		err = server.ServeStream(reader, conn)
-		_ = conn.Close()
-		if err != nil {
-			return err
-		}
-
-		reconnect = true
+		ready, err := c.runConnection(ctx, server, reconnect)
+		reconnect = reconnect || ready
 		if ctx.Err() != nil {
-			return nil
+			if reconnect && errors.Is(ctx.Err(), context.Canceled) {
+				return nil
+			}
+			return ctx.Err()
+		}
+
+		delay := c.cfg.ReconnectDelay
+		if delay <= 0 {
+			delay = defaultReconnectDelay
+		}
+		// Clean EOF after ready is a normal host reconnect. A protocol rejection
+		// or an exhausted setup deadline must surface to the guest supervisor.
+		if err == nil {
+			failures = 0
+		} else {
+			if !transientVSockError(err) || failures >= maxTransportRetries {
+				return err
+			}
+			delay = min(delay, maxReconnectDelay) << failures
+			failures++
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(c.cfg.ReconnectDelay):
+		case <-time.After(min(delay, maxReconnectDelay)):
 		}
 	}
+}
+
+func transientVSockError(err error) bool {
+	for _, cause := range []error{
+		io.EOF, io.ErrUnexpectedEOF, io.ErrClosedPipe, syscall.EPIPE, syscall.EINTR,
+		syscall.ECONNRESET, syscall.ECONNABORTED, syscall.ECONNREFUSED, syscall.ENOTCONN,
+		syscall.ETIMEDOUT, syscall.EHOSTUNREACH, syscall.ENETUNREACH,
+	} {
+		if errors.Is(err, cause) {
+			return true
+		}
+	}
+	return false
+}
+
+// runConnection owns one descriptor. Close wakes blocked I/O on both net.Pipe
+// and the nonblocking Linux socket registered with Go's runtime poller.
+func (c *VSockClient) runConnection(ctx context.Context, server *Server, reconnect bool) (bool, error) {
+	timeout := c.cfg.HandshakeTimeout
+	if timeout <= 0 {
+		timeout = defaultHandshakeTimeout
+	}
+	setup, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := c.dialer.Dial(setup, c.cfg.HostPort)
+	if err != nil {
+		return false, err
+	}
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
+	defer closeConn()
+	stopSetup := context.AfterFunc(setup, closeConn)
+	reader, err := c.primeConnection(setup, conn, server, reconnect)
+	stopSetup()
+	if setup.Err() != nil {
+		return false, setup.Err()
+	}
+	if err != nil {
+		return false, err
+	}
+	cancel()
+
+	stop := context.AfterFunc(ctx, closeConn)
+	defer stop()
+	return true, server.ServeStream(reader, conn)
 }
 
 func (c *VSockClient) primeConnection(
@@ -248,8 +303,8 @@ func loadVSockClientConfigFromEnv() (VSockClientConfig, error) {
 		HostPort:         uint32(port),
 		WorkspaceRoot:    workspaceRoot,
 		GuestVersion:     guestVersion,
-		ReconnectDelay:   250 * time.Millisecond,
-		HandshakeTimeout: 5 * time.Second,
+		ReconnectDelay:   defaultReconnectDelay,
+		HandshakeTimeout: defaultHandshakeTimeout,
 	}, nil
 }
 

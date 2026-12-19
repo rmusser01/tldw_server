@@ -43,7 +43,7 @@
 - Configuration (env or config file `monitoring.*`)
   - Topic monitor:
     - `MONITORING_WATCHLISTS_FILE`: path to watchlists JSON (default `tldw_Server_API/Config_Files/monitoring_watchlists.json`).
-    - `MONITORING_ALERTS_DB`: path to alerts SQLite DB (default `Databases/monitoring_alerts.db`).
+    - `MONITORING_ALERTS_DB` selects the SQLite file shared by the alert writer, monitoring API and admin actions. The default is `Databases/monitoring_alerts.db`. Use an absolute path or a path with a directory relative to the project root. Bare filenames are invalid. If the project root cannot be resolved, set an absolute path.
     - A watchlist header and its rules commit together. Reload applies all validated definitions and requested removals in one transaction. A failed reload keeps the active definitions. An explicitly empty list can prune every eligible watchlist.
     - `TOPIC_MONITOR_MAX_SCAN_CHARS`: max scanned characters per text (default `200000`).
     - `TOPIC_MONITOR_DEDUP_SECONDS`: duplicate suppression window (default `300`).
@@ -54,6 +54,8 @@
     - `MONITORING_NOTIFY_WEBHOOK_URL`: optional webhook URL.
     - `MONITORING_NOTIFY_DIGEST_MODE`: `immediate|hourly|daily` (default `immediate`).
     - Optional email (Phase 1 best‑effort): `MONITORING_NOTIFY_SMTP_HOST`, `MONITORING_NOTIFY_SMTP_PORT`, `MONITORING_NOTIFY_SMTP_STARTTLS`, `MONITORING_NOTIFY_SMTP_USER`, `MONITORING_NOTIFY_SMTP_PASSWORD`, `MONITORING_NOTIFY_EMAIL_TO`, `MONITORING_NOTIFY_EMAIL_FROM`.
+    - By default, topic alert email requires STARTTLS. The SMTP server certificate must match the configured host and chain to a trusted authority. If the upgrade fails, the worker makes up to three attempts and skips login and delivery on each failed attempt.
+    - Set `MONITORING_NOTIFY_SMTP_STARTTLS=false` only for an explicitly trusted plaintext relay. This allows both credentials and alert details to travel unencrypted. An unrecognized option keeps STARTTLS enabled.
 
 - Concurrency & Performance
   - RLocks protect in‑memory watchlists and DB operations; scanning is bounded by `_max_scan_chars`.

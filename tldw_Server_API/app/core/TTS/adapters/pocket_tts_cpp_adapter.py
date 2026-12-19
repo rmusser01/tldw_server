@@ -25,14 +25,16 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import parse_bool
+from ..waveform_streamer import run_writer_io, stream_audio_chunks
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse
 from .pocket_tts_cpp_runtime import (
-    PROVIDER_KEY,
     PROVIDER_MANAGED_VOICE_TOKEN_KEY,
     VALID_PRECISIONS,
     build_cli_command,
+    discard_cli_stdout,
     probe_cli_streaming_incremental,
     resolve_provider_managed_voice_path,
+    supervise_cli,
     validate_runtime_assets,
 )
 
@@ -209,34 +211,26 @@ class PocketTTSCppAdapter(TTSAdapter):
                 profile=self.profile,
             )
 
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+            async with supervise_cli(command) as (process, audio_stream):
+                try:
+                    async with asyncio.timeout(self.timeout):
+                        if use_stdout:
+                            stdout = await audio_stream.read()
+                        else:
+                            await discard_cli_stdout(audio_stream)
+                        returncode = await process.wait()
+                except TimeoutError as exc:
+                    raise TTSTimeoutError(
+                        "Timed out waiting for PocketTTS.cpp CLI output",
+                        provider=self.PROVIDER_KEY,
+                        details={"timeout_seconds": self.timeout},
+                    ) from exc
 
-            try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout)
-            except asyncio.TimeoutError as exc:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                with contextlib.suppress(Exception):
-                    await process.communicate()
-                raise TTSTimeoutError(
-                    "Timed out waiting for PocketTTS.cpp CLI output",
-                    provider=self.PROVIDER_KEY,
-                    details={"timeout_seconds": self.timeout},
-                ) from exc
-
-            if process.returncode != 0:
-                stderr_text = stderr.decode("utf-8", errors="ignore").strip()
+            if returncode != 0:
                 raise TTSGenerationError(
                     "PocketTTS.cpp CLI exited with an error",
                     provider=self.PROVIDER_KEY,
-                    details={
-                        "returncode": process.returncode,
-                        "stderr": stderr_text,
-                    },
+                    details={"returncode": returncode},
                 )
 
             if use_stdout:
@@ -265,7 +259,7 @@ class PocketTTSCppAdapter(TTSAdapter):
                 model=request.model or self.PROVIDER_KEY,
                 metadata={"transport": transport},
             )
-        except (TTSValidationError, TTSModelNotFoundError, TTSUnsupportedFormatError, TTSTimeoutError):
+        except (TTSValidationError, TTSModelNotFoundError, TTSUnsupportedFormatError, TTSTimeoutError, TTSGenerationError):
             raise
         except Exception as exc:
             logger.error(
@@ -384,7 +378,7 @@ class PocketTTSCppAdapter(TTSAdapter):
                     "PocketTTS.cpp CLI streaming probe failed; exception_type={}",
                     _safe_exception_label(exc),
                 )
-                self._cli_streaming_supported = False
+                # Keep the probe uncached on transport errors or timeouts.
                 return False
             finally:
                 self._cli_stream_probe_voice_path = None
@@ -442,28 +436,19 @@ class PocketTTSCppAdapter(TTSAdapter):
                 verbose=self.verbose,
                 profile=self.profile,
             )
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
             writer = StreamingAudioWriter(
                 format=request.format.value,
                 sample_rate=self.DEFAULT_SAMPLE_RATE,
                 channels=1,
             )
             remainder = bytearray()
-            try:
-                if process.stdout is None:
-                    raise TTSGenerationError(
-                        "PocketTTS.cpp CLI stdout stream is unavailable",
-                        provider=self.PROVIDER_KEY,
-                    )
-
+            async with contextlib.AsyncExitStack() as stack:
+                stack.callback(writer.close)
+                process, audio_stream = await stack.enter_async_context(supervise_cli(command))
                 while True:
                     try:
-                        chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=self.timeout)
-                    except asyncio.TimeoutError as exc:
+                        chunk = await asyncio.wait_for(audio_stream.read(4096), timeout=self.timeout)
+                    except TimeoutError as exc:
                         raise TTSTimeoutError(
                             "Timed out waiting for PocketTTS.cpp CLI stream chunk",
                             provider=self.PROVIDER_KEY,
@@ -471,13 +456,13 @@ class PocketTTSCppAdapter(TTSAdapter):
                         ) from exc
                     if not chunk:
                         break
-                    data = self._write_stream_chunk(chunk, remainder, writer)
-                    if data:
+                    pcm = await run_writer_io(self._convert_stream_chunk, chunk, remainder)
+                    async for data in stream_audio_chunks(writer, pcm):
                         yield data
 
                 try:
-                    _, stderr = await asyncio.wait_for(process.communicate(), timeout=self.timeout)
-                except asyncio.TimeoutError as exc:
+                    await asyncio.wait_for(process.wait(), timeout=self.timeout)
+                except TimeoutError as exc:
                     raise TTSTimeoutError(
                         "Timed out waiting for PocketTTS.cpp CLI stream completion",
                         provider=self.PROVIDER_KEY,
@@ -485,53 +470,39 @@ class PocketTTSCppAdapter(TTSAdapter):
                     ) from exc
 
                 if process.returncode != 0:
-                    stderr_text = stderr.decode("utf-8", errors="ignore").strip()
                     raise TTSGenerationError(
                         "PocketTTS.cpp CLI streaming exited with an error",
                         provider=self.PROVIDER_KEY,
-                        details={"returncode": process.returncode, "stderr": stderr_text},
+                        details={"returncode": process.returncode},
                     )
 
-                tail = writer.write_chunk(finalize=True)
-                if tail:
+                async for tail in stream_audio_chunks(writer, finalize=True):
                     yield tail
-            except asyncio.CancelledError:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                raise
-            finally:
-                writer.close()
-                if process.returncode is None:
-                    with contextlib.suppress(ProcessLookupError):
-                        process.kill()
-                    with contextlib.suppress(Exception):
-                        await process.communicate()
 
         return stream()
 
-    def _write_stream_chunk(
+    def _convert_stream_chunk(
         self,
         raw_chunk: bytes,
         remainder: bytearray,
-        writer: StreamingAudioWriter,
-    ) -> bytes:
+    ) -> np.ndarray | None:
         if not raw_chunk:
-            return b""
+            return None
 
         remainder.extend(raw_chunk)
         usable = len(remainder) - (len(remainder) % 4)
         if usable <= 0:
-            return b""
+            return None
 
         pcm_bytes = bytes(remainder[:usable])
         del remainder[:usable]
         audio = np.frombuffer(pcm_bytes, dtype=np.dtype("<f4")).astype(np.float32, copy=False)
 
         if audio.size == 0:
-            return b""
+            return None
 
         audio_i16 = self._audio_normalizer.normalize(audio, target_dtype=np.int16)
-        return writer.write_chunk(audio_i16) or b""
+        return audio_i16
 
     async def _convert_stdout_audio(self, stdout: bytes, target_format: AudioFormat) -> bytes:
         if not stdout:

@@ -154,7 +154,7 @@ export const ParameterPresets: React.FC<Props> = ({
                 )}
               </div>
               {preset.key !== "custom" && (
-                <div className="mt-2 space-y-0.5 text-[10px] text-text-muted">
+                <div className="mt-2 space-y-0.5 text-caption text-text-muted">
                   {formatPresetSettingEntries(preset.settings).map((entry) => (
                     <div key={`${preset.key}-${entry.key}`}>
                       {entry.label}: {entry.value}
@@ -249,7 +249,7 @@ export const ParameterPresetsDropdown: React.FC<Props> = ({
                 {t(`playground:presets.${preset.key}.label`, preset.label)}
               </div>
               {preset.key !== "custom" && (
-                <div className="text-[10px] text-text-subtle">
+                <div className="text-caption text-text-subtle">
                   T:{preset.settings.temperature} P:{preset.settings.topP}
                 </div>
               )}
@@ -258,7 +258,7 @@ export const ParameterPresetsDropdown: React.FC<Props> = ({
         ))}
       </div>
       {currentPreset === "custom" && (
-        <div className="text-[10px] text-text-subtle">
+        <div className="text-caption text-text-subtle">
           {t(
             "playground:presets.custom.hint",
             "Adjust parameters in the settings panel",

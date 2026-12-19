@@ -321,7 +321,7 @@ class TestUnregisterGeneratedFile:
         ]
         mock_repo = AsyncMock()
         mock_repo.bulk_soft_delete = AsyncMock(return_value=[1, 2])
-        mock_repo.get_file_by_id.side_effect = lambda file_id: next(row for row in file_records if row["id"] == file_id)
+        mock_repo.get_files_by_ids.return_value = file_records
         service.get_generated_files_repo = AsyncMock(return_value=mock_repo)
         service.update_usage = AsyncMock()
         service.update_org_usage = AsyncMock()
@@ -346,7 +346,7 @@ class TestUnregisterGeneratedFile:
         ]
         events = []
         repo = AsyncMock()
-        repo.get_file_by_id.side_effect = lambda file_id: next(row for row in records if row["id"] == file_id)
+        repo.get_files_by_ids.return_value = records
         async def lock(**scope):
             events.append(scope)
         async def mutate(file_ids):

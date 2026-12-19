@@ -964,6 +964,29 @@ class CharactersRAGDB:
 
         def add_message(self, msg_data: dict[str, Any], *, conn: Any | None = None) -> str | None: ...
 
+        def insert_or_validate_user_turn(
+            self,
+            conversation_id: str,
+            user_message_id: str,
+            content: str,
+            *,
+            owner_client_id: str,
+            conversation_context: dict[str, Any],
+            history_limit: int = 200,
+        ) -> list[dict[str, Any]]: ...
+
+        def read_history_recovery_messages(
+            self,
+            conversation_id: str,
+            *,
+            owner_client_id: str,
+            owner_key: str,
+            scope: Mapping[str, Any],
+            message_id: str | None = None,
+            limit: int = 50,
+            offset: int = 0,
+        ) -> tuple[list[dict[str, Any]], int]: ...
+
         def append_message_from_sync(
             self,
             *,
@@ -1073,7 +1096,10 @@ class CharactersRAGDB:
 
         def _ensure_conversation_settings_table(self, *, connection: Any | None = None) -> None: ...
 
-        def _ensure_persona_live_voice_session_summaries_table(self, *, connection: Any | None = None) -> None: ...
+        def _ensure_persona_live_voice_session_summaries_table(
+            self, *, connection: Any | None = None, force: bool = False
+        ) -> None: ...
+        def _ensure_persona_setup_events_table(self, *, force: bool = False) -> None: ...
 
         def add_keyword(self, keyword_text: str) -> int | None: ...
 
@@ -1309,12 +1335,14 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 102  # Preserve installed Sync outboxes across both published histories
-    _POSTGRES_SCHEMA_VERSION = 108
+    _CURRENT_SCHEMA_VERSION = 103  # Join the Chat catalog after preserving both Sync outbox histories
+    _POSTGRES_SCHEMA_VERSION = 109
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
         _CHAT_MACROS_SCHEMA_SQL,
+        _CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
+        _CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
         _FTS_CONFIG,
         _FULL_SCHEMA_SQL_V4,
         _HISTORY_PROJECTIONS_SCHEMA_SQL,
@@ -1556,6 +1584,7 @@ class CharactersRAGDB:
         config: ConfigParser | None = None,
         owner_user_id: str | None = None,
         require_existing_sqlite: bool = False,
+        sqlite_preflight: Callable[[Path], None] | None = None,
     ) -> None:
         """
         Initializes the CharactersRAGDB instance.
@@ -1571,6 +1600,7 @@ class CharactersRAGDB:
             owner_user_id: Canonical owner supplied by trusted dependency construction,
                            never request metadata. Defaults to the initial client_id
                            for standalone callers that already use it as their owner.
+            sqlite_preflight: Optional read-only check before opening the resolved SQLite file.
             require_existing_sqlite: Open file-backed SQLite with ``mode=rw`` so
                                      construction cannot create a missing database.
 
@@ -1617,6 +1647,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import (
             ConversationStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
         from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
         from tldw_Server_API.app.core.DB_Management.chacha.keyword_store import (
             KeywordStore,
@@ -1658,6 +1689,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
 
         ctx = self.ctx  # one context, built before the stores that share it
+        self.default_character_state = DefaultCharacterState()
         self.character_store = CharacterStore(self)
         self.conversation_store = ConversationStore(ctx)
         self.native_forks = NativeForkStore(self)
@@ -1702,6 +1734,8 @@ class CharactersRAGDB:
                 raise CharactersRAGDBError(  # noqa: TRY003
                     f"Rejected SQLite directory outside approved roots: {db_parent}"
                 )
+            if sqlite_preflight is not None:
+                sqlite_preflight(self.db_path)
             try:
                 db_parent.mkdir(parents=True, exist_ok=True)
             except OSError as e:
@@ -2618,9 +2652,10 @@ class CharactersRAGDB:
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
 
     @contextlib.contextmanager
-    def savepoint_transaction(self) -> Iterator[Any]:
+    def savepoint_transaction(self, *, conn: Any | None = None) -> Iterator[Any]:
         """Keep one compound operation atomic, including within a caller-owned transaction."""
-        with self.transaction(preserve_existing=True) as conn:
+        transaction = contextlib.nullcontext(conn) if conn is not None else self.transaction(preserve_existing=True)
+        with transaction as conn:
             conn.execute("SAVEPOINT chacha_compound_write")
             try:
                 yield conn
@@ -3114,7 +3149,7 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
-        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema, manuscript_word_counts
         from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
         from tldw_Server_API.app.core.DB_Management.chacha.manuscript_version_schema import (
             ensure_manuscript_version_schema,
@@ -3140,6 +3175,7 @@ class CharactersRAGDB:
             raise NotImplementedError(
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
+        manuscript_word_counts.ensure_manuscript_word_counts(self)
         ensure_document_schema(self)
         ensure_manuscript_version_schema(self)
 
@@ -3182,6 +3218,7 @@ class CharactersRAGDB:
                 )
 
             # If we reach here the core table is missing; attempt to re-initialize.
+            self.default_character_state.invalidate()
             self.close_connection()
             try:
                 self._initialize_schema()
@@ -3221,6 +3258,8 @@ class CharactersRAGDB:
         compatibility helper and catalog check before the final transaction,
         including the shared conversation-table helpers used by PostgreSQL.
         """
+        from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
@@ -3277,6 +3316,9 @@ class CharactersRAGDB:
                                 conn, from_version=current_db_version, target_version=target_version,
                                 initial_version=initial_version,
                             )
+                        ensure_sqlite_review_session_scope(conn)
+                        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                            raise SchemaError("SQLite schema upgrade failed foreign-key verification.")
                 finally:
                     conn.execute("PRAGMA foreign_keys = ON")
         if target_version > 67 and current_db_version == target_version:
@@ -3296,10 +3338,14 @@ class CharactersRAGDB:
             from .chacha.migrations.study_pack_jobs import ensure_sqlite_study_pack_job_receipts
 
             ensure_sqlite_study_pack_job_receipts(conn)
-        self.ensure_message_metadata_table()
-        self._ensure_persona_live_voice_session_summaries_table()
+        self.ensure_message_metadata_table(force=True)
+        self._ensure_persona_live_voice_session_summaries_table(force=True)
+        self._ensure_persona_setup_events_table(force=True)
         self._ensure_conversation_settings_table()
+        if target_version >= 20:
+            self._ensure_skill_registry_table(initialize_sqlite=True)
         self.ensure_chat_grammars_table()
+
         if legacy_target == target_version:
             if target_version >= 85:
                 from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_store import (
@@ -3307,10 +3353,10 @@ class CharactersRAGDB:
                 )
                 verify_persona_transcript_sqlite(conn)
             if target_version >= 86:
-                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
-
                 with TransactionContextManager(self):
                     ensure_sqlite_review_session_scope(conn)
+            if target_version >= 87:
+                sqlite_steps.verify_sqlite_v87_catalog(conn)
             return
         linear_target = 87 if current_db_version < 88 <= target_version else target_version
         with TransactionContextManager(self):
@@ -3350,39 +3396,36 @@ class CharactersRAGDB:
                     target_version=linear_target,
                     initial_version=legacy_target,
                 )
+            if target_version >= 86 and linear_target == target_version:
+                ensure_sqlite_review_session_scope(conn)
         if linear_target < target_version:
             # SQLite's table-copy procedure must disable FK actions before BEGIN.
-            # Otherwise dropping the old packs table cascades into reviews and assets.
+            # Commit the copy only after the remaining steps have succeeded.
             conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 with TransactionContextManager(self):
                     current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
-                    if current_db_version == 87:
-                        current_db_version = self._run_sqlite_linear_migration_step(
-                            conn, from_version=87, target_version=88, initial_version=87,
-                        )
-            finally:
-                conn.execute("PRAGMA foreign_keys = ON")
-            if current_db_version < target_version:
-                with TransactionContextManager(self):
-                    current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
                     while current_db_version < target_version:
                         current_db_version = self._run_sqlite_linear_migration_step(
-                            conn, from_version=current_db_version, target_version=target_version,
-                            initial_version=88,
+                            conn,
+                            from_version=current_db_version,
+                            target_version=target_version,
+                            initial_version=linear_target,
                         )
+                    ensure_sqlite_review_session_scope(conn)
+                    if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                        raise SchemaError("SQLite schema upgrade failed foreign-key verification.")  # noqa: TRY003
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
         if current_db_version != target_version:
             raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
-        if target_version >= 86:
-            from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
-
-            with TransactionContextManager(self):
-                ensure_sqlite_review_session_scope(conn)
         logger.info("Database schema '{}' migrated to version {}.", self._SCHEMA_NAME, target_version)
 
     def _initialize_schema_postgres(self):
         """Bootstrap or migrate the ChaCha schema on PostgreSQL."""
         result = schema_bootstrap._initialize_schema_postgres(self.ctx)
+        schema_bootstrap.ensure_chat_auxiliary_tables_postgres(self.ctx)
+        self._message_metadata_table_ready = True
         self.ensure_chat_grammars_table()
         return result
 
@@ -3480,56 +3523,8 @@ class CharactersRAGDB:
     # Message metadata extra / RAG helpers are delegated to MessageStore at module bottom.
 
     def get_conversation_citations(self, conversation_id: str) -> list[dict[str, Any]]:
-        """
-        Retrieve all citations from a conversation's messages.
-
-        This aggregates all retrieved_documents from rag_context across
-        all messages in a conversation, useful for export and citation
-        bibliography generation.
-
-        Returns:
-            List of unique retrieved documents with their source message IDs
-        """
-        try:
-            messages = self.get_messages_for_conversation(conversation_id, limit=1000)
-            citations_by_id: dict[str, dict[str, Any]] = {}
-
-            # One batched metadata query instead of a round-trip per message.
-            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
-            metadata_map = self.get_message_metadata_map(message_ids) if message_ids else {}
-
-            for msg in messages:
-                msg_id = msg.get('id')
-                if not msg_id:
-                    continue
-
-                metadata = metadata_map.get(msg_id)
-                if not metadata:
-                    continue
-                extra = metadata.get('extra')
-                if not isinstance(extra, dict):
-                    continue
-                rag_context = extra.get('rag_context')
-                if not rag_context:
-                    continue
-
-                retrieved_docs = rag_context.get('retrieved_documents', [])
-                for doc in retrieved_docs:
-                    doc_id = doc.get('id') or doc.get('chunk_id') or f"anon_{len(citations_by_id)}"
-                    if doc_id not in citations_by_id:
-                        citations_by_id[doc_id] = {
-                            **doc,
-                            'message_ids': [msg_id],
-                            'first_cited_at': msg.get('timestamp')
-                        }
-                    else:
-                        if msg_id not in citations_by_id[doc_id]['message_ids']:
-                            citations_by_id[doc_id]['message_ids'].append(msg_id)
-
-            return list(citations_by_id.values())
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"get_conversation_citations failed for conversation {conversation_id}: {e}")
-            return []
+        """Return unique retrieved documents and their source messages in citation order."""
+        return self.message_store.get_conversation_citations(conversation_id)
 
     def backfill_tool_calls_from_inline(self, strip_inline: bool = False, limit: int | None = None) -> dict[str, int]:
         """Scan assistant messages for an inline "[tool_calls]: <json>" suffix and backfill message_metadata.
@@ -3783,9 +3778,11 @@ class CharactersRAGDB:
             ).fetchone()
             return row is not None
 
-    def _ensure_skill_registry_table(self) -> None:
-        """Ensure the skill_registry table exists for the active backend."""
+    def _ensure_skill_registry_table(self, *, initialize_sqlite: bool = False) -> None:
+        """Install the local schema at bootstrap or verify PostgreSQL owner isolation at access."""
         if self.backend_type == BackendType.SQLITE:
+            if not initialize_sqlite:
+                return
             self.execute_query(
                 """
                 CREATE TABLE IF NOT EXISTS skill_registry (
@@ -3999,6 +3996,7 @@ class CharactersRAGDB:
         order: str = "asc",
         limit: int | None = 100,
         offset: int = 0,
+        after_name: str | None = None,
     ) -> list[dict[str, Any]]:
         """List skill registry entries with optional filters."""
         self._ensure_skill_registry_table()
@@ -4011,6 +4009,11 @@ class CharactersRAGDB:
             has_tools=has_tools,
             model=model,
         )
+        if after_name is not None:
+            if sort != "name" or order != "asc" or offset:
+                raise InputError("A skill name cursor requires ascending name order and zero offset")
+            clauses.append("name > ?")
+            params.append(after_name)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         order_sql = self._skill_registry_sort_clause(sort, order)
         query = (
@@ -12106,8 +12109,7 @@ for _character_store_method in (
 
 for _message_store_method in (
     "add_message",
-    "lock_message_for_edit",
-    "lock_message_metadata_for_edit",
+    "insert_or_validate_user_turn",
     "get_conversation_history_snapshot",
     "get_conversation_history_selected_content",
     "confirm_legacy_history_projection",
@@ -12117,6 +12119,7 @@ for _message_store_method in (
     "reuse_selected_history_admission",
     "validate_history_admission",
     "settle_history_admission",
+    "read_history_recovery_messages",
     "settle_selected_existing_input",
     "append_message_from_sync",
     "tombstone_message_from_sync",
