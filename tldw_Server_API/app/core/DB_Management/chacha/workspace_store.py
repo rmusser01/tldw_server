@@ -1220,6 +1220,7 @@ class WorkspaceStore:
                 if normalized is None:
                     raise RuntimeError("Workspace artifact row unavailable")
                 normalized_artifacts.append(normalized)
+            self._hydrate_export_receipts(workspace_id, normalized_artifacts, read_rows=read_rows)
 
             snapshot = WorkspaceCloneSnapshot.from_rows(
                 workspace=self._workspace_row_to_dict(workspace_rows[0]),
@@ -5815,6 +5816,8 @@ class WorkspaceStore:
         review_state: str,
         title: str,
         content: str | None,
+        content_type: str,
+        schema_version: int,
         producer_metadata_json: str,
         source_lineage_json: str,
         review_metadata_json: str,
@@ -5827,8 +5830,8 @@ class WorkspaceStore:
             "INSERT INTO workspace_artifact_versions (workspace_id, artifact_id, artifact_version_id, "
             "root_artifact_id, previous_version_id, version, review_state, title, content, "
             "producer_metadata_json, source_lineage_json, review_metadata_json, version_metadata_json, "
-            "export_refs_json, redaction_json, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "export_refs_json, redaction_json, created_at, content_type, schema_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         conn.execute(
             query,
@@ -5849,6 +5852,8 @@ class WorkspaceStore:
                 export_refs_json,
                 redaction_json,
                 created_at,
+                content_type,
+                schema_version,
             ),
         )
 
@@ -5923,6 +5928,8 @@ class WorkspaceStore:
                 review_state=review_state,
                 title=str(data.get("title", "")),
                 content=data.get("content"),
+                content_type=content_type,
+                schema_version=schema_version,
                 producer_metadata_json=producer_metadata_json,
                 source_lineage_json=source_lineage_json,
                 review_metadata_json=review_metadata_json,
@@ -5954,6 +5961,69 @@ class WorkspaceStore:
         row = cursor.fetchone()
         return self._normalize_workspace_artifact_row(row)
 
+    def _hydrate_export_receipts(
+        self,
+        workspace_id: str,
+        records: list[dict[str, Any]],
+        *,
+        artifact_id: str | None = None,
+        version_id: str | None = None,
+        versions: bool = False,
+        read_rows: Callable[[str, tuple[Any, ...]], list[dict[str, Any]]] | None = None,
+    ) -> None:
+        """Attach ordered receipts in one batch, after the legacy or explicitly supplied references."""
+        if not records:
+            return
+        key = "artifact_version_id" if versions else "id"
+        targets = {row[key]: row for row in records}
+        sql = (
+            "SELECT artifact_id, artifact_version_id, export_ref_json "
+            "FROM workspace_artifact_export_receipts WHERE workspace_id = ?"
+        )
+        params = [workspace_id]
+        if artifact_id is not None:
+            sql += " AND artifact_id = ?"
+            params.append(artifact_id)
+        if version_id is not None:
+            sql += " AND artifact_version_id = ?"
+            params.append(version_id)
+        sql += " ORDER BY artifact_id, receipt_id"
+        # Clone snapshots supply a reader bound to their repeatable-read transaction.
+        if read_rows is None:
+            rows = self._ctx.execute_query(sql, tuple(params), read_only=True).fetchall()
+        else:
+            rows = read_rows(sql, tuple(params))
+        for receipt in rows:
+            target = targets.get(receipt["artifact_version_id" if versions else "artifact_id"])
+            if target is not None:
+                target["export_refs"].append(json.loads(receipt["export_ref_json"]))
+
+    def get_workspace_artifact_for_export(
+        self, workspace_id: str, artifact_id: str, version_id: str | None
+    ) -> dict[str, Any] | None:
+        """Load only render inputs. Pre-upgrade snapshots fall back to the current type and schema."""
+        if version_id is None:
+            cursor = self._ctx.execute_query(
+                "SELECT id, workspace_id, artifact_type, title, content, content_type, schema_version, "
+                "version, review_state, root_artifact_id, artifact_version_id, previous_version_id, "
+                "producer_metadata_json, source_lineage_json, review_metadata_json, version_metadata_json, "
+                "redaction_json FROM workspace_artifacts WHERE workspace_id = ? AND id = ?",
+                (workspace_id, artifact_id),
+            )
+        else:
+            cursor = self._ctx.execute_query(
+                "SELECT a.id, a.workspace_id, a.artifact_type, v.title, v.content, "
+                "COALESCE(v.content_type, a.content_type) AS content_type, "
+                "COALESCE(v.schema_version, a.schema_version) AS schema_version, "
+                "v.version, v.review_state, v.root_artifact_id, v.artifact_version_id, v.previous_version_id, "
+                "v.producer_metadata_json, v.source_lineage_json, v.review_metadata_json, v.version_metadata_json, "
+                "v.redaction_json FROM workspace_artifacts a JOIN workspace_artifact_versions v "
+                "ON v.workspace_id = a.workspace_id AND v.artifact_id = a.id "
+                "WHERE a.workspace_id = ? AND a.id = ? AND v.artifact_version_id = ?",
+                (workspace_id, artifact_id, version_id),
+            )
+        return self._normalize_workspace_artifact_row(cursor.fetchone())
+
     def get_workspace_artifact(
         self,
         workspace_id: str,
@@ -5962,7 +6032,10 @@ class WorkspaceStore:
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a workspace artifact by id."""
-        return self._get_workspace_artifact(workspace_id, artifact_id, include_deleted=include_deleted)
+        artifact = self._get_workspace_artifact(workspace_id, artifact_id, include_deleted=include_deleted)
+        if artifact is not None:
+            self._hydrate_export_receipts(workspace_id, [artifact], artifact_id=artifact_id)
+        return artifact
 
     def list_workspace_artifacts(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all artifacts for a workspace."""
@@ -5970,11 +6043,13 @@ class WorkspaceStore:
             "SELECT * FROM workspace_artifacts WHERE workspace_id = ? ORDER BY created_at DESC",
             (workspace_id,),
         )
-        return [
+        artifacts = [
             normalized
             for row in cursor.fetchall()
             if (normalized := self._normalize_workspace_artifact_row(row)) is not None
         ]
+        self._hydrate_export_receipts(workspace_id, artifacts)
+        return artifacts
 
     def list_workspace_artifact_versions(self, workspace_id: str, artifact_id: str) -> list[dict[str, Any]]:
         """List version history for a workspace artifact."""
@@ -5992,6 +6067,7 @@ class WorkspaceStore:
                     field_name=column_name,
                 )
             versions.append(item)
+        self._hydrate_export_receipts(workspace_id, versions, artifact_id=artifact_id, versions=True)
         return versions
 
     def get_workspace_artifact_version(
@@ -6016,6 +6092,9 @@ class WorkspaceStore:
                 default,
                 field_name=column_name,
             )
+        self._hydrate_export_receipts(
+            workspace_id, [item], artifact_id=artifact_id, version_id=artifact_version_id, versions=True
+        )
         return item
 
     def append_workspace_artifact_export_ref(
@@ -6023,95 +6102,30 @@ class WorkspaceStore:
         workspace_id: str,
         artifact_id: str,
         export_ref: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        """Append an export reference without creating a new artifact content version."""
-        for _attempt in range(3):
-            with self._ctx.transaction() as conn:
-                artifact_row = conn.execute(
-                    "SELECT artifact_version_id, export_refs_json FROM workspace_artifacts "
-                    "WHERE workspace_id = ? AND id = ?",
-                    (workspace_id, artifact_id),
-                ).fetchone()
-                if artifact_row is None:
-                    raise ConflictError(  # noqa: TRY003
-                        f"Workspace artifact '{artifact_id}' not found.",
-                        entity="workspace_artifacts",
-                        entity_id=artifact_id,
-                    )
-
-                artifact_export_refs_json = artifact_row["export_refs_json"]
-                artifact_version_id = str(
-                    export_ref.get("artifact_version_id") or artifact_row["artifact_version_id"] or ""
+    ) -> None:
+        """Append a receipt only while the workspace and requested snapshot are available."""
+        version_id = export_ref.get("artifact_version_id") or None
+        owner, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "w", table="workspaces")
+        # A concurrent deletion must wait for the receipt, or close admission before we select it.
+        lock = " FOR SHARE OF w" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        with self._ctx.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO workspace_artifact_export_receipts "  # nosec B608 - fixed owner predicate and lock
+                "(workspace_id, artifact_id, artifact_version_id, export_ref_json) "
+                "SELECT a.workspace_id, a.id, v.artifact_version_id, ? "
+                "FROM workspace_artifacts a JOIN workspace_artifact_versions v "
+                "ON v.workspace_id = a.workspace_id AND v.artifact_id = a.id "
+                "JOIN workspaces w ON w.id = a.workspace_id "
+                "WHERE a.workspace_id = ? AND a.id = ? AND v.artifact_version_id = COALESCE(?, a.artifact_version_id) "
+                "AND w.deleted = FALSE AND w.native_chat_admission_closed = FALSE" + owner + lock,
+                (self._dump_workspace_artifact_json(dict(export_ref), {}), workspace_id, artifact_id, version_id, *owner_params),
+            )
+            if cursor.rowcount != 1:
+                raise ConflictError(  # noqa: TRY003
+                    f"Workspace artifact version missing or unavailable for artifact '{artifact_id}'.",
+                    entity="workspace_artifact_versions",
+                    entity_id=version_id or artifact_id,
                 )
-                if not artifact_version_id:
-                    raise InputError("Workspace artifact export_ref artifact_version_id is required.")  # noqa: TRY003
-
-                artifact_export_refs = self._load_workspace_artifact_json(
-                    artifact_export_refs_json,
-                    [],
-                    field_name="workspace_artifacts.export_refs_json",
-                )
-                if not isinstance(artifact_export_refs, list):
-                    raise InputError("Workspace artifact export_refs must be a list.")  # noqa: TRY003
-                artifact_export_refs = list(artifact_export_refs)
-                artifact_export_refs.append(dict(export_ref))
-                updated_artifact_export_refs_json = self._dump_workspace_artifact_json(artifact_export_refs, [])
-
-                if artifact_export_refs_json is None:
-                    artifact_cursor = conn.execute(
-                        "UPDATE workspace_artifacts SET export_refs_json = ? "
-                        "WHERE workspace_id = ? AND id = ? AND export_refs_json IS NULL",
-                        (updated_artifact_export_refs_json, workspace_id, artifact_id),
-                    )
-                else:
-                    artifact_cursor = conn.execute(
-                        "UPDATE workspace_artifacts SET export_refs_json = ? "
-                        "WHERE workspace_id = ? AND id = ? AND export_refs_json = ?",
-                        (updated_artifact_export_refs_json, workspace_id, artifact_id, artifact_export_refs_json),
-                    )
-                if artifact_cursor.rowcount == 0:
-                    continue
-
-                version_row = conn.execute(
-                    "SELECT export_refs_json FROM workspace_artifact_versions "
-                    "WHERE workspace_id = ? AND artifact_id = ? AND artifact_version_id = ?",
-                    (workspace_id, artifact_id, artifact_version_id),
-                ).fetchone()
-                if version_row is None:
-                    raise ConflictError(  # noqa: TRY003
-                        f"Workspace artifact version '{artifact_version_id}' missing for artifact '{artifact_id}'.",
-                        entity="workspace_artifact_versions",
-                        entity_id=artifact_version_id,
-                    )
-
-                version_export_refs = self._load_workspace_artifact_json(
-                    version_row["export_refs_json"],
-                    [],
-                    field_name="workspace_artifact_versions.export_refs_json",
-                )
-                if not isinstance(version_export_refs, list):
-                    raise InputError("Workspace artifact version export_refs must be a list.")  # noqa: TRY003
-                version_export_refs = list(version_export_refs)
-                version_export_refs.append(dict(export_ref))
-                version_export_refs_json = self._dump_workspace_artifact_json(version_export_refs, [])
-                version_cursor = conn.execute(
-                    "UPDATE workspace_artifact_versions SET export_refs_json = ? "
-                    "WHERE workspace_id = ? AND artifact_id = ? AND artifact_version_id = ?",
-                    (version_export_refs_json, workspace_id, artifact_id, artifact_version_id),
-                )
-                if version_cursor.rowcount == 0:
-                    raise ConflictError(  # noqa: TRY003
-                        f"Artifact version '{artifact_version_id}' export ref update failed.",
-                        entity="workspace_artifact_versions",
-                        entity_id=artifact_version_id,
-                    )
-                return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
-
-        raise ConflictError(  # noqa: TRY003
-            f"Artifact '{artifact_id}' export ref update conflicted with another writer.",
-            entity="workspace_artifacts",
-            entity_id=artifact_id,
-        )
 
     def update_workspace_artifact(
         self,
@@ -6138,6 +6152,15 @@ class WorkspaceStore:
                 entity="workspace_artifacts",
                 entity_id=artifact_id,
             )
+        # A client may echo the public history on edit. Never copy those receipt
+        # rows into the next snapshot, even if another export arrived since GET.
+        submitted = updates.get("export_refs")
+        legacy = existing["export_refs"]
+        if submitted and len(submitted) > len(legacy) and submitted[:len(legacy)] == legacy:
+            public = {**existing, "export_refs": list(legacy)}
+            self._hydrate_export_receipts(workspace_id, [public], artifact_id=artifact_id)
+            if public["export_refs"][:len(submitted)] == submitted:
+                updates = {**updates, "export_refs": legacy}
         next_version = expected_version + 1
         next_root_artifact_id = str(existing.get("root_artifact_id") or artifact_id)
         previous_version_id = self._workspace_artifact_version_id(artifact_id, expected_version)
@@ -6218,6 +6241,8 @@ class WorkspaceStore:
                 review_state=review_state,
                 title=str(updates.get("title") if "title" in updates else existing.get("title") or ""),
                 content=updates.get("content") if "content" in updates else existing.get("content"),
+                content_type=updates.get("content_type", existing["content_type"]),
+                schema_version=updates.get("schema_version", existing["schema_version"]),
                 producer_metadata_json=next_json_values["producer_metadata_json"],
                 source_lineage_json=next_json_values["source_lineage_json"],
                 review_metadata_json=next_json_values["review_metadata_json"],
@@ -6226,7 +6251,7 @@ class WorkspaceStore:
                 redaction_json=next_json_values["redaction_json"],
                 created_at=self._ctx.utc_now_iso(),
             )
-        return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
+        return self.get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
 
     def delete_workspace_artifact(self, workspace_id: str, artifact_id: str) -> None:
         """Hard-delete a workspace artifact."""

@@ -1168,6 +1168,13 @@ def build_chacha_rls_sql() -> list[str]:
                 AND workspace.client_id = current_setting('app.current_user_id', true)
             )
         """.strip(),
+        "workspace_artifact_export_receipts": """
+            EXISTS (
+              SELECT 1 FROM workspaces AS workspace
+              WHERE workspace.id = workspace_artifact_export_receipts.workspace_id
+                AND workspace.client_id = current_setting('app.current_user_id', true)
+            )
+        """.strip(),
     }
     for table, predicate in workspace_child_owners.items():
         add_tenant_policy(

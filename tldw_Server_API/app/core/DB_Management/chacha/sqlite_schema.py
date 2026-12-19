@@ -2579,6 +2579,14 @@ def _ensure_workspace_subresource_schema_sqlite(ctx, conn: sqlite3.Connection) -
                     PRIMARY KEY (workspace_id, artifact_version_id)
                 )
             """)
+        # Existing snapshots have no reliable historical values. Leave those columns NULL.
+        version_cols = {row[1] for row in conn.execute("PRAGMA table_info('workspace_artifact_versions')")}
+        if "content_type" not in version_cols:
+            conn.execute("ALTER TABLE workspace_artifact_versions ADD COLUMN content_type TEXT")
+        if "schema_version" not in version_cols:
+            conn.execute("ALTER TABLE workspace_artifact_versions ADD COLUMN schema_version INTEGER")
+        for statement in schema_sql.workspace_artifact_receipt_schema(postgres=False):
+            conn.execute(statement)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_ws_artifact_versions_artifact "
             "ON workspace_artifact_versions(workspace_id, artifact_id, version)"
