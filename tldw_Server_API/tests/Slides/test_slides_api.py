@@ -1,25 +1,26 @@
 import asyncio
+import base64
 import io
 import json
+import sqlite3
 import threading
 import zipfile
+from types import SimpleNamespace
 
 import pytest
-from types import SimpleNamespace
-from fastapi import FastAPI
-from fastapi import HTTPException
-from fastapi import Response, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Slides_DB_Deps import get_slides_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import slides as slides_ep
 from tldw_Server_API.app.api.v1.endpoints.slides import router as slides_router
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Slides.slides_db import ConflictError as SlidesConflictError
 from tldw_Server_API.app.core.Slides.slides_db import InputError as SlidesInputError
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
@@ -2008,6 +2009,91 @@ def test_slides_restore_version_maps_input_error(slides_client, monkeypatch):
     assert response.json()["detail"] == "restore_version_invalid"
 
 
+def test_large_inline_deck_summary_queries_exclude_bodies(slides_client, monkeypatch):
+    buffer = io.BytesIO()
+    Image.new("RGB", (320, 320), "blue").save(buffer, format="PNG", compress_level=0)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    payload = {
+        "title": "Orchid deck",
+        "theme": "black",
+        "studio_data": {"origin": "blank", "default_voice": {"provider": "openai", "voice": "alloy"}},
+        "slides": [
+            {
+                "order": 0,
+                "layout": "content",
+                "title": "Slide",
+                "content": "Orchid",
+                "metadata": {"images": [{"mime": "image/png", "data_b64": encoded, "alt": "cover"}]},
+            }
+        ],
+    }
+    root = "/api/v1/slides/presentations"
+    created = slides_client.post(root, json=payload)
+    assert created.status_code == 201
+    deck = f"{root}/{created.json()['id']}"
+    second = slides_client.post(root, json={**payload, "title": "Orchid second"})
+    assert second.status_code == 201
+    revised = slides_client.patch(
+        deck,
+        json={"title": "Orchid revised", "studio_data": {"origin": "extension_capture"}},
+        headers={"If-Match": created.headers["ETag"]},
+    )
+    assert revised.status_code == 200
+
+    # Observe what actually crosses the SQLite boundary, before response filtering.
+    get_connection = SlidesDatabase.get_connection
+    columns = set()
+
+    def observe(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        columns.update(row.keys())
+        assert not any(isinstance(value, str) and len(value) > 8192 for value in values)
+        return row
+
+    def observe_connection(db):
+        conn = get_connection(db)
+        conn.row_factory = observe
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SlidesDatabase, "get_connection", observe_connection)
+        for url, key in (
+            (f"{root}?sort=title%20asc&limit=1", "presentations"),
+            (f"{root}/search?q=Orchid&limit=1", "presentations"),
+            (f"{deck}/versions?limit=1", "versions"),
+        ):
+            columns.clear()
+            response = slides_client.get(url)
+            assert response.status_code == 200
+            assert {"title", "version"} <= columns
+            assert columns.isdisjoint(
+                {
+                    "slides",
+                    "slides_text",
+                    "studio_data",
+                    "payload_json",
+                    "custom_css",
+                    "html_document",
+                }
+            )
+            page = response.json()
+            assert page["total"] == 2
+            assert page["has_more"] is True
+            assert page["next_offset"] == 1
+            [summary] = page[key]
+            assert summary["title"] in {"Orchid revised", "Orchid second"}
+            assert summary["version"] == (2 if summary["title"] == "Orchid revised" else 1)
+
+    detail = slides_client.get(f"{deck}/versions/1")
+    restored = slides_client.post(f"{deck}/versions/1/restore", headers={"If-Match": revised.headers["ETag"]})
+    for response in (detail, restored, slides_client.get(deck)):
+        assert response.status_code == 200
+        data = response.json()
+        assert data["title"] == payload["title"]
+        assert data["studio_data"] == payload["studio_data"]
+        assert data["slides"][0]["metadata"]["images"][0]["data_b64"] == encoded
+
+
 def test_slides_versions_and_restore(slides_client):
     payload = {
         "title": "Deck",
@@ -2452,38 +2538,71 @@ def test_slides_generate_from_media_rejects_needs_revision_before_persist(
     assert len(list_resp.json()["presentations"]) == 0
 
 
+@pytest.fixture
+def document_media(slides_client, tmp_path):
+    """Mount the production media session on a temporary SQLite library."""
+    from tldw_Server_API.app.core.DB_Management.media_db.api import MediaDbFactory
+
+    factory = MediaDbFactory.for_sqlite_path(str(tmp_path / "Media.db"), client_id="1")
+    session = factory.for_request()
+
+    async def media_session():
+        request_session = factory.for_request()
+        try:
+            yield request_session
+        finally:
+            request_session.release_context_connection()
+
+    slides_client.app.dependency_overrides[get_media_db_for_user] = media_session
+    try:
+        yield session
+    finally:
+        session.release_context_connection()
+        factory.close()
+
+
+@pytest.mark.parametrize(
+    "body,latest,transcript,expected",
+    [
+        ("Stale body", "Latest edit", None, "Latest edit"),
+        ("", "Latest edit", None, "Latest edit"),
+        ("Stale body", "Latest edit", "Recorded speech", "Recorded speech"),
+        ("Stored body", "   ", None, "Stored body"),
+    ],
+)
 def test_slides_generate_from_document_media_uses_document_content(
-    slides_client_with_sources, monkeypatch
+    slides_client, document_media, monkeypatch, body, latest, transcript, expected
 ):
-    client, _, fake_media = slides_client_with_sources
-    fake_media.media[1] = {"id": 1, "title": "Document Media", "type": "document"}
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.slides.get_latest_transcription",
-        lambda _db, _media_id: None,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.media_db.api.get_document_version",
-        lambda db_instance, media_id, version_number=None, include_content=True: {
-            "content": "Document body content for slide generation."
-        },
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_generator.perform_chat_api_call",
-        _build_llm_stub("Document Deck"),
-    )
-    resp = client.post(
+    from tldw_Server_API.app.core.DB_Management.media_db import api, legacy_transcripts
+    from tldw_Server_API.app.core.Slides import slides_generator
+
+    media_id, _, _ = document_media.add_media_with_keywords(title="Source", media_type="document", content=body)
+    api.create_document_version(document_media, media_id, "Earlier edit")
+    api.create_document_version(document_media, media_id, latest)
+    if transcript:
+        legacy_transcripts.upsert_transcript(document_media, media_id, transcript, "test-model")
+    monkeypatch.setattr(slides_generator, "is_test_mode", lambda: True)
+
+    resp = slides_client.post(
         "/api/v1/slides/generate/from-media",
-        json={
-            "media_id": 1,
-            "title_hint": "Document Deck",
-            "theme": "black",
-        },
+        json={"media_id": media_id, "title_hint": "Document Deck", "theme": "black"},
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["title"] == "Document Deck"
     assert data["source_type"] == "media"
-    assert data["source_ref"] == 1
+    assert data["source_ref"] == media_id
+    assert data["slides"][1]["content"] == f"- {expected}"
+
+
+def test_slides_generate_from_media_deleted(slides_client, document_media):
+    media_id, _, _ = document_media.add_media_with_keywords(title="Removed", media_type="document", content="Body")
+    document_media.create_document_version(media_id, "Saved edit")
+    assert document_media.soft_delete_media(media_id)
+
+    resp = slides_client.post("/api/v1/slides/generate/from-media", json={"media_id": media_id})
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "media_not_found"
 
 
 def test_slides_generate_from_chat_missing_conversation(slides_client_with_sources):
@@ -2948,3 +3067,44 @@ def test_slides_policy_refusal_is_typed_and_does_not_persist(
     assert response.json()["detail"] == expected_detail  # nosec B101 # Pytest checks sanitized API refusal.
     assert slides_client.get("/api/v1/slides/presentations").json()["total"] == 0  # nosec B101 # Failed policy admission cannot publish a deck.
     llm.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("start", "limit", "expected"),
+    [("builtin", 1, ["builtin"]), ("mixed", 2, ["builtin", "user"]), ("user", 1, ["user"])],
+)
+def test_style_page_resolves_only_visible_definitions_and_counts_once(
+    slides_client, monkeypatch, start, limit, expected
+):
+    from tldw_Server_API.app.core.Slides import visual_style_catalog as catalog
+
+    created = slides_client.post("/api/v1/slides/styles", json={"name": "My style"})
+    assert created.status_code == 201, created.text
+    total = len(list_builtin_visual_styles())
+    offset = {"builtin": 0, "mixed": total - 1, "user": total}[start]
+    clones = []
+    counts = []
+    clone = catalog._clone_definition
+    connect = SlidesDatabase.get_connection
+
+    def record_clone(definition):
+        clones.append(definition.style_id)
+        return clone(definition)
+
+    def trace(statement):
+        if "COUNT(*)" in statement.upper() and "FROM VISUAL_STYLES" in statement.upper():
+            counts.append(statement)
+
+    def traced_connection(db):
+        connection = connect(db)
+        connection.set_trace_callback(trace)
+        return connection
+
+    monkeypatch.setattr(catalog, "_clone_definition", record_clone)
+    monkeypatch.setattr(SlidesDatabase, "get_connection", traced_connection)
+    response = slides_client.get("/api/v1/slides/styles", params={"offset": offset, "limit": limit})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert [style["scope"] for style in payload["styles"]] == expected
+    assert payload["total_count"] == payload["pagination"]["total"] == total + 1
+    assert (len(clones), len(counts)) == (expected.count("builtin"), 1)

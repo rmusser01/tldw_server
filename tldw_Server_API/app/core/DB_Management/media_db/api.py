@@ -1421,7 +1421,7 @@ def get_full_media_details_rich(
 
 
 def get_document_version(
-    db: MediaDbLike | MediaDbReadLike,
+    db: MediaDbLike | MediaDbReadLike | MediaDbSession,
     media_id: int,
     version_number: int | None = None,
     include_content: bool = True,
