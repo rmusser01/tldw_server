@@ -547,11 +547,18 @@ def test_library_budget_is_not_available_to_focused_routes(monkeypatch: pytest.M
         monkeypatch.delenv("NOTES_GRAPH_" + setting, raising=False)
     principal = _make_principal(permissions=[NOTES_GRAPH_READ])
     app = _build_app_with_overrides(principal, user_permissions=[])
-    params = {"max_nodes": 625, "max_edges": 2500}
+    params = {"max_nodes": 1000, "max_edges": 4000}
     with TestClient(app) as client:
         library = client.get("/api/v1/notes/graph", params=params)
         assert library.status_code == 200, library.text
         assert library.json()["limits"]["max_nodes"] == 625
+        assert library.json()["limits"]["max_edges"] == 2500
+        for field, limit in params.items():
+            oversized = client.get("/api/v1/notes/graph", params={**params, field: limit + 1})
+            assert oversized.status_code == 422
+            assert oversized.json()["detail"] == {
+                "error_code": "limits_exceeded", "field": field, "limit": limit
+            }
         for endpoint, query in (
             ("/graph", {**params, "center_note_id": "n-1"}),
             ("/n-1/neighbors", params),

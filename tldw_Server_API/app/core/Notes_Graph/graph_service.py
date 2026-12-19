@@ -116,7 +116,7 @@ def _library_edge_budget() -> int:
 
 
 def graph_query_ceilings(*, focused: bool, heavy: bool) -> dict[str, int]:
-    """Return the traversal caps. Elevated caps also define the public opt-in threshold."""
+    """Return the traversal caps for an authorized request."""
     multiplier = 2 if heavy else 1
     nodes, edges = multiplier * MAX_NODES(), multiplier * MAX_EDGES()
     if not focused:
@@ -124,6 +124,17 @@ def graph_query_ceilings(*, focused: bool, heavy: bool) -> dict[str, int]:
         nodes = max(nodes, _library_node_budget())
         edges = max(edges, _library_edge_budget())
     return {"max_nodes": nodes, "max_edges": edges, "max_degree": multiplier * MAX_DEGREE()}
+
+
+def graph_admission_limits(*, focused: bool) -> dict[str, int]:
+    """Accept the library client's projection request without expanding traversal."""
+    limits = graph_query_ceilings(focused=focused, heavy=True)
+    if not focused:
+        nodes = _bounded_by_operator(_PROJECTION_QUERY_MAX_NOTES, _CONFIGURED_MAX_NODES())
+        edges = _bounded_by_operator(4 * nodes, _CONFIGURED_MAX_EDGES())
+        limits["max_nodes"] = max(limits["max_nodes"], nodes)
+        limits["max_edges"] = max(limits["max_edges"], edges)
+    return limits
 
 
 class GraphProjectionNotReadyError(InputError):

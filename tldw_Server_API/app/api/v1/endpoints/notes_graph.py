@@ -517,7 +517,7 @@ def _check_graph_budget(req: NoteGraphRequest, principal: AuthPrincipal, *, focu
             )
         # Elevated requests still use the traversal's finite hard limits.
         return
-    limits = _graph_service.graph_query_ceilings(focused=focused, heavy=True)
+    limits = _graph_service.graph_admission_limits(focused=focused)
     for name, ceiling in limits.items():
         requested = getattr(req, name)
         if requested is not None and requested > ceiling:

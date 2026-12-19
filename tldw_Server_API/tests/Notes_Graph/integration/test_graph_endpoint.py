@@ -563,14 +563,16 @@ def test_graph_time_window_seeds_a_library_over_the_all_notes_cap(client_and_db,
     unfiltered = client.get("/api/v1/notes/graph", headers=_headers())
     oversized = client.get(
         "/api/v1/notes/graph",
-        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1000},
+        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1001},
         headers=_headers(),
     )
     assert oversized.status_code == 422
-    assert oversized.json()["detail"]["error_code"] == "limits_exceeded"
+    assert oversized.json()["detail"] == {
+        "error_code": "limits_exceeded", "field": "max_nodes", "limit": 1000
+    }
     recent = client.get(
         "/api/v1/notes/graph",
-        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 600},
+        params={"time_start": "2026-01-01T00:00:00Z", "max_nodes": 1000, "max_edges": 4000},
         headers=_headers(),
     )
     early_march = client.get(

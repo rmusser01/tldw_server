@@ -258,9 +258,9 @@ Cursor semantics:
 
 Request admission for both the graph and neighbor routes
 
-- An ordinary request above twice the configured node, edge or degree default returns HTTP 422 with `limits_exceeded` before Notes storage opens. The admission threshold also accommodates the All-notes node and edge budgets when there is no focus note. The neighbors route always uses focused budgets.
+- An ordinary request above twice the configured node, edge or degree default returns HTTP 422 with `limits_exceeded` before Notes storage opens. Without a focus note the library also accepts requests for up to 1,000 nodes and 4,000 edges by default. Explicit node and edge settings restrict this allowance. Default library traversal still stops at 625 nodes and 2,500 edges. The neighbors route always uses focused budgets.
 - A caller must set `allow_heavy=true` to use elevated limits. Without the verified graph admin permission or the standard admin bypass, this returns HTTP 403. A profile flag alone does not grant access.
-- Accepted requests still use finite traversal caps. Ordinary requests clamp to the normal budgets. Elevated requests clamp to the admission thresholds. Projection queries remain limited to 1,000 notes.
+- Accepted requests still use finite traversal caps. Ordinary requests clamp to the normal budgets. Elevated requests clamp to the elevated traversal budgets. Projection queries remain limited to 1,000 notes.
 
 Radius=2 caps:
 - Unless `allow_heavy=true` (admin), enforce stricter caps when `radius=2`: `max_nodes ≤ 200`, `max_edges ≤ 800`, `max_degree ≤ 20`.
