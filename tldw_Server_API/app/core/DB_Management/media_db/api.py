@@ -177,7 +177,7 @@ def get_media_repository(db: MediaDbLike | MediaWriterLike) -> MediaRepository |
 
 
 def get_media_by_id(
-    db: MediaDbLike | MediaDbReadLike,
+    db: MediaDbLike | MediaDbReadLike | MediaDbSession,
     media_id: int,
     *,
     include_deleted: bool = False,
@@ -1536,7 +1536,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
         if postgres and "\x00" in normalized_query:
             return []  # PostgreSQL text cannot contain NUL.
         with media_read_transaction(db_instance) if postgres else contextlib.nullcontext() as conn:
-            binary_display = postgres and conn.info.encoding != "utf-8"
+            binary_display = postgres and conn is not None and conn.info.encoding != "utf-8"
             # A bytea projection carries every display spelling through a limited client
             # codec. The ORDER BY still names the original text column and collation.
             select = (
@@ -1546,7 +1546,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
             predicates: tuple[str, ...] = ("",)
             search_params: tuple[str, ...] = ()
             if normalized_query:
-                if postgres:
+                if postgres and conn is not None:
                     unicode_text = conn.info.parameter_status("server_encoding") == "UTF8" and not binary_display
                     position, search_params = postgres_lowered_position(normalized_query, unicode_text=unicode_text)
                 else:
@@ -1555,7 +1555,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
                 # Position 1 is a prefix; any later position is an infix-only match.
                 predicates = (f" AND {position} = 1", f" AND {position} > 1")
 
-            results = []
+            results: list[str] = []
             for predicate in predicates:
                 sql = f"{select}{predicate} {order_limit}"
                 cursor = db_instance.execute_query(sql, (False, *search_params, limit - len(results)))
@@ -1572,7 +1572,8 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
     fetch_all_keywords = getattr(db_instance, "fetch_all_keywords", None)
     if callable(fetch_all_keywords) and not callable(getattr(db_instance, "search_keywords", None)):
         if not normalized_query:
-            return fetch_all_keywords()[:limit]
+            keywords: list[str] = fetch_all_keywords()
+            return keywords[:limit]
         needle = normalize_keyword_identity(normalized_query)
         matches = [
             (keyword, normalize_keyword_identity(str(keyword)))

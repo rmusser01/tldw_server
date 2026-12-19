@@ -9,8 +9,7 @@ import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import create_autospec, patch
+from unittest.mock import patch
 
 import uvicorn
 from fastapi import APIRouter, FastAPI, Request, Response
@@ -29,6 +28,8 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Da
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
+from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ResolvedByokCredentials
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     LLMProviderOverride,
     set_llm_provider_overrides_cache_for_tests,
@@ -297,12 +298,18 @@ def create_fixture(root: Path) -> FastAPI:
     return app
 
 
+async def _fixture_credentials(provider: str, **_kwargs: object) -> ResolvedByokCredentials:
+    """Keep credential handles request-owned while the loopback fixture stays offline."""
+    return ResolvedByokCredentials(
+        provider=provider, api_key=None, app_config={}, credential_fields={}, source="server", allowlisted=True,
+    )
+
+
 if __name__ == "__main__":
-    runtime = create_autospec(sessions.ProviderCredentialRuntime, instance=True)
-    runtime.resolve.return_value = SimpleNamespace(api_key=None, app_config={}, credentials_resolved=True)
     with (
         tempfile.TemporaryDirectory() as directory,
-        patch.object(sessions, "_new_character_credential_runtime", return_value=runtime),
+        patch.object(provider_credential_runtime, "load_server_config_snapshot", return_value={}),
+        patch.object(provider_credential_runtime, "resolve_byok_credentials", _fixture_credentials),
         patch(
             "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
             return_value="Emote: happy\nHello 😀\nEmote: sad smile\nAnswer",

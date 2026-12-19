@@ -48,7 +48,7 @@ async def run_reading_import_jobs_worker() -> None:
             if not more or staged is None:
                 staged = staged_reading_imports()
             more = await asyncio.to_thread(reclaim_settled_reading_imports, jm, staged)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- isolate reconciliation faults so the import worker keeps processing jobs
             more = False
             staged = None
             logger.bind(error_type=type(exc).__name__).warning("Reading import reconciliation pass failed")

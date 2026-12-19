@@ -7,7 +7,7 @@ import contextlib
 import json
 import os
 from collections.abc import Iterator
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -44,6 +44,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templ
     ChunkingTemplateStore,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+
+# FastAPI injects Response by its concrete class. Direct callers can omit it.
+if TYPE_CHECKING:
+    _TemplateResponse: TypeAlias = Response | None
+else:
+    _TemplateResponse = Response
 
 router = APIRouter(prefix="/chunking/templates", tags=["chunking-templates"])
 
@@ -115,7 +121,7 @@ def _emit_db_capability_headers(response: Response, db: Any, missing: list[str])
 async def diagnostics(
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ):
     """Diagnostics for chunking templates backend capabilities."""
     missing = [method for method in METHODS if not callable(getattr(db, method, None))]
@@ -198,7 +204,7 @@ async def list_templates(
     user_id: Optional[str] = Query(None, description="Filter by user ID"),
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ) -> ChunkingTemplateListResponse:
     """
     List all available chunking templates with optional filtering.
@@ -226,7 +232,7 @@ async def get_template(
     template_name: str,
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ) -> ChunkingTemplateResponse:
     """
     Get a specific chunking template by name.
@@ -260,7 +266,7 @@ async def create_template(
     template_data: ChunkingTemplateCreate,
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ) -> ChunkingTemplateResponse:
     """
     Create a new chunking template.
@@ -305,7 +311,7 @@ async def update_template(
     template_update: ChunkingTemplateUpdate,
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ) -> ChunkingTemplateResponse:
     """
     Update an existing chunking template.
@@ -360,7 +366,7 @@ async def delete_template(
     hard_delete: bool = Query(False, description="Permanently delete template"),
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ) -> None:
     """
     Delete a chunking template.
@@ -400,7 +406,7 @@ async def apply_template(
     include_metadata: bool = Query(False, description="Return chunk metadata; if false, return only text list"),
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
     http_request: Request = None,
 ) -> ApplyTemplateResponse:
     """
@@ -471,7 +477,7 @@ async def validate_template(
     """
     try:
         parsed = TemplateConfig.model_validate(template_config)
-        return TemplateValidationResponse(valid=True, warnings=parsed.warnings() or None)
+        return TemplateValidationResponse(valid=True, errors=None, warnings=parsed.warnings() or None)
     except ValidationError as exc:
         errors = []
         for error in exc.errors():
@@ -479,11 +485,12 @@ async def validate_template(
                 f"[{part}]" if isinstance(part, int) else f".{part}" for part in error["loc"]
             ).lstrip(".")
             errors.append(TemplateValidationError(field=field or "template_config", message=error["msg"]))
-        return TemplateValidationResponse(valid=False, errors=errors)
+        return TemplateValidationResponse(valid=False, errors=errors, warnings=None)
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error validating template")
         return TemplateValidationResponse(
             valid=False,
+            warnings=None,
             errors=[TemplateValidationError(
                 field='template_config',
                 message=f'Validation error: {str(e)}'
@@ -499,7 +506,7 @@ async def match_templates(
     filename: Optional[str] = Query(None),
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ):
     """Return templates ranked by a simple metadata-based score for auto-apply."""
     try:
@@ -559,7 +566,7 @@ async def learn_template(
     req: LearnTemplateRequest,
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_media_db_for_user),
-    response: Response = None,
+    response: _TemplateResponse = None,
 ):
     """Learn a basic hierarchical boundary template from an example text and optionally save it."""
     try:

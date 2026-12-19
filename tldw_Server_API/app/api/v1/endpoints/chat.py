@@ -64,7 +64,6 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
     get_llm_provider_override,
     get_llm_provider_overrides_snapshot,
     get_override_model_priority,
-    validate_provider_override,
 )
 from tldw_Server_API.app.core.Utils.base64url import SignatureMismatchError, verify_signed_token
 from tldw_Server_API.app.core.Utils.image_validation import (
@@ -173,13 +172,17 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.chat_exceptions import (
     set_request_id,
 )
-from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
+from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics as get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
-    build_call_params_from_request,
+    build_call_params_from_request as build_call_params_from_request,
+)
+from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+)
+from tldw_Server_API.app.core.Chat.chat_service import (
+    resolve_provider_and_model as resolve_provider_and_model,
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import (
     config_default_llm_provider,
@@ -255,7 +258,6 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
     replace_conversation_keywords,
     stable_note_id,
 )
-from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
 )
@@ -429,6 +431,7 @@ from tldw_Server_API.app.core.Chat import completion_settings as _completion_set
 from tldw_Server_API.app.core.Chat.completion_settings import DEFAULT_SAVE_TO_DB as DEFAULT_SAVE_TO_DB
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
+from tldw_Server_API.app.core.config_sections.chat import provider_fallback_enabled_env
 
 _config = _completion_settings.CONFIG
 _chat_config = _completion_settings.CHAT_CONFIG
@@ -1087,7 +1090,7 @@ _settle_selected_durable_result = _completion_preparation._settle_selected_durab
 
 def _is_provider_fallback_enabled() -> bool:
     """Return whether provider fallback is enabled, honoring an env override."""
-    env_val = os.getenv("CHAT_ENABLE_PROVIDER_FALLBACK")
+    env_val = provider_fallback_enabled_env()
     if env_val is not None:
         return _shared_is_truthy(env_val)
     return ENABLE_PROVIDER_FALLBACK
@@ -1095,6 +1098,8 @@ def _is_provider_fallback_enabled() -> bool:
 
 async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
     """Load the owner's saved text after validating the client-supplied payload."""
+    if state.media_analysis_id is None:
+        raise HTTPException(400, "A saved media ID is required for media analysis.")
     message = state.request_data.messages[-1]
     if message.role != "user" or not isinstance(message.content, str):
         raise HTTPException(400, "Media analysis requires a plain-text user message.")
@@ -1119,7 +1124,7 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
     media_estimated_tokens = _chat_service.estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
-    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model)
+    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model or "")
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         media_estimated_tokens + completion_cap > context_window
@@ -2232,8 +2237,7 @@ async def list_chat_conversations(
         if topic_filter is not None and topic_filter.strip() == "":
             topic_filter = None
 
-        kw_list = [k.strip() for k in (keywords or []) if k and k.strip()]
-        kw_list = kw_list or None
+        kw_list = [k.strip() for k in (keywords or []) if k and k.strip()] or None
 
         start_iso = _parse_iso_datetime(start_date, "start_date").isoformat() if start_date else None
         end_iso = _parse_iso_datetime(end_date, "end_date").isoformat() if end_date else None
@@ -2268,7 +2272,7 @@ async def list_chat_conversations(
             scope_type=resolved_scope.scope_type,
             workspace_id=resolved_scope.workspace_id,
         )
-        conv_ids = [row.get("id") for row in page_rows if row.get("id")]
+        conv_ids = [row["id"] for row in page_rows if row.get("id")]
         keyword_map = db.get_keywords_for_conversations(conv_ids) if conv_ids else {}
         message_counts = (
             db.count_messages_for_conversations(conv_ids, include_deleted=effective_include_deleted)
@@ -2280,7 +2284,7 @@ async def list_chat_conversations(
         for row in page_rows:
             conv_id = row.get("id") or ""
             keyword_rows = keyword_map.get(conv_id, [])
-            keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+            keywords_list = [k["keyword"] for k in keyword_rows if k.get("keyword")]
             message_count = message_counts.get(conv_id, 0)
 
             bm25_norm = row.get("bm25_norm") if order_by in {"bm25", "hybrid"} else None
@@ -2396,7 +2400,7 @@ async def get_chat_conversation(
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
         keyword_rows = db.get_keywords_for_conversation(conversation_id)
-        keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+        keywords_list = [k["keyword"] for k in keyword_rows if k.get("keyword")]
         try:
             message_count = db.count_messages_for_conversation(conversation_id)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
@@ -2519,7 +2523,7 @@ async def update_chat_conversation(
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("Conversation clustering skipped after manual topic update: {}", exc)
 
-        keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+        keywords_list = [k["keyword"] for k in keyword_rows if k.get("keyword")]
         try:
             message_count = db.count_messages_for_conversation(conversation_id)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
@@ -2588,8 +2592,8 @@ async def get_conversation_tree(
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
         character_name = None
-        if conversation.get("character_id"):
-            card = db.get_character_card_by_id(int(conversation.get("character_id")))
+        if character_id := conversation.get("character_id"):
+            card = db.get_character_card_by_id(int(character_id))
             character_name = card.get("name") if card else None
 
         total_root_threads = db.count_root_messages_for_conversation(conversation_id)
@@ -2622,7 +2626,7 @@ async def get_conversation_tree(
             node_depths[msg_id] = 1
 
         # BFS over child messages up to max_depth
-        current_parent_ids = [msg.get("id") for msg in root_rows if msg.get("id")]
+        current_parent_ids = [msg["id"] for msg in root_rows if msg.get("id")]
         current_depth = 1
         while current_parent_ids and current_depth < max_depth:
             children = db.get_messages_for_conversation_by_parent_ids(
@@ -2665,14 +2669,14 @@ async def get_conversation_tree(
                 order_by_timestamp="ASC",
             )
             parents_with_more = {
-                child.get("parent_message_id")
+                parent_id
                 for child in extra_children
-                if child.get("parent_message_id")
+                if (parent_id := child.get("parent_message_id"))
             }
             for parent_id in parents_with_more:
-                node = nodes.get(parent_id)
-                if node is not None:
-                    node.truncated = True
+                parent_node = nodes.get(parent_id)
+                if parent_node is not None:
+                    parent_node.truncated = True
 
         root_page = roots
 

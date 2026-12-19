@@ -74,7 +74,9 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     IdempotentOperationDisposition,
     IdempotentOperationUnavailableError,
 )
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import resolve_byok_credentials
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    resolve_byok_credentials as resolve_byok_credentials,
+)
 from tldw_Server_API.app.core.Sharing.shared_workspace_chat_service import (
     SharedWorkspaceChatService,
     SharedWorkspaceChatServiceError,
@@ -929,6 +931,11 @@ async def _mark_shared_chat_failure(
     )
 
 
+def _shared_chat_error_code(detail: object) -> str:
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return str(code or "shared_workspace_unavailable")
+
+
 async def _audit_shared_chat(
     audit: Any,
     *,
@@ -1155,7 +1162,7 @@ async def _orchestrate_shared_workspace_chat(
         )
         return response
 
-    code = str((error.detail if isinstance(error.detail, dict) else {}).get("code") or "shared_workspace_unavailable")
+    code = _shared_chat_error_code(error.detail)
     transition = await _mark_shared_chat_failure(store, claim, code)
     if transition.completed_response is not None:
         completed = transition.completed_response
@@ -1172,7 +1179,7 @@ async def _orchestrate_shared_workspace_chat(
         return completed
     if transition.replacement_error is not None:
         error = transition.replacement_error
-        code = str((error.detail if isinstance(error.detail, dict) else {}).get("code") or "shared_workspace_unavailable")
+        code = _shared_chat_error_code(error.detail)
     await _audit_shared_chat(
         audit,
         context=context,

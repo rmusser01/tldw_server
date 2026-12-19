@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import chain
-from pathlib import Path
+from pathlib import Path as FilePath
 from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -35,7 +35,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
-    Path,  # noqa: F811
+    Path,
     Query,
     Request,
     UploadFile,
@@ -1669,9 +1669,9 @@ def _report_metadata_from_snapshot(
     snapshot_path: str,
     preset: str,
 ) -> dict[str, Any]:
-    readiness = snapshot.get("readiness") if isinstance(snapshot.get("readiness"), dict) else {}
-    source_summary = snapshot.get("source_summary") if isinstance(snapshot.get("source_summary"), dict) else {}
-    warnings = readiness.get("warnings") if isinstance(readiness.get("warnings"), list) else []
+    readiness = snapshot["readiness"] if isinstance(snapshot.get("readiness"), dict) else {}
+    source_summary = snapshot["source_summary"] if isinstance(snapshot.get("source_summary"), dict) else {}
+    warnings = readiness["warnings"] if isinstance(readiness.get("warnings"), list) else []
     weak_warning_count = sum(
         1 for warning in warnings if isinstance(warning, dict) and str(warning.get("severity") or "warning") != "info"
     )
@@ -1962,7 +1962,7 @@ def _validate_group_ids(db: WatchlistsDatabase, group_ids: list[int] | None) -> 
     return clean
 
 
-def _resolve_watchlist_log_path(*, user_id: int, log_path: str | None) -> Path | None:
+def _resolve_watchlist_log_path(*, user_id: int, log_path: str | None) -> FilePath | None:
     if not log_path:
         return None
     try:
@@ -1971,7 +1971,7 @@ def _resolve_watchlist_log_path(*, user_id: int, log_path: str | None) -> Path |
             base_resolved = base_dir.resolve(strict=False)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
             base_resolved = base_dir
-        candidate = Path(log_path)
+        candidate = FilePath(log_path)
         if not candidate.is_absolute():
             candidate = base_resolved / candidate
         try:
@@ -2089,7 +2089,7 @@ def _output_has_delivery_issue(metadata: dict[str, Any]) -> bool:
 
 
 def _output_has_audio_issue(metadata: dict[str, Any]) -> bool:
-    audio = metadata.get("audio") if isinstance(metadata.get("audio"), dict) else {}
+    audio = metadata["audio"] if isinstance(metadata.get("audio"), dict) else {}
     requested = bool(
         metadata.get("audio_briefing_requested") is True
         or metadata.get("generate_audio") is True
@@ -3330,7 +3330,7 @@ async def list_starter_lists(
     )
     return StarterListsResponse(
         schema_version=catalog.schema_version,
-        packs=packs,  # type: ignore[arg-type]
+        packs=packs,  # type: ignore[arg-type]  # Pydantic validates the annotated starter pack dictionaries
         total=len(packs),
     )
 
@@ -6138,7 +6138,7 @@ def _nonempty_audio_status_value(value: Any) -> str | None:
 
 def _audio_no_task_projection_from_stats(stats: dict[str, Any]) -> dict[str, Any] | None:
     """Build a public audio status response for requested audio that never enqueued a task."""
-    audio = stats.get("audio") if isinstance(stats.get("audio"), dict) else {}
+    audio = stats["audio"] if isinstance(stats.get("audio"), dict) else {}
     requested = (
         stats.get("audio_briefing_requested") is True
         or stats.get("generate_audio") is True
@@ -6234,7 +6234,7 @@ async def get_run_audio(
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         stats = {}
 
-    audio_stats = stats.get("audio") if isinstance(stats.get("audio"), dict) else {}
+    audio_stats = stats["audio"] if isinstance(stats.get("audio"), dict) else {}
     task_id = (
         stats.get("audio_briefing_task_id")
         or stats.get("audio_task_id")

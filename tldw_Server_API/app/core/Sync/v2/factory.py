@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 from threading import RLock
 
-from cachetools import LRUCache, cached  # type: ignore[import-untyped]  # cachetools ships its stubs separately.
+from cachetools import LRUCache, cached
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 

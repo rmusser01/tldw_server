@@ -561,7 +561,7 @@ class NoteStore:
                 "SELECT receipt FROM notes_sync_first_create_receipts WHERE note_id=? AND owner_user_id=?", params
             ).fetchone()
             if existing is not None:
-                return existing["receipt"] == marker
+                return bool(existing["receipt"] == marker)
             if not claim:
                 return False
             conn.execute(
@@ -594,8 +594,8 @@ class NoteStore:
             # Timestamps distinguish native rewrites with otherwise identical postimages.
             fields = dict(row)
             for key in ("created_at", "last_modified"):
-                if isinstance(fields[key], datetime):
-                    stamp = fields[key]
+                stamp = fields[key]
+                if isinstance(stamp, datetime):
                     fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
             data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
             return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
@@ -1157,7 +1157,7 @@ class NoteStore:
             LIMIT 1
         """  # nosec B608 - the interpolated clause is fixed by backend type.
         params: list[Any] = ["\n\n", projected_chars, note_id, deleted_value]
-        if owner_clause:
+        if owner_clause and owner_user_id is not None:
             params.append(owner_user_id.strip())
         failure_type = "UnknownDatabaseError"
         try:
@@ -1313,6 +1313,7 @@ class NoteStore:
     ) -> dict[str, Any]:
         """Lock the companion, then its sidecar, for publication against a live note."""
         query = "SELECT content, version, deleted FROM notes WHERE id=?"
+        owner_params: tuple[str, ...]
         if self._ctx.db.supports_notes_moodboard_studio_v61():
             owner_clause, owner_params = " AND client_id=?", (str(self._ctx.client_id),)
         else:
@@ -2944,7 +2945,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         fields_to_update_sql = []
-        params_for_set_clause = []
+        params_for_set_clause: list[str | int | None] = []
 
         allowed_to_update = ['title', 'content', 'conversation_id', 'message_id']
         for key, value in update_data.items():
@@ -3441,7 +3442,7 @@ class NoteStore:
                         note_id=note_id,
                         conn=conn,
                     )
-                return rc > 0
+                return int(rc) > 0
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
         except sqlite3.Error as e:
@@ -4639,7 +4640,7 @@ class NoteStore:
         self,
         note_id: str,
         *,
-        conn: sqlite3.Connection,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
         deleted: bool,
     ) -> None:
         deleted_value = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1

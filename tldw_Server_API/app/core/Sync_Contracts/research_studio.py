@@ -38,7 +38,8 @@ def _uuid(value: str) -> None:
 
 
 def _rows(value: object) -> list:
-    _check(isinstance(value, list) and len(value) <= MAX_ENTRIES)
+    if not isinstance(value, list) or len(value) > MAX_ENTRIES:
+        raise ValueError("Invalid or unsupported Research Studio snapshot")
     return value
 
 
@@ -160,9 +161,11 @@ def validate_artifact(artifact: dict, *, portable: bool = False) -> dict:
 
     _check(isinstance(artifact, dict))
     kind = artifact.get("artifact_type")
+    if not isinstance(kind, str):
+        raise ValueError("Invalid or unsupported Research Studio snapshot")
     extended = kind in FILE_TYPES
     _check(artifact.keys() == (_FIELDS | {"file"} if extended else _FIELDS))
-    content_types = ("text/markdown", "text/plain", "application/json")
+    content_types: tuple[str, ...] = ("text/markdown", "text/plain", "application/json")
     if extended:
         content_types += (validate_file(kind, artifact["file"])["mime_type"],)
     else:
@@ -210,14 +213,14 @@ def supports_history(artifact: dict) -> bool:
 
     if kind not in FILE_TYPES or not artifact.get("file"):
         return False
-    return kind != "slides" or artifact["file"]["mime_type"] != "application/json"
+    return bool(kind != "slides" or artifact["file"]["mime_type"] != "application/json")
 
 
 def originals(artifact: dict, history: list[dict]) -> list[dict]:
     """Order unique originals current-first, then by first use among prior snapshots."""
     from .research_studio_files import MAX_FILE_BYTES
 
-    seen = {}
+    seen: dict[str, dict] = {}
     for item in (artifact, *history):
         descriptor = item["file"]
         previous = seen.setdefault(descriptor["sha256"], descriptor)
@@ -284,7 +287,9 @@ def translate(artifact: dict, links: dict[str, tuple[int, str, str]], *, to_wire
     result = deepcopy(validate_artifact(artifact, portable=not to_wire))
     pairs = {(a, m): (key, media) for key, (media, a, m) in links.items()}
     _check(len(pairs) == len(links))
-    sources, media_ids, targets = {}, {}, []
+    sources: dict[str, tuple[str, int | str]] = {}
+    media_ids: dict[str | int, str | int] = {}
+    targets: list[str | dict[str, str]] = []
     try:
         for ref in result["source_ids"]:
             if to_wire:

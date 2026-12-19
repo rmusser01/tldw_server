@@ -126,6 +126,8 @@ class RemindersService:
         matches = {}
         for row in sorted(linked_rows, key=lambda row: row.id):
             # Even an old partial link (written before dismissal) owns its task.
+            if row.snooze_task_id is None:
+                continue
             task = active.pop(row.snooze_task_id, None)
             if task is not None:
                 matches[row.id] = (row, task)

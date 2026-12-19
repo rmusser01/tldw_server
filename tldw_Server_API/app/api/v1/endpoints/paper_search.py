@@ -2866,7 +2866,7 @@ async def paper_search_wiley_by_doi(params: DOIRequestForm = Depends()):
 
 def _doi_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
     """Read character offsets from the PDF processor or its older chunk format."""
-    meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+    meta = piece["metadata"] if isinstance(piece.get("metadata"), dict) else {}
     start = piece.get("start_char", meta.get("start_offset", meta.get("start_index")))
     end = piece.get("end_char", meta.get("end_offset", meta.get("end_index")))
     if isinstance(start, int) and isinstance(end, int) and 0 <= start < end:
@@ -2925,7 +2925,7 @@ def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | N
     rows = []
     for piece in pieces:
         text = piece["text"]
-        meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+        meta = piece["metadata"] if isinstance(piece.get("metadata"), dict) else {}
         span = _doi_chunk_span(piece)
         # A generated heading or analyzed excerpt may have no literal source span.
         if span is not None and span[1] <= len(body) and body[span[0]:span[1]] == text:

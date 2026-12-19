@@ -103,7 +103,7 @@ def _matches(ext: str, data: bytes) -> bool:
 
         read_deck(data)
         return True
-    signatures = {
+    signatures: dict[str, bytes | tuple[bytes, ...]] = {
         "pdf": b"%PDF-",
         "mp3": (b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"\xff\xfa"),
         "flac": b"fLaC",

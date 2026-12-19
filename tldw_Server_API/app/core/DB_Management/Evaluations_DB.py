@@ -166,10 +166,12 @@ class _EvaluationsBackendCursor:
         self._adapter: Optional[_BackendCursorAdapter] = None
         self.rowcount: int = -1
         self.lastrowid: Optional[int] = None
-        self.description = None
+        self.description: collections.abc.Sequence[collections.abc.Sequence[object]] | None = None
 
     def execute(self, query: str, params: Optional[Any] = None):
         prepared_query, prepared_params = self._db._prepare_backend_statement(query, params)
+        if self._db.backend is None:
+            raise RuntimeError("PostgreSQL backend unavailable")
         result = self._db.backend.execute(prepared_query, prepared_params, connection=self._conn)
         self._adapter = _BackendCursorAdapter(result)
         self.rowcount = result.rowcount
@@ -179,6 +181,8 @@ class _EvaluationsBackendCursor:
 
     def executemany(self, query: str, params_list: list[Any]):
         prepared_query, prepared_params_list = self._db._prepare_backend_many_statement(query, params_list)
+        if self._db.backend is None:
+            raise RuntimeError("PostgreSQL backend unavailable")
         result = self._db.backend.execute_many(prepared_query, prepared_params_list, connection=self._conn)
         self._adapter = _BackendCursorAdapter(result)
         self.rowcount = result.rowcount
@@ -447,6 +451,23 @@ class EvaluationsDatabase:
         """Bootstrap one SQLite file independently of the configured serving backend."""
         cls._initialize_database(db_path)
         cls._apply_migrations(db_path, required=require_migrations)
+
+    @staticmethod
+    def _ensure_abtest_query_created_at(cursor: sqlite3.Cursor) -> None:
+        # Ensure embedding_abtest_queries.created_at exists even on older databases (SQLite cannot add non-constant defaults)
+        try:
+            cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
+            columns = {row["name"] for row in cursor.fetchall()}
+        except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+            columns = set()
+        if "created_at" not in columns:
+            try:
+                cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
+                cursor.execute(
+                    "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
+                )
+            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
+                logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
 
     @staticmethod
     def _initialize_database(db_path: str) -> None:
@@ -731,21 +752,7 @@ class EvaluationsDatabase:
                 with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
                     cursor.execute(sql)
 
-            # Ensure embedding_abtest_queries.created_at exists even on older databases (SQLite cannot add non-constant defaults)
-            try:
-                cursor.execute("PRAGMA table_info(embedding_abtest_queries)")
-                columns = {row["name"] for row in cursor.fetchall()}
-            except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                columns = set()
-            if "created_at" not in columns:
-                try:
-                    cursor.execute("ALTER TABLE embedding_abtest_queries ADD COLUMN created_at TEXT")
-                    cursor.execute(
-                        "UPDATE embedding_abtest_queries SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"
-                    )
-                except _EVAL_DB_NONCRITICAL_EXCEPTIONS:
-                    logger.warning("Failed to backfill embedding_abtest_queries.created_at column", exc_info=True)
-
+            EvaluationsDatabase._ensure_abtest_query_created_at(cursor)
             EvaluationsDatabase._create_sqlite_indexes(cursor)
 
             conn.commit()
@@ -2172,6 +2179,8 @@ class EvaluationsDatabase:
         query += " ORDER BY r.created_at, r.result_id"
         with ExitStack() as resources:
             if self.backend_type == BackendType.POSTGRESQL:
+                if self.backend is None:
+                    raise RuntimeError("PostgreSQL backend unavailable")
                 # The generic PG execution adapter buffers a full result. A named
                 # cursor fetches this one statement's snapshot in bounded batches.
                 connection = resources.enter_context(self.backend.transaction())
@@ -2251,6 +2260,8 @@ class EvaluationsDatabase:
         statement += " ORDER BY r.query_id, r.created_at ASC NULLS FIRST, r.result_id"
         with ExitStack() as stack:
             if self.backend_type == BackendType.POSTGRESQL:
+                if self.backend is None:
+                    raise RuntimeError("PostgreSQL backend unavailable")
                 # The ordinary backend cursor materializes all rows before fetchmany.
                 connection = stack.enter_context(self.backend.transaction())
                 cursor = stack.enter_context(connection.cursor(name="abtest_result_metrics"))
@@ -2527,7 +2538,7 @@ class EvaluationsDatabase:
             cursor.execute(query, params)
 
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def delete_evaluation(self, eval_id: str, *, created_by: Optional[str] = None) -> bool:
         """Soft delete evaluation"""
@@ -2538,7 +2549,7 @@ class EvaluationsDatabase:
             query, params = self._append_user_filter(query, params, "created_by", created_by)
             cursor.execute(query, params)
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Run CRUD Operations =============
 
@@ -2686,7 +2697,7 @@ class EvaluationsDatabase:
             cursor.execute(update_run_sql, values)
 
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def record_webhook_failure(self, run_id: str, eval_id: str) -> bool:
         """Append a sanitized delivery warning without rewriting the terminal outcome."""
@@ -2707,7 +2718,7 @@ class EvaluationsDatabase:
                   AND (error_message IS NULL OR error_message NOT LIKE ?)
             """, (warning, "\n" + warning, run_id, eval_id, "%" + warning + "%"))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def update_run_progress(
         self, run_id: str, progress: dict[str, Any], *,
@@ -2731,7 +2742,7 @@ class EvaluationsDatabase:
                     WHERE id = ? AND status = 'running'
                 """, (json.dumps(progress), run_id))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def store_run_results(
         self,
@@ -2752,7 +2763,7 @@ class EvaluationsDatabase:
                 run_id
             ))
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Dataset CRUD Operations =============
 
@@ -2796,6 +2807,8 @@ class EvaluationsDatabase:
             created_by, json.dumps(metadata) if metadata else None,
         ))
         created = self._ensure_unix_timestamp(cursor.fetchone()["created_at"], fallback_now=True)
+        if created is None:
+            raise RuntimeError("Dataset creation timestamp unavailable")
         return dataset_id, created
 
     def get_dataset(
@@ -2934,7 +2947,7 @@ class EvaluationsDatabase:
             query, params = self._append_user_filter(query, params, "created_by", created_by)
             cursor.execute(query, params)
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Recipe Run CRUD Operations =============
 
@@ -2977,7 +2990,7 @@ class EvaluationsDatabase:
                     (key, self._json_dump_mapping(audit), run_id, owner, allow_legacy_unowned),
                 )
                 conn.commit()
-                return cursor.rowcount > 0
+                return int(cursor.rowcount) > 0
             except Exception:
                 with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
                     conn.rollback()
@@ -3161,7 +3174,7 @@ class EvaluationsDatabase:
                     ),
                 )
                 conn.commit()
-                return cursor.rowcount > 0
+                return int(cursor.rowcount) > 0
             except Exception:
                 with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
                     conn.rollback()
@@ -3776,7 +3789,7 @@ class EvaluationsDatabase:
             query, params = self._append_user_filter(query, params, "user_id", user_id)
             cursor.execute(query, params)
             conn.commit()
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     # ============= Ephemeral Collections Operations =============
 

@@ -2175,7 +2175,8 @@ class ChromaDBManager:
         """Lists all collections for the current user's client."""
         with self._lock:
             try:
-                return self.client.list_collections()
+                collections: Sequence[Collection] = self.client.list_collections()
+                return collections
             except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
                 logger.error(f"User '{self.user_id}': Error listing collections: {e}", exc_info=True)
                 raise RuntimeError(f"Failed to list collections: {e}") from e

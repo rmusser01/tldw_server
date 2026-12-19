@@ -1214,7 +1214,7 @@ def _postgres_schema_is_current(
         postgres_steps.verify_postgres_v93_catalog(ctx, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
-        register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
+        register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009 -- PostgreSQL FTS registration is absent from the shared backend interface
         register_fts_table(fts_table, ctx.map_table(source_table))
     ctx.db.runtime_schema_version = current_version
     return True
@@ -1230,6 +1230,45 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
 
         postgres_review_session_scope_ready(ctx, conn, repair=True)
+
+
+def _reconcile_legacy_history_version(ctx, conn: Any, backend: DatabaseBackend, current_version: int) -> int:
+    """Recover the migration starting point for competing history schemas under the existing lock."""
+    # H1 previously published v68 for history projections, while dev
+    # published v68 for owner-scoped character names. Inspect the actual
+    # catalog under the migration lock before replaying the missing step.
+    if current_version == 68 and backend.table_exists("conversation_history_projections", connection=conn):
+        legacy_character_names = backend.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint c "
+            "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
+            "WHERE c.conrelid = 'character_cards'::regclass AND c.contype = 'u' "
+            "AND cardinality(c.conkey) = 1 AND a.attname = 'name')",
+            connection=conn,
+        ).scalar
+        if legacy_character_names:
+            postgres_schema._set_schema_version_postgres(ctx, conn, 67)
+            current_version = 67
+
+    if (
+        current_version in (73, 74)
+        and (
+            backend.table_exists("conversation_history_projections", connection=conn)
+            or (
+                current_version == 73
+                and backend.table_exists("persona_buddy_preferences", connection=conn)
+                and backend.table_exists("persona_visual_pack_reviews", connection=conn)
+                and "companion_behavior_json" in {
+                    column["name"] for column in backend.get_table_info("persona_visual_packs", connection=conn)
+                }
+            )
+        )
+        and "assistant_defaults_explicit_none" not in {
+            column["name"] for column in backend.get_table_info("workspaces", connection=conn)
+        }
+    ):
+        postgres_schema._set_schema_version_postgres(ctx, conn, 72)
+        current_version = 72
+    return current_version
 
 
 def _initialize_schema_postgres(ctx):
@@ -1287,40 +1326,7 @@ def _initialize_schema_postgres(ctx):
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 
-        # H1 previously published v68 for history projections, while dev
-        # published v68 for owner-scoped character names. Inspect the actual
-        # catalog under the migration lock before replaying the missing step.
-        if current_version == 68 and backend.table_exists("conversation_history_projections", connection=conn):
-            legacy_character_names = backend.execute(
-                "SELECT EXISTS (SELECT 1 FROM pg_constraint c "
-                "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
-                "WHERE c.conrelid = 'character_cards'::regclass AND c.contype = 'u' "
-                "AND cardinality(c.conkey) = 1 AND a.attname = 'name')",
-                connection=conn,
-            ).scalar
-            if legacy_character_names:
-                postgres_schema._set_schema_version_postgres(ctx, conn, 67)
-                current_version = 67
-
-        if (
-            current_version in (73, 74)
-            and (
-                backend.table_exists("conversation_history_projections", connection=conn)
-                or (
-                    current_version == 73
-                    and backend.table_exists("persona_buddy_preferences", connection=conn)
-                    and backend.table_exists("persona_visual_pack_reviews", connection=conn)
-                    and "companion_behavior_json" in {
-                        column["name"] for column in backend.get_table_info("persona_visual_packs", connection=conn)
-                    }
-                )
-            )
-            and "assistant_defaults_explicit_none" not in {
-                column["name"] for column in backend.get_table_info("workspaces", connection=conn)
-            }
-        ):
-            postgres_schema._set_schema_version_postgres(ctx, conn, 72)
-            current_version = 72
+        current_version = _reconcile_legacy_history_version(ctx, conn, backend, current_version)
 
         if (current_version == 71 or current_version in postgres_steps.POSTGRES_STEPS) and target_version >= 72:
             # Completed dev schemas need only the new migrations, avoiding
@@ -1640,8 +1646,8 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(f"Failed to ensure PostgreSQL FTS structures: {exc}") from exc
 
         ctx.db.ensure_message_metadata_table(connection=conn)
-        ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)
-        ctx.db._ensure_conversation_settings_table(connection=conn)
+        ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
+        ctx.db.conversation_store._ensure_conversation_settings_table(connection=conn)
         if target_version >= 71 and current_version < 71:
             # v71 makes the previously unversioned reconciliation above a
             # one-time migration. Publish readiness only after all of it
@@ -1675,7 +1681,7 @@ def _initialize_schema_postgres(ctx):
 def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
     """Validate the current target on open and repair older lazy relations under the migration lock."""
     def ready(conn: Any) -> bool:
-        return ctx.backend.execute(
+        result = ctx.backend.execute(
             """SELECT NOT EXISTS (
                    SELECT 1 FROM (VALUES
                         ('conversation_settings', 'r'), ('message_metadata', 'r'),
@@ -1689,7 +1695,8 @@ def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
                    )
                )""",
             connection=conn,
-        ).scalar
+        )
+        return bool(result.scalar)
 
     with ctx.backend.transaction() as conn:
         if ready(conn):
@@ -1699,8 +1706,8 @@ def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
             return
         _require_chat_schema_owner(ctx, conn)
         ctx.db.ensure_message_metadata_table(connection=conn, force=True)
-        ctx.db._ensure_conversation_settings_table(connection=conn)
-        ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)
+        ctx.db.conversation_store._ensure_conversation_settings_table(connection=conn)
+        ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
         # The persona store uses its facade transaction so an existing caller keeps ownership.
         with chacha_operation(independent=True, bindings=(ExternalConnection(ctx.db, conn, ctx.backend),)):
-            ctx.db._ensure_persona_setup_events_table(force=True)
+            ctx.db.persona_state_store._ensure_persona_setup_events_table(force=True)

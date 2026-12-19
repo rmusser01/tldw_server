@@ -338,7 +338,7 @@ def run_backend_smoke(root: Path, report: Path) -> int:
     except SmokeError as exc:
         violations.append({"component": "backend", "reason": str(exc)})
     # The exception may contain a raw request or an input path.
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 -- keep raw exception details out of the outbound report
         violations.append({"component": "backend", "reason": "backend_execution_failed"})
     report.write_text(json.dumps({"scenarios": [{
         "scenario": "backend-default", "status": "fail" if violations else "pass",

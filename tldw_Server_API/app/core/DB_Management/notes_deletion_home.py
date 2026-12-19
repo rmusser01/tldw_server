@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import sqlite3
 from contextlib import closing
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from tldw_Server_API.app.core.config_sections.database import sync_notes_deletion_bindings_env
 
 from .backends.base import BackendType, DatabaseError
 from .notes_deletion_ledger import (
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
     from .backends.base import DatabaseConfig
     from .Sync_DB import SyncDatabase
 
-_BINDINGS = "SYNC_V2_NOTES_DELETION_BINDINGS"
 publication_pins: ContextVar[dict | None] = ContextVar("notes_publication_pins", default=None)
 
 
@@ -100,7 +100,7 @@ def ensure_notes_deletion_schema(db: SyncDatabase, connection: Any) -> None:
 
 def _bindings(owner_id: str) -> dict[str, dict]:
     """Read independently deployed operator pins. Never log the secret-valued input."""
-    raw = os.environ.get(_BINDINGS)
+    raw = sync_notes_deletion_bindings_env()
     if raw is None:
         return {}
     try:
@@ -219,6 +219,7 @@ class NotesDeletionHome:
             or dataset.scope_type != "personal"
             or dataset.archived_at is not None
             or ("notes.note" not in dataset.domains and not reserved)
+            or not isinstance(binding.get("genesis_mac"), str)
             or not isinstance(binding.get("generation"), str)
             or not binding["generation"]
             or type(binding.get("default_personal")) is not bool
@@ -226,7 +227,7 @@ class NotesDeletionHome:
         ):
             raise LedgerUnavailable("Cannot enroll an unverified Notes scope")
         ledger = _ledger(binding, self.db.backend.config.sqlite_path)
-        genesis = LedgerStamp(ledger.ledger_id, 0, binding.get("genesis_mac"))
+        genesis = LedgerStamp(ledger.ledger_id, 0, binding["genesis_mac"])
         if ledger.recover(genesis).head != genesis:
             raise LedgerUnavailable("Initial enrollment requires an empty, independently verified ledger")
         with self.db.backend.transaction() as conn:
@@ -291,6 +292,8 @@ class NotesDeletionHome:
         binding = _bindings(owner_id).get(dataset_id)
         if row is None and binding is None:
             return
+        if row is None:
+            raise LedgerUnavailable("Missing or changed independent Notes enrollment")
         home, page = _verify_scope(row, binding, self.db.backend.config.sqlite_path)
         _pin_publication(row, self.db.backend.config.sqlite_path, page.head)
         if page.entries:
@@ -399,6 +402,8 @@ def require_owner_notes_reads(owner_id: str) -> bool:
         rows = {row["dataset_id"]: row for row in _existing_owner_rows(owner_id, config)}
         for dataset_id in rows.keys() | bindings.keys():
             row = rows.get(dataset_id)
+            if row is None:
+                raise LedgerUnavailable("Missing or changed independent Notes enrollment")
             home, page = _verify_scope(row, bindings.get(dataset_id), config.sqlite_path)
             _pin_publication(row, config.sqlite_path, page.head)
             if page.scope_has_unqualified or (row["quarantined"] and not page.scope_has_barrier):

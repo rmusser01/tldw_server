@@ -43,9 +43,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
-    _get_allowed_media_base_dirs,
-)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
     resolve_default_transcription_model,
 )
@@ -130,7 +128,7 @@ def _validate_audio_job_local_path(local_path: str) -> str:
     if not path.is_absolute():
         raise ValueError("local_path must be an absolute path")
     resolved = path.resolve(strict=False)
-    allowed_roots = _get_allowed_media_base_dirs()
+    allowed_roots = Audio_Transcription_Lib._get_allowed_media_base_dirs()
     if not any(_path_is_within(resolved, root) for root in allowed_roots):
         allowed_str = ", ".join(str(root) for root in allowed_roots) or "<none configured>"
         raise ValueError(f"local_path must resolve under one of the allowed base directories: {allowed_str}")

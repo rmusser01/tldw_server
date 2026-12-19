@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from urllib.parse import parse_qsl, urljoin, urlparse, urlsplit, uses_relative
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
 
 from .. import url_utils
 from ..contracts.execution import DiscoveredLink, DiscoveryResult
-from ..runtime.controls import ParentControls, ParentStop
+from ..runtime.controls import Counter, ParentControls, ParentStop
 from .models import CrawlHooks, CrawlLimits, CrawlPlan
 
 
@@ -25,7 +25,7 @@ def url_bytes(value: str, plan: CrawlPlan | CrawlLimits) -> int:
     return size
 
 
-def charge(controls: ParentControls, counter: str, amount: int = 1) -> None:
+def charge(controls: ParentControls, counter: Counter, amount: int = 1) -> None:
     """Charge admitted cumulative work, without a pre-start refund."""
     if not amount:
         controls.check()
@@ -164,7 +164,7 @@ def discover(
             else (
                 str(node["href"])
                 for node in soup.descendants
-                if getattr(node, "name", None) == "a" and node.has_attr("href")
+                if isinstance(node, Tag) and node.name == "a" and node.has_attr("href")
             )
         )
     links = []

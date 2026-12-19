@@ -165,7 +165,7 @@ class PersonaStateStore:
 
     def _auxiliary_schema_ready(self) -> bool:
         """The facade publishes a target only after its schema initialization succeeds."""
-        return self._db._backend_target_key(self.backend) in self._db._bootstrapped_backend_targets
+        return self._db.backend_schema_ready()
 
     def _ensure_persona_live_voice_session_summaries_table(
         self, *, connection: Any | None = None, force: bool = False
@@ -1684,7 +1684,7 @@ class PersonaStateStore:
             self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def soft_delete_persona_exemplar(
         self,
@@ -1712,7 +1712,7 @@ class PersonaStateStore:
             )
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def create_persona_profile(self, profile_data: dict[str, Any]) -> str:
         user_id = str(profile_data.get("user_id") or "").strip()
@@ -2027,7 +2027,7 @@ class PersonaStateStore:
                 )
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def soft_delete_persona_profile(
         self,
@@ -3061,7 +3061,7 @@ class PersonaStateStore:
             )
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def update_persona_visual_pack_manifest(
         self,
@@ -3647,7 +3647,7 @@ class PersonaStateStore:
         with self.transaction() as conn:
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def create_persona_visual_asset(
         self,
@@ -4700,7 +4700,7 @@ class PersonaStateStore:
                 )
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def get_current_persona_state_entries(
         self, *, persona_id: str, user_id: str, conn: Any = None
@@ -5114,7 +5114,7 @@ class PersonaStateStore:
             params.extend(where_params)
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def backfill_persona_memory_scope_namespace(
         self,

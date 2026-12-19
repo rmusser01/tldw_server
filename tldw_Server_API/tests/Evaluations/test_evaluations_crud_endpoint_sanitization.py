@@ -4,13 +4,14 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException, Response
 
-from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_creation, evaluations_crud
+from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_crud
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     CreateEvaluationRequest,
     EvaluationSpec,
     EvaluationType,
     UpdateEvaluationRequest,
 )
+from tldw_Server_API.app.api.v1.utils import evaluations_creation
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]

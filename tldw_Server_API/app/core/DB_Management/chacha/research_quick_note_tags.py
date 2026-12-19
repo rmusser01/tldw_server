@@ -19,7 +19,8 @@ def split_keywords(raw: str) -> tuple[list[str], list[str]]:
     values = json.loads(raw)
     if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
         raise ValueError("Invalid Research keywords")
-    tags, messages = [], []
+    tags: list[str] = []
+    messages: list[str] = []
     for value in values:
         if not value.startswith(_MESSAGE):
             tags.append(value)

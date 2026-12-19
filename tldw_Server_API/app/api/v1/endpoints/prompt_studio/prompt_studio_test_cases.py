@@ -539,7 +539,7 @@ async def list_test_cases(
         # Get test cases
         family_filter = {}
         if family_prompt_id is not None:
-            source, _ = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
+            source, _project_id = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
             if not source.get("family_uuid"):
                 raise HTTPException(status_code=409, detail="The selected prompt family is unavailable")
             family_filter["family_uuid"] = source["family_uuid"]

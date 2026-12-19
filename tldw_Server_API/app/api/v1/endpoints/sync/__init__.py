@@ -42,7 +42,6 @@ from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationR
 
 #
 # Local Imports
-from tldw_Server_API.app.api.v1.endpoints.notes_purge_routes import install_notes_purge_routes
 from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     ConflictStatus,
     SyncAttachmentUploadRequest,
@@ -102,6 +101,7 @@ from tldw_Server_API.app.api.v1.schemas.sync_v2_models import (
     SyncPersonalContextPurgeResponse,
     SyncProfileBootstrapRequest,
     SyncProfileBootstrapResponse,
+    SyncProfileDeviceStatusResponse,
     SyncProfileResponse,
     SyncPullResponse,
     SyncPushAcceptedEnvelope,
@@ -137,12 +137,6 @@ from tldw_Server_API.app.core.Sync.v2.errors import (
 from tldw_Server_API.app.core.Sync.v2.factory import (
     default_sync_v2_registry,
 )
-from tldw_Server_API.app.core.Sync.v2.models import (
-    SyncDeviceBlobAckCreate,
-    SyncDeviceBlobIdAckCreate,
-    SyncDeviceDomainAckCreate,
-    SyncEnvelopeCreate,
-)
 from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import PurgeError
 from tldw_Server_API.app.core.Sync.v2.personal_context_ongoing_contract import (
     PersonalContextExchangeProof,
@@ -152,8 +146,15 @@ from tldw_Server_API.app.core.Sync.v2.security import (
     server_trusted_encryption_status_from_env,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.Sync_Contracts.models import (
+    SyncDeviceBlobAckCreate,
+    SyncDeviceBlobIdAckCreate,
+    SyncDeviceDomainAckCreate,
+    SyncEnvelopeCreate,
+)
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
+from .notes_purge_routes import install_notes_purge_routes
 from .owned_workspace_sync import install as install_owned_workspaces
 from .personal_collections import install_exchange as install_personal_collections
 from .prompt_artifact_sync import install as install_prompt_artifacts
@@ -204,6 +205,98 @@ install_personal_collections(router, get_sync_v2_service, _sync_user_id)
 install_prompt_artifacts(router, get_sync_v2_service, _sync_user_id)
 
 
+def _personal_context_http_error(exc: PersonalContextBootstrapError) -> HTTPException:
+    personal_context_errors = {
+        "personal_context_bootstrap_unavailable": (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Personal Context bootstrap is unavailable.",
+        ),
+        "personal_context_device_unavailable": (
+            status.HTTP_404_NOT_FOUND,
+            "Requested Sync device was not found or is not accessible.",
+        ),
+        "personal_context_authority_invalid": (
+            status.HTTP_400_BAD_REQUEST,
+            "Personal Context authority identifier is invalid.",
+        ),
+        "personal_context_capability_unavailable": (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Personal Context bootstrap capability is unavailable.",
+        ),
+        "personal_context_schema_incompatible": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context schema is incompatible with this server.",
+        ),
+        "personal_context_quota_incompatible": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context quotas are incompatible with this server.",
+        ),
+        "personal_context_key_custody_unavailable": (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Personal Context key custody is unavailable.",
+        ),
+        "personal_context_snapshot_unavailable": (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Personal Context bootstrap snapshot is unavailable.",
+        ),
+        "personal_context_snapshot_unstable": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context changed during bootstrap; retry the request.",
+        ),
+        "personal_context_projection_incomplete": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context Sync projection is incomplete; repair Sync and retry bootstrap.",
+        ),
+        "personal_context_purge_generation_stale": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context purge generation is stale.",
+        ),
+        "personal_context_link_unavailable": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context bootstrap link is unavailable.",
+        ),
+        "personal_context_link_binding_stale": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context bootstrap link binding is stale.",
+        ),
+        "personal_context_bootstrap_cursor_stale": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context bootstrap cursor is stale.",
+        ),
+        "personal_context_authority_mismatch": (
+            status.HTTP_409_CONFLICT,
+            "Personal Context authority does not match the existing profile.",
+        ),
+    }
+    reason_code = exc.reason_code
+    status_code, message = personal_context_errors.get(
+        reason_code,
+        (
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "Personal Context bootstrap failed.",
+        ),
+    )
+    detail: dict[str, object] = {
+        "error_code": reason_code,
+        "message": message,
+    }
+    if exc.attention is not None:
+        try:
+            validated = SyncPersonalContextBootstrapErrorDetail.model_validate(
+                {**detail, "attention": exc.attention}
+            )
+        except ValidationError as validation_error:
+            logger.bind(
+                reason_code=reason_code,
+                exception_type=type(validation_error).__name__,
+            ).warning("Discarded invalid Personal Context attention metadata")
+        else:
+            validated_attention = validated.attention
+            if validated_attention is not None:
+                detail["attention"] = validated_attention.model_dump(mode="json")
+    return HTTPException(status_code=status_code, detail=detail)
+
+
 def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException:
     safe_context = {
         key: value
@@ -239,95 +332,7 @@ def _safe_sync_v2_http_error(exc: Exception, **context: object) -> HTTPException
             },
         )
     if isinstance(exc, PersonalContextBootstrapError):
-        personal_context_errors = {
-            "personal_context_bootstrap_unavailable": (
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Personal Context bootstrap is unavailable.",
-            ),
-            "personal_context_device_unavailable": (
-                status.HTTP_404_NOT_FOUND,
-                "Requested Sync device was not found or is not accessible.",
-            ),
-            "personal_context_authority_invalid": (
-                status.HTTP_400_BAD_REQUEST,
-                "Personal Context authority identifier is invalid.",
-            ),
-            "personal_context_capability_unavailable": (
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Personal Context bootstrap capability is unavailable.",
-            ),
-            "personal_context_schema_incompatible": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context schema is incompatible with this server.",
-            ),
-            "personal_context_quota_incompatible": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context quotas are incompatible with this server.",
-            ),
-            "personal_context_key_custody_unavailable": (
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Personal Context key custody is unavailable.",
-            ),
-            "personal_context_snapshot_unavailable": (
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Personal Context bootstrap snapshot is unavailable.",
-            ),
-            "personal_context_snapshot_unstable": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context changed during bootstrap; retry the request.",
-            ),
-            "personal_context_projection_incomplete": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context Sync projection is incomplete; repair Sync and retry bootstrap.",
-            ),
-            "personal_context_purge_generation_stale": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context purge generation is stale.",
-            ),
-            "personal_context_link_unavailable": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context bootstrap link is unavailable.",
-            ),
-            "personal_context_link_binding_stale": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context bootstrap link binding is stale.",
-            ),
-            "personal_context_bootstrap_cursor_stale": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context bootstrap cursor is stale.",
-            ),
-            "personal_context_authority_mismatch": (
-                status.HTTP_409_CONFLICT,
-                "Personal Context authority does not match the existing profile.",
-            ),
-        }
-        reason_code = exc.reason_code
-        status_code, message = personal_context_errors.get(
-            reason_code,
-            (
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                "Personal Context bootstrap failed.",
-            ),
-        )
-        detail: dict[str, object] = {
-            "error_code": reason_code,
-            "message": message,
-        }
-        if exc.attention is not None:
-            try:
-                validated = SyncPersonalContextBootstrapErrorDetail.model_validate(
-                    {**detail, "attention": exc.attention}
-                )
-            except ValidationError as validation_error:
-                logger.bind(
-                    reason_code=reason_code,
-                    exception_type=type(validation_error).__name__,
-                ).warning("Discarded invalid Personal Context attention metadata")
-            else:
-                validated_attention = validated.attention
-                if validated_attention is not None:
-                    detail["attention"] = validated_attention.model_dump(mode="json")
-        return HTTPException(status_code=status_code, detail=detail)
+        return _personal_context_http_error(exc)
     if isinstance(exc, PurgeError):
         return HTTPException(status_code=exc.http, detail={"error_code": exc.code})
     if isinstance(exc, SyncStoreError):
@@ -640,7 +645,8 @@ def _parse_sync_key_rotation_commit_request(
     payload: Any = Body(...),
 ) -> SyncKeyRotationCommitRequest:
     try:
-        return SyncKeyRotationCommitRequest.model_validate(payload)
+        request: SyncKeyRotationCommitRequest = SyncKeyRotationCommitRequest.model_validate(payload)
+        return request
     except ValidationError as exc:
         logger.bind(error_type=type(exc).__name__, endpoint="sync_key_rotation_commit").warning(
             "Sync v2 request validation failed"
@@ -704,9 +710,9 @@ def _validate_personal_context_query_proof(
 ) -> PersonalContextExchangeProof | None:
     """Reject incomplete version-one exchange proofs before service access."""
 
-    if (activation_epoch is None) == (continuity_token is None):
-        if activation_epoch is None:
-            return None
+    if activation_epoch is None and continuity_token is None:
+        return None
+    if activation_epoch is not None and continuity_token is not None:
         try:
             return PersonalContextExchangeProof(
                 ongoing_sync_version=1,
@@ -750,10 +756,10 @@ def _api_empty_attachment_bootstrap_diagnostics(
 ) -> SyncNotesAttachmentBootstrapDiagnosticsResponse:
     """Return diagnostics without initializing Sync v2 storage."""
 
-    return SyncNotesAttachmentBootstrapDiagnosticsResponse(
-        state="not_started",
-        dry_run=dry_run,
+    diagnostics: SyncNotesAttachmentBootstrapDiagnosticsResponse = (
+        SyncNotesAttachmentBootstrapDiagnosticsResponse.model_validate({"state": "not_started", "dry_run": dry_run})
     )
+    return diagnostics
 
 
 def _api_blob_session_from_core(session: Any) -> SyncBlobUploadSessionResponse:
@@ -804,10 +810,7 @@ def _api_empty_profile(user_id: str, device_id: str | None) -> SyncProfileRespon
     encryption_status = server_trusted_encryption_status_from_env()
     device = None
     if device_id is not None:
-        device = {
-            "device_id": device_id,
-            "registered": False,
-        }
+        device = SyncProfileDeviceStatusResponse(device_id=device_id, registered=False)
     return SyncProfileResponse(
         protocol_version="sync-v2-m1",
         min_supported_protocol_version="sync-v2-m1",
@@ -817,9 +820,8 @@ def _api_empty_profile(user_id: str, device_id: str | None) -> SyncProfileRespon
         device=device,
         dataset=None,
         server_cursor=0,
-        capabilities=SyncCapabilitiesResponse(
-            encryption=encryption_status.encryption,
-            warnings=encryption_status.warnings,
+        capabilities=SyncCapabilitiesResponse.model_validate(
+            {"encryption": encryption_status.encryption, "warnings": encryption_status.warnings}
         ),
         domain_status=[],
         warnings=list(encryption_status.warnings),
@@ -1590,17 +1592,19 @@ def enroll_sync_v2_dataset(
             workspace_id=request.workspace_id,
         ) from exc
     dataset = enrollment.dataset
-    return SyncDatasetEnrollResponse(
-        dataset_id=dataset.dataset_id,
-        scope_type=dataset.scope_type,
-        encryption_policy=dataset.encryption_policy,
-        domains=dataset.domains,
-        workspace_id=dataset.workspace_id,
-        cursors=enrollment.cursors,
-        key_setup_required=enrollment.key_setup_required,
-        created_at=dataset.created_at,
-        updated_at=dataset.updated_at,
-        metadata=dataset.metadata,
+    return SyncDatasetEnrollResponse.model_validate(
+        {
+            "dataset_id": dataset.dataset_id,
+            "scope_type": dataset.scope_type,
+            "encryption_policy": dataset.encryption_policy,
+            "domains": dataset.domains,
+            "workspace_id": dataset.workspace_id,
+            "cursors": enrollment.cursors,
+            "key_setup_required": enrollment.key_setup_required,
+            "created_at": dataset.created_at,
+            "updated_at": dataset.updated_at,
+            "metadata": dataset.metadata,
+        }
     )
 
 
@@ -1715,12 +1719,7 @@ def get_sync_v2_restore_manifest(
             dataset_ids=dataset_ids,
             domains=domains,
         ) from exc
-    return SyncRestoreManifestResponse(
-        datasets=[asdict(dataset) for dataset in manifest.datasets],
-        devices=[asdict(device) for device in manifest.devices],
-        generated_at=manifest.generated_at,
-        filters_applied=manifest.filters_applied,
-    )
+    return SyncRestoreManifestResponse.model_validate(asdict(manifest))
 
 
 @router.post(
@@ -2379,17 +2378,19 @@ def complete_sync_v2_blob_upload(
             dataset_id=dataset_id,
             upload_id=upload_id,
         ) from exc
-    return SyncBlobUploadCompleteResponse(
-        upload_id=upload_id,
-        dataset_id=blob.dataset_id,
-        attachment_id=blob.attachment_id,
-        blob_id=blob.blob_id,
-        status=blob.status,
-        stored=blob.status == "available",
-        size_bytes=blob.size_bytes,
-        payload_hash=blob.payload_hash,
-        download_url=f"/api/v1/sync/attachments/{blob.attachment_id}?dataset_id={blob.dataset_id}",
-        quota=asdict(quota),
+    return SyncBlobUploadCompleteResponse.model_validate(
+        {
+            "upload_id": upload_id,
+            "dataset_id": blob.dataset_id,
+            "attachment_id": blob.attachment_id,
+            "blob_id": blob.blob_id,
+            "status": blob.status,
+            "stored": blob.status == "available",
+            "size_bytes": blob.size_bytes,
+            "payload_hash": blob.payload_hash,
+            "download_url": f"/api/v1/sync/attachments/{blob.attachment_id}?dataset_id={blob.dataset_id}",
+            "quota": asdict(quota),
+        }
     )
 
 

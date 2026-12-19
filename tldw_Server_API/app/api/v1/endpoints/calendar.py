@@ -242,10 +242,11 @@ def _provider_result_dict(result: Any) -> dict[str, Any]:
     """Normalize provider results to a serializable mapping."""
     if isinstance(result, dict):
         return result
-    if is_dataclass(result):
+    if is_dataclass(result) and not isinstance(result, type):
         return asdict(result)
     if hasattr(result, "model_dump"):
-        return result.model_dump()
+        payload: dict[str, Any] = result.model_dump()
+        return payload
     return dict(result)
 
 

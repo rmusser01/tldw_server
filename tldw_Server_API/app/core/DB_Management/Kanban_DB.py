@@ -5413,7 +5413,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0 AND archived = 0",
                     (list_id,)
                 )
-                return cur.fetchone()["cnt"]
+                return int(cur.fetchone()["cnt"])
             finally:
                 conn.close()
 
@@ -5424,7 +5424,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         returns ``{}`` without querying.
         """
         unique_ids = list(dict.fromkeys(list_ids))
-        counts = {list_id: 0 for list_id in unique_ids}
+        counts = dict.fromkeys(unique_ids, 0)
         if not unique_ids:
             return counts
         with self._lock:
@@ -5454,7 +5454,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     "SELECT COUNT(*) as cnt FROM kanban_cards WHERE board_id = ? AND deleted = 0",
                     (board_id,)
                 )
-                return cur.fetchone()["cnt"]
+                return int(cur.fetchone()["cnt"])
             finally:
                 conn.close()
 
@@ -8266,7 +8266,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 "AND (CAST(id AS TEXT) = ? OR uuid = ? OR client_id = ?) "
                 "LIMIT 1"
             )
-            params = (linked_id, linked_id, linked_id)
+            params: tuple[str, ...] = (linked_id, linked_id, linked_id)
         elif linked_type == "note":
             db_path = DatabasePaths.get_chacha_db_path(self.user_id)
             table_name = "notes"

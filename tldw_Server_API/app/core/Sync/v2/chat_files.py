@@ -52,13 +52,14 @@ def _binding(dataset_id, user_id, message_id, descriptor):
 def validate_image(file: dict) -> None:
     if file["mime_type"].startswith("image/"):
         # Use the same decoder and image limits that normal saved history uses to render it.
-        from fastapi import HTTPException
-
-        from tldw_Server_API.app.api.v1.utils.chat_message_images import _complete_message_images
+        from tldw_Server_API.app.core.Chat.saved_images import InvalidSavedImage, validate_saved_image
+        from tldw_Server_API.app.core.config import settings
 
         try:
-            _complete_message_images({"image_data": file["data"], "image_mime_type": file["mime_type"]})
-        except HTTPException as exc:
+            validate_saved_image(
+                file["data"], file["mime_type"], max_bytes=int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
+            )
+        except InvalidSavedImage as exc:
             raise ValueError("Invalid saved Chat image") from exc
 
 

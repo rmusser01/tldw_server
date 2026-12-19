@@ -582,7 +582,7 @@ class ConversationResumeStore:
                 },
                 conn=active,
             )
-            if mid != body["message_id"]:
+            if mid is None or mid != body["message_id"]:
                 raise InputError("Resume input was not inserted.")
             admitted = self.get_roleplay_resume_state(conversation_id, conn=active, owner_client_id=owner_client_id)
             if admitted["tail"] != {"message_id": mid, "message_version": 1}:
@@ -815,6 +815,8 @@ class ConversationResumeStore:
                 },
                 conn=active,
             )
+            if message_id is None:
+                raise RoleplayResumeConflictError("persistence_unavailable")
             # Metadata belongs to the inserted revision. A second history advance would invalidate the receipt.
             if emote_events:
                 extra = {

@@ -11,13 +11,38 @@ import contextlib
 import os
 import time
 from dataclasses import replace
-from typing import Any, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 from fastapi import HTTPException
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
 from .run_config import RagRunConfig
+
+if TYPE_CHECKING:
+    from collections import Counter
+    from collections.abc import Awaitable, Callable
+    from typing import Protocol
+
+    from opentelemetry.trace import Span
+
+    from tldw_Server_API.app.core.Claims_Extraction.budget_guard import ClaimsJobBudget, ClaimsJobContext
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCallCredentials
+
+    from ..advanced_reranking import BaseReranker, RerankingConfig, RerankingStrategy
+    from ..claims import ClaimsEngine as ClaimsEngineType
+    from ..database_retrievers import MultiDatabaseRetriever as MultiDatabaseRetrieverType
+    from ..database_retrievers import RetrievalConfig as RetrievalConfigType
+    from ..database_retrievers import SQLRetriever as SQLRetrieverType
+    from ..generation import AnswerGenerator as AnswerGeneratorType
+    from ..post_generation_verifier import VerificationOutcome
+    from ..query_classifier import QueryClassification
+    from ..query_features import QueryAnalysis
+    from ..semantic_cache import SemanticCache as SemanticCacheType
+
+    class _RerankerClient(Protocol):
+        used: bool
+
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
 MUTATED_PARAMS: tuple[tuple[str, str], ...] = (
@@ -187,6 +212,124 @@ class PipelineState:
         "vres",
     )
 
+    # Keep the slots unset until their owning stage runs.
+    if TYPE_CHECKING:
+        adaptive_time_budget_sec: float | None
+        date_range: dict[str, str] | None
+        enable_cache: bool
+        enable_date_filter: bool
+        enable_discussion_search: bool
+        enable_hyde: bool
+        enable_multi_vector_passages: bool
+        enable_numeric_fidelity: bool
+        enable_parent_expansion: bool
+        enable_reranking: bool
+        enable_web_fallback: bool
+        expand_query: bool
+        fts_level: Literal["media", "chunk"]
+        generation_prompt: str | None
+        hybrid_alpha: float
+        hyde_model: str | None
+        hyde_provider: str | None
+        include_parent_document: bool
+        low_confidence_behavior: Literal["continue", "ask", "decline"]
+        media_db_path: str | None
+        mv_max_spans: int
+        mv_span_chars: int
+        mv_stride: int
+        nli_model: str | None
+        numeric_fidelity_behavior: Literal["continue", "ask", "decline", "retry"]
+        parent_context_size: int
+        parent_max_tokens: int | None
+        query: str
+        require_hard_citations: bool
+        reranking_strategy: Literal["flashrank", "cross_encoder", "hybrid", "llama_cpp", "llm_scoring", "two_tier", "none"]
+        resolved_request: up.ResolvedRAGRequest | None
+        retrieval_plan: up.RetrievalPlan | None
+        sql_retriever: SQLRetrieverType | None
+        strict_extractive: bool
+        top_k: int
+        result: up.UnifiedSearchResult
+        authorization_cache_scope: dict[str, object] | None
+        cache_instance: SemanticCacheType | None
+        cache_max_size: int
+        cache_setup_attempted: bool
+        chat_dictionaries_db_path: str | None
+        cumulative_filtered_artifact_counts: dict[str, int]
+        optional_provider_failure_code: str | None
+        prompts_db_path: str | None
+        retrieval_index_namespace: str | None
+        retrieval_min_score: float
+        retrieval_query: str
+        retrieval_search_mode: Literal["fts", "vector", "hybrid"]
+        retrieval_sources: list[str] | None
+        retrieval_top_k: int
+        runtime_user_id: int | str | None
+        security_excluded_counts: Counter[str]
+        source_failures: set[up.DataSource]
+        source_status_retriever: MultiDatabaseRetrieverType | None
+        workspace_id: str | None
+        world_books_db_path: str | None
+        _analyze: Callable[..., object]
+        _classification: QueryClassification | None
+        _execute_retrieval_variant: Callable[..., Awaitable[list[up.Document]]]
+        _mark_claims_used: Callable[[], Awaitable[None]]
+        _otel_span: Span | None
+        _otel_span_gen: Span | None
+        _otel_span_rk: Span | None
+        _retrieve_for_claim: Callable[[str, int], Awaitable[list[up.Document]]]
+        _run_claims_engine: Callable[..., Awaitable[dict[str, Any]]]
+        _skip_local_retrieval: bool
+        _skip_retrieval_reason: str | None
+        _skip_retrieval_stack: bool
+        analysis: QueryAnalysis | None
+        analysis_complexity_val: str | None
+        analysis_domain: str | None
+        analysis_intent_val: str | None
+        answer_declined: bool
+        authorization_cache_error: str | None
+        base_retrieval_executed: bool
+        cache_retrieval_snapshot: list[up.Document] | None
+        citation_candidate_answer: str | None
+        claims_engine_type: type[ClaimsEngineType] | None
+        claims_handle: ProviderCallCredentials | None
+        claims_payload: list[dict[str, Any]] | None
+        claims_state: dict[str, bool]
+        config: RetrievalConfigType
+        context: str
+        context_docs: list[up.Document]
+        documents: list[up.Document]
+        effective_enable_generation: bool
+        engine: ClaimsEngineType
+        expanded_queries: list[str]
+        factuality_payload: dict[str, Any] | None
+        gated_generation: bool
+        generation_start: float
+        generator: AnswerGeneratorType
+        hyde_vector: list[float] | None
+        include_rerank_snapshots: bool
+        job_budget: ClaimsJobBudget | None
+        job_context: ClaimsJobContext | None
+        llm_client: _RerankerClient | None
+        low_confidence: bool
+        metrics: up.QueryMetrics | None
+        query_expansion_corpus: str | None
+        rerank_config: RerankingConfig
+        rerank_debug_limit: int
+        rerank_start: float
+        reranker: BaseReranker
+        reranker_credential_handle: ProviderCallCredentials | None
+        resolved_data_sources: list[up.DataSource]
+        retrieval_cache_eligible: bool
+        retrieval_scalar_overrides_applied: bool
+        retrieval_start: float
+        retriever: MultiDatabaseRetrieverType
+        selected_strategy: RerankingStrategy
+        skip_claims_due_to_groundedness: bool
+        standard_evidence_coordinated: bool
+        start_time: float
+        vres: VerificationOutcome
+
     def __init__(self, rcfg: RagRunConfig) -> None:
         self.rcfg = rcfg
         for group, name in MUTATED_PARAMS:
@@ -209,8 +352,18 @@ class PipelineState:
             with contextlib.suppress(AttributeError):
                 delattr(self, name)
 
+    def prepared_request(self) -> up.ResolvedRAGRequest:
+        if self.resolved_request is None:
+            raise RuntimeError("RAG request has not been prepared")
+        return self.resolved_request
+
+    def prepared_plan(self) -> up.RetrievalPlan:
+        if self.retrieval_plan is None:
+            raise RuntimeError("RAG retrieval plan has not been prepared")
+        return self.retrieval_plan
+
     def resolve_effective_enable_generation(self) -> bool:  # an explicit False is retrieval only (TASK-15482)
-        return bool(self.rcfg.generation.enable_generation) and bool((self.resolved_request.payload or {}).get("enable_generation", True))
+        return bool(self.rcfg.generation.enable_generation) and bool((self.prepared_request().payload or {}).get("enable_generation", True))
 
     def planned_index_namespace(self, plan: up.RetrievalPlan) -> Optional[str]:
         if plan.index_namespace is not None:
@@ -293,8 +446,9 @@ class PipelineState:
         result_payload = getattr(self.result, "payload", None)
         if isinstance(result_payload, dict):
             result_payload["query"] = self.query
-        self.resolved_request.query = self.query
-        self.resolved_request.payload["query"] = self.query
+        request = self.prepared_request()
+        request.query = self.query
+        request.payload["query"] = self.query
         if self.retrieval_plan is not None:
             self.retrieval_plan = replace(self.retrieval_plan, query=self.query)
 
@@ -635,7 +789,7 @@ class PipelineState:
         self.result.documents = filtered_documents
         if self.rcfg.observability.include_retrieval_diagnostics and self.source_status_retriever is not None:
             self.result.metadata["source_status"] = up._build_source_status(
-                up._normalize_pipeline_sources(list(self.retrieval_sources)),
+                up._normalize_pipeline_sources(list(self.retrieval_sources or ())),
                 retriever=self.source_status_retriever,
                 documents=filtered_documents,
                 filtered_counts=dict(self.cumulative_filtered_artifact_counts),

@@ -810,7 +810,7 @@ class CircuitBreaker:
             if self._state == CircuitState.HALF_OPEN:
                 try:
                     return self._active_half_open_calls_locked() < self.config.half_open_max_calls
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001 -- deny the probe on any distributed lease store failure
                     logger.debug("Circuit breaker '{}' failed reading distributed probe leases: {}", self.name, exc)
                     return False
             return True
@@ -1151,7 +1151,7 @@ class CircuitBreaker:
         except _StoreOptimisticLockError:
             # The peer won the insert. Use the same fresh guard as a rejected lease.
             lease = None
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 -- deny the probe on any distributed lease store failure
             logger.warning("Circuit breaker '{}' failed to acquire distributed probe lease: {}", self.name, exc)
             return False, None
         if lease is None:

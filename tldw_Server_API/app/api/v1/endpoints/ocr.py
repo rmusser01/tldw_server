@@ -79,7 +79,7 @@ def _use_data_url(description: dict[str, Any], *, prefix: str = "") -> bool | No
 @router.get("/backends", response_model=OCRBackendsResponse)
 def list_ocr_backends() -> dict[str, Any]:
     """List available OCR backends with lightweight health information."""
-    out = _registry.list_backends()
+    out: dict[str, dict[str, Any]] = _registry.list_backends()
     try:
         out["mineru"] = _describe_mineru_backend()
     except _OCR_NONCRITICAL_EXCEPTIONS as exc:

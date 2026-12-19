@@ -250,7 +250,7 @@ def _prepare_saved_template(
     from tldw_Server_API.app.core.Chunking.templates import ChunkingTemplate, TemplateStage
 
     operation = definition["chunking"]
-    options = {}
+    options: dict[str, Any] = {}
     step_options = {}
     for layer in (operation.get("config") or {}, operation.get("params") or {}):
         options.update(layer)
@@ -337,7 +337,7 @@ async def _execute_saved_template(
             credentials_resolved=credentials.credentials_resolved,
         ):
             _raise_missing_chunking_key(provider_key)
-        tracker = {}
+        tracker: dict[str, Any] = {}
         config = {
             "api_name": provider,
             "model": model,
@@ -1058,7 +1058,7 @@ async def process_file_for_chunking(
     return ChunkingResponse(
         chunks=chunked_responses,
         original_file_name=file.filename,
-        applied_options=ChunkingOptionsRequest(**effective_processing_options)
+        applied_options=ChunkingOptionsRequest.model_validate(effective_processing_options)
     )
 
 

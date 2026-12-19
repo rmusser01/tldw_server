@@ -26,7 +26,7 @@ def _chunk_length(descriptor: dict, index: int) -> int:
     size = descriptor["size_bytes"]
     if type(index) is not int or index < 0 or index * CHUNK_BYTES >= size:
         raise ValueError("Invalid Studio file chunk")
-    return min(CHUNK_BYTES, size - index * CHUNK_BYTES)
+    return min(CHUNK_BYTES, int(size) - index * CHUNK_BYTES)
 
 
 def _chunk_hashes(data: bytes) -> list[str]:

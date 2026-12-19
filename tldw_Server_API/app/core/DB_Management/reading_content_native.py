@@ -87,7 +87,7 @@ def _media_target(db, conn, service, dataset, *, uid=None, local_id=None):
 
 def _native_search(query):
     """Translate every clause, requiring an exactly representable native search."""
-    from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
+    from tldw_Server_API.app.core.Utils.reading_saved_search import (
         _normalize_saved_search_query,
         _normalize_saved_search_sort,
     )

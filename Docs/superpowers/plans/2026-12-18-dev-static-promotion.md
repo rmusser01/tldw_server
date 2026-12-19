@@ -3,6 +3,14 @@
 TASK-16562 applies ADR-324. No new ADR is needed. The release workflow and metadata stay on #5884.
 
 1. Reproduce the full promotion comparison. Complete. The 63567b25bdc comparison with main c786f6fdd81 identified 936 mypy and 183 Ruff regressions grouped by file and rule.
-2. Bring the tested runtime repairs to dev and restore type information lost across module splits. In progress.
-3. Check the affected runtime suites and static comparisons with dev and main. Pending.
+2. Bring the tested runtime repairs to dev and restore type information lost across module splits. Implemented.
+3. Check the affected runtime suites and static comparisons with dev and main. In progress.
 4. Land the reviewed cleanup through the dev queue. Refresh the promotion, qualify its exact tree, and verify the main merge and publication. Pending.
+
+## Verification before the dev PR
+
+- The dev-only tool environment reproduced 12 groups of type errors that a fully installed server hid. Adding type stubs for Bleach and cachetools and correcting the application annotations kept the existing checks intact. The isolated dev run passed 117 architecture tests, the HTTP patch guard and the static comparisons covering 946 Ruff and 755 mypy files.
+- The full dependency comparison to main passed mypy across 2,192 files. The suppression guard passed. A subsequent change sorted the single remaining provider repository import block.
+- The 229-case rerun includes both Prompt Studio completion regressions. The 32-case rerun covers the admin registry and API key reads and the environment reference. The PostgreSQL archive repair passed 39 persona cases. The Sync router retained its public schema. Under the supported schema dependencies the application export matches dev byte for byte and the published fingerprint and path union pass.
+- The first combined workspace run had 41 PostgreSQL setup errors. Recheck the file independently before closeout. A process key changes the migration CLI fixture outcome. With that key absent the original test passes.
+- Use the main comparison to track remaining legacy import, function-size and endpoint patch failures. Keep those repairs separate from publishing the first dev cleanup. No release grant or version changes belong on this branch.

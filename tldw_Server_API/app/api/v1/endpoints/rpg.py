@@ -729,7 +729,7 @@ def list_session_proposals(
             session_id, status=status_filter, limit=limit, offset=offset
         )
         return RPGProposalListResponse(
-            items=[_proposal_payload(proposal) for proposal in proposals],
+            items=[jsonable_encoder(asdict(proposal)) for proposal in proposals],
             total_count=total,
             limit=limit,
             offset=offset,

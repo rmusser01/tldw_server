@@ -789,7 +789,7 @@ class WorkspaceStore:
                         _WORKSPACE_CLONE_OPERATION_KIND,
                     ),
                 )
-                return cursor.rowcount == 1
+                return int(cursor.rowcount) == 1
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
             raise CharactersRAGDBError("Workspace clone target discard failed.") from exc
 
@@ -941,7 +941,7 @@ class WorkspaceStore:
                 # RLS can hide a conflicting ID; do not disclose its owner or row.
                 raise NotFoundError("Workspace not found") from exc
             raise CharactersRAGDBError("Workspace creation failed.") from exc
-        return self.get_workspace(workspace_id)  # type: ignore[return-value]
+        return self.get_workspace(workspace_id)  # type: ignore[return-value]  # Reload the workspace after its successful write. The shared getter also supports missing IDs.
 
     def get_workspace(
         self,
@@ -1144,7 +1144,7 @@ class WorkspaceStore:
                 connection = pool.get_connection()
                 connection.rollback()
                 # Keep the required native capability lazy for duck-typed backends.
-                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009
+                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009 -- PostgreSQL scope binding is absent from the shared backend interface
                 apply_and_verify_scope(
                     connection,
                     fallback_user_id=self._ctx.client_id,
@@ -1323,7 +1323,7 @@ class WorkspaceStore:
                     entity="workspaces",
                     entity_id=workspace_id,
                 )
-        return self.get_workspace(workspace_id)  # type: ignore[return-value]
+        return self.get_workspace(workspace_id)  # type: ignore[return-value]  # Reload the workspace after its successful write. The shared getter also supports missing IDs.
 
     def _require_outermost_workspace_delete(self, workspace_id: str) -> None:
         """A staged delete must be able to commit admission closure on its own."""
@@ -4125,7 +4125,7 @@ class WorkspaceStore:
                     entity="workspace_sources",
                     entity_id=source_id,
                 ) from exc
-        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]
+        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]  # Read back the source after its successful write.
 
     def _get_workspace_source(
         self,
@@ -4434,7 +4434,7 @@ class WorkspaceStore:
                 )
             if "selected" in updates:
                 self.set_source_selection_mode(conn, workspace_id, explicit=True)
-        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]
+        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]  # Read back the source after its successful write.
 
     def update_workspace_source_review_states(
         self,
@@ -6105,7 +6105,7 @@ class WorkspaceStore:
                         entity="workspace_artifact_versions",
                         entity_id=artifact_version_id,
                     )
-                return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
+                return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]  # Reload the artifact after the versioned write succeeded.
 
         raise ConflictError(
             f"Artifact '{artifact_id}' export ref update conflicted with another writer.",
@@ -6226,7 +6226,7 @@ class WorkspaceStore:
                 redaction_json=next_json_values["redaction_json"],
                 created_at=self._ctx.utc_now_iso(),
             )
-        return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
+        return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]  # Reload the artifact after the versioned write succeeded.
 
     def delete_workspace_artifact(self, workspace_id: str, artifact_id: str) -> None:
         """Hard-delete a workspace artifact."""
@@ -6318,7 +6318,7 @@ class WorkspaceStore:
             research_quick_notes.project_sql(self._ctx) + " AND NOT w.deleted ORDER BY last_modified DESC",
             (self._ctx.owner_user_id, workspace_id),
         )
-        return [research_quick_notes.projection(row) for row in cursor.fetchall()]
+        return [note for row in cursor.fetchall() if (note := research_quick_notes.projection(row)) is not None]
 
     def update_workspace_note(
         self,

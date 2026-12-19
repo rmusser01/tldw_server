@@ -52,18 +52,38 @@ from configparser import ConfigParser  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from functools import cached_property, wraps
 from pathlib import Path  # noqa: E402
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Protocol, TypeAlias, overload
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Protocol, TypeAlias, cast, overload
 
 from loguru import logger  # noqa: E402
 
 if TYPE_CHECKING:
+    from typing import Concatenate, ParamSpec, TypeVar
+
     from tldw_Server_API.app.api.v1.schemas.quizzes import OsceQuizExportV2
     from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
+    from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLBackend
+    from tldw_Server_API.app.core.DB_Management.chacha.character_store import CharacterStore
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
+    from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
+    from tldw_Server_API.app.core.DB_Management.chacha.keyword_store import KeywordStore
     from tldw_Server_API.app.core.DB_Management.chacha.message_store import (
         MAX_CHAT_ATTACHMENT_READ_BYTES,
+        MessageStore,
     )
+    from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
+    from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import PersonaStateStore
     from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskConnection
+
+    _Store = TypeVar("_Store")
+    _Params = ParamSpec("_Params")
+    _Result = TypeVar("_Result")
+
+    def _store_signature(
+        method: Callable[Concatenate[_Store, _Params], _Result],
+    ) -> Callable[Concatenate[CharactersRAGDB, _Params], _Result]:
+        """The runtime delegate replaces the store receiver and forwards the remaining arguments."""
+        raise NotImplementedError
+
 
 try:  # Prefer psycopg v3 sql helper, fall back to psycopg2 if available
     from psycopg import sql as psycopg_sql
@@ -85,7 +105,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (  # noqa: E402
     DatabaseBackend,
     DatabaseConfig,
     QueryResult,
-    UniqueConstraintError,  # noqa: F401  # re-exported: chacha.context imports it from here
+    UniqueConstraintError,  # noqa: F401 -- re-exported for compatibility, chacha.context imports it from here
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import (  # noqa: E402
     DatabaseError as BackendDatabaseError,
@@ -112,7 +132,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # n
 )
 from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_errors import (
-    NotFoundError,  # noqa: E402,F401  # re-exported: Chat persistence and Buddy import it from here
+    NotFoundError,  # noqa: E402,F401 -- re-exported for compatibility, Chat persistence and Buddy import it from here
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed  # noqa: E402
@@ -263,7 +283,7 @@ def _quiz_question_points(question: dict[str, Any]) -> int:
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CHAT_GRAMMAR_VALIDATION_STATUSES = frozenset({"unchecked", "valid", "invalid"})
 
-from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: E402,F401
+from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: E402,F401 -- publish the split schema constants on the legacy database interface
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_ID,
     RETIRED_SYNC_PLACEHOLDER_ASSISTANT_KIND,
 )
@@ -905,6 +925,103 @@ class CharactersRAGDB:
     """
     if TYPE_CHECKING:
 
+        get_character_card_by_id = _store_signature(CharacterStore.get_character_card_by_id)
+
+        count_conversations_grouped = _store_signature(ConversationStore.count_conversations_grouped)
+        get_conversation_settings = _store_signature(ConversationStore.get_conversation_settings)
+        get_conversations_for_character = _store_signature(ConversationStore.get_conversations_for_character)
+        search_conversations_by_title = _store_signature(ConversationStore.search_conversations_by_title)
+        search_conversations_page = _store_signature(ConversationStore.search_conversations_page)
+        upsert_conversation_settings = _store_signature(ConversationStore.upsert_conversation_settings)
+
+        count_conversation_keyword_links_for_ids = _store_signature(KeywordStore.count_conversation_keyword_links_for_ids)
+        get_keywords_for_conversations = _store_signature(KeywordStore.get_keywords_for_conversations)
+        list_conversation_keyword_links_for_ids = _store_signature(KeywordStore.list_conversation_keyword_links_for_ids)
+
+        confirm_legacy_history_projection = _store_signature(MessageStore.confirm_legacy_history_projection)
+        count_messages_for_conversation = _store_signature(MessageStore.count_messages_for_conversation)
+        count_messages_for_conversations = _store_signature(MessageStore.count_messages_for_conversations)
+        count_root_messages_for_conversation = _store_signature(MessageStore.count_root_messages_for_conversation)
+        get_conversation_history_selected_content = _store_signature(MessageStore.get_conversation_history_selected_content)
+        get_conversation_history_snapshot = _store_signature(MessageStore.get_conversation_history_snapshot)
+        get_latest_message_for_conversation = _store_signature(MessageStore.get_latest_message_for_conversation)
+        get_message_metadata_map = _store_signature(MessageStore.get_message_metadata_map)
+        get_messages_for_conversation_by_parent_ids = _store_signature(MessageStore.get_messages_for_conversation_by_parent_ids)
+        get_messages_with_rag_context = _store_signature(MessageStore.get_messages_with_rag_context)
+        get_root_messages_for_conversation = _store_signature(MessageStore.get_root_messages_for_conversation)
+        has_system_message_for_conversation = _store_signature(MessageStore.has_system_message_for_conversation)
+        set_message_metadata_extra = _store_signature(MessageStore.set_message_metadata_extra)
+        set_message_rag_context = _store_signature(MessageStore.set_message_rag_context)
+        validate_history_admission = _store_signature(MessageStore.validate_history_admission)
+        validate_history_selection = _store_signature(MessageStore.validate_history_selection)
+
+        count_notes_per_tag = _store_signature(NoteStore.count_notes_per_tag)
+        count_user_notes = _store_signature(NoteStore.count_user_notes)
+        get_all_note_ids_for_graph = _store_signature(NoteStore.get_all_note_ids_for_graph)
+        get_note_ids_by_source_for_graph = _store_signature(NoteStore.get_note_ids_by_source_for_graph)
+        get_note_ids_by_tag_for_graph = _store_signature(NoteStore.get_note_ids_by_tag_for_graph)
+        get_note_source_info = _store_signature(NoteStore.get_note_source_info)
+        get_note_tag_edges = _store_signature(NoteStore.get_note_tag_edges)
+        get_notes_batch = _store_signature(NoteStore.get_notes_batch)
+        get_notes_by_ids = _store_signature(NoteStore.get_notes_by_ids)
+        ensure_note_studio_document = _store_signature(NoteStore.ensure_note_studio_document)
+        update_note_studio_diagram_manifest = _store_signature(NoteStore.update_note_studio_diagram_manifest)
+        upsert_note_studio_document = _store_signature(NoteStore.upsert_note_studio_document)
+
+        activate_persona_visual_pack = _store_signature(PersonaStateStore.activate_persona_visual_pack)
+        add_persona_memory_entry = _store_signature(PersonaStateStore.add_persona_memory_entry)
+        backfill_persona_memory_scope_namespace = _store_signature(PersonaStateStore.backfill_persona_memory_scope_namespace)
+        create_persona_exemplar = _store_signature(PersonaStateStore.create_persona_exemplar)
+        create_persona_visual_asset = _store_signature(PersonaStateStore.create_persona_visual_asset)
+        create_persona_visual_pack = _store_signature(PersonaStateStore.create_persona_visual_pack)
+        create_persona_visual_pack_review = _store_signature(PersonaStateStore.create_persona_visual_pack_review)
+        deactivate_persona_visual_pack = _store_signature(PersonaStateStore.deactivate_persona_visual_pack)
+        get_persona_buddy = _store_signature(PersonaStateStore.get_persona_buddy)
+        get_persona_buddy_preferences = _store_signature(PersonaStateStore.get_persona_buddy_preferences)
+        get_persona_exemplar = _store_signature(PersonaStateStore.get_persona_exemplar)
+        get_persona_live_voice_session_summary = _store_signature(PersonaStateStore.get_persona_live_voice_session_summary)
+        get_persona_memory_entry_by_id = _store_signature(PersonaStateStore.get_persona_memory_entry_by_id)
+        get_persona_profile = _store_signature(PersonaStateStore.get_persona_profile)
+        get_persona_session = _store_signature(PersonaStateStore.get_persona_session)
+        get_persona_setup_analytics_summary = _store_signature(PersonaStateStore.get_persona_setup_analytics_summary)
+        get_persona_visual_asset = _store_signature(PersonaStateStore.get_persona_visual_asset)
+        get_persona_visual_candidate = _store_signature(PersonaStateStore.get_persona_visual_candidate)
+        get_persona_visual_pack = _store_signature(PersonaStateStore.get_persona_visual_pack)
+        get_persona_visual_pack_current_review = _store_signature(PersonaStateStore.get_persona_visual_pack_current_review)
+        get_persona_visual_pack_for_user = _store_signature(PersonaStateStore.get_persona_visual_pack_for_user)
+        list_persona_buddies = _store_signature(PersonaStateStore.list_persona_buddies)
+        list_persona_exemplars = _store_signature(PersonaStateStore.list_persona_exemplars)
+        list_persona_live_voice_session_summaries = _store_signature(PersonaStateStore.list_persona_live_voice_session_summaries)
+        list_persona_memory_entries = _store_signature(PersonaStateStore.list_persona_memory_entries)
+        list_persona_policy_rules = _store_signature(PersonaStateStore.list_persona_policy_rules)
+        list_persona_policy_rules_for_personas = _store_signature(PersonaStateStore.list_persona_policy_rules_for_personas)
+        list_persona_profiles = _store_signature(PersonaStateStore.list_persona_profiles)
+        list_persona_scope_rules = _store_signature(PersonaStateStore.list_persona_scope_rules)
+        list_persona_sessions = _store_signature(PersonaStateStore.list_persona_sessions)
+        list_persona_visual_assets = _store_signature(PersonaStateStore.list_persona_visual_assets)
+        list_persona_visual_candidates = _store_signature(PersonaStateStore.list_persona_visual_candidates)
+        list_persona_visual_pack_current_reviews = _store_signature(PersonaStateStore.list_persona_visual_pack_current_reviews)
+        list_persona_visual_packs = _store_signature(PersonaStateStore.list_persona_visual_packs)
+        patch_persona_buddy_overlay_preferences = _store_signature(PersonaStateStore.patch_persona_buddy_overlay_preferences)
+        record_persona_setup_event = _store_signature(PersonaStateStore.record_persona_setup_event)
+        replace_persona_policy_rules = _store_signature(PersonaStateStore.replace_persona_policy_rules)
+        replace_persona_scope_rules = _store_signature(PersonaStateStore.replace_persona_scope_rules)
+        restore_persona_profile = _store_signature(PersonaStateStore.restore_persona_profile)
+        set_persona_memory_archived = _store_signature(PersonaStateStore.set_persona_memory_archived)
+        soft_delete_persona_exemplar = _store_signature(PersonaStateStore.soft_delete_persona_exemplar)
+        soft_delete_persona_memory_entry = _store_signature(PersonaStateStore.soft_delete_persona_memory_entry)
+        soft_delete_persona_profile = _store_signature(PersonaStateStore.soft_delete_persona_profile)
+        soft_delete_persona_visual_pack_with_assets = _store_signature(PersonaStateStore.soft_delete_persona_visual_pack_with_assets)
+        update_persona_exemplar = _store_signature(PersonaStateStore.update_persona_exemplar)
+        update_persona_memory_entry = _store_signature(PersonaStateStore.update_persona_memory_entry)
+        update_persona_profile = _store_signature(PersonaStateStore.update_persona_profile)
+        update_persona_visual_candidate_status = _store_signature(PersonaStateStore.update_persona_visual_candidate_status)
+        update_persona_visual_pack_manifest = _store_signature(PersonaStateStore.update_persona_visual_pack_manifest)
+        update_persona_visual_pack_payload = _store_signature(PersonaStateStore.update_persona_visual_pack_payload)
+        update_persona_visual_pack_status = _store_signature(PersonaStateStore.update_persona_visual_pack_status)
+        upsert_persona_buddy_preferences = _store_signature(PersonaStateStore.upsert_persona_buddy_preferences)
+        upsert_persona_live_voice_session_summary = _store_signature(PersonaStateStore.upsert_persona_live_voice_session_summary)
+
         def add_character_card(self, card_data: dict[str, Any]) -> int | None: ...
 
         def get_character_card_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None: ...
@@ -1152,8 +1269,6 @@ class CharactersRAGDB:
 
         def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None: ...
 
-        def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]: ...
-
         def get_messages_for_conversation(
             self,
             conversation_id: str,
@@ -1339,7 +1454,7 @@ class CharactersRAGDB:
     _POSTGRES_SCHEMA_VERSION = 109
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
-    from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
+    from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401 -- publish the split schema constants on the legacy database interface
         _CHAT_MACROS_SCHEMA_SQL,
         _CONVERSATION_CREATE_FINGERPRINT_SCHEMA_POSTGRES,
         _CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
@@ -1749,7 +1864,9 @@ class CharactersRAGDB:
         )
         try:
             self._initialize_schema()
-            self._mark_backend_bootstrapped(self._backend)
+            key = self._backend_target_key(self._backend)
+            if key:
+                self._bootstrapped_backend_targets.add(key)
             if self._owner_managed_backend and self.backend_type == BackendType.SQLITE and not self.is_memory_db:
                 # File bootstrap owns this checkout; runtime work opens its own.
                 self.close_connection()
@@ -1845,10 +1962,9 @@ class CharactersRAGDB:
     def _get_pinned_backend(self) -> DatabaseBackend | None:
         return getattr(self._connection_state(), "backend_ref", None)
 
-    def _mark_backend_bootstrapped(self, backend: DatabaseBackend | None) -> None:
-        key = self._backend_target_key(backend)
-        if key:
-            self._bootstrapped_backend_targets.add(key)
+    def backend_schema_ready(self) -> bool:
+        """Whether schema initialization succeeded for the current backend target."""
+        return self._backend_target_key(self.backend) in self._bootstrapped_backend_targets
 
     def _ensure_bootstrap_for_backend(self, backend: DatabaseBackend) -> None:
         if backend.backend_type != BackendType.POSTGRESQL:
@@ -1999,7 +2115,7 @@ class CharactersRAGDB:
             try:
                 target.rollback()
                 return True
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:
                 logger.warning(
                     'Rollback failed after {} while setting PostgreSQL session scope: {}',
                     context,
@@ -2011,7 +2127,7 @@ class CharactersRAGDB:
             _set_session(conn)
             try:
                 conn.commit()
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:  # noqa: BLE001
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:
                 logger.warning(
                     'Commit failed after setting PostgreSQL session scope; attempting rollback: {}',
                     commit_exc,
@@ -2021,13 +2137,13 @@ class CharactersRAGDB:
                     try:
                         _set_session(conn)
                         conn.commit()
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:  # noqa: BLE001
+                    except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:
                         logger.warning(
                             'Retrying PostgreSQL session scope setup failed: {}',
                             retry_exc,
                         )
                         _safe_rollback(conn, "retry failure")
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(
                 'Failed to set PostgreSQL session scope; attempting rollback: {}',
                 exc,
@@ -2037,7 +2153,7 @@ class CharactersRAGDB:
                 try:
                     _set_session(conn)
                     conn.commit()
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:  # noqa: BLE001
+                except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:
                     logger.warning(
                         'Retrying PostgreSQL session scope setup failed: {}',
                         retry_exc,
@@ -2056,16 +2172,16 @@ class CharactersRAGDB:
                 thread_id = threading.get_ident()
                 try:
                     pool = active_backend.get_pool()
-                    pool._connections[thread_id] = None  # type: ignore[attr-defined]
-                    if hasattr(pool._local, 'connection'):  # type: ignore[attr-defined]
-                        pool._local.connection = None  # type: ignore[attr-defined]
+                    pool._connections[thread_id] = None  # type: ignore[attr-defined]  # discard both thread-local and pooled handles after connection failure
+                    if hasattr(pool._local, 'connection'):  # type: ignore[attr-defined]  # discard both thread-local and pooled handles after connection failure
+                        pool._local.connection = None  # type: ignore[attr-defined]  # discard both thread-local and pooled handles after connection failure
                 except AttributeError:
                     pass
                 with contextlib.suppress(sqlite3.Error):
                     connection.close()
             else:
                 active_backend.get_pool().return_connection(connection)
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Error while releasing connection: {}", exc)
 
     # --- Connection Management ---
@@ -2106,7 +2222,7 @@ class CharactersRAGDB:
                     )
                     try:
                         conn.close()
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
+                    except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
                         logger.warning("Failed to close database connection: {}", exc)
                     try:
                         # Prefer public helper to clear thread-local connection state
@@ -2269,7 +2385,7 @@ class CharactersRAGDB:
         handle draws from it, and content-backend shutdown owns it. Other threads'
         checkouts are left to those threads, which close them on their own exit.
         """
-        self._last_healthy_at = None
+        self._last_healthy_at: float | None = None
         if self.backend_type == BackendType.POSTGRESQL:
             if self._uses_shared_content_backend:
                 self.close_connection()
@@ -2292,7 +2408,7 @@ class CharactersRAGDB:
 
         try:
             pool = self.backend.get_pool()
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Unable to retrieve backend pool while closing connections: {}", exc)
             pool = None
 
@@ -2301,14 +2417,14 @@ class CharactersRAGDB:
             if callable(close_all):
                 try:
                     close_all()
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
+                except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
                     logger.warning("Error closing all SQLite connections for {}: {}", self.db_path_str, exc)
         elif pool is not None:
             try:
                 pool.close_all()
             except AttributeError:
                 pass
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning("Error closing all backend connections for {}: {}", self.db_path_str, exc)
 
 
@@ -3220,10 +3336,7 @@ class CharactersRAGDB:
             # If we reach here the core table is missing; attempt to re-initialize.
             self.default_character_state.invalidate()
             self.close_connection()
-            try:
-                self._initialize_schema()
-            except (SchemaError, CharactersRAGDBError):  # noqa: TRY203
-                raise
+            self._initialize_schema()
 
             # Verify that the table now exists; if not, escalate as SchemaError.
             try:
@@ -3435,7 +3548,7 @@ class CharactersRAGDB:
             return
 
         for alias, table, columns in self._FTS_CONFIG:
-            self.backend.create_fts_table(
+            cast("PostgreSQLBackend", self.backend).create_fts_table(
                 table_name=alias,
                 source_table=self._map_table_for_backend(table),
                 columns=columns,
@@ -3449,8 +3562,7 @@ class CharactersRAGDB:
         if self.backend_type == BackendType.POSTGRESQL:
             try:
                 with self.transaction() as conn:
-                    # The managed transaction supplies this required raw-connection capability.
-                    raw_conn: RawBackendConnection = getattr(conn, "_connection")  # noqa: B009
+                    raw_conn: RawBackendConnection = getattr(conn, "_connection")  # noqa: B009 -- only the PostgreSQL transaction wraps a raw connection
                     self.refresh_postgres_tsvectors(connection=raw_conn)
             except BackendDatabaseError as exc:
                 raise CharactersRAGDBError(f"Failed to rebuild PostgreSQL FTS structures: {exc}") from exc
@@ -12131,9 +12243,7 @@ for _message_store_method in (
     "get_message_images",
     "get_message_conversation_id",
     "get_message_by_id",
-    "get_recent_tagging_messages",
     "get_messages_for_conversation",
-    "get_recent_memory_messages",
     "count_root_messages_for_conversation",
     "get_root_messages_for_conversation",
     "get_messages_for_conversation_by_parent_ids",
@@ -12169,7 +12279,6 @@ for _note_store_method in (
     "create_note_studio_document",
     "ensure_note_studio_document",
     "upsert_note_studio_document",
-    "lock_note_studio_document",
     "update_note_studio_diagram_manifest",
     "list_notes",
     "list_deleted_notes",
@@ -12368,7 +12477,6 @@ for _persona_state_store_method in (
     "create_persona_visual_candidate",
     "get_persona_visual_candidate",
     "list_persona_visual_candidates",
-    "accept_persona_visual_candidate",
     "update_persona_visual_candidate_status",
     "list_persona_scope_rules",
     "replace_persona_scope_rules",
@@ -12381,7 +12489,6 @@ for _persona_state_store_method in (
     "list_focused_persona_sessions",
     "update_persona_session",
     "add_persona_memory_entry",
-    "add_persona_memory_entries",
     "list_persona_memory_entries",
     "get_persona_memory_entry_by_id",
     "count_persona_memory_entries",

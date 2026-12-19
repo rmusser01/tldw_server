@@ -50,6 +50,12 @@ Operational notes:
 ## OCR (PDF pipeline)
 - `OCR_PAGE_CONCURRENCY`: Global per-page OCR concurrency cap (default `1`). The PDF pipeline applies `min(OCR_PAGE_CONCURRENCY, backend profile max_page_concurrency)` before dispatching page OCR work.
 
+### Local OCR commands
+- `TESSERACT_OCR_TIMEOUT_SEC` sets the Tesseract command deadline per page.
+- `DOTS_OCR_TIMEOUT_SEC` sets the Dots parser deadline per page, including external overrides.
+- `CHATLLM_OCR_TIMEOUT_SEC` sets the ChatLLM CLI page deadline. Its existing HTTP modes use the same variable as an integer request timeout.
+- CLI deadlines default to 60 seconds. Fractional seconds are accepted. Invalid values, nonpositive values and values above 86400 seconds use the default. A timeout produces empty text and a provider warning for the affected page.
+
 ### Llama.cpp OCR
 - `LLAMACPP_OCR_MODE`: `auto|remote|managed|cli`.
 - `LLAMACPP_OCR_ALLOW_MANAGED_START`: `true|false`. Managed mode is single-process only in v1.
@@ -912,6 +918,28 @@ Notes:
 - Snapshot guard: CI compares the live privilege route registry (collected at runtime) against `tldw_Server_API/tests/fixtures/privilege_route_registry_snapshot.json`. If the snapshot drifts, CI fails with guidance to rerun `python Helper_Scripts/update_privilege_registry_snapshot.py` and commit the refreshed file. Use this script whenever you intentionally add or modify FastAPI routes or privilege dependencies.
 
 - `AUTOMATION_MESSAGE_ENCRYPTION_KEY`: Base64-encoded 32-byte key for the scheduled-automation encrypted message store (`agent_task` raw prompts; per-owner sqlite under `USER_DB_BASE_DIR`). Falls back to `BYOK_ENCRYPTION_KEY` when unset; `BYOK_SECONDARY_ENCRYPTION_KEY` is honored as a secondary for dual-read during key rotation (store-native re-encryption is a tracked follow-up — keep the retired key as secondary until it lands). No key resolvable: agent_task authoring refuses with `message_store_unavailable` (fail closed).
+
+## Runtime controls for chat, audio and evaluations
+
+- `CHAT_ENABLE_PROVIDER_FALLBACK` controls chat provider fallback. An explicitly empty value disables fallback.
+- `TLDW_VISUAL_STATE_TOOL_ENABLED` enables the visual state tool when set to `true`. It defaults to off.
+- `TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED` enables the Audio Studio section editor. It defaults to off.
+- `VOICE_ASSISTANT_MAX_AUDIO_BYTES` caps mono float32 PCM per utterance. Set a positive byte count. The default allows 64,000 bytes per second of the configured buffer duration.
+- `EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK` caps each offline persona dialogue-tree evaluation at 4,096 work units by default. The minimum is one.
+- `TLDW_PS_ABLATION_ENABLED` enables Prompt Studio ablation experiments. It defaults to off.
+- `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` sets the idle time before an embeddings worker may reclaim a pending Redis entry. It defaults to 300,000 milliseconds, with a minimum of one.
+- `NOTES_ATTACHMENT_MAX_BYTES` sets the Notes attachment limit in bytes. The default is 25 MiB. A lower active Sync blob limit still applies.
+
+## Database recovery and execution environments
+
+- `CLAIMS_MONITORING_SYSTEM_USER_ID` selects a positive system user ID for persisted claims monitoring health.
+- `SYNC_V2_NOTES_DELETION_BINDINGS` supplies the operator’s independent Notes enrollment pins as a JSON object keyed by owner ID and scope. Treat this value as a secret. An invalid configuration blocks access to the ledger.
+- `TLDW_AUTHNZ_MIGRATION_DSN` supplies the database connection string to the AuthNZ migration command. Keep credentials out of command history and logs.
+- `TLDW_RECOVERY_DIR` selects the recovery directory used by the recovery fence.
+- `DOCKER_HOST` and `DOCKER_CONTEXT` identify the Docker endpoint and context. Sandbox uses both with the hostname to identify the backend without recording the raw values in the identifier.
+- `WORKSPACE_PTY_ENABLED` opts in to workspace terminals. The legacy `TLDW_WORKSPACE_PTY_ENABLED` takes effect only when the primary variable is absent or empty. Terminals default to off.
+- `WORKSPACE_PTY_MAX_PER_USER` and `WORKSPACE_PTY_MAX_TOTAL` cap concurrent terminals per user and per manager. The defaults are 8 and 32 respectively.
+- `SHELL` selects the workspace terminal shell. It defaults to `/bin/sh`.
 
 ## Performance Tuning
 - `CHACHA_HEALTH_PROBE_TTL_SECS`: TTL (seconds) for skipping repeated ChaCha DB health probes on recently-verified connections (default `60`).

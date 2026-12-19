@@ -5,7 +5,7 @@
 import contextlib
 import os
 from datetime import datetime
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias
 
 #
 # 3rd-party imports
@@ -82,7 +82,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
     ProfileVersionNotFound,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo as AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected, APIKeySuspendedError
@@ -399,6 +399,12 @@ async def _emit_user_profile_audit_event(
 #
 # Router Configuration
 
+# FastAPI injects Request by its concrete class. Direct callers can omit it.
+if TYPE_CHECKING:
+    _ProfileRequest: TypeAlias = Request | None
+else:
+    _ProfileRequest = Request
+
 router = APIRouter(prefix="/users", tags=["users"], responses={404: {"description": "Not found"}})
 
 
@@ -535,7 +541,7 @@ async def update_current_user_profile(
     http_request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
-) -> UserProfileUpdateResponse:
+) -> UserProfileUpdateResponse | JSONResponse:
     """
     Update the authenticated user's profile preferences.
     """
@@ -637,7 +643,7 @@ async def update_user_profile(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db=Depends(get_db_transaction),
     response: Response = None,
-    http_request: Request = None,
+    http_request: _ProfileRequest = None,
 ) -> DeprecatedUserResponse:
     """
     Deprecated: use /api/v1/users/me/profile.

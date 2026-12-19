@@ -277,7 +277,7 @@ class SyncOutboxStore:
                     self._ctx.utc_now_iso(),
                 ),
             )
-        return cursor.rowcount > 0
+        return int(cursor.rowcount) > 0
 
     def list_pending(self, owner_id: str, limit: int) -> list[SyncOutboxRow]:
         """Return up to ``limit`` of the owner's pending rows in sequence order; failed rows are skipped.
@@ -424,7 +424,7 @@ class SyncOutboxStore:
         _require_text("error_code", error_code)
         with _driver_errors("reopen"), self._ctx.transaction() as conn:
             cursor = conn.execute(_REOPEN_FAILED_MESSAGE_CREATES, (owner_id, conversation_id, error_code))
-            return max(cursor.rowcount, 0)
+            return max(int(cursor.rowcount), 0)
 
     def record_attempt(
         self, owner_id: str, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None
@@ -448,4 +448,4 @@ class SyncOutboxStore:
             query += " AND kind = ?"
             params += (kind,)
         with _driver_errors("attempt record"), self._ctx.transaction() as conn:
-            return conn.execute(query, params).rowcount > 0
+            return int(conn.execute(query, params).rowcount) > 0

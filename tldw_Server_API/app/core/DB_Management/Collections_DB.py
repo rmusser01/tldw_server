@@ -5278,7 +5278,10 @@ class CollectionsDatabase:
                     "SELECT result_json FROM reading_import_receipts WHERE user_id=? AND job_uuid=?",
                     key, connection=conn,
                 ).first
-                return json.loads(row["result_json"])
+                if row is None:
+                    raise RuntimeError("Reading import receipt unavailable")
+                receipt_result: dict[str, Any] = json.loads(row["result_json"])
+                return receipt_result
             result = apply(conn)
             self.backend.execute(
                 "UPDATE reading_import_receipts SET result_json=? WHERE user_id=? AND job_uuid=?",
@@ -6847,6 +6850,8 @@ class CollectionsDatabase:
             (self.user_id,), connection=connection,
         ).first
         if created is None and not recompute:
+            if row is None:
+                raise RuntimeError("Audiobook usage record unavailable")
             return int(row["used_bytes"])
         total = 0
         last_id = 0
@@ -7917,7 +7922,8 @@ class CollectionsDatabase:
             return None
         if receipt.request_hash != request_hash or receipt.project_row_id != snapshot.project.id:
             raise ValueError("audio_studio_idempotency_conflict")
-        return json.loads(receipt.response_json)
+        response: dict[str, Any] = json.loads(receipt.response_json)
+        return response
 
     def _commit_section_response(
         self, snapshot: AudioStudioSectionAudioSnapshot, operation: str, key: str, request_hash: str,
@@ -7943,6 +7949,8 @@ class CollectionsDatabase:
             snapshot.project.id, snapshot.section_id, stage_id, connection=connection, for_update=True,
         )
         if stage.state == "promoted":
+            if stage.artifact_id is None:
+                raise ValueError("section_audio_stage_not_uploaded")
             artifact = self._section_artifact(snapshot.project.id, stage.artifact_id, connection)
             if artifact.artifact_type == artifact_type and (
                 artifact_type == "section_audio_source" or artifact.source_revision_id == revision_id
@@ -8201,6 +8209,8 @@ class CollectionsDatabase:
             "AND artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav')",
             (project.id, active), connection=conn,
         ).first
+        if artifacts is None:
+            raise RuntimeError("Section artifact count unavailable")
         return AudioStudioSectionAudioPurge(
             int(artifacts["count"]),
             [AudioStudioSectionStageRow(**row) for row in stages],
@@ -8458,6 +8468,8 @@ class CollectionsDatabase:
                 "OR (state = 'retired' AND artifact_id IS NULL))",
                 (self.user_id,), connection=conn,
             ).first
+            if used is None:
+                raise RuntimeError("Section staging usage unavailable")
             if int(used["used"]) + byte_length > owner_budget:
                 raise ValueError("section_audio_staging_budget")
             stage = AudioStudioSectionStageRow(
@@ -10343,8 +10355,8 @@ class CollectionsDatabase:
         if delete_ids:
             placeholders = ",".join(["?"] * len(delete_ids))
             q = f"DELETE FROM user_notifications WHERE user_id = ? AND id IN ({placeholders})"  # nosec B608
-            params = (self.user_id, *delete_ids)
-            res = self.backend.execute(q, params)
+            delete_params = (self.user_id, *delete_ids)
+            res = self.backend.execute(q, delete_params)
             deleted = int(res.rowcount or 0)
 
         return archived, deleted
@@ -10488,7 +10500,7 @@ class CollectionsDatabase:
                 expires = "strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now', ? || ' seconds')"
             if cursor is None:
                 guard = f"(lease_owner_id IS NULL OR lease_owner_id = ? OR lease_expires_at IS NULL OR NOT ({live}))"
-                guard_args = (previous_owner,)
+                guard_args: tuple[str | int | None, ...] = (previous_owner,)
             else:
                 guard = f"lease_owner_id = ? AND {live} AND COALESCE(last_event_id, 0) <= ?"
                 guard_args = (owner, cursor)

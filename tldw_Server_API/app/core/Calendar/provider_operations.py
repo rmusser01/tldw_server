@@ -45,7 +45,7 @@ def resolve_caldav_credentials(
             owner_user_id=actor_user_id, secret_ref=account.secret_ref
         )
     request = overrides or {}
-    values = {
+    supplied = {
         "server_url": request.get("server_url")
         or stored.get("server_url")
         or metadata.get("server_url")
@@ -53,8 +53,11 @@ def resolve_caldav_credentials(
         "username": request.get("username") or stored.get("username") or metadata.get("username"),
         "password": request.get("password") or request.get("token") or stored.get("password") or stored.get("token"),
     }
-    if not all(isinstance(value, str) and value.strip() for value in values.values()):
-        raise CalendarValidationError("CalDAV account requires server_url, username, and password/token")
+    values: dict[str, str] = {}
+    for key, value in supplied.items():
+        if not isinstance(value, str) or not value.strip():
+            raise CalendarValidationError("CalDAV account requires server_url, username, and password/token")
+        values[key] = value
     from tldw_Server_API.app.core.Calendar.providers.caldav import CalDavProvider
 
     CalDavProvider._validate_http_url(values["server_url"])

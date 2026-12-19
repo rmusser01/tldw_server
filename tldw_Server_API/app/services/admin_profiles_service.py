@@ -315,7 +315,7 @@ async def _get_profile_admin_scope(principal: AuthPrincipal) -> _ProfileAdminSco
         )
     org_memberships = await list_org_memberships_for_user(principal.user_id)
     org_admin_ids = {
-        int(m.get("org_id"))
+        int(m["org_id"])
         for m in org_memberships
         if m.get("org_id") is not None
         and _role_rank(m.get("role")) >= REQUIRED_ADMIN_RANK
@@ -363,7 +363,7 @@ async def _load_team_user_ids(team_ids: set[int]) -> set[int]:
             status_val = member.get("status")
             if status_val is not None and str(status_val).lower() != "active":
                 continue
-            user_ids.add(int(member.get("user_id")))
+            user_ids.add(int(member["user_id"]))
     return user_ids
 
 

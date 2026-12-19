@@ -106,6 +106,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.config_sections.workspaces import workspace_pty_enabled
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -3085,7 +3086,6 @@ async def unlink_workspace_note_version(
 
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
-import os as _os
 
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     HOST_PTY_UNAVAILABLE,
@@ -3109,12 +3109,7 @@ _PTY_UNSUPPORTED_CODE = "workspace_pty_unsupported_platform"
 
 def _is_workspace_pty_enabled() -> bool:
     """Host-local workspace PTY terminals require explicit server opt-in."""
-    raw = str(
-        _os.environ.get("WORKSPACE_PTY_ENABLED")
-        or _os.environ.get("TLDW_WORKSPACE_PTY_ENABLED")
-        or ""
-    ).strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return workspace_pty_enabled()
 
 
 def _is_user_admin_principal(current_user: Any) -> bool:

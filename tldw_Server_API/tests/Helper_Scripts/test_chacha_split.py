@@ -273,7 +273,7 @@ def test_rewire_fails_closed_on_an_unmapped_private(tmp_path: Path, capsys: pyte
 # --- store mode, verify, diffpairs, check, tests (TASK-13950.22 PR C2) ----------------------------
 
 import ast
-import subprocess  # noqa: E402  # nosec B404  # seeded tmp git repos, fixed argv
+import subprocess  # nosec B404  # seeded tmp git repos, fixed argv
 
 from Helper_Scripts.chacha_split import diffpairs
 
@@ -1134,7 +1134,7 @@ def test_registry_snapshot_reads_each_registry_form_by_ast(tmp_path: Path, capsy
     root = _seed(tmp_path, db=SNAPSHOT_DB)
     assert split.main(["registry-snapshot", "--root", str(root)]) == 0
     ns: dict = {}
-    exec(capsys.readouterr().out, ns)  # noqa: S102  # the tool's own literal output, in a test
+    exec(capsys.readouterr().out, ns)  # the tool's own literal output, in a test
     assert ns["FROZEN_SQLITE"] == [(4, "_migrate_from_v4_to_v5"), (5, "_migrate_from_v5_to_v6_sqlite"), (6, "migrate_sqlite_transcripts")]
     assert ns["FROZEN_POSTGRES"] == [(72, "_migrate_from_v72_to_v73_postgres"), (73, "_migrate_from_v73_to_v74_persona_postgres")]
 

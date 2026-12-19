@@ -546,7 +546,7 @@ class BackendPromptStudioDatabaseBase:
         return writers.get(_current_write_task()) if writers else None
 
     @contextmanager
-    def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
+    def transaction(self) -> Iterator[PromptStudioBackendConnectionWrapper]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -1048,7 +1048,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return conn if conn.in_transaction else None
 
     @contextmanager
-    def transaction(self) -> Iterable[sqlite3.Connection]:
+    def transaction(self) -> Iterator[sqlite3.Connection]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:

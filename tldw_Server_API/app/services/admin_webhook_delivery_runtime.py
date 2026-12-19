@@ -54,7 +54,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 
 _RESTART_DELAY_SECONDS = 1
-_Loop = Callable[[asyncio.Event, object], Awaitable[None]]
+_Loop = Callable[[asyncio.Event, "_RuntimeComponents"], Awaitable[None]]
 
 
 class _UnavailableJobsQueue:
@@ -239,7 +239,7 @@ async def _supervise_loop(
     name: str,
     loop: _Loop,
     stop_event: asyncio.Event,
-    components: object,
+    components: _RuntimeComponents,
 ) -> None:
     while not stop_event.is_set():
         try:
@@ -332,7 +332,7 @@ async def _build_runtime_components() -> _RuntimeComponents:
 
 
 async def _write_heartbeat(
-    repository: object,
+    repository: AdminWebhookRepository,
     *,
     component: DeliveryRuntimeComponent,
     instance_id: str,
@@ -357,10 +357,12 @@ async def _write_heartbeat(
 
 
 async def _worker_pre_acquire(
-    components: object,
+    components: _RuntimeComponents,
     instance_id: str | None = None,
 ) -> bool:
-    worker_instance_id = instance_id or components.worker_instance_id
+    worker_instance_id = instance_id or getattr(components, "worker_instance_id", None)
+    if not worker_instance_id:
+        raise ValueError("Worker heartbeat requires an instance ID")
     try:
         status = await components.capability.status(components.clock())
         ready = bool(status.acquisition_ready)
@@ -382,7 +384,7 @@ async def _worker_pre_acquire(
 
 async def _run_worker_heartbeat_loop(
     stop_event: asyncio.Event,
-    components: object,
+    components: _RuntimeComponents,
     instance_id: str,
 ) -> None:
     """Refresh worker health independently of polling and handler execution."""
@@ -398,7 +400,7 @@ async def _run_worker_heartbeat_loop(
 
 async def _run_worker_loop(
     stop_event: asyncio.Event,
-    components: object,
+    components: _RuntimeComponents,
 ) -> None:
     generation = await components.jobs.refresh()
     worker_instance_id = (
@@ -475,7 +477,7 @@ async def _run_worker_loop(
 
 async def _run_reconciler_loop(
     stop_event: asyncio.Event,
-    components: object,
+    components: _RuntimeComponents,
 ) -> None:
     try:
         while not stop_event.is_set():
@@ -519,7 +521,7 @@ async def _run_reconciler_loop(
 
 async def _run_retention_loop(
     stop_event: asyncio.Event,
-    components: object,
+    components: _RuntimeComponents,
 ) -> None:
     try:
         while not stop_event.is_set():

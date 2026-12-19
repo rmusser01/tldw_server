@@ -47,12 +47,12 @@ from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import derive_trusted_credential_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.TTS import kokoro_starter_mixes
 from tldw_Server_API.app.core.TTS.adapter_registry import canonicalize_tts_backend
 from tldw_Server_API.app.core.TTS.gateway_preflight import (
     gateway_route_provenance,
     reject_gateway_persistence_authority,
 )
-from tldw_Server_API.app.core.TTS.kokoro_starter_mixes import mix_catalog_entries
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSAuthenticationError,
     TTSError,
@@ -242,10 +242,10 @@ async def _with_kokoro_mixes(
         return voices
     ids = {v["id"] for v in voices["kokoro"]}
     try:
-        mixes = await asyncio.to_thread(mix_catalog_entries, user_id, ids)
+        mixes = await asyncio.to_thread(kokoro_starter_mixes.mix_catalog_entries, user_id, ids)
     except (DatabaseError, sqlite3.Error, OSError, ValueError):
         logger.warning("Saved voice mix lookup failed; listing starter mixes only")
-        mixes = await asyncio.to_thread(mix_catalog_entries, None, ids)
+        mixes = await asyncio.to_thread(kokoro_starter_mixes.mix_catalog_entries, None, ids)
     return {**voices, "kokoro": [*voices["kokoro"], *mixes]}
 
 
@@ -658,7 +658,7 @@ async def create_speech_job(
             voice=resolved.voice,
             allow_fallback=resolved.allow_fallback,
         )
-        payload = {
+        payload: dict[str, object] = {
             "speech_request": speech_request_payload,
         }
     else:
@@ -680,7 +680,7 @@ async def create_speech_job(
             "credential_scope": credential_scope,
         }
     # Force non-streaming in jobs worker.
-    payload["speech_request"]["stream"] = False
+    speech_request_payload["stream"] = False
 
     job = jm.create_job(
         domain="audio",

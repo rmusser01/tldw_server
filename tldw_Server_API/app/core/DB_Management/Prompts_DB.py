@@ -1055,7 +1055,7 @@ class PromptsDatabase:
                         payload: Optional[dict] = None) -> int | None:
         if not entity or not entity_uuid or not operation:
             logging.error("Sync log attempt with missing entity, uuid, or operation.")
-            return
+            return None
         current_time = self._get_current_utc_timestamp_str()
         client_id = self.client_id
         payload_json = json.dumps(payload, separators=(',', ':')) if payload else None
@@ -1717,6 +1717,8 @@ class PromptsDatabase:
                     update_data["keywords"] = trash["keywords"]
                 existing_definition = existing_prompt_state["prompt_definition_json"]
                 existing_native = self._deserialize_prompt_record(dict(existing_prompt_state))
+                if existing_native is None:
+                    raise DatabaseError("Stored prompt could not be decoded")
                 body_fields = PROMPT_BODY_FIELDS.intersection(update_data)
                 if existing_native.get("compatibility_only"):
                     if any(update_data[field] != existing_native.get(field) for field in body_fields):
@@ -1831,6 +1833,8 @@ class PromptsDatabase:
                 # Fetch the full updated row for payload
                 cursor.execute("SELECT * FROM Prompts WHERE id = ?", (prompt_id,))
                 updated_payload = self._deserialize_prompt_record(dict(cursor.fetchone()))
+                if updated_payload is None:
+                    raise DatabaseError("Updated prompt could not be decoded")
                 change_id = self._log_sync_event(conn, 'Prompts', original_uuid, 'update', new_version)
 
                 # Update FTS
@@ -2494,7 +2498,7 @@ class PromptsDatabase:
                     results_data = [dict(row) for row in cursor.fetchall()]
                     # Normalize author formatting only (do not mutate other fields)
                     for it in results_data:
-                        with suppress(_PROMPTS_NONCRITICAL_EXCEPTIONS):
+                        with suppress(*_PROMPTS_NONCRITICAL_EXCEPTIONS):
                             it['author'] = (it.get('author') or '').strip()
 
                 # Enrich each prompt with keywords for downstream filtering/searching that rely on list output

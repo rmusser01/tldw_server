@@ -24,7 +24,7 @@ import itertools
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, TypedDict
 
 from loguru import logger
 
@@ -277,6 +277,16 @@ class _ReserveOperationLock:
 
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     users: int = 0
+
+
+class _HeadroomArgs(TypedDict):
+    policy_id: str
+    policy: dict[str, Any]
+    category: str
+    entity_scope: str
+    entity_value: str
+    units: int
+    now: float
 
 
 class MemoryResourceGovernor(ResourceGovernor):
@@ -563,7 +573,7 @@ class MemoryResourceGovernor(ResourceGovernor):
         entity_scope: str, entity_value: str, now: float,
     ) -> tuple[bool, int, dict[str, Any]]:
         """Inspect the live buckets/leases using just the current in-process state."""
-        args = {
+        args: _HeadroomArgs = {
             "policy_id": policy_id, "policy": policy, "category": category, "entity_scope": entity_scope,
             "entity_value": entity_value, "units": int(cfg.get("units") or 0), "now": now,
         }

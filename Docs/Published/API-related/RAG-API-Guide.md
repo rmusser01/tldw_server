@@ -56,6 +56,19 @@ Content-Type: application/json
 - `GET /regression/check`
 - `POST /regression/check`
 
+## Implicit feedback
+
+When enabled, `POST /feedback/implicit` returns `{"ok": true}` after the per-user
+personalization update is saved. When disabled, the response also includes
+`"disabled": true` and no event is saved. Optional analytics runs independently.
+
+HTTP 503 means the event could not be saved. Wait for the `Retry-After`
+interval before retrying. Persistent failures can indicate an unreadable or
+malformed `rag_personalization.json`. The service leaves damaged history in
+place so an operator can restore it from a backup. Each user keeps the most
+recent 200 events with up to 50 chunk IDs and 50 impression IDs per event.
+Aggregate counts and document preferences outlive that window.
+
 ## Core Request Options
 
 `POST /search` accepts `UnifiedRAGRequest`.

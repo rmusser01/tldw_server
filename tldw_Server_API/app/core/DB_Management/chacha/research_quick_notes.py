@@ -40,7 +40,7 @@ def project_sql(ctx):
 
 def _lock_workspace(ctx, conn, workspace_id):
     query = "SELECT id FROM workspaces WHERE id=? AND NOT deleted AND system_operation_state IS NULL"
-    params = (workspace_id,)
+    params: tuple[str, ...] = (workspace_id,)
     if ctx.backend_type == BackendType.POSTGRESQL:
         query += " AND client_id=? FOR UPDATE"
         params += (ctx.owner_user_id,)
@@ -63,7 +63,7 @@ def projection(row) -> dict[str, Any] | None:
     return result
 
 
-def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None):
+def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None) -> dict | None:
     """Attach by exact owner and ID; replay cannot revive an unlinked row."""
     ctx = store._ctx
     if owner_id != ctx.owner_user_id or not note_id:
@@ -81,7 +81,7 @@ def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None):
                 ).fetchone()
             )
         target_sql = "SELECT id FROM notes WHERE id=? AND NOT deleted"
-        target_params = (note_id,)
+        target_params: tuple[str, ...] = (note_id,)
         if ctx.backend_type == BackendType.POSTGRESQL:
             target_sql += " AND client_id=?"
             target_params += (owner_id,)
@@ -106,7 +106,7 @@ def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None):
         )
 
 
-def search(ctx, workspace_id, tag, query, limit, offset=0):
+def search(ctx, workspace_id, tag, query, limit, offset=0) -> list[dict]:
     """Page explicit links, preserving discoverability of older tagged canonical Notes."""
     params = [ctx.owner_user_id, workspace_id, tag, f"workspace:{workspace_id}"]
     clauses = """
@@ -179,7 +179,7 @@ def _complete_native_checkpoint(service, ctx, row, operation):
     ).fully_applied
 
 
-def update(store, workspace_id, row, updates, expected_version):
+def update(store, workspace_id, row: dict[str, Any], updates, expected_version) -> dict[str, Any]:
     """Edit the canonical body and association tags at their observed heads."""
     from tldw_Server_API.app.core.Sync.v2 import server_origin
     from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
@@ -369,6 +369,17 @@ def _browser_messages(ctx, conn, workspace_id, row, requested):
         if not target:
             raise ConflictError("Research message unavailable", entity="workspace_notes")
     return combined if combined != sorted(previous) else None
+
+
+def browser_receipt_committed(
+    conn: Any, owner_id: str, key: str, workspace_id: str, note_id: str,
+) -> bool:
+    """Match the exact browser operation and attachment on its writer connection."""
+    return conn.execute(
+        "SELECT 1 FROM research_quick_note_browser_receipts "
+        "WHERE owner_id=? AND operation_id=? AND workspace_id=? AND note_id=?",
+        (owner_id, "browser:" + key.strip(), workspace_id, note_id),
+    ).fetchone() is not None
 
 
 def browser_attachment(

@@ -24,12 +24,12 @@ def fence(tmp_path, monkeypatch):
 
     root = tmp_path / "control"
     monkeypatch.setenv("TLDW_RECOVERY_DIR", str(root))
-    monkeypatch.setattr(gate, "_participant", None)
+    monkeypatch.setattr(gate._process, "participant", None)
     controller = gate.Controller(root)
     controller.initialize(1)
     yield gate, controller
-    if gate._participant is not None:
-        gate._close_lock(gate._participant.fd)
+    if gate._process.participant is not None:
+        gate._close_lock(gate._process.participant.fd)
 
 
 def advance(controller, phase):
@@ -87,8 +87,8 @@ def test_missing_roster_and_replacement_after_verification(fence):
         controller.advance(controller.state()["revision"], "verified", EVIDENCE, roster=["b" * 32])
     worker = gate.start_worker()
     controller.advance(controller.state()["revision"], "verified", EVIDENCE, roster=[worker])
-    gate._close_lock(gate._participant.fd)
-    gate._participant = None
+    gate._close_lock(gate._process.participant.fd)
+    gate._process.participant = None
     with pytest.raises(gate.Refused):
         advance(controller, "released")
     with pytest.raises(gate.Refused):

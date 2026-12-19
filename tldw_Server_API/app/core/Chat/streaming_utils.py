@@ -33,7 +33,6 @@ from tldw_Server_API.app.core.Chat.retained_thinking import (
     PROVIDER_CONTINUATION_KEY,
     RETAINED_THINKING_KEY,
     compute_thinking_blocks_digest,
-    sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
 from tldw_Server_API.app.core.Chat.visual_state_tool import MODE_FIELD, STATE_FIELD, VisualCalls, stream_tool_index
@@ -1081,7 +1080,21 @@ async def _flush_text_transform(transform: object) -> str:
     result = flush()
     if inspect.isawaitable(result):
         result = await result
+    if not isinstance(result, str):
+        raise TypeError("Text transform flush must return a string")
     return result
+
+
+def _provider_chunk_lines(raw_chunk: str) -> tuple[bool, list[str]]:
+    """Identify SSE framing and preserve unsplit plain-text chunks."""
+    stripped_chunk = raw_chunk.lstrip("\ufeff\u200b\u200c\u200d\u2060")
+    sse_framed = (
+        "\n\n" in raw_chunk
+        or "\r\n\r\n" in raw_chunk
+        or stripped_chunk.startswith((":", "event:", "data:"))
+    )
+    lines = raw_chunk.splitlines() if ("\n" in raw_chunk or raw_chunk.count("data:") > 1) else [raw_chunk]
+    return sse_framed, lines
 
 
 def _complete_indexed_text_choices(choices: list[Any]) -> bool:
@@ -1206,9 +1219,9 @@ class StreamingResponseHandler:
             if self.saved_message_id:
                 payload["tldw_message_id"] = self.saved_message_id
                 payload["tldw_conversation_id"] = self.conversation_id
-        elif self.user_message_id:
-            payload["tldw_user_message_id"] = self.user_message_id
         if not CHAT_STREAM_INCLUDE_METADATA:
+            if self.user_message_id:
+                payload["tldw_user_message_id"] = self.user_message_id
             return payload
         if self.conversation_id:
             payload.setdefault("conversation_id", self.conversation_id)
@@ -1216,7 +1229,7 @@ class StreamingResponseHandler:
         if self.system_message_id:
             payload.setdefault("tldw_system_message_id", self.system_message_id)
         if self.user_message_id:
-            payload.setdefault("tldw_user_message_id", self.user_message_id)
+            payload["tldw_user_message_id"] = self.user_message_id
         if self.saved_message_id:
             payload.setdefault("tldw_message_id", self.saved_message_id)
         if self.continuation_metadata:
@@ -1539,7 +1552,7 @@ class StreamingResponseHandler:
             [choice for choice in choices if choice.get("finish_reason") is not None]
             if isinstance(choices, list) else []
         )
-        if finished:
+        if finished and isinstance(choices, list):
             live = [
                 choice if choice.get("finish_reason") is None else {**choice, "finish_reason": None}
                 for choice in choices
@@ -1958,17 +1971,6 @@ class StreamingResponseHandler:
             yield sse_event("stream_start", start_payload)
             self.update_activity()
 
-            def iter_logical_lines(raw_chunk: str) -> list[str]:
-                return raw_chunk.splitlines() if ("\n" in raw_chunk or raw_chunk.count("data:") > 1) else [raw_chunk]
-
-            def is_sse_framed(raw_chunk: str) -> bool:
-                stripped_chunk = raw_chunk.lstrip("\ufeff\u200b\u200c\u200d\u2060")
-                return (
-                    "\n\n" in raw_chunk
-                    or "\r\n\r\n" in raw_chunk
-                    or stripped_chunk.startswith((":", "event:", "data:"))
-                )
-
             async def canonical_provider_error(value: Any) -> str:
                 err_payload = provider_stream_error_payload(value)
                 self._attach_stream_metadata(err_payload)
@@ -2343,8 +2345,8 @@ class StreamingResponseHandler:
                             raw_str = json.dumps(chunk, default=str)
                         stop_stream = False
                         chunk_outputs: list[str] = []
-                        sse_framed = is_sse_framed(raw_str)
-                        for logical_line in iter_logical_lines(raw_str):
+                        sse_framed, logical_lines = _provider_chunk_lines(raw_str)
+                        for logical_line in logical_lines:
                             if self.upstream_done_received and self.selected_text_event_is_supported is None:
                                 error_code = _stream_structural_error_code(logical_line)
                                 if error_code is not None:

@@ -219,10 +219,6 @@
     "calls": 1,
     "reason": null
   },
-  "api/v1/endpoints/media/document_references.py": {
-    "calls": 3,
-    "reason": null
-  },
   "api/v1/endpoints/media/document_rendering.py": {
     "calls": 1,
     "reason": "TASK-13950.20: the counter now also counts first-party module-attribute getter calls and the api/v1/utils modules"
