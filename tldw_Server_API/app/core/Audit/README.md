@@ -51,9 +51,10 @@ common schema, risk scoring, and optional PII redaction before data is persisted
   `UnifiedAuditService.inline_io_default`, which the test suite's root conftest sets), the loops stay disabled so tests can drive `flush()` manually.
 - **Cleanup**: `cleanup_old_logs()` enforces the retention window (`retention_days`,
   default 90 days) and prunes the daily stats table.
-- **PII handling**: When enabled, metadata and selected string fields are scanned
-  and redacted using placeholder markers; matching events receive a
-  `pii_detected` compliance flag.
+- **PII handling** scans nested metadata keys, string values and selected event fields
+  when enabled. Matching events receive a `pii_detected` compliance flag. If several
+  keys redact to the same placeholder, later keys take suffixes such as `__2` and
+  `__3` in insertion order. Existing literal keys keep their names.
 - **Risk**: High scores increment `stats["high_risk_events"]` and emit warnings via
   `loguru`, making it easy to pipe alerts into structured logging or metrics.
 
@@ -100,6 +101,11 @@ the row limit and the exact filtered total from the same SQLite read transaction
 The HTTP export uses this option for its default cap. It emits the truncation,
 row-limit and total-count headers only when additional matching rows exist.
 Streaming and file exports retain their incremental output.
+
+Audit and admin usage CSV exports prefix formula-like text with an apostrophe,
+including when whitespace precedes `=`, `+`, `-` or `@`. They preserve embedded
+line breaks and native negative numbers. Audit JSON and JSONL retain the stored
+values without CSV-specific prefixes.
 
 ### Configuration Surface
 | Setting | Description |
