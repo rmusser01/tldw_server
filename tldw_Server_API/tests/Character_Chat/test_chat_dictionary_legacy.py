@@ -363,7 +363,7 @@ Description: Test import
     def test_update_entry(self, service, mock_db):
         """Test updating a dictionary entry."""
         # Setup mock connection
-        mock_conn = mock_db.transaction().__enter__()
+        mock_conn = mock_db.savepoint_transaction().__enter__()
         mock_cursor = mock_conn.execute.return_value
         mock_cursor.rowcount = 1  # Indicate successful update
         mock_cursor.fetchone.side_effect = [
