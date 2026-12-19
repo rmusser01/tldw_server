@@ -63,6 +63,8 @@ setup.js assistant UI → show response + deep-link buttons
 - `/readiness/profiles`, `/readiness/status`, `/readiness/preview`, `/readiness/provision`, `/readiness/verify`: first-run readiness endpoints for chat defaults, embeddings/RAG, and speech setup. These are local-only and available only while setup is still required.
 - `/admin/readiness/profiles`, `/admin/readiness/status`, `/admin/readiness/preview`, `/admin/readiness/provision`, `/admin/readiness/verify`: post-setup admin readiness endpoints with the same behavior, gated by admin setup access.
 
+Provisioning returns an operation-specific `status_url`. Poll that URL to follow the accepted run across other submissions and server restarts. The same endpoint without `operation_id` reports the latest readiness selection. An interrupted installer identifies how to retry. If the status directory becomes unwritable after acceptance, the publishing worker continues serving its most recent progress.
+
 ### `install_manager.py`
 
 - **Dependency bootstrap**: Before downloading models the installer aggregates all required Python packages (per backend) and runs `pip install` with `sys.executable`. A new env flag, `TLDW_SETUP_SKIP_PIP`, skips this phase - steps are marked as `skipped` and model downloads are suppressed to avoid half-configured states. Optional `TLDW_SETUP_PIP_INDEX_URL` rewires pip to a custom/simple index for air-gapped environments.

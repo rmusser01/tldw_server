@@ -21,6 +21,14 @@ describe("setup readiness authorization", () => {
     }))
   })
 
+  it.each([["first-run", true], ["admin", false]] as const)("polls only its operation with %s access", async (mode, noAuth) => {
+    await getSetupReadinessStatus({ mode, operationId: "run/1" })
+    expect(bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: `/api/v1/setup/${mode === "admin" ? "admin/" : ""}readiness/status?operation_id=run%2F1`,
+      noAuth
+    }))
+  })
+
   it("uses first-run access for readiness preview", async () => {
     await previewSetupReadiness({ profile_id: "local" })
     expect(bgRequest).toHaveBeenCalledWith(expect.objectContaining({

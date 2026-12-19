@@ -34,6 +34,8 @@ The proposed decision for single-user Docker credential persistence and rotation
 
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
 
+The proposed setup provisioning contract covers operation-specific polling and interrupted installs. [ADR-295](295-setup-provisioning-operation-receipts.md)
+
 | ADR | Status | Decision |
 | --- | --- | --- |
 | [ADR-001](001-adr-workflow-and-governance.md) | Accepted | Adopt `Docs/ADR/` as the canonical ADR workflow. |

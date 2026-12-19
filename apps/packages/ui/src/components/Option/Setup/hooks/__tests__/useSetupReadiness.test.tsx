@@ -70,7 +70,7 @@ describe("useSetupReadiness", () => {
       if (String(init.path).endsWith("/profiles")) {
         return Promise.resolve(createResponse(profilesPayload))
       }
-      if (String(init.path).endsWith("/status")) {
+      if (String(init.path).split("?")[0].endsWith("/status")) {
         return Promise.resolve(createResponse(statusPayload))
       }
       throw new Error(`Unexpected request: ${init.path}`)
@@ -117,7 +117,7 @@ describe("useSetupReadiness", () => {
           })
         )
       }
-      if (String(init.path).endsWith("/status")) {
+      if (String(init.path).split("?")[0].endsWith("/status")) {
         return Promise.resolve(
           createResponse({
             ...statusPayload,
@@ -143,7 +143,7 @@ describe("useSetupReadiness", () => {
       if (String(init.path).endsWith("/profiles")) {
         return Promise.resolve(createResponse(profilesPayload))
       }
-      if (String(init.path).endsWith("/status")) {
+      if (String(init.path).split("?")[0].endsWith("/status")) {
         return Promise.resolve(createResponse(statusPayload))
       }
       if (String(init.path).endsWith("/preview")) {
@@ -195,6 +195,7 @@ describe("useSetupReadiness", () => {
     const provisionRequest = requests.find(
       (request) => request.path === "/api/v1/setup/readiness/provision"
     )
+    expect(requests.map((request) => request.path)).toContain("/api/v1/setup/readiness/status?operation_id=operation-1")
     expect(provisionRequest).toBeTruthy()
     expect(JSON.parse(provisionRequest?.body || "{}")).toEqual({
       preview_id: "preview-1",
@@ -211,7 +212,7 @@ describe("useSetupReadiness", () => {
       if (path.endsWith("/profiles")) {
         return Promise.resolve(createResponse(profilesPayload))
       }
-      if (path.endsWith("/status")) {
+      if (path.split("?")[0].endsWith("/status")) {
         statusCalls += 1
         if (statusCalls === 1) return Promise.resolve(createResponse(statusPayload))
         if (statusCalls === 2) {
@@ -289,5 +290,113 @@ describe("useSetupReadiness", () => {
     expect(result.current.status?.operation_status).toBe("completed")
     expect(warnSpy).toHaveBeenCalled()
     warnSpy.mockRestore()
+  })
+
+  it.each(["queued", "completed"])(
+    "keeps the previous failure out of a %s receipt when the first status refresh fails",
+    async (operationStatus) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      const lanes = [{ lane_id: "chat", status: "ready" }]
+      mocks.bgRequest.mockImplementation(async ({ path }) => {
+        if (path.endsWith("/profiles")) return createResponse(profilesPayload)
+        if (path.endsWith("/status")) return createResponse({
+          ...statusPayload,
+          operation_id: "old",
+          operation_status: "failed",
+          errors: ["Interrupted"],
+          last_provision: { recovery: "Retry the previous installation." }
+        })
+        if (path.endsWith("/provision")) return createResponse({
+          operation_id: "new",
+          operation_status: operationStatus,
+          status: operationStatus === "queued" ? "provisioning" : "ready",
+          lanes,
+          overlays: ["restart_required"]
+        })
+        if (path.endsWith("?operation_id=new")) return createResponse({}, 503)
+        throw new Error(`Unexpected request: ${path}`)
+      })
+      try {
+        const { result } = renderHook(() => useSetupReadiness())
+        await waitFor(() => expect(result.current.status?.operation_id).toBe("old"))
+        await act(async () => { await result.current.provision() })
+
+        expect(warn).toHaveBeenCalled()
+        expect(result.current.status?.last_provision?.recovery).toBeUndefined()
+        expect(result.current.status?.errors ?? []).toEqual([])
+        expect(result.current.status).toMatchObject({
+          operation_id: "new",
+          operation_status: operationStatus,
+          lanes,
+          overlays: ["restart_required"]
+        })
+      } finally {
+        warn.mockRestore()
+      }
+    }
+  )
+
+  it("polls a newly queued run even while the previous queued run's poll is pending", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    let oldReads = 0
+    let newReads = 0
+    let release = () => {}
+    const queued = { operation_status: "queued", readiness_status: "provisioning" }
+    mocks.bgRequest.mockImplementation(async ({ path }) => {
+      if (path.endsWith("/profiles")) return createResponse(profilesPayload)
+      if (path.endsWith("/provision")) return createResponse({
+        operation_id: "new", operation_status: "queued", status: "provisioning"
+      })
+      if (path.endsWith("?operation_id=new")) {
+        if (++newReads === 1) return createResponse({}, 503)
+        return createResponse({ operation_id: "new", operation_status: "completed", readiness_status: "ready" })
+      }
+      if (++oldReads === 1) return createResponse({ ...queued, operation_id: "old" })
+      return new Promise((resolve) => {
+        release = () => resolve(createResponse({ ...queued, operation_id: "old" }))
+      })
+    })
+    try {
+      vi.useFakeTimers()
+      const { result } = renderHook(() => useSetupReadiness())
+      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+      expect(result.current.status?.operation_id).toBe("old")
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(oldReads).toBe(2)
+      await act(async () => { await result.current.provision() })
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(result.current.status?.operation_status).toBe("completed")
+      await act(async () => { release() })
+      expect(result.current.status?.operation_id).toBe("new")
+    } finally {
+      release()
+      vi.useRealTimers()
+      warn.mockRestore()
+    }
+  })
+
+  it("ignores a pending global refresh after accepting an operation", async () => {
+    let globalReads = 0
+    let release: () => void = () => {}
+    mocks.bgRequest.mockImplementation(({ path }) => {
+      if (path.endsWith("/profiles")) return Promise.resolve(createResponse(profilesPayload))
+      if (path.endsWith("/provision")) return Promise.resolve(createResponse({
+        operation_id: "new", operation_status: "queued", status: "provisioning"
+      }))
+      if (path.endsWith("?operation_id=new")) return Promise.resolve(createResponse({
+        ...statusPayload, operation_id: "new", operation_status: "completed", readiness_status: "ready"
+      }))
+      if (++globalReads === 1) return Promise.resolve(createResponse(statusPayload))
+      return new Promise(resolve => {
+        release = () => resolve(createResponse({ ...statusPayload, operation_id: "old" }))
+      })
+    })
+    const { result } = renderHook(() => useSetupReadiness())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    let oldRefresh: ReturnType<typeof result.current.refresh>
+    act(() => { oldRefresh = result.current.refresh() })
+    await act(async () => { await result.current.provision() })
+    await act(async () => { release(); await oldRefresh })
+    expect(result.current.status?.operation_id).toBe("new")
   })
 })
