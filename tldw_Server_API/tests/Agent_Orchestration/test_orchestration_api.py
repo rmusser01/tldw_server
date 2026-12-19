@@ -14,101 +14,167 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.core.Agent_Orchestration.models import TaskStatus
-from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
-    OrchestrationService,
-)
 from tldw_Server_API.app.core.DB_Management import Orchestration_DB
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-@pytest.fixture
-def svc():
-    return OrchestrationService()
+_BASE = "/agent-orchestration"
 
 
-# ---- Project API scenarios ----
+async def test_create_and_list_projects(monkeypatch, tmp_path):
+    """Use the production per-owner factory against temporary database files."""
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    factory = orch._db_factory.get_orchestration_db
+    factory.cache_clear()
+    app = FastAPI()
+    app.include_router(orch.router)
+    owner = SimpleNamespace(id=1, id_int=1)
+    app.dependency_overrides[orch.get_request_user] = lambda: owner
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            for user_id, name in ((1, "Alpha"), (1, "Beta"), (2, "Gamma")):
+                owner.id = owner.id_int = user_id
+                response = await http.post(f"{_BASE}/projects", json={"name": name})
+                assert response.status_code == 201
+            assert [p["name"] for p in (await http.get(f"{_BASE}/projects")).json()] == ["Gamma"]
+            owner.id = owner.id_int = 1
+            assert {p["name"] for p in (await http.get(f"{_BASE}/projects")).json()} == {"Alpha", "Beta"}
+            assert len(list(tmp_path.rglob("orchestration.db"))) == 2
+    finally:
+        factory.cache_clear()
 
 
-async def test_create_and_list_projects(svc):
-    """Create multiple projects and verify listing."""
-    await svc.create_project(name="Alpha", user_id=1)
-    await svc.create_project(name="Beta", user_id=1)
-    await svc.create_project(name="Gamma", user_id=2)
-
-    user1_projects = await svc.list_projects(user_id=1)
-    assert len(user1_projects) == 2
-    names = {p.name for p in user1_projects}
-    assert names == {"Alpha", "Beta"}
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "projects/999"), ("DELETE", "projects/999"), ("GET", "tasks/999"), ("POST", "tasks/999/run")],
+)
+async def test_missing_resource_returns_not_found(mounted_orchestration, method, path):
+    _, http = mounted_orchestration
+    response = await http.request(method, f"{_BASE}/{path}", json={} if method == "POST" else None)
+    assert response.status_code == 404
 
 
-async def test_get_project_not_found(svc):
-    """Getting a nonexistent project returns None."""
-    assert await svc.get_project(999) is None
+async def test_create_task_with_all_fields(mounted_orchestration):
+    _, http = mounted_orchestration
+    project = (await http.post(f"{_BASE}/projects", json={"name": "P1"})).json()
+    fields = {
+        "title": "Full Task",
+        "description": "A comprehensive task",
+        "agent_type": "codex",
+        "max_review_attempts": 5,
+    }
+    result = await http.post(f"{_BASE}/projects/{project['id']}/tasks", json=fields)
+    assert result.status_code == 201
+    assert {key: result.json()[key] for key in fields} == fields
 
 
-async def test_delete_nonexistent_project(svc):
-    """Deleting a nonexistent project returns False."""
-    assert await svc.delete_project(999) is False
+async def test_list_tasks_and_project_summary_use_persisted_statuses(mounted_orchestration):
+    db, http = mounted_orchestration
+    project = db.create_project(name="P1")
+    for target in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEW, TaskStatus.TRIAGE):
+        task = db.create_task(project.id, title=target.value)
+        db.transition_task(task.id, TaskStatus.IN_PROGRESS)
+        if target != TaskStatus.IN_PROGRESS:
+            db.transition_task(task.id, target)
+    path = f"{_BASE}/projects/{project.id}"
+    tasks = (await http.get(f"{path}/tasks")).json()
+    assert {t["status"] for t in tasks} == {"inprogress", "review", "triage"}
+    summary = (await http.get(path)).json()["task_summary"]
+    assert summary["total_tasks"] == 3
+    assert all(summary["status_counts"][task["status"]] == 1 for task in tasks)
 
 
-# ---- Task API scenarios ----
+async def test_run_inherits_agent_and_replays_history(mounted_orchestration):
+    db, http = mounted_orchestration
+    project = db.create_project(name="P1")
+    task = db.create_task(project.id, title="T1", agent_type="codex")
+    for session_id in ("s1", "s2", "s3"):
+        run = db.create_run(task.id, session_id=session_id)
+        db.complete_run(run.id)
+    runs = (await http.get(f"{_BASE}/tasks/{task.id}")).json()["runs"]
+    assert {r["session_id"] for r in runs} == {"s1", "s2", "s3"}
+    assert all(r["agent_type"] == "codex" for r in runs)
 
 
-async def test_create_task_with_all_fields(svc):
-    """Create a task with all optional fields."""
-    project = await svc.create_project(name="P1", user_id=1)
-    task = await svc.create_task(
-        project.id,
-        title="Full Task",
-        description="A comprehensive task",
-        agent_type="codex",
-        max_review_attempts=5,
-        user_id=1,
+async def test_three_level_dependency_chain(mounted_orchestration, monkeypatch):
+    """A persisted prerequisite blocks dispatch until the preceding review completes."""
+    db, http = mounted_orchestration
+    project = db.create_project(name="chain")
+    ids = []
+    for title in ("first", "second", "third"):
+        response = await http.post(
+            f"{_BASE}/projects/{project.id}/tasks",
+            json={"title": title, "dependency_id": ids[-1] if ids else None, "agent_type": "codex"},
+        )
+        assert response.status_code == 201
+        ids.append(response.json()["id"])
+
+    async def client():
+        return _SuccessfulClient()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", client)
+    for index, task_id in enumerate(ids):
+        if index < 2:
+            blocked = await http.post(f"{_BASE}/tasks/{ids[index + 1]}/run", json={})
+            assert blocked.status_code == 409
+            assert db.list_runs(ids[index + 1]) == []
+        result = await http.post(f"{_BASE}/tasks/{task_id}/run", json={})
+        assert result.status_code == 200
+        if db.get_task(task_id).status == TaskStatus.REVIEW:
+            approved = await http.post(f"{_BASE}/tasks/{task_id}/review", json={"approved": True})
+            assert approved.status_code == 200
+        assert db.get_task(task_id).status == TaskStatus.COMPLETE
+
+
+async def test_review_approval_after_rejection_keeps_each_run_decision(mounted_orchestration, monkeypatch):
+    """One agent may produce and review multiple attempts. Only its own vote belongs on each run."""
+    db, http = mounted_orchestration
+    project = db.create_project(name="Review")
+    response = await http.post(
+        f"{_BASE}/projects/{project.id}/tasks",
+        json={"title": "T1", "agent_type": "codex", "reviewer_agent_type": "codex"},
     )
-    assert task.description == "A comprehensive task"
-    assert task.agent_type == "codex"
-    assert task.max_review_attempts == 5
+    task_id = response.json()["id"]
+    path = f"{_BASE}/tasks/{task_id}"
+    decisions = [{"approved": False, "feedback": "Needs another pass"}, {"approved": True, "feedback": "Ready now"}]
+
+    async def client():
+        return _ReviewerDecisionClient(current)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", client)
+    for index, state in enumerate((TaskStatus.IN_PROGRESS, TaskStatus.COMPLETE)):
+        current = decisions[index]
+        result = await http.post(f"{path}/run", json={})
+        assert result.status_code == 200
+        assert db.get_task(task_id).status == state
+    detail = (await http.get(path)).json()
+    assert detail["reviews"] == db.list_reviews(task_id)
+    assert [review["approved"] for review in detail["reviews"]] == [False, True]
+    assert len(detail["runs"]) == 4
+    runs = sorted(detail["runs"], key=lambda run: run["id"])
+    for i, vote in enumerate(detail["reviews"]):
+        assert runs[2 * i]["review_decision"] is None
+        decision = runs[2 * i + 1]["review_decision"]
+        assert decision["approved"] == vote["approved"]
+        assert decision["feedback_preview"] == vote["feedback"]
+        assert decision["created_at"] == vote["created_at"]
 
 
-async def test_list_tasks_all_statuses(svc):
-    """List tasks returns all statuses when no filter."""
-    project = await svc.create_project(name="P1", user_id=1)
-    await svc.create_task(project.id, title="T1", user_id=1)
-    t2 = await svc.create_task(project.id, title="T2", user_id=1)
-    await svc.transition_task(t2.id, TaskStatus.IN_PROGRESS)
-    t3 = await svc.create_task(project.id, title="T3", user_id=1)
-    await svc.transition_task(t3.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(t3.id, TaskStatus.REVIEW)
-
-    all_tasks = await svc.list_tasks(project.id)
-    assert len(all_tasks) == 3
-
-
-# ---- Run dispatch scenarios ----
-
-
-async def test_run_inherits_agent_type(svc):
-    """Run should inherit agent_type from its parent task."""
-    project = await svc.create_project(name="P1", user_id=1)
-    task = await svc.create_task(project.id, title="T1", agent_type="codex", user_id=1)
-    run = await svc.create_run(task.id, session_id="sess-1")
-    assert run.agent_type == "codex"
-
-
-async def test_multiple_runs_per_task(svc):
-    """Multiple runs can be created for the same task."""
-    project = await svc.create_project(name="P1", user_id=1)
-    task = await svc.create_task(project.id, title="T1", user_id=1)
-
-    await svc.create_run(task.id, session_id="s1")
-    await svc.create_run(task.id, session_id="s2")
-    await svc.create_run(task.id, session_id="s3")
-
-    runs = await svc.list_runs(task.id)
-    assert len(runs) == 3
-    assert {r.session_id for r in runs} == {"s1", "s2", "s3"}
+async def test_unlinked_review_stays_on_task(mounted_orchestration):
+    db, http = mounted_orchestration
+    project = db.create_project(name="Manual")
+    task = db.create_task(project.id, title="T1", agent_type="manual")
+    _finished_producer_for_manual_review(db, task.id)
+    path = f"{_BASE}/tasks/{task.id}"
+    response = await http.post(f"{path}/review", json={"approved": True, "feedback": "Human vote"})
+    assert response.status_code == 200
+    detail = (await http.get(path)).json()
+    assert detail["reviews"][0]["feedback"] == "Human vote"
+    assert detail["runs"][0]["review_decision"] is None
 
 
 async def test_get_task_run_history_includes_acp_session_drillthrough(monkeypatch, tmp_path):
@@ -212,6 +278,7 @@ async def test_get_task_run_history_redacted_mode_omits_support_unsafe_text(monk
         approved=False,
         feedback="Reviewer feedback secret",
         reviewer="codex",
+        run_id=run.id,
     )
 
     _clear_acp_audit_events()
@@ -2104,93 +2171,6 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
         fake_logger.exception.assert_called_once_with("ACP prompt failed")
     finally:
         db.close()
-
-
-# ---- Review gate edge cases ----
-
-
-async def test_review_approval_after_rejection(svc):
-    """Approve should work after a previous rejection."""
-    project = await svc.create_project(name="P1", user_id=1)
-    task = await svc.create_task(project.id, title="T1", max_review_attempts=5, user_id=1)
-
-    # First cycle: reject
-    await svc.transition_task(task.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(task.id, TaskStatus.REVIEW)
-    await svc.submit_review(task.id, approved=False)
-    assert (await svc.get_task(task.id)).status == TaskStatus.IN_PROGRESS
-
-    # Second cycle: approve
-    await svc.transition_task(task.id, TaskStatus.REVIEW)
-    result = await svc.submit_review(task.id, approved=True)
-    assert result.status == TaskStatus.COMPLETE
-    assert result.review_count == 2
-
-
-# ---- Dependency chain ----
-
-
-async def test_three_level_dependency_chain(svc):
-    """Three-level dependency chain: T3 → T2 → T1."""
-    project = await svc.create_project(name="P1", user_id=1)
-    t1 = await svc.create_task(project.id, title="T1", user_id=1)
-    t2 = await svc.create_task(project.id, title="T2", dependency_id=t1.id, user_id=1)
-    t3 = await svc.create_task(project.id, title="T3", dependency_id=t2.id, user_id=1)
-
-    # T3 not ready because T2 not complete
-    assert await svc.check_dependency_ready(t3.id) is False
-
-    # Complete T1
-    await svc.transition_task(t1.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(t1.id, TaskStatus.REVIEW)
-    await svc.transition_task(t1.id, TaskStatus.COMPLETE)
-
-    # T2 is ready, T3 still not (T2 not complete)
-    assert await svc.check_dependency_ready(t2.id) is True
-    assert await svc.check_dependency_ready(t3.id) is False
-
-    # Complete T2
-    await svc.transition_task(t2.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(t2.id, TaskStatus.REVIEW)
-    await svc.transition_task(t2.id, TaskStatus.COMPLETE)
-
-    # Now T3 is ready
-    assert await svc.check_dependency_ready(t3.id) is True
-
-
-# ---- Summary ----
-
-
-async def test_project_summary_includes_all_statuses(svc):
-    """Project summary should include all task status categories."""
-    project = await svc.create_project(name="P1", user_id=1)
-    t1 = await svc.create_task(project.id, title="T1", user_id=1)
-    t2 = await svc.create_task(project.id, title="T2", user_id=1)
-    t3 = await svc.create_task(project.id, title="T3", user_id=1)
-
-    await svc.transition_task(t1.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(t2.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(t2.id, TaskStatus.REVIEW)
-    await svc.transition_task(t3.id, TaskStatus.IN_PROGRESS)
-    await svc.transition_task(t3.id, TaskStatus.TRIAGE)
-
-    summary = await svc.get_project_summary(project.id)
-    assert summary["total_tasks"] == 3
-    counts = summary["status_counts"]
-    assert counts.get("inprogress", 0) == 1
-    assert counts.get("review", 0) == 1
-    assert counts.get("triage", 0) == 1
-
-
-async def test_get_task_not_found(svc):
-    """Getting a nonexistent task returns None."""
-    assert await svc.get_task(999) is None
-
-
-async def test_transition_nonexistent_task_raises(svc):
-    """Transitioning a nonexistent task raises ValueError."""
-    with pytest.raises(ValueError, match="Task 999 not found"):
-        await svc.transition_task(999, TaskStatus.IN_PROGRESS)
 
 
 @pytest.mark.parametrize("with_reviewer", [False, True])
