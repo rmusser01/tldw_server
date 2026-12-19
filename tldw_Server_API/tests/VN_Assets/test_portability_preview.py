@@ -600,3 +600,95 @@ async def test_update_existing_identity_rules(
         and diff["severity"] == "blocking"
         for diff in diffs
     )
+
+
+@pytest.mark.asyncio
+async def test_preview_projects_matching_ids_once_per_validation(
+    repo: VNAssetPacksRepository,
+    character_id: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only visible IDs cross the query boundary, even when the result is empty."""
+
+    def create(title: str, owner: int = 42) -> int:
+        pack = repo.create_pack(owner_user_id=owner, primary_character_id=character_id, title=title)
+        return int(pack["id"])
+
+    for n in range(35):
+        create(f"Other title {n}")
+    first = create("   CAFÉ\t STRAẞE  ")
+    create("café strasse")  # lower(), not casefold()
+    create("café straße", owner=43)
+    second = create("Café\u2003\nStraße")
+    repo.soft_delete_pack(create("café straße"))
+    staging = create("café straße")
+    pack = _base_pack()
+    pack["pack"]["title"] = "CAFÉ\u00a0Straße"
+    path = _write_vnpack(tmp_path / "unicode.tldw-vnpack", pack=pack)
+    pending = repo.create_import_preview(owner_user_id=42, job_id="preview", status="completed", archive_path=str(path))
+    repo.create_import_journal(
+        owner_user_id=42,
+        preview_id=pending["id"],
+        job_id="import",
+        status="running",
+        stage="creating_pack",
+        trust_mode="trusted_restore",
+        target_mode="create_new",
+        created_records={"checkpoint_version": 1, "pack_id": staging, "slot_ids": [], "item_ids": []},
+    )
+
+    queries: list[list[tuple[Any, ...]]] = []
+    execute = repo.db.execute_query
+
+    def trace(query: str, *args: Any, **kwargs: Any) -> Any:
+        cursor = execute(query, *args, **kwargs)
+        if "from vn_asset_packs" in " ".join(query.lower().split()):
+            rows: list[tuple[Any, ...]] = []
+            queries.append(rows)
+            factory = cursor.row_factory
+
+            def record(current: Any, row: tuple[Any, ...]) -> Any:
+                rows.append(row)
+                return factory(current, row)
+
+            cursor.row_factory = record
+        return cursor
+
+    monkeypatch.setattr(repo.db, "execute_query", trace)
+    previewer = VNPackImportPreviewer(repo=repo)
+    result = await previewer.create_preview(archive_path=path, owner_user_id=42)
+    candidates = result["proposed_plan"]["update_existing"]["candidate_packs"]
+    assert [c["target_pack_id"] for c in candidates] == [first, second]
+    with zipfile.ZipFile(path) as archive:
+        fingerprint = json.loads(archive.read(MANIFEST_PATH))["canonical_payload_fingerprint"]
+    expected = {
+        sha256_bytes(json.dumps(["pack", key, "café straße", fingerprint], separators=(",", ":")).encode())[:24]: key
+        for key in (first, second)
+    }
+    assert [(c["conflict_id"], c["local_pack_id"]) for c in result["conflicts"]] == sorted(expected.items())
+    assert queries == [[(first,), (second,)]]
+
+    repo.update_pack(first, {"title": "renamed"})
+    repo.soft_delete_pack(second)
+    queries.clear()
+    refreshed = await previewer.create_preview(archive_path=path, owner_user_id=42)
+    assert refreshed["conflicts"] == []
+    assert refreshed["proposed_plan"]["update_existing"] == {"allowed": False, "candidate_packs": []}
+    assert queries == [[]]
+
+
+def test_select_pack_candidates_uses_manifest_fallback_and_skips_empty_titles(
+    repo: VNAssetPacksRepository, character_id: int
+) -> None:
+    """A blank normalized title does not match other blank packs."""
+    from tldw_Server_API.app.core.VN_Assets.portability.conflicts import select_pack_candidates
+
+    repo.create_pack(owner_user_id=42, primary_character_id=character_id, title="   ")
+    entry = repo.create_pack(owner_user_id=42, primary_character_id=character_id, title="One\ttwo")
+    manifest = {"pack_title": "ONE TWO"}
+    assert select_pack_candidates(repo=repo, owner_user_id=42, manifest=manifest, pack={}) == (
+        "one two",
+        (entry["id"],),
+    )
+    assert select_pack_candidates(repo=repo, owner_user_id=42, manifest=manifest, pack={"title": "  "}) == ("", ())

@@ -1404,6 +1404,32 @@ class VNAssetPacksRepository:
         )
         return {int(row["pack_id"]): int(row["planned_output_count"]) for row in rows.fetchall()}
 
+    def import_candidate_ids(self, *, owner_user_id: int, title_key: str) -> tuple[int, ...]:
+        """Project visible same-title pack IDs in stable order for one import validation."""
+        if not title_key:
+            return ()
+        self._ensure_schema_initialized()
+        # Match import_staging_ids()["packs"] in this same read, including only
+        # unfinished create_new journals. In-place updates stay visible.
+        rows = self.db.execute_query(
+            """
+            SELECT id FROM vn_asset_packs
+            WHERE owner_user_id = ? AND deleted = 0 AND tldw_normalized_text_key(title) = ?
+              AND id NOT IN (
+                SELECT CAST(json_extract(created_records_json, '$.pack_id') AS INTEGER)
+                FROM vn_pack_import_journal
+                WHERE target_mode = 'create_new' AND completed_at IS NULL
+                  AND json_extract(created_records_json, '$.checkpoint_version') = 1
+                  AND json_extract(created_records_json, '$.pack_id') IS NOT NULL
+                  AND COALESCE(json_extract(cleanup_status_json, '$.status'), '') NOT IN ('completed', 'discarded')
+              )
+            ORDER BY id
+            """,
+            (owner_user_id, title_key),
+            log_params=False,
+        )
+        return tuple(int(row["id"]) for row in rows)
+
     def list_packs_for_setup(
         self,
         *,

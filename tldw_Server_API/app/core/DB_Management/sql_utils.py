@@ -5,6 +5,11 @@ from __future__ import annotations
 import sqlite3
 
 
+def normalized_text_key(value: object) -> str:
+    """Lowercase and collapse Unicode whitespace identically in Python and SQLite."""
+    return " ".join(str(value or "").strip().lower().split())
+
+
 def execute_sqlite_script(conn: sqlite3.Connection, sql: str) -> None:
     """Execute a script, keeping compound triggers and any caller transaction intact."""
     if not conn.in_transaction:
