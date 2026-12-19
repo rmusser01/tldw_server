@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     resolve_ws_principal_first_frame,
     resolve_ws_principal_or_deprecated_query,
 )
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Metrics.metrics_manager import (
     MetricDefinition,
     MetricType,
@@ -254,20 +255,25 @@ async def _stream_tts_to_websocket(
             close_stream = getattr(speech_stream, "aclose", None)
             if callable(close_stream):
                 try:
-                    await close_stream()
+                    await await_owned_worker(close_stream())
                 except asyncio.CancelledError:
                     raise
                 except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as close_exc:
                     logger.debug(
                         f"{route} TTS iterator close failed: error={close_exc}"
                     )
-            try:
-                await queue.put(None)
-                sentinel_enqueued = True
-            except asyncio.CancelledError:
-                raise
-            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as q_err:
-                logger.debug(f"{route} queue sentinel enqueue failed: error={q_err}")
+        # A cancelled producer has no reader. Only a draining stream can
+        # wait for queue space to signal completion.
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            return
+        try:
+            await queue.put(None)
+            sentinel_enqueued = True
+        except asyncio.CancelledError:
+            raise
+        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as q_err:
+            logger.debug(f"{route} queue sentinel enqueue failed: error={q_err}")
 
     async def _consumer() -> None:
         try:
@@ -311,21 +317,6 @@ async def _stream_tts_to_websocket(
     producer_task = create_task(_producer())
     consumer_task = create_task(_consumer())
 
-    async def _cancel_task(task: Any, task_name: str) -> None:
-        """Cancel one child task while preserving cancellation of this stream."""
-        if task.done():
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            current = asyncio.current_task()
-            if current is not None and current.cancelling():
-                raise
-            logger.debug(f"{route} {task_name} task cancelled")
-        except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as wait_exc:
-            logger.debug(f"{route} wait for {task_name} task failed after cancel: error={wait_exc}")
-
     def _observe_task_result(task: Any, task_name: str) -> bool:
         """Return whether a completed task exited without a handled stream error."""
         if not task.done():
@@ -350,37 +341,33 @@ async def _stream_tts_to_websocket(
         )
         if producer_task in done:
             producer_ok = _observe_task_result(producer_task, "producer")
-            if consumer_task in pending:
-                if producer_ok and sentinel_enqueued:
-                    try:
-                        await consumer_task
-                    except asyncio.CancelledError:
-                        raise
-                    except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as wait_exc:
-                        logger.debug(f"{route} wait for consumer task failed: error={wait_exc}")
-                    _observe_task_result(consumer_task, "consumer")
-                else:
-                    await _cancel_task(consumer_task, "consumer")
-            elif consumer_task in done:
-                _observe_task_result(consumer_task, "consumer")
-        elif consumer_task in done:
+            if consumer_task in pending and producer_ok and sentinel_enqueued:
+                try:
+                    await consumer_task
+                except asyncio.CancelledError:
+                    raise
+                except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as wait_exc:
+                    logger.debug(f"{route} wait for consumer task failed: error={wait_exc}")
+        if consumer_task in done:
             _observe_task_result(consumer_task, "consumer")
-            if producer_task in pending:
-                await _cancel_task(producer_task, "producer")
     finally:
-        # Re-raise the caught cancellation itself: a new bare CancelledError is not the host's
-        # (anyio's cancel scope does not recognise it) and escapes it (TASK-13950.7).
-        cleanup_cancelled: Optional[asyncio.CancelledError] = None
-        for task, task_name in ((producer_task, "producer"), (consumer_task, "consumer")):
-            try:
-                await _cancel_task(task, task_name)
-            except asyncio.CancelledError as cancelled:
-                cleanup_cancelled = cleanup_cancelled or cancelled
-                logger.debug(f"{route} parent cancellation while cleaning up {task_name} task")
-            except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as cleanup_exc:
-                logger.debug(f"{route} cleanup for {task_name} task failed: error={cleanup_exc}")
-        if cleanup_cancelled is not None:
-            raise cleanup_cancelled
+        # Stop delivery and synthesis together before joining either. Collect child
+        # cancellations as results so they cannot replace the host's cancellation.
+        children = (producer_task, consumer_task)
+        for task in children:
+            if not task.done():
+                task.cancel()
+        try:
+            await asyncio.wait(children)
+        except asyncio.CancelledError:
+            # A host cancellation during cleanup must reach the children, but
+            # retain its own cancellation scope message (TASK-13950.7).
+            for task in children:
+                if not task.done():
+                    task.cancel()
+            raise
+        finally:
+            await await_owned_worker(asyncio.gather(*children, return_exceptions=True))
 
 
 _AUTH_FRAME_TIMEOUT_S = 5.0
