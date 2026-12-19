@@ -109,6 +109,7 @@ class OpenWebUIHydrationPreview:
     references: tuple[OpenWebUIHydrationReference, ...] = ()
     items: tuple[OpenWebUIHydrationPreviewItem, ...] = ()
     warnings: tuple[str, ...] = ()
+    omitted_unsupported: int = 0
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,7 @@ def extract_openwebui_hydration_references(
     """Resolve each destination and file once, preferring imported message metadata over chat_file rows."""
     references: list[OpenWebUIHydrationReference] = []
     items: list[OpenWebUIHydrationPreviewItem] = []
+    omitted_unsupported = 0
     seen_keys: set[tuple[str, str | None, str]] = set()
     chat_file_contexts: dict[str, list[tuple[str, dict[str, str]]]] = {}
 
@@ -243,8 +245,10 @@ def extract_openwebui_hydration_references(
             for raw_ref_index, raw_ref in enumerate(raw_refs):
                 file_id = _file_id_from_reference(raw_ref)
                 if file_id is None:
-                    _append_preview_warning(
-                        items,
+                    if len(items) >= MAX_PREVIEW_WARNING_ITEMS:
+                        omitted_unsupported += 1
+                        continue
+                    items.append(
                         OpenWebUIHydrationPreviewItem(
                             conversation_id=conversation_id,
                             message_id=message_id,
@@ -292,6 +296,7 @@ def extract_openwebui_hydration_references(
     return OpenWebUIHydrationPreview(
         references=tuple(references),
         items=tuple(items),
+        omitted_unsupported=omitted_unsupported,
     )
 
 
@@ -770,14 +775,9 @@ def _classify_file_path(path: Path) -> tuple[str, str | None]:
     except OSError:
         return "unknown", None
 
-    if header.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image", "image/png"
-    if header.startswith(b"\xff\xd8\xff"):
-        return "image", "image/jpeg"
-    if header.startswith((b"GIF87a", b"GIF89a")):
-        return "image", "image/gif"
-    if len(header) >= 12 and header.startswith(b"RIFF") and header[8:12] == b"WEBP":
-        return "image", "image/webp"
+    mime = _sniff_image_mime(header)
+    if mime:
+        return "image", mime
     if header.startswith(b"%PDF"):
         return "document", "application/pdf"
     return "file", None
@@ -796,7 +796,8 @@ def _sniff_image_mime(data: bytes) -> str | None:
 
 
 def _source_key_for_reference(reference: OpenWebUIHydrationReference, data: bytes) -> str:
-    return _source_key_for_digest(reference, hashlib.sha256(data).hexdigest())
+    digest = "" if reference.file_id else hashlib.sha256(data).hexdigest()
+    return _source_key_for_digest(reference, digest)
 
 
 def _source_key_for_digest(reference: OpenWebUIHydrationReference, digest: str) -> str:
@@ -1132,14 +1133,6 @@ def _file_id_from_reference(raw_ref: Any) -> str | None:
             if file_id:
                 return file_id
     return None
-
-
-def _append_preview_warning(
-    items: list[OpenWebUIHydrationPreviewItem],
-    item: OpenWebUIHydrationPreviewItem,
-) -> None:
-    if len(items) < MAX_PREVIEW_WARNING_ITEMS:
-        items.append(item)
 
 
 def _row_text(row: Mapping[str, Any], key: str) -> str | None:
