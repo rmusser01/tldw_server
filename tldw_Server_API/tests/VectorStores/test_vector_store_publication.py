@@ -174,10 +174,25 @@ async def test_empty_copy_preserves_declared_geometry(provider):
     assert provider.collections[result["destination_id"]]["embedding_dimension"] == 16
 
 
+@pytest.mark.parametrize("key", ["embedding_model", "embedding_provider"])
+async def test_embedding_identity_patch_rejects_the_entire_edit(provider, key):
+    """An invalid identity edit must not rename the store or apply other metadata."""
+    dest = await create("mine")
+    before = provider.collections[dest.id].copy()
+    edit = api.VectorStoreUpdate(name="renamed", metadata={key: "other", "tag": "updated"})
+    with pytest.raises(HTTPException) as error:
+        await api.update_vector_store(dest.id, edit, USER)
+    assert error.value.status_code == 400
+    assert provider.collections[dest.id] == before
+    assert meta.find_store_by_name("7", "mine")["id"] == dest.id
+    assert meta.find_store_by_name("7", "renamed") is None
+    assert (await api.get_vector_store(dest.id, USER))["metadata"] == dest.metadata
+
+
 async def test_patch_protects_identity_and_keeps_custom_metadata(provider):
     dest = await create("mine")
     changed = dict.fromkeys(
-        ["owner", "name", "openai_id", "created_at", "embedding_dimension", "embedding_model"], "wrong"
+        ["owner", "name", "openai_id", "created_at", "embedding_dimension"], "wrong"
     )
     changed["tag"] = "updated"
     patched = await api.update_vector_store(dest.id, api.VectorStoreUpdate(metadata=changed), USER)

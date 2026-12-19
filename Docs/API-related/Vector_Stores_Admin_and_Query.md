@@ -90,7 +90,7 @@ Notes:
 
 ## Names, metadata and publication
 
-Create and rename reserve a trimmed, case-insensitive name per owner. A conflicting request receives HTTP 409. Change a name with the top-level `name` field. PATCH merges custom metadata and ignores nested changes to `openai_id`, `owner`, `name`, `created_at`, `embedding_model` and `embedding_dimension`.
+Create and rename reserve a trimmed, case-insensitive name per owner. A conflicting request receives HTTP 409. Change a name with the top-level `name` field. Including `embedding_model` or `embedding_provider` in `metadata` rejects the entire PATCH with HTTP 400. The name and all other metadata stay unchanged. Otherwise PATCH merges custom metadata and ignores nested changes to `openai_id`, `owner`, `name`, `created_at` and `embedding_dimension`.
 
 For managed stores, PATCH and DELETE share one writer claim. A concurrent change returns HTTP 409, including when an edit is based on a stale registry snapshot. Read the latest store before retrying the edit. A failed rename keeps its claim until the provider rollback attempt finishes. If deletion finishes while PATCH is reading provider metadata, PATCH returns HTTP 404. A delayed edit cannot recreate the deleted store.
 

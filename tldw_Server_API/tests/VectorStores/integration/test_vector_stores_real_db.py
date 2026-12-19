@@ -601,9 +601,27 @@ def test_registry_point_routes_use_one_owner_index_search(client, registry_reads
     _assert_single_id_lookup(registry_reads, store_id)
 
 
-def test_legacy_collection_keeps_read_fallback_and_requires_registration_for_vector_delete(client, registry_reads):
+def test_unregistered_managed_collection_cannot_use_legacy_fallback(client):
+    """Deleting a managed registration must not expose a provider-only collection."""
     from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
 
+    store_id = client.post("/api/v1/vector_stores", json={"name": "Managed", "dimensions": 8}).json()["id"]
+    assert store_id.startswith("vs_p")
+    registry.delete_store("1", store_id)
+    path = f"/api/v1/vector_stores/{store_id}"
+    assert client.get(path).status_code == 404
+    assert client.patch(path, json={"name": "Revived"}).status_code == 404
+    assert registry.find_store_by_name("1", "Revived") is None
+
+
+def test_legacy_collection_keeps_read_fallback_and_requires_registration_for_vector_delete(
+    client, registry_reads, monkeypatch
+):
+    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    # Legacy provider IDs predate the managed vs_p publication boundary.
+    monkeypatch.setattr(routes, "_vs_id", lambda: "vs_0123456789abcdef01234567")
     store_id = client.post("/api/v1/vector_stores", json={"name": "Legacy", "dimensions": 8}).json()["id"]
     path = f"/api/v1/vector_stores/{store_id}"
     registry.delete_store("1", store_id)
@@ -619,8 +637,13 @@ def test_legacy_collection_keeps_read_fallback_and_requires_registration_for_vec
         updated = client.patch(path, json={"name": name})
         assert updated.status_code == 200
         assert updated.json()["name"] == name
-        # Rename also performs an indexed uniqueness check by normalized name.
-        _assert_single_id_lookup([read for read in registry_reads if "WHERE name_lower" not in read[1]], store_id)
+        # Rename reads the snapshot, claims the name and rechecks for stale writes.
+        by_id = [read for read in registry_reads if "WHERE name_lower" not in read[1]]
+        assert len(by_id) == 3
+        assert "SELECT name_lower FROM vector_stores" in by_id[1][1]
+        assert by_id[0] == by_id[2]
+        for read in by_id:
+            _assert_single_id_lookup([read], store_id)
         assert registry.find_store_by_name("1", name)["id"] == store_id
     assert registry.find_store_by_name("2", "Other")["id"] == store_id
 
