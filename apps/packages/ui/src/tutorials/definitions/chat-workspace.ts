@@ -32,7 +32,7 @@ export const chatWorkspaceTutorials: TutorialDefinition[] = [
         titleKey: "tutorials:chatWorkspace.basics.statusTitle",
         titleFallback: "Send Status and Recovery",
         contentKey: "tutorials:chatWorkspace.basics.statusContent",
-        contentFallback: "The status strip and Inspector show readiness, streaming, and errors. Offline or failed sends keep the current draft and staged context for retry while this page stays open. Stop cancels generation. Switching workspaces or leaving this page can discard unsent work.",
+        contentFallback: "Check the status strip and Inspector before sending. Offline drafts are not queued. Stop ends the active request, not the conversation. If a send fails, use Verify saved outcome when available before trying again. Re-stage sources after reloading.",
         placement: "top"
       }
     ]
