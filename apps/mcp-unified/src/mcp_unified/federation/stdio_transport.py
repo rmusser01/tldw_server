@@ -31,6 +31,8 @@ from mcp_unified.federation.tool_discovery import discover_tools
 from mcp_unified.federation.transports import ExternalFederationTransport
 from mcp_unified.storage.models import ExternalServerDefinition
 
+from .._stdio_frames import DEFAULT_FRAME_BYTES, draining_rejected_frame, read_frame
+
 _MCP_PROTOCOL_VERSION = "2024-11-05"
 _CLIENT_INFO = {"name": "mcp_unified_external_federation", "version": "0.1.0"}
 _DEFAULT_CONNECT_TIMEOUT_S = 30.0
@@ -130,6 +132,7 @@ class StdioExternalTransport:
                         *self._command,
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
+                        limit=DEFAULT_FRAME_BYTES,
                         stderr=asyncio.subprocess.PIPE,
                         cwd=self._cwd,
                         env=self._build_child_env(),
@@ -317,6 +320,15 @@ class StdioExternalTransport:
                     self._read_response(proc, request_id),
                     timeout=timeout_s or self._request_timeout_s,
                 )
+            except asyncio.LimitOverrunError as exc:
+                if self._proc is proc:
+                    async with draining_rejected_frame(proc.stdout):
+                        await self._close_process_unlocked()
+                raise self._error(
+                    f"External stdio response exceeded {DEFAULT_FRAME_BYTES} bytes",
+                    reason_code="response_too_large",
+                    method=method,
+                ) from exc
             except asyncio.TimeoutError as exc:
                 self._schedule_process_cleanup(proc)
                 raise self._error(
@@ -401,7 +413,7 @@ class StdioExternalTransport:
             )
 
         while True:
-            line = await proc.stdout.readline()
+            line = await read_frame(proc.stdout, DEFAULT_FRAME_BYTES)
             if not line:
                 if self._proc is proc:
                     self._initialized = False
