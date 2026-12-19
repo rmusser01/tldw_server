@@ -5036,6 +5036,29 @@ class PersonaStateStore:
                 return False
             return state is not None
 
+    def get_active_persona_connection(
+        self, *, user_id: str, persona_id: str, connection_id: str
+    ) -> dict[str, Any] | None:
+        """Resolve one configured connection within the current user and persona."""
+        user_id, persona_id, connection_id = user_id.strip(), persona_id.strip(), connection_id.strip()
+        if not user_id or not persona_id or not connection_id:
+            return None
+        row = self.get_persona_memory_entry_by_id(
+            user_id=user_id, persona_id=persona_id, entry_id=connection_id, include_deleted=False
+        )
+        if (
+            not row
+            or row["id"] != connection_id
+            or row["user_id"] != user_id
+            or row["persona_id"] != persona_id
+            or row["memory_type"] != "persona_connection"
+            or row["archived"]
+            or row["deleted"]
+        ):
+            return None
+        return row
+
+    @overload
     def update_persona_memory_entry(
         self,
         *,
@@ -5043,7 +5066,33 @@ class PersonaStateStore:
         user_id: str,
         persona_id: str,
         update_data: dict[str, Any],
-    ) -> bool:
+        required_active_type: str | None = None,
+        return_row: Literal[False] = False,
+    ) -> bool: ...
+
+    @overload
+    def update_persona_memory_entry(
+        self,
+        *,
+        entry_id: str,
+        user_id: str,
+        persona_id: str,
+        update_data: dict[str, Any],
+        required_active_type: str | None = None,
+        return_row: Literal[True],
+    ) -> dict[str, Any] | None: ...
+
+    def update_persona_memory_entry(
+        self,
+        *,
+        entry_id: str,
+        user_id: str,
+        persona_id: str,
+        update_data: dict[str, Any],
+        required_active_type: str | None = None,
+        return_row: bool = False,
+    ) -> bool | dict[str, Any] | None:
+        """Optionally require a live typed target and return the persisted row in the same write."""
         if not update_data:
             raise InputError("No persona memory fields provided for update.")  # noqa: TRY003
 
@@ -5103,7 +5152,8 @@ class PersonaStateStore:
                 user_id=user_id,
                 entry_id=entry_id,
                 persona_id=persona_id,
-                include_archived=True,
+                memory_type=required_active_type,
+                include_archived=required_active_type is None,
                 include_deleted=False,
             )
             query = (
@@ -5111,9 +5161,13 @@ class PersonaStateStore:
                 f"SET {', '.join(set_parts)} "
                 f"WHERE {where_sql}"  # nosec B608
             )
+            if return_row:
+                query += " RETURNING *"
             params.extend(where_params)
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
+            if return_row:
+                return self._persona_memory_row_to_dict(cursor.fetchone())
             return cursor.rowcount > 0
 
     def backfill_persona_memory_scope_namespace(
@@ -5154,6 +5208,7 @@ class PersonaStateStore:
         entry_id: str,
         user_id: str,
         persona_id: str | None = None,
+        required_active_type: str | None = None,
     ) -> bool:
         bool_cast = bool if self.backend_type == BackendType.POSTGRESQL else int
         now = self._get_current_utc_timestamp_iso()
@@ -5161,7 +5216,8 @@ class PersonaStateStore:
             user_id=user_id,
             entry_id=entry_id,
             persona_id=persona_id,
-            include_archived=True,
+            memory_type=required_active_type,
+            include_archived=required_active_type is None,
             include_deleted=False,
         )
         query = (
