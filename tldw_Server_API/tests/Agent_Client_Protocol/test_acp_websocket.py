@@ -11,6 +11,7 @@ import json
 import sys
 import time
 import types
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -36,6 +37,8 @@ from tldw_Server_API.app.services.acp_runtime_policy_service import (
 pytestmark = pytest.mark.unit
 
 STREAM = "/api/v1/acp/sessions/test-session/stream"
+SSH_PIN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+SSH_PATH = "/api/v1/acp/sessions/test-session/ssh"
 AUTH = {"Authorization": "Bearer valid-token"}  # what fake_verifier admits as user 1
 
 
@@ -548,19 +551,154 @@ class TestACPWebSocketConnection:
             assert data["type"] == "connected"
         assert ("test-session", 42) in mock_get_runner_client.access_checks
 
+    @pytest.mark.parametrize("path", [SSH_PATH, STREAM, "/api/v1/acp/multiplex"])
+    @pytest.mark.parametrize(
+        ("query", "headers", "protocols", "verified"),
+        [
+            ("?token=expired", {"Authorization": "Bearer expired"}, ["bearer", "other"], ("Bearer expired", None)),
+            ("?api_key=expired", {"X-API-KEY": "expired"}, None, (None, "expired")),
+            ("?token=valid-token", {}, ["bearer", "expired"], ("Bearer expired", None)),
+            ("?api_key=test-api-key", {}, ["x-api-key", "expired"], (None, "expired")),
+            ("?token=expired", {}, None, ("Bearer expired", None)),
+            ("?api_key=expired", {}, None, (None, "expired")),
+        ],
+    )
+    def test_refused_credential_verified_once(
+        self, client_user_only, mock_get_runner_client, fake_verifier, path, query, headers, protocols, verified
+    ):
+        warnings = []
+        sink = websocket_principal.logger.add(
+            warnings.append, format="{message}", level="WARNING",
+            filter=lambda record: record["message"].startswith("Deprecated WebSocket credential channel"),
+        )
+        try:
+            with pytest.raises(WebSocketDisconnect) as rejection:
+                with client_user_only.websocket_connect(path + query, headers=dict(headers), subprotocols=protocols):
+                    pytest.fail("Refused credential reached accept")
+        finally:
+            websocket_principal.logger.remove(sink)
+        assert len(warnings) == int(not headers and (not protocols or protocols[0] == "x-api-key"))
+        assert all("expired" not in message for message in warnings)
+        assert rejection.value.code == 4401
+        assert fake_verifier == [verified]
+        assert mock_get_runner_client.access_checks == []
+
+    @pytest.mark.parametrize("kind", ["user", "api_key"])
+    def test_write_key_wins_over_deprecated_key_and_query(
+        self, client_user_only, mock_get_runner_client, kind, monkeypatch
+    ):
+        calls = []
+
+        async def verify(request):
+            calls.append(request.headers["x-api-key"])
+            request.state._api_key_scope = "write"
+            return AuthPrincipal(kind=kind, user_id=1, api_key_id=3 if kind == "api_key" else None)
+
+        monkeypatch.setattr(websocket_principal, "get_auth_principal", verify)
+        with client_user_only.websocket_connect(
+            STREAM + "?token=other", headers={"X-API-KEY": "selected"}, subprotocols=["x-api-key", "ignored"]
+        ) as websocket:
+            assert websocket.receive_json()["type"] == "connected"
+        assert calls == ["selected"]
+
+    @pytest.mark.parametrize("backend", ["asyncssh", "openssh"])
+    @pytest.mark.parametrize("matches", [True, False])
+    def test_ssh_checks_provisioned_identity_before_terminal(
+        self, client_user_only, mock_get_runner_client, fake_verifier, monkeypatch, backend, matches
+    ):
+        peer = SSH_PIN if matches else "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+        lookup = AsyncMock(return_value=("127.0.0.1", 4022, "acp", "fixture-private", SSH_PIN))
+        mock_get_runner_client.get_ssh_info = lookup
+        pins = []
+        terminals = []
+        files = []
+
+        class RejectedPeer(Exception):
+            pass
+
+        def output(data):
+            stream = asyncio.StreamReader()
+            stream.feed_data(data)
+            stream.feed_eof()
+            return stream
+
+        def connect(host, **options):
+            pins.append(options["known_hosts"])
+            conn = MagicMock()
+            if options["known_hosts"] != ([peer], [], []):
+                conn.__aenter__.side_effect = RejectedPeer("fixture-private")
+            else:
+                async def open_terminal(**kwargs):
+                    terminals.append(host)
+                    return types.SimpleNamespace(stdout=output(b"ready"), stderr=output(b""))
+                conn.__aenter__.return_value.create_process = open_terminal
+            return conn
+
+        async def spawn(*args, **kwargs):
+            assert kwargs["stderr"] == asyncio.subprocess.DEVNULL
+            assert "StrictHostKeyChecking=yes" in args
+            assert "GlobalKnownHostsFile=/dev/null" in args
+            assert "HostKeyAlias=acp-sandbox" in args
+            file = Path(next(arg.split("=", 1)[1].strip('"') for arg in args if arg.startswith("UserKnownHostsFile=")))
+            files.extend([file, Path(args[args.index("-i") + 1])])
+            pins.append(file.read_text())
+            accepted = pins[-1] == f"acp-sandbox {peer}\n"
+            if accepted:
+                terminals.append(args[-1])
+            return types.SimpleNamespace(
+                stdin=MagicMock(), stdout=output(b"ready" if accepted else b""),
+                returncode=0 if accepted else 255, wait=AsyncMock(return_value=0 if accepted else 255),
+            )
+
+        driver = types.SimpleNamespace(
+            import_private_key=str, import_public_key=str, Error=RejectedPeer, connect=connect
+        )
+        monkeypatch.setitem(sys.modules, "asyncssh", driver if backend == "asyncssh" else None)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        with client_user_only.websocket_connect(SSH_PATH, headers=AUTH) as websocket:
+            if matches:
+                assert websocket.receive_bytes() == b"ready"
+            else:
+                message = websocket.receive()
+                assert message["code"] == 1011
+                assert "fixture-private" not in str(message)
+        assert not any(file.exists() for file in files)
+        assert pins == [([SSH_PIN], [], []) if backend == "asyncssh" else f"acp-sandbox {SSH_PIN}\n"]
+        assert len(terminals) == int(matches)
+        lookup.assert_awaited_once_with("test-session", user_id=1)
+
+    @pytest.mark.parametrize("owner,pin", [(1, None), (1, SSH_PIN + "\nother"), (999, SSH_PIN)])
+    def test_ssh_requires_owner_and_identity_before_accept(
+        self, client_user_only, mock_get_runner_client, fake_verifier, owner, pin
+    ):
+        mock_get_runner_client.expected_user_id = owner
+        lookup = AsyncMock(return_value=("127.0.0.1", 4022, "acp", "fixture-private", pin))
+        mock_get_runner_client.get_ssh_info = lookup
+        with pytest.raises(WebSocketDisconnect) as rejection:
+            with client_user_only.websocket_connect(SSH_PATH, headers=AUTH):
+                pytest.fail("Unverified session reached accept")
+        if owner == 1:
+            assert rejection.value.code == 4404
+        else:
+            assert rejection.value.status_code == 404
+        assert lookup.await_count == int(owner == 1)
+
     def test_websocket_ssh_echoes_the_x_api_key_subprotocol(
         self, client_user_only, mock_get_runner_client, fake_verifier, monkeypatch
     ):
         """The SSH panel offers ``x-api-key, <key>`` and a browser fails a handshake that echoes nothing."""
 
         async def _ssh_info(session_id, user_id=None):
-            return ("127.0.0.1", 22, "agent", "not-a-key")
+            return ("127.0.0.1", 22, "agent", "not-a-key", SSH_PIN)
 
         def _no_ssh(*args, **kwargs):
             raise ConnectionError("no sandbox in this test")
 
         mock_get_runner_client.get_ssh_info = _ssh_info
-        monkeypatch.setitem(sys.modules, "asyncssh", types.SimpleNamespace(import_private_key=str, connect=_no_ssh))
+        driver = types.SimpleNamespace(
+            import_private_key=str, import_public_key=str, Error=ConnectionError, connect=_no_ssh
+        )
+        monkeypatch.setitem(sys.modules, "asyncssh", driver)
 
         with client_user_only.websocket_connect(
             "/api/v1/acp/sessions/test-session/ssh", subprotocols=["x-api-key", "test-api-key"]

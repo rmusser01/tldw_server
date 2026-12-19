@@ -479,6 +479,13 @@ webhook errors are sanitized to stable public error codes.
 - Deprecated, with a server warning: `?token=`, `?api_key=`, and `Sec-WebSocket-Protocol: x-api-key, <key>`
   (echoed as `x-api-key`)
 
+Stream, multiplex and SSH sockets share one handshake verification. An Authorization bearer
+takes precedence over the browser bearer subprotocol. The resolver passes an accompanying
+`X-API-KEY` header through the HTTP verifier. Without these credentials, ACP checks the
+deprecated key subprotocol before query credentials, then falls back to the single-user
+cookie if no explicit credential was presented. An invalid selection closes with 4401
+without retrying another transport. An authenticated key without write scope gets 4403.
+
 **Query Parameters:**
 - `last_sequence` - replay buffered events after this sequence on reconnect
 
@@ -705,6 +712,14 @@ SANDBOX_DOCKER_BIND_WORKSPACE=1
 
 - Each ACP session starts a dedicated sandbox run.
 - The container exposes SSH on a host port (local only) and the UI connects via WS proxy.
+- Rebuild the ACP image from `Dockerfiles/ACP` and create new sandbox sessions to enable
+  [host identity verification](../ADR/340-acp-sandbox-ssh-host-identity.md). The trusted entrypoint
+  reports the public host key at startup. Older images, missing keys or restored sessions
+  without client key material have no `ssh_ws_url` and an SSH request closes with 4404.
+  ACP messaging remains available.
+- A changed host key closes SSH with 1011 before a terminal opens. For intentional rotation,
+  recreate the sandbox session to provision a fresh key. Reconnecting cannot replace a pin.
+  Client private key persistence remains disabled by default.
 - Docker, Lima, and VZ runtimes depend on host prerequisites. If the selected
   runtime is unavailable or not opted in, session creation should fail before
   launching the downstream agent with an operator-facing runtime reason code.

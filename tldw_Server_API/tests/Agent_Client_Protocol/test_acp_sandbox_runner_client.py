@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import json
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -45,6 +45,37 @@ def _bind_permission_source(manager, session_id):
     )
     manager._active_prompts[session_id] = ActivePrompt(source_client=client, task=asyncio.current_task())
     return client
+
+
+SSH_PIN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+ROTATED_PIN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC"
+
+
+@pytest.mark.unit
+def test_only_provisioning_preamble_sets_the_run_pin():
+    from tldw_Server_API.app.core.Agent_Client_Protocol.ssh_host_key import HostKeyPreamble
+
+    for expected in (SSH_PIN, ROTATED_PIN):
+        capture = HostKeyPreamble()
+        assert capture.consume(b"TLDW_ACP_") == b""
+        assert capture.consume(f"SSH_HOST_KEY {expected}\nhello".encode()) == b"hello"
+        late = f"TLDW_ACP_SSH_HOST_KEY {ROTATED_PIN}\n".encode()
+        assert capture.consume(late) == late
+        assert capture.public_key == expected
+
+
+@pytest.mark.unit
+def test_legacy_image_or_bad_key_never_pins_later_output():
+    from tldw_Server_API.app.core.Agent_Client_Protocol.ssh_host_key import HostKeyPreamble
+
+    for first in (b"Content-Length: 10\r\n", b"TLDW_ACP_SSH_HOST_KEY invalid\n"):
+        capture = HostKeyPreamble()
+        result = capture.consume(first)
+        if first.startswith(b"Content"):
+            assert result == first
+        late = f"TLDW_ACP_SSH_HOST_KEY {SSH_PIN}\n".encode()
+        assert capture.consume(late) == late
+        assert capture.public_key is None
 
 
 @pytest.mark.unit
@@ -934,7 +965,9 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
 
     class _FakeHub:
         def subscribe_with_buffer(self, run_id: str) -> asyncio.Queue:
-            return asyncio.Queue()
+            queue = asyncio.Queue()
+            queue.put_nowait({"type": "stdout", "data": f"TLDW_ACP_SSH_HOST_KEY {SSH_PIN}\n"})
+            return queue
 
         def push_stdin(self, run_id: str, data: bytes) -> None:
             return None
@@ -957,6 +990,7 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
             return None
 
         async def call(self, method: str, payload: dict[str, object]):
+            await asyncio.sleep(0)
             if method == "initialize":
                 return _CallResult({"agentCapabilities": {}})
             if method == "session/new":
@@ -991,6 +1025,10 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
     if session_id != "acp-session-hardened":
         pytest.fail(f"Expected acp-session-hardened, got {session_id!r}")
 
+    info = await manager.get_ssh_info(session_id, user_id=55)
+    assert info and info[-1] == SSH_PIN
+    assert capture["run_spec"].env["ACP_SSH_REPORT_HOST_KEY"] == "1"
+    await manager.close_session(session_id)
     session_spec = capture.get("session_spec")
     if session_spec is None:
         pytest.fail("Expected sandbox session spec capture")
@@ -1409,6 +1447,7 @@ async def test_control_record_fallback_supports_access_and_metadata(monkeypatch)
         "ssh_port": 4022,
         "ssh_user": "acp",
         "ssh_private_key": "PRIVATE",
+        "ssh_host_public_key": SSH_PIN,
         "persona_id": "persona-1",
         "workspace_id": "workspace-1",
         "workspace_group_id": "wg-1",
@@ -1431,6 +1470,12 @@ async def test_control_record_fallback_supports_access_and_metadata(monkeypatch)
     assert ssh_info[0] == "127.0.0.1"
     assert ssh_info[1] == 4022
     assert ssh_info[2] == "acp"
+    assert ssh_info[-1] == SSH_PIN
+    assert await manager.get_ssh_info("acp-session-1", user_id=43) is None
+    legacy = {"user_id": 42, "ssh_host": "127.0.0.1", "ssh_port": 4022, "ssh_user": "acp", "ssh_private_key": "PRIVATE"}
+    monkeypatch.setattr(manager, "_get_session_control_record", AsyncMock(return_value=legacy))
+    assert await manager.get_ssh_info("acp-session-1", user_id=42) is None
+    assert (await manager.get_session_metadata("acp-session-1", user_id=42))["ssh_ws_url"] is None
 
 
 @pytest.mark.unit
@@ -1459,11 +1504,13 @@ def test_store_control_record_omits_ssh_private_key_by_default(monkeypatch) -> N
         ssh_host="127.0.0.1",
         ssh_port=4022,
         ssh_private_key="PRIVATE-KEY-MATERIAL",
+        ssh_host_public_key=SSH_PIN,
     )
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
 
     assert manager._store_control_record(handle, required=True) is True
     assert persisted["ssh_private_key"] is None
+    assert persisted["ssh_host_public_key"] == SSH_PIN
     assert manager._control_record_from_handle(handle)["ssh_private_key"] == "PRIVATE-KEY-MATERIAL"
 
 

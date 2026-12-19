@@ -15,6 +15,7 @@ from typing import Any, Callable
 from loguru import logger
 
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
+from tldw_Server_API.app.core.Agent_Client_Protocol.ssh_host_key import HostKeyPreamble, valid_host_key
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig, load_acp_sandbox_config
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
@@ -98,6 +99,7 @@ class SandboxSessionHandle:
     workspace_id: str | None = None
     workspace_group_id: str | None = None
     scope_snapshot_id: str | None = None
+    ssh_host_public_key: str | None = None
 
 
 class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
@@ -134,6 +136,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             "ssh_host": sess.ssh_host,
             "ssh_port": sess.ssh_port,
             "ssh_user": sess.ssh_user,
+            "ssh_host_public_key": sess.ssh_host_public_key,
             "ssh_private_key": sess.ssh_private_key if include_private_key else None,
             "persona_id": sess.persona_id,
             "workspace_id": sess.workspace_id,
@@ -173,6 +176,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 ssh_host=control.get("ssh_host"),
                 ssh_port=control.get("ssh_port"),
                 ssh_user=control.get("ssh_user"),
+                ssh_host_public_key=control.get("ssh_host_public_key"),
                 ssh_private_key=control.get("ssh_private_key"),
                 persona_id=control.get("persona_id"),
                 workspace_id=control.get("workspace_id"),
@@ -570,6 +574,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 "ACP_RUNTIME_HOME": "/workspace/.acp-home",
             }
             if self.config.ssh_enabled and ssh_key_pub:
+                env["ACP_SSH_REPORT_HOST_KEY"] = "1"
                 env["ACP_SSH_AUTHORIZED_KEY"] = ssh_key_pub
                 env["ACP_SSH_PORT"] = str(int(self.config.ssh_container_port))
 
@@ -634,7 +639,8 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))
         client.set_request_handler(lambda msg: self._handle_request(msg, source_client=client))
 
-        reader_task = asyncio.create_task(self._reader_loop(status.id, q, client))
+        host_key = HostKeyPreamble() if self.config.ssh_enabled else None
+        reader_task = asyncio.create_task(self._reader_loop(status.id, q, client, host_key))
         session_registered = False
 
         try:
@@ -685,6 +691,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 ssh_user=self.config.ssh_user if self.config.ssh_enabled else None,
                 ssh_host=self.config.ssh_host if self.config.ssh_enabled else None,
                 ssh_port=ssh_port if self.config.ssh_enabled else None,
+                ssh_host_public_key=host_key.public_key if host_key else None,
                 ssh_private_key=ssh_key_priv if self.config.ssh_enabled else None,
                 agent_capabilities=self._agent_capabilities,
             )
@@ -933,14 +940,16 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
     # -------------------------------------------------------------------------
     # SSH metadata
     # -------------------------------------------------------------------------
-    async def get_ssh_info(self, session_id: str, user_id: int | None = None) -> tuple[str, int, str, str] | None:
+    async def get_ssh_info(
+        self, session_id: str, user_id: int | None = None
+    ) -> tuple[str, int, str, str, str] | None:
         control = await self._get_session_control_record(session_id)
         if not control:
             return None
         owner = control.get("user_id")
-        if user_id is not None and owner is not None:
+        if user_id is not None:
             try:
-                if int(owner) != int(user_id):
+                if owner is None or int(owner) != int(user_id):
                     return None
             except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
                 return None
@@ -948,10 +957,11 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         ssh_port = control.get("ssh_port")
         ssh_user = control.get("ssh_user")
         ssh_private_key = control.get("ssh_private_key")
-        if not ssh_host or ssh_port is None or not ssh_user or not ssh_private_key:
+        host_key = control.get("ssh_host_public_key")
+        if not valid_host_key(host_key) or not ssh_host or ssh_port is None or not ssh_user or not ssh_private_key:
             return None
         try:
-            return str(ssh_host), int(ssh_port), str(ssh_user), str(ssh_private_key)
+            return str(ssh_host), int(ssh_port), str(ssh_user), str(ssh_private_key), str(host_key)
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
             return None
 
@@ -966,7 +976,13 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     return None
             except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
                 return None
-        session_has_ssh = bool(control.get("ssh_user"))
+        session_has_ssh = bool(
+            control.get("ssh_host")
+            and control.get("ssh_port")
+            and control.get("ssh_user")
+            and control.get("ssh_private_key")
+            and valid_host_key(control.get("ssh_host_public_key"))
+        )
         return {
             "sandbox_session_id": control.get("sandbox_session_id"),
             "sandbox_run_id": control.get("run_id"),
@@ -1371,7 +1387,9 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
     # Internal helpers
     # -------------------------------------------------------------------------
 
-    async def _reader_loop(self, run_id: str, q: asyncio.Queue, client: ACPStreamClient) -> None:
+    async def _reader_loop(
+        self, run_id: str, q: asyncio.Queue, client: ACPStreamClient, host_key: HostKeyPreamble | None = None
+    ) -> None:
         try:
             while True:
                 frame = await q.get()
@@ -1390,7 +1408,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     if not raw:
                         continue
                     if ftype == "stdout":
-                        await client.feed_bytes(raw)
+                        if host_key is not None:
+                            raw = host_key.consume(raw)
+                        if raw:
+                            await client.feed_bytes(raw)
                     else:
                         logger.debug("ACP sandbox stderr: {}", redact_agent_output(raw).rstrip())
                 elif ftype == "event" and frame.get("event") == "end":
@@ -1477,6 +1498,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             ssh_user=(str(control.get("ssh_user")) if control.get("ssh_user") is not None else None),
             ssh_host=(str(control.get("ssh_host")) if control.get("ssh_host") is not None else None),
             ssh_port=ssh_port,
+            ssh_host_public_key=control.get("ssh_host_public_key"),
             ssh_private_key=(
                 str(control.get("ssh_private_key"))
                 if control.get("ssh_private_key") is not None
