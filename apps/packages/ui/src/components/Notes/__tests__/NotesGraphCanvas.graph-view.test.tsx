@@ -45,7 +45,9 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
     const handlers: Record<string, (event: CytoscapeTestEvent) => void> = {}
     let zoomLevel = 1
     let panPosition = { x: 0, y: 0 }
+    const nodes = { toggleClass: vi.fn() }
     const instance = {
+      nodes: () => nodes,
       on: vi.fn(),
       fit: vi.fn(),
       destroy: vi.fn(),
@@ -72,6 +74,7 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
     instance.zoom.mockImplementation((next?: number) => {
       if (typeof next === "number") {
         zoomLevel = next
+        instance.on.mock.calls.find(([event]) => event === "zoom")?.[1]()
         return instance
       }
       return zoomLevel
@@ -363,6 +366,36 @@ describe("NotesGraphCanvas graph view", () => {
     expect(within(legend).getByText("Tag")).toBeInTheDocument()
     // This graph has no source nodes, so the legend does not list them.
     expect(within(legend).queryByText("Source")).not.toBeInTheDocument()
+  })
+
+  it("reveals dense graph labels only when crossing the zoom threshold without rebuilding the canvas", () => {
+    const nodes = Array.from({ length: 41 }, (_, i) => ({
+      ...graph.nodes[0], id: `note:n${i}`, label: `Note ${i}`
+    }))
+    render(
+      <NotesGraphCanvas
+        graph={{ ...graph, nodes, edges: [] }}
+        layout="grid"
+        focusNoteId="n0"
+        selectedNodeId="note:n1"
+        visibleEdgeTypes={new Set()}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+    mockCyInstance.zoom(1.1)
+    expect(mockCyInstance.nodes().toggleClass).not.toHaveBeenCalled()
+    mockCyInstance.zoom(1.4)
+    mockCyInstance.zoom(1.6)
+    mockCyInstance.zoom(0.8)
+    expect(mockCyInstance.nodes().toggleClass.mock.calls).toEqual([
+      ["graph-label-zoomed", true],
+      ["graph-label-zoomed", false]
+    ])
+    const styles = mockCytoscapeFactory.mock.calls[0][0].style
+    expect(styles.find(({ selector }) => selector.includes("node.graph-label-zoomed"))?.style.label).toBe("data(label)")
+    expect(mockCytoscapeFactory).toHaveBeenCalledTimes(1)
   })
 
   it("labels links on hover or selection only, and hides them while panning, in a large graph (NL-11)", async () => {
