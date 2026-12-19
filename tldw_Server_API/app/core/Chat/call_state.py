@@ -89,6 +89,9 @@ LOCALS: tuple[str, ...] = (
 class NonStreamCall:
     """The state of one non-streaming chat call: one slot per name, no defaults."""
 
+    tool_calls_to_save: Any | None
+    tool_execution_payload: list[dict[str, Any]] | None
+
     PARAMS = PARAMS
     LOCALS = LOCALS
     __slots__ = (*PARAMS, *LOCALS, "__weakref__")

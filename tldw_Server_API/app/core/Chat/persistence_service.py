@@ -16,6 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from loguru import logger
 
 import tldw_Server_API.app.core.Chat.chat_metrics as _chat_metrics
+import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
 import tldw_Server_API.app.core.exceptions as _exceptions
 import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
 import tldw_Server_API.app.core.Utils.chunked_image_processor as _chunked_image_processor
@@ -883,6 +884,12 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
     cst.assistant_message_id: str | None = None
     cst.tool_execution_payload: list[dict[str, Any]] | None = None
     cst.tool_auto_continue_meta: dict[str, bool] | None = None
+    if (
+        isinstance(cst.tool_calls_to_save, list)
+        and cst.tool_calls_to_save
+        and should_run_legacy_tool_autoexec(cst.cleaned_args)
+    ):
+        cst.tool_calls_to_save, cst.tool_execution_payload = _tool_auto_exec.prepare_tool_batch(cst.tool_calls_to_save)
     cst.defer_structured_persistence = bool(
         cst.structured_request_context is not None
         and should_run_legacy_tool_autoexec(cst.cleaned_args)

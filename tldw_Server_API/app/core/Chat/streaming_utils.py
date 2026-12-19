@@ -1206,9 +1206,9 @@ class StreamingResponseHandler:
             if self.saved_message_id:
                 payload["tldw_message_id"] = self.saved_message_id
                 payload["tldw_conversation_id"] = self.conversation_id
-        elif self.user_message_id:
-            payload["tldw_user_message_id"] = self.user_message_id
         if not CHAT_STREAM_INCLUDE_METADATA:
+            if self.user_message_id:
+                payload["tldw_user_message_id"] = self.user_message_id
             return payload
         if self.conversation_id:
             payload.setdefault("conversation_id", self.conversation_id)
@@ -1216,7 +1216,8 @@ class StreamingResponseHandler:
         if self.system_message_id:
             payload.setdefault("tldw_system_message_id", self.system_message_id)
         if self.user_message_id:
-            payload.setdefault("tldw_user_message_id", self.user_message_id)
+            # Keep the stable frame order and use the persisted turn ID.
+            payload["tldw_user_message_id"] = self.user_message_id
         if self.saved_message_id:
             payload.setdefault("tldw_message_id", self.saved_message_id)
         if self.continuation_metadata:
