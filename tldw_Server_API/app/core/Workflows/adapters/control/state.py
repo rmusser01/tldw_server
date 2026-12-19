@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.Workflows.adapters.control._config import (
     CheckpointConfig,
     RetryConfig,
 )
+from tldw_Server_API.app.core.Workflows.failures import is_retriable_reason
 
 _STATE_ADAPTER_EXCEPTIONS = (
     AttributeError,
@@ -193,66 +194,96 @@ async def run_cache_result_adapter(config: dict[str, Any], context: dict[str, An
     config_model=RetryConfig,
 )
 async def run_retry_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Wrap a step with retry logic.
+    """Wrap a registered step with its own attempt budget.
 
-    Config:
-      - step_type: str
-      - step_config: dict
-      - max_retries: int (default 3)
-      - backoff_base: float (default 2.0)
-      - backoff_max: float (default 30.0)
-      - retry_on_errors: list[str] (patterns to retry on)
-    Output: { "result": any, "attempts": n, "success": bool }
+    Catalog definitions count the first call in max_attempts and specify the
+    initial delay in milliseconds. Stored flat definitions count additional
+    retries and use a one-second initial delay with capped exponential backoff.
     """
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
-    step_type = config.get("step_type")
-    step_config = config.get("step_config", {})
-    if not step_type:
+    try:
+        if "step" in config:
+            settings = RetryConfig.model_validate(config)
+            step_type = settings.step.get("type")
+            step_config = settings.step.get("config", {})
+            attempts = settings.max_attempts
+            delay = settings.delay_ms / 1000
+            multiplier = settings.backoff_multiplier
+            max_delay = float("inf")
+            patterns = settings.retry_on_errors
+        else:
+            step_type = config.get("step_type")
+            step_config = config.get("step_config", {})
+            if "max_attempts" in config:
+                attempts = int(config["max_attempts"])
+            else:
+                attempts = int(config.get("max_retries", 3)) + 1
+            delay = float(config.get("delay_ms", 1000)) / 1000
+            multiplier = float(config.get("backoff_multiplier", config.get("backoff_base", 2.0)))
+            max_delay = float(config.get("backoff_max", 30.0))
+            patterns = config.get("retry_on_errors")
+    except (TypeError, ValueError, OverflowError):
+        return {"error": "invalid_retry_config", "result": None}
+
+    if not isinstance(step_type, str) or not step_type:
         return {"error": "missing_step_type", "result": None}
-
-    max_retries = int(config.get("max_retries", 3))
-    backoff_base = float(config.get("backoff_base", 2.0))
-    backoff_max = float(config.get("backoff_max", 30.0))
-    retry_on_errors = config.get("retry_on_errors")  # List of error patterns to retry on
-
+    if not isinstance(step_config, dict) or attempts < 1:
+        return {"error": "invalid_retry_config", "result": None}
     adapter = get_adapter(step_type)
     if adapter is None:
         return {"error": f"unknown_step_type: {step_type}", "result": None}
-    last_error = None
 
-    for attempt in range(max_retries + 1):
-        if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-            return {"__status__": "cancelled"}
-
+    attempt = 1
+    while True:
         try:
             result = await adapter(step_config, context)
-
-            # Check if result indicates an error
-            if isinstance(result, dict) and result.get("error"):
-                error_str = str(result["error"])
-                should_retry = any(pat in error_str for pat in retry_on_errors) if retry_on_errors else True
-
-                if should_retry and attempt < max_retries:
-                    last_error = error_str
-                    delay = min(backoff_base ** attempt, backoff_max)
-                    await asyncio.sleep(delay)
-                    continue
-
-            return {"result": result, "attempts": attempt + 1, "success": True}
-
         except ModerationExecutionError:
             raise
-        except _STATE_ADAPTER_EXCEPTIONS:
-            last_error = "retry_step_error"
-            if attempt < max_retries:
-                delay = min(backoff_base ** attempt, backoff_max)
-                await asyncio.sleep(delay)
-            else:
-                return {"error": last_error, "attempts": attempt + 1, "success": False}
+        except _STATE_ADAPTER_EXCEPTIONS as exc:
+            # Match the original reason locally, without exposing exception details.
+            reason = str(exc)
+            error = "retry_step_error"
+            retryable = getattr(exc, "retryable", True)
+        else:
+            if isinstance(result, dict) and result.get("__status__") == "cancelled":
+                return result
+            if not isinstance(result, dict) or not result.get("error"):
+                return {"result": result, "attempts": attempt, "success": True}
+            reason = error = str(getattr(result, "reason_code", None) or result["error"])
+            retryable = getattr(result, "retryable", result.get("retryable", True))
 
-    return {"error": last_error, "attempts": max_retries + 1, "success": False}
+        if (
+            attempt >= attempts
+            or not retryable
+            or not is_retriable_reason(reason)
+            or (patterns and not any(pattern in reason for pattern in patterns))
+        ):
+            return {"error": error, "attempts": attempt, "success": False}
+
+        if not await _wait_for_retry(min(delay, max_delay), context):
+            return {"__status__": "cancelled"}
+        delay *= multiplier
+        attempt += 1
+
+
+async def _wait_for_retry(delay: float, context: dict[str, Any]) -> bool:
+    """Return false if the run is cancelled before or during backoff."""
+    is_cancelled = context.get("is_cancelled")
+    if not callable(is_cancelled):
+        if delay > 0:
+            await asyncio.sleep(delay)
+        return True
+
+    # The engine's callback checks the database. Poll only during long waits.
+    while not is_cancelled():
+        if delay <= 0:
+            return True
+        interval = min(delay, 1.0)
+        await asyncio.sleep(interval)
+        delay -= interval
+    return False
 
 
 @registry.register(
