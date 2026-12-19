@@ -5,7 +5,6 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vector_ep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -107,101 +106,38 @@ def _assert_warning_sanitized(logger_stub: _LoggerStub, expected_message: str) -
 
 
 @pytest.mark.asyncio
-async def test_create_vector_store_sanitizes_meta_uniqueness_fallback_log(
-    monkeypatch,
-    logger_stub,
-    user,
+@pytest.mark.parametrize("stage", ["reserve_store", "publish_store"])
+@pytest.mark.parametrize("rename", [False, True])
+async def test_registry_failure_is_sanitized_and_compensated(
+    monkeypatch, logger_stub, user, tmp_path, stage, rename,
 ):
-    fake_adapter = _FakeAdapter()
-
-    async def fake_get_adapter_for_user(_user, embedding_dim):
-        fake_adapter.config.embedding_dim = embedding_dim
-        return fake_adapter
-
-    monkeypatch.setattr(vector_ep, "_get_adapter_for_user", fake_get_adapter_for_user)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.resolve_user_id_for_request", lambda *_args, **_kwargs: "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.init_meta_db", lambda _uid: None)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.find_store_by_name", _sensitive_error)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.register_store", lambda *_args, **_kwargs: None)
-
-    result = await vector_ep.create_vector_store(
-        vector_ep.VectorStoreCreate(name="Docs", dimensions=8),
-        current_user=user,
+    """A registry failure must no longer log and return a successful mutation."""
+    adapter = _FakeAdapter()
+    adapter.collection.metadata = {"name": "Existing", "created_at": 123, "openai_id": "vs_existing"}
+    adapter.collection.modify = lambda metadata: setattr(adapter.collection, "metadata", metadata)
+    monkeypatch.setattr(vector_ep, "_adapter_for_user", lambda *_: adapter)
+    monkeypatch.setattr(vector_ep._vector_store_meta_db, "_db_path", lambda uid: tmp_path / "registry.db")
+    with monkeypatch.context() as fault:
+        fault.setattr(vector_ep._catalog, stage, _sensitive_error)
+        with pytest.raises(vector_ep.HTTPException) as error:
+            if rename:
+                await vector_ep.update_vector_store(
+                    "vs_existing", vector_ep.VectorStoreUpdate(name="Docs"), user,
+                )
+            else:
+                await vector_ep.create_vector_store(
+                    vector_ep.VectorStoreCreate(name="Docs", dimensions=8), user,
+                )
+    assert error.value.status_code == 503
+    assert all(marker not in error.value.detail for marker in _SENSITIVE_MARKERS)
+    assert list(adapter.collections) == ["vs_existing"]
+    assert adapter.collection.metadata["name"] == "Existing"
+    _assert_warning_sanitized(
+        logger_stub,
+        "Failed to reserve vector store name" if stage == "reserve_store" else "Failed to publish vector store",
     )
-
+    result = await vector_ep.create_vector_store(vector_ep.VectorStoreCreate(name="Docs", dimensions=8), user)
     assert result.name == "Docs"
-    _assert_warning_sanitized(
-        logger_stub,
-        "Meta DB uniqueness check failed; falling back to adapter scan",
-    )
-
-
-@pytest.mark.asyncio
-async def test_create_vector_store_sanitizes_meta_registration_fallback_log(
-    monkeypatch,
-    logger_stub,
-    user,
-):
-    fake_adapter = _FakeAdapter()
-
-    async def fake_get_adapter_for_user(_user, embedding_dim):
-        fake_adapter.config.embedding_dim = embedding_dim
-        return fake_adapter
-
-    monkeypatch.setattr(vector_ep, "_get_adapter_for_user", fake_get_adapter_for_user)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.resolve_user_id_for_request", lambda *_args, **_kwargs: "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.init_meta_db", lambda _uid: None)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.find_store_by_name", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.register_store", _sensitive_error)
-
-    result = await vector_ep.create_vector_store(
-        vector_ep.VectorStoreCreate(name="Docs", dimensions=8),
-        current_user=user,
-    )
-
-    assert result.name == "Docs"
-    _assert_warning_sanitized(
-        logger_stub,
-        "Failed to register vector store in meta DB",
-    )
-
-
-@pytest.mark.asyncio
-async def test_update_vector_store_sanitizes_meta_name_persistence_fallback_log(
-    monkeypatch,
-    logger_stub,
-    user,
-):
-    fake_adapter = _FakeAdapter()
-    fake_adapter.collection.metadata.update(
-        {
-            "openai_id": "vs_existing",
-            "name": "Existing",
-            "created_at": 123,
-        }
-    )
-
-    async def fake_get_adapter_for_user(_user, embedding_dim):
-        fake_adapter.config.embedding_dim = embedding_dim
-        return fake_adapter
-
-    monkeypatch.setattr(vector_ep, "_get_adapter_for_user", fake_get_adapter_for_user)
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.resolve_user_id_for_request", lambda *_args, **_kwargs: "1")
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.init_meta_db", lambda _uid: None)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.find_store_by_name", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.get_store_by_id", _sensitive_error)
-
-    result = await vector_ep.update_vector_store(
-        store_id="vs_existing",
-        payload=vector_ep.VectorStoreUpdate(name="Renamed"),
-        current_user=user,
-    )
-
-    assert result.name == "Renamed"
-    _assert_warning_sanitized(
-        logger_stub,
-        "Failed to persist vector store meta name update",
-    )
 
 
 @pytest.mark.asyncio

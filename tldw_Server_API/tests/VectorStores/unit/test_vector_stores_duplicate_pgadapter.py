@@ -19,7 +19,9 @@ class FakeAdapter:
         return None
 
     async def get_collection_stats(self, store_id):
-        return {'dimension': self.config.embedding_dim, 'metadata': {}}
+        stored = {key for dest, ids in self.upserts if dest == store_id for key in ids}
+        count = 3 if store_id == 'vs_src' else len(stored)
+        return {'dimension': self.config.embedding_dim, 'metadata': {}, 'count': count}
 
     async def create_collection(self, name, metadata=None):
         self.created.append((name, metadata or {}))

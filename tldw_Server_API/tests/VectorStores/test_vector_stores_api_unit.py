@@ -71,7 +71,7 @@ class FakeAdapter:
         dim = self.config.embedding_dim
         if col._data['embeddings']:
             dim = len(col._data['embeddings'][0])
-        return {'name': name, 'dimension': dim, 'metadata': getattr(col, 'metadata', {})}
+        return {'name': name, 'dimension': dim, 'metadata': getattr(col, 'metadata', {}), 'count': col.count()}
 
     async def upsert_vectors(self, collection_name, ids, vectors, documents, metadatas):
         col = self.get_or_create_collection(collection_name)
