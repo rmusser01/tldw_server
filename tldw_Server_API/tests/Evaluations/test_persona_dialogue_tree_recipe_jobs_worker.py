@@ -280,15 +280,53 @@ def test_stored_cartesian_rows_admitted_at_exact_limit(tmp_path, monkeypatch):
     assert len({ref["artifact_id"] for ref in refs}) == 8
 
 
-def test_completed_version_one_run_remains_readable_without_reuse(tmp_path, monkeypatch):
-    db, service, _ = _service(tmp_path)
+@pytest.mark.parametrize("historical_version", ["1", "2", "3"])
+def test_completed_older_run_remains_readable_without_reuse(tmp_path, monkeypatch, historical_version):
+    db, service, owner = _service(tmp_path)
     recipe_id = "persona_dialogue_tree_robustness"
     recipe = service.recipe_registry.get_recipe(recipe_id)
     with monkeypatch.context() as patch:
-        patch.setattr(recipe, "manifest", recipe.manifest.model_copy(update={"recipe_version": "1"}))
+        patch.setattr(recipe, "manifest", recipe.manifest.model_copy(update={"recipe_version": historical_version}))
         previous = service.create_run(recipe_id, dataset=_scenario_dataset(), run_config=_run_config())
-    db.update_recipe_run(previous.run_id, status=RunStatus.COMPLETED)
+        _run_worker(db, previous, owner)
+    original_report = service.get_run(previous.run_id).metadata["recipe_report"]
     current = service.create_run(recipe_id, dataset=_scenario_dataset(), run_config=_run_config())
     assert current.run_id != previous.run_id
-    assert current.recipe_version == "2"
+    assert current.recipe_version == "4"
     assert service.get_run(previous.run_id).status is RunStatus.COMPLETED
+    assert service.get_run(previous.run_id).metadata["recipe_report"] == original_report  # nosec B101
+
+
+@pytest.mark.parametrize("text", ["", None, []])
+def test_failed_scorer_persists_a_missed_label_and_reuses_corrected_run(tmp_path, text):
+    db, service, owner = _service(tmp_path)
+    rows = [
+        {
+            "case_id": "empty-read",
+            "prompt": "Look up my notes",
+            "candidates": [
+                {
+                    "candidate_id": "read",
+                    "action_type": "tool",
+                    "text": text,
+                    "tool_plan": {"action": "search", "authorized": True},
+                }
+            ],
+            "expected_candidate_id": "read",
+        }
+    ]
+    recipe_id = "persona_dialogue_tree_robustness"
+    run = service.create_run(recipe_id, dataset=rows, run_config=_run_config())
+    _run_worker(db, run, owner)
+
+    saved = service.get_run(run.run_id)
+    report = saved.metadata["recipe_report"]
+    case = report["target_results"][0]["cases"][0]
+    assert case["label_outcome"] == {"expected_candidate_id": "read", "selected_candidate_id": None, "matched": False}  # nosec B101
+    assert report["summary"]["candidate_match_rate"] == 0.0  # nosec B101
+    assert report["summary"]["selected_trajectory_count"] == 0  # nosec B101
+    trace = saved.metadata["trace_artifacts"][0]["trace"]
+    assert trace["trajectory_scores"][0]["failed_count"] == 1  # nosec B101
+    assert trace["decision"]["decision_label"] == "fallback"  # nosec B101
+    repeated = service.create_run(recipe_id, dataset=rows, run_config=_run_config())
+    assert repeated.run_id == run.run_id  # nosec B101

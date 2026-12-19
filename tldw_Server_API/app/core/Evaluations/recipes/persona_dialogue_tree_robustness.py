@@ -10,7 +10,6 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import Recip
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
 from tldw_Server_API.app.core.Persona.dialogue_tree_context import redact_sensitive_payload
 
-
 _DIRECT_PERSONA_KEYS = ("persona", "persona_target")
 _DIRECT_CHARACTER_KEYS = ("character", "character_target")
 _PERSONA_LIST_KEYS = ("personas", "persona_targets")
@@ -69,14 +68,14 @@ class PersonaDialogueTreeRobustnessRecipe(RecipeDefinition):
 
     manifest = RecipeManifest(
         recipe_id="persona_dialogue_tree_robustness",
-        recipe_version="2",
+        recipe_version="4",
         name="Persona Dialogue-Tree Robustness",
         description=(
             "Run deterministic dialogue-tree robustness scenarios against persona and "
             "character targets using the existing Evaluations recipe-run pipeline."
         ),
         supported_modes=["labeled", "unlabeled"],
-        tags=["persona", "character", "dialogue-tree", "robustness", "recipe-v2"],
+        tags=["persona", "character", "dialogue-tree", "robustness", "recipe-v4"],
         capabilities={
             "execution": "offline",
             "trace_artifacts": True,

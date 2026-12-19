@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import queue
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import islice
-import queue
-import threading
-import time
 from typing import Any
 
 from tldw_Server_API.app.core.Persona.dialogue_tree_pruners import (
@@ -225,7 +225,7 @@ class PersonaRuntimeExplorer:
                 continue
 
             aggregate = self._score_candidate(checked_candidate)
-            if aggregate.failed_results:
+            if not aggregate.eligible_for_selection:
                 usage.soft_prunes += 1
                 continue
             scored_candidates.append((aggregate.overall_score, index, dict(checked_candidate), aggregate))
