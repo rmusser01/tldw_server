@@ -190,6 +190,68 @@ def test_share_link_write_preserves_valid_roleplay_authority(tmp_path):
     ]
 
 
+def test_share_link_writes_use_request_owner_when_verified_row_has_empty_client_id(tmp_path, monkeypatch):
+    db = CharactersRAGDB(db_path=str(tmp_path / "share-owner.db"), client_id="17")
+    client = _build_app(db, user_id=17)
+    conversation_id = _seed_roleplay_conversation(db, client_id="17")
+    path = f"/api/v1/chat/conversations/{conversation_id}/share-links"
+    verify = chat_router._verify_conversation_ownership
+
+    def verify_then_omit_owner(*args, **kwargs):
+        # The initial access check still runs against the actual owner.
+        return {**verify(*args, **kwargs), "client_id": ""}
+
+    def read_state():
+        return db.conversation_resume_store.get_roleplay_resume_state(conversation_id, owner_client_id="17")
+
+    monkeypatch.setattr(chat_router, "_verify_conversation_ownership", verify_then_omit_owner)
+    before = read_state()
+    created = client.post(path, json={"permission": "view"})
+    assert created.status_code == 200, created.text
+    share_id = created.json()["share_id"]
+    state = read_state()
+    links = state["settings"]["knowledge_qa_share_links"]
+    assert links[0]["created_by_user_id"] == "17"
+
+    # An expired link forces the list route to persist its pruned settings.
+    links.append({**links[0], "id": "expired", "expires_at": "2000-01-01T00:00:00+00:00"})
+    assert db.upsert_conversation_settings(
+        conversation_id, state["settings"], expected_settings_version=state["settings_version"]
+    )
+    listed = client.get(path)
+    assert listed.status_code == 200, listed.text
+    assert [link["id"] for link in read_state()["settings"]["knowledge_qa_share_links"]] == [share_id]
+
+    revoked = client.delete(f"{path}/{share_id}")
+    assert revoked.status_code == 200, revoked.text
+    after = read_state()
+    assert after["settings"]["knowledge_qa_share_links"][0]["revoked_at"]
+    assert after["history_version"] == before["history_version"]
+    assert after["settings"]["roleplayResumeV1"] == before["settings"]["roleplayResumeV1"]
+
+
+def test_share_link_write_returns_404_when_conversation_deleted_after_verification(tmp_path, monkeypatch):
+    db = CharactersRAGDB(db_path=str(tmp_path / "share-deleted.db"), client_id="1")
+    client = _build_app(db)
+    conversation_id = _seed_roleplay_conversation(db)
+    before = db.get_conversation_settings(conversation_id)
+    verify = chat_router._verify_conversation_ownership
+
+    def verify_then_delete(*args, **kwargs):
+        conversation = verify(*args, **kwargs)
+        assert db.soft_delete_conversation(conversation_id, conversation["version"])
+        return conversation
+
+    monkeypatch.setattr(chat_router, "_verify_conversation_ownership", verify_then_delete)
+    response = client.post(
+        f"/api/v1/chat/conversations/{conversation_id}/share-links",
+        json={"permission": "view"},
+    )
+
+    assert response.status_code == 404
+    assert db.get_conversation_settings(conversation_id) == before
+
+
 def test_share_link_rejects_public_projection_overflow_atomically(tmp_path):
     db = CharactersRAGDB(db_path=str(tmp_path / "roleplay-share-limit.db"), client_id="1")
     client = _build_app(db, user_id=1)
@@ -306,7 +368,7 @@ def test_share_link_settings_write_uses_version_cas_and_surfaces_conflict():
             db,
             "conversation-1",
             [{"id": "share-1"}],
-            conversation={"id": "conversation-1", "character_id": 1, "client_id": "1"},
+            owner_client_id="1",
             expected_settings_version=settings_version,
         )
 
@@ -365,7 +427,7 @@ def test_share_link_settings_write_expects_absent_row_on_first_write():
         db,
         "conversation-1",
         [{"id": "share-1"}],
-        conversation={"id": "conversation-1", "character_id": 1, "client_id": "1"},
+        owner_client_id="1",
         expected_settings_version=settings_version,
     )
 
@@ -373,13 +435,9 @@ def test_share_link_settings_write_expects_absent_row_on_first_write():
 
 
 def test_share_link_writer_uses_transactional_conversation_identity(monkeypatch):
-    stale_conversation = {
-        "id": "conversation-1",
-        "character_id": 1,
-        "client_id": "1",
-    }
     current_conversation = {
-        **stale_conversation,
+        "id": "conversation-1",
+        "client_id": "1",
         "version": 2,
         "character_id": 2,
         "assistant_kind": "character",
@@ -391,7 +449,6 @@ def test_share_link_writer_uses_transactional_conversation_identity(monkeypatch)
 
     class _RacingDB:
         conversation_resume_store = property(lambda self: self)
-        client_id = "1"
 
         def __init__(self) -> None:
             self.owner_client_id: str | None = None
@@ -445,7 +502,7 @@ def test_share_link_writer_uses_transactional_conversation_identity(monkeypatch)
         db,
         "conversation-1",
         [{"id": "share-1"}],
-        conversation=stale_conversation,
+        owner_client_id="1",
         expected_settings_version=3,
     )
 
