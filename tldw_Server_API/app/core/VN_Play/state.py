@@ -20,9 +20,15 @@ from tldw_Server_API.app.core.VN_Play.constants import (
 from tldw_Server_API.app.core.VN_Play.models import SceneState
 
 
-def derive_scene_state(events: Iterable[Mapping[str, Any]]) -> SceneState:
-    """Derive the current scene state by replaying ordered VN Play events."""
+def derive_scene_state(
+    events: Iterable[Mapping[str, Any]],
+    *,
+    checkpoint: Mapping[str, Any] | None = None,
+) -> SceneState:
+    """Replay ordered events from the beginning or from an independent copy of a checkpoint."""
     state = SceneState()
+    if checkpoint is not None:
+        _apply_scene_snapshot(state, checkpoint)
     for event in events:
         event_type = str(event.get("event_type") or "")
         payload = _event_payload(event)
