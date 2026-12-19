@@ -11,7 +11,57 @@ import type {
  * fast for the size.
  */
 
-type NotesGraphCanvasLayout = "dagre" | "circle" | "grid" | "concentric"
+export type NotesGraphLayout = "dagre" | "circle" | "grid" | "concentric" | "tags"
+
+/** Place each note once, keeping its other tag links available to the canvas. */
+export const graphTagPositions = (graph: NotesGraphResponse, drawnIds: Iterable<string>) => {
+  const tags = graph.nodes.filter(node => node.type === "tag")
+    .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
+  const rank = new Map(tags.map((tag, index) => [tag.id, index]))
+  const primary = new Map<string, number>()
+  for (const edge of graph.edges) {
+    if (edge.type !== "tag_membership") continue
+    const index = rank.get(edge.target)
+    if (index !== undefined && index < (primary.get(edge.source) ?? tags.length)) {
+      primary.set(edge.source, index)
+    }
+  }
+
+  // The last block also holds sources and provisional suggestions.
+  const groups = Array.from({ length: tags.length + 1 }, () => [] as string[])
+  const ids = Array.from(drawnIds).sort()
+  for (const id of ids) {
+    if (!rank.has(id)) groups[primary.get(id) ?? tags.length].push(id)
+  }
+
+  // Pack blocks in rows. Leave a full cell between neighboring groups.
+  const positions: Record<string, { x: number; y: number }> = Object.create(null)
+  const rowWidth = Math.ceil(Math.sqrt(ids.length * 2))
+  let x = 0
+  let y = 0
+  let height = 0
+  groups.forEach((members, index) => {
+    const tag = tags[index]
+    const columns = Math.max(1, Math.ceil(Math.sqrt(members.length / 2)))
+    if (x > 0 && x + columns > rowWidth) {
+      y += height + 1
+      x = 0
+      height = 0
+    }
+    // Space columns for the canvas's 120px label width.
+    if (tag) positions[tag.id] = { x: (x + (columns - 1) / 2) * 144, y: y * 72 }
+    const header = tag ? 1 : 0
+    members.forEach((id, i) => {
+      positions[id] = {
+        x: (x + i % columns) * 144,
+        y: (y + header + Math.floor(i / columns)) * 72
+      }
+    })
+    x += columns + 1
+    height = Math.max(height, header + Math.ceil(members.length / columns))
+  })
+  return positions
+}
 
 /**
  * What a graph with no focus note (All notes, or a tag filter) asks for: the
@@ -44,7 +94,7 @@ const NOTE_TO_NOTE_EDGE_TYPES: ReadonlySet<NotesGraphEdgeType> = new Set([
 const isNoteNode = (id: string): boolean => id.startsWith("note:")
 
 /** The layout the canvas runs: Tree falls back to Rings when it would stall. */
-export const resolveNotesGraphCanvasLayout = <T extends NotesGraphCanvasLayout>(
+export const resolveNotesGraphCanvasLayout = <T extends NotesGraphLayout>(
   layout: T,
   nodeCount: number,
   edgeCount: number

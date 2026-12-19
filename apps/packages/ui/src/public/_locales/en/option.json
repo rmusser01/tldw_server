@@ -6383,6 +6383,9 @@
   "notesSearch_graphLayoutOption_concentric": {
     "message": "Rings"
   },
+  "notesSearch_graphLayoutOption_tags": {
+    "message": "By tag"
+  },
   "notesSearch_graphScope": {
     "message": "Graph scope"
   },
