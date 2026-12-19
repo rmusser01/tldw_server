@@ -7,15 +7,15 @@ editing features or a one-click transition from the copy receipt.
 ## PR #3020 integration acceptance
 
 Runtime: PR head `b1109590681` integrated with dev `5c79c5e4dd4`, including the
-type fixes. Tested source tree IDs: backend app `c2de3ca757e6e856446cac94d23e1293cb79d22b`,
+review fixes in `e58fb549f5e`. Tested source tree IDs: backend app `0a97ed66d5fa1dae57f33dfd8b03b211175f0fac`,
 Next `27355c38f61a43aa8339a54c2b3bc392b8ad363c`, UI packages
-`87570cbf274a99f0dd3a7b5e9da72aec45954956`. The live snapshot preceded
-the separate read-only recent-tagging-message query fix. Manifest SHA-256:
+`1225e8d34aeb4536eb30f122b588f2532eed5a69`. The live snapshot preceded
+unrelated VN and fingerprint updates in `7fe5e1bc1b0`. Manifest SHA-256:
 
-- Backend (4,254 files): `0dd51cc9fa1418451991465aa4c95f35e28df9344b44acc914ec6abed497f94c`.
+- Backend (4,254 files): `e73ce1246837056e8f3bf58855cb7b7632a7fe3063f5609e7e7cfa12cf42d2a1`.
 - Next: `3bae9a2ad9563f0e3abc3f03028269ba31f2e720dedca8954f68b3230d3c6925`
   (only generated `next-env.d.ts` differed).
-- UI packages: `e3ea4834f215ec3d10270c7d930a8371e247d966f246f695c446b9883f20fadd`.
+- UI packages: `b8b16a800c808b39fbcb66590eaacf6dc9e70beb405d6ce612c860407dd0c3bb`.
 
 Python 3.12, Uvicorn, multi-user JWT, SQLite, standalone production Jobs
 WorkerSDK, Next 16.1.4 webpack, and Chrome over CDP. Separate synthetic
@@ -27,11 +27,11 @@ verification is separate integration coverage, not this browser run.
 
 | Criterion | Result | Observations and local evidence |
 | --- | --- | --- |
-| 1. Progress and direct opening | Pass | Lost real 202 response, queued 0% with null result, then Checking access 1% and Copy ready. A controlled worker pause made progress observable. Direct `/research-workspace?workspace=8c7fbaac-db30-527f-a88b-fa757e0e4071` and reload showed Harbor Study (Copy) with one selected source. See measured-queued/running/done.png, suite.log and direct-reload.png. The only Open button on the sharing row opens the original, not the copy. |
-| 2. Content and evidence | Pass | One source and one note copied. Workspace FTS for Zorblight returned recipient document 1, the 37 percent and 42000 dollar facts and a chunk citation with snippet. Vector status was not_configured. Academic URL is internal. See terminal.json, recipient-notes.json and search.json. |
-| 3. Recovery and isolation | Pass | Two tabs and same-key replay before, during and after archive converged on operation 00c0a784-c0dc-4286-ad31-fb30c974ef2f. Archive stayed intact. Owner and outsider received 404 on target and operation. Two concurrent API retries produced one successful new operation. Revocation between enqueue and execution yielded clone_access_revoked, blocked new admission and preserved the existing copy. See browser-events, convergence1/2.png, retry-result.json, independent.json and revocation-reconciled.json. |
+| 1. Progress and direct opening | Pass | HTTP 202, queued 0% with null result, then Checking access 1% and Copy ready. A controlled worker pause made progress observable. Direct `/research-workspace?workspace=60e547af-b2d3-52b9-96d9-2718720eae4f` and reload showed Harbor Study (Copy) with one selected source. See measured-queued/running/done.png, suite.log and direct-reload.png. The only Open button on the sharing row opens the original, not the copy. |
+| 2. Content and evidence | Pass | One source and one note copied. FTS for Zorblight with `workspace_id` alone matched three copies in the recipient account (4, 3, 1). Using `include_media_ids=[4]` as in the workspace source-selection flow returned only recipient document 4, the 37 percent and 42000 dollar facts and a chunk citation with snippet. Vector status was not_configured. Academic URL is internal. See terminal.json, recipient-notes.json, search.json and scoped-search.json. |
+| 3. Recovery and isolation | Pass | Two tabs and same-key replay before, during and after archive converged on operation 48ab7221-434c-479e-a027-81a0c5f7feb7. A separate dropped HTTP 202 recovered operation 40352117-a3cf-4f56-b19f-66d54dd71eba on reload (loss-*.json). Archive stayed intact. Owner and outsider received 404 on target and operation. Two concurrent API retries produced one successful new operation. Revocation between enqueue and execution yielded clone_access_revoked, blocked new admission and preserved the existing copy. See browser-events, convergence0/3.png, retry-result.json, independent.json and withdraw-denial.json. |
 | 4. Failure and reconciliation | Pass | An isolated SQLite abort trigger caused bounded clone_failed without exposing the target. Terminating the worker after staging left a hidden target (404 and absent from list). Lease expiry was retryable; cleanup went from unknown to complete after worker reconciliation, without manual database repair. See fatal-*.json, interrupted.json, interrupt-result.json and reconciliation.json. |
-| 5. Reproducibility | Pass | Local run directory `/tmp/pr3020-live/rerun` contains ACCEPTANCE.md with commands, source manifests and validation output. Raw profiles, credentials, database files and logs are private ephemeral artifacts, not repository assets. |
+| 5. Reproducibility | Pass | Local run directory `/tmp/pr3020-live/final` contains ACCEPTANCE.md with commands, source manifests and validation output. Raw profiles, credentials, database files and logs are private ephemeral artifacts, not repository assets. |
 
 ADR assessment: ADR-319 (publication ownership) and ADR-324 (static ratchets)
 apply unchanged. This verification introduces no new architectural rule.
