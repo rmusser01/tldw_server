@@ -7,7 +7,7 @@ import html
 import inspect
 import json as _json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -126,6 +126,14 @@ async def apply_output_safety_to_choices(
     )
     refresh_current()
 
+    # Topic watchlists evaluate visible text after self-monitoring and before
+    # moderation redaction, independently of the output moderation policy.
+    req_user_id = _request_state_attr(runtime.request, "user_id")
+    texts = (choice.content_text for choice in choices) if choices else (current_text,)
+    for text in texts:
+        if text:
+            _schedule_output_topic_monitoring(runtime=runtime, req_user_id=req_user_id, text=text)
+
     moderation_result = await _apply_output_moderation(
         choices=choices,
         get_fallback=lambda: current_content,
@@ -153,7 +161,8 @@ async def approve_saved_moonshot_reasoning(reasoning: str, runtime: OutputModera
             choices=[],
             fallback_content=reasoning,
             fallback_content_text=reasoning,
-            runtime=runtime,
+            # A persistence check is not a visible chat reply.
+            runtime=replace(runtime, topic_monitoring_getter=None),
         )
     except HTTPException as exc:
         if exc.status_code == status.HTTP_400_BAD_REQUEST:
@@ -334,11 +343,6 @@ async def _apply_output_moderation(
             decision, redacted_content = await run_moderation_async(
                 evaluate_target,
                 metadata=FailureMetadata("evaluate", "output", len(target_text)),
-            )
-            _schedule_output_topic_monitoring(
-                runtime=runtime,
-                req_user_id=req_user_id,
-                text=target_text,
             )
 
             if decision.action == "block":
