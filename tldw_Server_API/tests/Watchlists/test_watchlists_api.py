@@ -2071,3 +2071,14 @@ def test_output_without_summaries_is_not_refused_for_an_over_quota_user(client_w
     assert r.status_code == 200, r.text
     assert r.json()["run_id"] == run_id
     assert summarized == []
+
+
+def test_watchlist_log_resolves_inside_owner_directory(tmp_path, monkeypatch):
+    watchlists = import_module("tldw_Server_API.app.api.v1.endpoints.watchlists")
+    owner = tmp_path / "owner"
+    owner.mkdir()
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda user_id: owner)
+
+    resolve = watchlists._resolve_watchlist_log_path
+    assert resolve(user_id=7, log_path="jobs/run.log") == owner.resolve() / "jobs/run.log"
+    assert resolve(user_id=7, log_path="../other/run.log") is None

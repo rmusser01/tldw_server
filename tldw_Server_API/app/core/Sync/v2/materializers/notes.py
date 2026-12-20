@@ -131,7 +131,7 @@ class NotesMaterializer:
         if guarded_mutation is None and has_guard_required_routing_key(envelope.routing_metadata):
             raise SyncMaterializationContractError()
         if guarded_mutation is not None:
-            if not guarded_mutation.supports_step(envelope.domain, envelope.operation, envelope.routing_metadata):
+            if envelope.object_id is None or not guarded_mutation.supports_step(envelope.domain, envelope.operation, envelope.routing_metadata):
                 raise SyncMaterializationContractError()
             guarded_mutation.require_identity(envelope.domain, envelope.object_id)
         if envelope.domain != self.domain:
@@ -344,6 +344,8 @@ class NotesMaterializer:
         )
         if not (native_create or is_first_link_peer_create(store.get_dataset(envelope.dataset_id), envelope)):
             return None
+        if envelope.object_id is None:
+            raise SyncMaterializationContractError()
         if held_by_another_dataset(store, dataset_id=envelope.dataset_id, domain=self.domain, object_id=envelope.object_id):
             raise NoteAdoptionRequired("Another dataset holds this Notes identity", entity="notes")
         identity = [envelope.dataset_id, envelope.object_id, envelope.device_id, envelope.client_envelope_id,
@@ -549,6 +551,8 @@ class NotesMaterializer:
         """Project core bytes using the caller transaction when a sidecar is paired."""
 
         object_id = envelope.object_id
+        if object_id is None:
+            raise SyncMaterializationContractError()
         object_hash = envelope.payload_hash or ""
         if envelope.operation == "upsert":
             payload = _note_payload(envelope.payload)
