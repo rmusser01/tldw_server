@@ -71,6 +71,19 @@ def test_expired_claim_cannot_overwrite_a_new_attempt(owner_db, monkeypatch):
     assert "private@example.com" not in str(owner_db.backend.execute("SELECT * FROM watchlist_operation_receipts").rows)
 
 
+@pytest.mark.unit
+def test_release_frees_uncompleted_claim_but_preserves_completed_receipt(owner_db):
+    first = claim(owner_db)
+    assert first.state == "claimed"
+    assert first.release() is True
+    assert first.release() is False
+    second = claim(owner_db)
+    assert second.state == "claimed"
+    assert second.complete(run_id=55) is True
+    assert second.release() is False
+    assert claim(owner_db).state == "replay"
+
+
 @pytest.mark.postgres
 def test_postgres_receipts_are_private_even_for_table_owner(pg_restricted_backend):
     first = WatchlistsDatabase(821, backend=pg_restricted_backend)

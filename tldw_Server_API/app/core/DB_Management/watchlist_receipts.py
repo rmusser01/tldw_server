@@ -80,6 +80,19 @@ class OperationClaim:
             )
             return updated.rowcount == 1
 
+    def release(self) -> bool:
+        """Delete an uncompleted claim when pre-flight validation rejects before any side effect."""
+        if self.claim_id is None:
+            return False
+        with scoped_context(user_id=int(self.db.user_id)), self.db.transaction() as conn:
+            deleted = self.db.backend.execute(
+                """DELETE FROM watchlist_operation_receipts
+                   WHERE user_id = ? AND key_hash = ? AND claim_id = ? AND result_json IS NULL""",
+                (self.db.user_id, self.key_hash, self.claim_id),
+                connection=conn,
+            )
+            return deleted.rowcount == 1
+
 
 def claim_operation(
     db: WatchlistsDatabase,

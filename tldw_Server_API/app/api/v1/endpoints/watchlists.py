@@ -4473,6 +4473,12 @@ async def _claim_watchlist_operation(
     return claim
 
 
+async def _release_watchlist_operation(claim: OperationClaim | None) -> None:
+    """Release a newly claimed receipt when pre-flight validation rejects before any side effect."""
+    if claim and claim.state == "claimed":
+        await run_in_threadpool(claim.release)
+
+
 async def _record_stage_retry(claim: OperationClaim | None, result: RunStageRetryResponse) -> RunStageRetryResponse:
     """Retain minimal retry references across both legacy and briefing delivery paths."""
     if claim:
@@ -5579,23 +5585,28 @@ async def retry_watchlist_briefing_stage(
     if not isinstance(current_stage, dict):
         current_stage = {"status": "not_started"}
     if current_stage.get("status") == "ready" and not payload.regenerate:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=409, detail="stage_already_ready")
 
     if payload.stage.startswith("deliver:"):
         adapter = payload.stage.partition(":")[2]
         contract = _parse_json_object(occurrence.contract_json)
         if adapter not in external_delivery_adapters(contract):
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=422, detail="delivery_adapter_not_configured")
         if reconcile_successful_delivery_attempt(
             watchlists_db=target_db,
             occurrence=occurrence,
             adapter=adapter,
         ) is not None:
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=409, detail="stage_already_ready")
         outcome = current_stage.get("outcome")
         if outcome == "successful":
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=409, detail="stage_already_ready")
         if outcome in {"unknown", "sending"} and not payload.confirm_unknown_delivery_retry:
+            await _release_watchlist_operation(claim)
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -5707,6 +5718,7 @@ async def retry_run_audio(
                 None,
             )
             if retry_stage is None:
+                await _release_watchlist_operation(claim)
                 raise HTTPException(status_code=409, detail="stage_already_ready")
             result = await _briefing_fulfillment.retry_briefing_stage(
                 user_id=resolved_user_id,
@@ -5733,6 +5745,7 @@ async def retry_run_audio(
     if not contract["audio"]["enabled"]:
         run_stats = _parse_json_object(getattr(run, "stats_json", None))
         if not run_stats.get("audio_briefing_task_id"):
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=400, detail="audio_not_configured")
     output_prefs = normalize_briefing_output_prefs(
         output_prefs,
@@ -5750,6 +5763,7 @@ async def retry_run_audio(
     )
 
     if str(getattr(run, "status", "")).lower() in {"running", "queued"}:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=409, detail="audio_retry_run_in_progress")
     audio_result = await trigger_audio_briefing(
         user_id=int(resolved_user_id),
@@ -5838,6 +5852,7 @@ async def retry_run_delivery(
             if _parse_json_object(stages.get(f"deliver:{adapter}")).get("outcome") == "unknown"
         ]
         if unknown:
+            await _release_watchlist_operation(claim)
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -5851,6 +5866,7 @@ async def retry_run_delivery(
             if _parse_json_object(stages.get(f"deliver:{adapter}")).get("outcome") != "successful"
         }
         if not requested:
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=409, detail="stage_already_ready")
         try:
             task_id = await _briefing_delivery.schedule_briefing_delivery(
@@ -5872,6 +5888,7 @@ async def retry_run_delivery(
 
     output_rows = await _list_run_watchlist_outputs(target_collections_db, run_id, limit=20)
     if not output_rows:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=404, detail="output_not_found")
 
     selected_row = None
@@ -5893,6 +5910,7 @@ async def retry_run_delivery(
         selected_row = fallback_row
         selected_metadata = fallback_metadata
     if selected_row is None:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=400, detail="delivery_plan_not_found")
 
     output = await _row_to_output(selected_row, user_id=int(resolved_user_id))
@@ -5961,6 +5979,7 @@ async def retry_run_delivery(
             selected_metadata["chatbook_document_id"] = doc_id
 
     if not delivery_results:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=400, detail="delivery_channels_not_enabled")
 
     selected_metadata["deliveries"] = delivery_results

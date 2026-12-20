@@ -852,3 +852,37 @@ def test_invalid_keys_rejected_and_unkeyed_run_behavior_unchanged(projection_cas
     assert client.post(path).status_code == 200
     assert client.post(path).status_code == 200
     assert pipeline.await_count == 2
+
+
+def test_preflight_rejection_releases_keyed_receipt_for_retry(projection_case, monkeypatch):
+    client, seeded, db, _ = projection_case
+    schedule = AsyncMock(return_value="delivery-task")
+    monkeypatch.setattr("tldw_Server_API.app.core.Watchlists.briefing_delivery.schedule_briefing_delivery", schedule)
+    path = f"/api/v1/watchlists/runs/{seeded.run_id}/briefing/retry"
+
+    # 1. Deterministic 422 pre-flight refusal must not poison the key.
+    headers_422 = {"Idempotency-Key": "preflight-422"}
+    first_422 = client.post(path, headers=headers_422, json={"stage": "deliver:chatbook"})
+    assert first_422.status_code == 422
+    second_422 = client.post(path, headers=headers_422, json={"stage": "deliver:chatbook"})
+    assert second_422.status_code == 422
+
+    # 2. Unknown delivery confirmation 409 must release the key so retrying after state changes works cleanly.
+    occurrence = db.get_briefing_occurrence(seeded.occurrence_id)
+    stages = json.loads(occurrence.stages_json)
+    stages["deliver:email"] = {"status": "failed", "outcome": "unknown"}
+    db.update_briefing_occurrence(seeded.occurrence_id, stages=stages)
+
+    headers_409 = {"Idempotency-Key": "preflight-unknown"}
+    blocked = client.post(path, headers=headers_409, json={"stage": "deliver:email"})
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["code"] == "unknown_delivery_confirmation_required"
+
+    # Same key can now be reused with confirm_unknown_delivery_retry=True (not stuck as pending or conflict).
+    confirmed = client.post(
+        path,
+        headers=headers_409,
+        json={"stage": "deliver:email", "confirm_unknown_delivery_retry": True},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    schedule.assert_awaited_once()

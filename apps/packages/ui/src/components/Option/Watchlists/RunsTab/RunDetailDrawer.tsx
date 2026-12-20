@@ -182,8 +182,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const [retryingRun, setRetryingRun] = useState(false)
   const [retryingDelivery, setRetryingDelivery] = useState(false)
   const [retryingAudio, setRetryingAudio] = useState(false)
-  const [pendingUnknownDeliveryStage, setPendingUnknownDeliveryStage] =
-    useState<WatchlistBriefingRetryStage | null>(null)
+  const [pendingDeliveryConfirmation, setPendingDeliveryConfirmation] = useState<{
+    stage: WatchlistBriefingRetryStage
+    reason: "unknown" | "repeat"
+  } | null>(null)
   const [downloadingArtifactUrl, setDownloadingArtifactUrl] = useState<string | null>(null)
   const [resumingSourceIds, setResumingSourceIds] = useState<number[]>([])
   const [logSearchQuery, setLogSearchQuery] = useState("")
@@ -457,7 +459,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     setCancelState("idle")
     setStreamError(null)
     setLastStreamEventAt(null)
-    setPendingUnknownDeliveryStage(null)
+    setPendingDeliveryConfirmation(null)
     setLogSearchQuery("")
     if (!open) {
       setItemsPagination({ runId, page: 1, size: 20 })
@@ -1081,7 +1083,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
   const isUnknownDeliveryOutcome = (stage: WatchlistBriefingRetryStage): boolean => {
     const stageInfo = briefing?.stages?.[stage]
-    return stageInfo?.outcome === "unknown" || briefing?.delivery_status === "unknown"
+    return (
+      stageInfo?.outcome === "unknown" ||
+      stageInfo?.outcome === "sending" ||
+      briefing?.delivery_status === "unknown"
+    )
   }
 
   const handleRetryDelivery = async (
@@ -1089,11 +1095,13 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   ) => {
     if (!runId || retryingDelivery) return
     const targetStage = options?.stage ?? resolveDeliveryRetryStage()
-    const needsConfirmation = isUnknownDeliveryOutcome(targetStage)
-      ? !options?.confirmUnknown
-      : requestedDeliveries?.includes(targetStage) && !options?.confirmRepeat
-    if (needsConfirmation) {
-      setPendingUnknownDeliveryStage(targetStage)
+    const unknownOutcome = isUnknownDeliveryOutcome(targetStage)
+    if (unknownOutcome && !options?.confirmUnknown) {
+      setPendingDeliveryConfirmation({ stage: targetStage, reason: "unknown" })
+      return
+    }
+    if (!unknownOutcome && requestedDeliveries?.includes(targetStage) && !options?.confirmRepeat) {
+      setPendingDeliveryConfirmation({ stage: targetStage, reason: "repeat" })
       return
     }
     setRetryingDelivery(true)
@@ -1101,7 +1109,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       const projection = await retryWatchlistBriefingStage(runId, targetStage, {
         ...(options?.confirmUnknown ? { confirm_unknown_delivery_retry: true } : {})
       })
-      setPendingUnknownDeliveryStage(null)
+      setPendingDeliveryConfirmation(null)
       if (projection) {
         setQueryData<WatchlistBriefingProjection | null>("run-briefing", { runId }, () => projection)
       }
@@ -1130,7 +1138,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         !options?.confirmUnknown &&
         (detail.includes("confirm_unknown_delivery_retry") || detail.includes("unknown"))
       ) {
-        setPendingUnknownDeliveryStage(targetStage)
+        setPendingDeliveryConfirmation({ stage: targetStage, reason: "unknown" })
         return
       }
       console.error("Failed to retry delivery:", err)
@@ -1605,10 +1613,10 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                     {t("watchlists:runs.detail.downloadDiagnostics", "Download diagnostics")}
                   </Button>
                 </div>
-                {pendingUnknownDeliveryStage && (
+                {pendingDeliveryConfirmation && (
                   <Alert
                     variant="warning"
-                    title={isUnknownDeliveryOutcome(pendingUnknownDeliveryStage)
+                    title={pendingDeliveryConfirmation.reason === "unknown"
                       ? t("watchlists:runs.detail.deliveryUnknown", "Previous delivery outcome is unknown")
                       : t("watchlists:runs.detail.repeatDelivery", "Request delivery again?")}
                     data-testid="unknown-delivery-confirm-alert"
@@ -1617,14 +1625,14 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                       loading: retryingDelivery,
                       onClick: () =>
                         void handleRetryDelivery({
-                          stage: pendingUnknownDeliveryStage,
+                          stage: pendingDeliveryConfirmation.stage,
                           confirmRepeat: true,
-                          confirmUnknown: isUnknownDeliveryOutcome(pendingUnknownDeliveryStage)
+                          confirmUnknown: pendingDeliveryConfirmation.reason === "unknown"
                         })
                     }}
                     secondaryAction={{
                       label: t("common:cancel", "Cancel"),
-                      onClick: () => setPendingUnknownDeliveryStage(null)
+                      onClick: () => setPendingDeliveryConfirmation(null)
                     }}
                   >
                     {t("watchlists:runs.detail.duplicateDelivery", "The previous delivery may have succeeded. Retrying could send a duplicate message.")}
