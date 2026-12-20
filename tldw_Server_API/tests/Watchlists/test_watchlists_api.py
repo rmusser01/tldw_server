@@ -1251,6 +1251,10 @@ def test_watchlists_outputs_variants_and_ingest(client_with_user, monkeypatch):
     tts_outputs = [o for o in outputs if o.get("type") == "tts_audio"]
     assert mece_outputs
     assert tts_outputs
+    assert {o["version"] for o in [base_output, *mece_outputs, *tts_outputs]} == {1}
+    next_request = c.post("/api/v1/watchlists/outputs", json={"run_id": run_id, "title": "Next independent output"})
+    assert next_request.status_code == 200, next_request.text
+    assert next_request.json()["version"] == 2
     assert all(o.get("media_item_id") for o in mece_outputs)
     assert all(o.get("media_item_id") for o in tts_outputs)
 
@@ -2067,3 +2071,14 @@ def test_output_without_summaries_is_not_refused_for_an_over_quota_user(client_w
     assert r.status_code == 200, r.text
     assert r.json()["run_id"] == run_id
     assert summarized == []
+
+
+def test_watchlist_log_resolves_inside_owner_directory(tmp_path, monkeypatch):
+    watchlists = import_module("tldw_Server_API.app.api.v1.endpoints.watchlists")
+    owner = tmp_path / "owner"
+    owner.mkdir()
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda user_id: owner)
+
+    resolve = watchlists._resolve_watchlist_log_path
+    assert resolve(user_id=7, log_path="jobs/run.log") == owner.resolve() / "jobs/run.log"
+    assert resolve(user_id=7, log_path="../other/run.log") is None

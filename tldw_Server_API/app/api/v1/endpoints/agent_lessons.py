@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.skills import get_skills_service
+from tldw_Server_API.app.api.v1.API_Deps.skills_deps import get_skills_service
 from tldw_Server_API.app.core.Agent_Orchestration.agent_lessons_service import (
     AgentLessonError,
     AgentLessonsService,
