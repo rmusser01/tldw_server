@@ -853,7 +853,8 @@ describe("sidepanel flashcards route", { timeout: 60_000 }, () => {
 
     const query = generatePath?.slice(generatePath.indexOf("?") + 1) ?? ""
     const params = new URLSearchParams(query)
-    expect(params.get("tab")).toBe("importExport")
+    expect(params.get("tab")).toBe("create")
+    expect(params.get("tool")).toBe("generate")
     expect(params.get("generate_handoff")).toBeTruthy()
     expect(params.has("generate_text")).toBe(false)
     expect(generatePath).not.toContain("Selection Source")

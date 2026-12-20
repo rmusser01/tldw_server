@@ -27,6 +27,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("antd", () => {
   const Select = ({ value, onChange, options = [], allowClear, ...rest }: any) => (
     <select
+      aria-label={rest["aria-label"]}
       data-testid={rest["data-testid"] || "antd-select"}
       value={value == null ? "" : String(value)}
       onChange={(event) => {
@@ -159,6 +160,8 @@ describe("RunsTab advanced filters disclosure", () => {
 
     expect(screen.getByTestId("watchlists-runs-job-filter")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-runs-status-filter")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Filter by monitor" })).toBeVisible()
+    expect(screen.getByRole("combobox", { name: "Filter by status" })).toBeVisible()
     const toggle = screen.getByTestId("watchlists-runs-advanced-toggle")
     expect(toggle).toHaveTextContent("Show advanced columns")
     fireEvent.click(toggle)

@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_rebuild_metrics,
 )
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.config_sections.rag import claims_monitoring_system_user_id_env
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
@@ -61,9 +62,9 @@ class ClaimsRebuildTask:
 
 def get_claims_monitoring_system_user_id() -> int:
     """Use the same configured health database for rebuild writers and readers."""
-    key = "CLAIMS_MONITORING_SYSTEM_USER_ID"
     try:
-        return int(os.environ.get(key, settings.get(key, 0)))
+        override = claims_monitoring_system_user_id_env()
+        return int(override if override is not None else settings.get("CLAIMS_MONITORING_SYSTEM_USER_ID", 0))
     except (TypeError, ValueError):
         return 0
 

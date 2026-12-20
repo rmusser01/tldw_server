@@ -472,7 +472,7 @@ async def run_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 try:
                     _tm = up.get_telemetry_manager()
                     _tr = _tm.get_tracer("tldw.rag")
-                    _attrs = {
+                    _attrs: dict[str, str | int] = {
                         "rag.phase": "rerank",
                         "rag.strategy": str(state.reranking_strategy),
                         "rag.top_k": int((rcfg.rerank.rerank_top_k or state.top_k) or 0),

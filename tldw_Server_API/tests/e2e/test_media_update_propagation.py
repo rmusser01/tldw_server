@@ -246,7 +246,7 @@ class TestMediaUpdatePropagation:
         finally:
             cleanup_test_file(path)
 
-    def test_delete_then_rollback_preserves_version_numbers(self, api_client, data_tracker):  # noqa: F811
+    def test_delete_then_rollback_preserves_version_numbers(self, api_client, data_tracker):  # noqa: F811 -- pytest injects the fixture by its imported name
         first_content = f"Initial document content {uuid.uuid4().hex}"
         path = create_test_file(first_content)
         data_tracker.add_file(path)

@@ -20,11 +20,11 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.core.Chat import video_generation_store
 from tldw_Server_API.app.core.Chat.video_generation_store import (
     _EPHEMERAL_GENERATIONS,
     _LIVE_VIDEO_SESSIONS,
     MAX_VIDEO_MEDIA_BASE64_CHARS,
-    MAX_VIDEO_MEDIA_BYTES,
     get_ephemeral_generation,
     is_regular_media_file,
     load_durable_video,
@@ -112,12 +112,12 @@ async def create_chat_video_generation(
                 status_code=422,
                 detail={"code": "invalid_video_media", "message": "Invalid base64 video payload."},
             ) from exc
-        if len(ephemeral_bytes) > MAX_VIDEO_MEDIA_BYTES:
+        if len(ephemeral_bytes) > video_generation_store.MAX_VIDEO_MEDIA_BYTES:
             raise HTTPException(
                 status_code=422,
                 detail={
                     "code": "video_media_too_large",
-                    "message": f"Decoded video payload exceeds maximum size of {MAX_VIDEO_MEDIA_BYTES} bytes.",
+                    "message": f"Decoded video payload exceeds maximum size of {video_generation_store.MAX_VIDEO_MEDIA_BYTES} bytes.",
                 },
             )
 
