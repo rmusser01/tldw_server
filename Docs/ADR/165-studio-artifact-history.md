@@ -10,7 +10,7 @@
 
 **Related task:** TASK-12464.16.10 and Chatbook TASK-1602.16.10
 
-**Related spec/plan:** [Studio exchange](../API/sync-v2.md#research-studio-files), [files](161-research-studio-files.md) and [presentation history](164-studio-presentation-history.md)
+**Related spec/plan:** [Studio exchange](https://github.com/rmusser01/tldw_server/blob/dev/Docs/API/sync-v2.md#research-studio-files), [files](161-research-studio-files.md) and [presentation history](164-studio-presentation-history.md)
 
 ## Decision
 

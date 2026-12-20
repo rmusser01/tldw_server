@@ -269,7 +269,7 @@ class NotesDeletionLedger:
             raise ValueError("Recovery page limit must be 1 through 100")
         with self._transaction(write=False) as (conn, path):
             head = self._genesis(path)
-            entries = []
+            entries: list[tuple[LedgerStamp, NotePurgeSelection]] = []
             scope_has_barrier = False
             scope_has_unqualified = False
             identities = hashlib.sha256()
@@ -312,7 +312,7 @@ class NotesDeletionLedger:
             raise ValueError("Invalid barrier range")
         if through is not None and (type(through) is not int or after > through):
             raise ValueError("Invalid barrier upper bound")
-        entries = []
+        entries: list[tuple[LedgerStamp, NotePurgeSelection]] = []
         high = 0
         acknowledged = 0
         next_receipt = next(receipts, None)

@@ -177,14 +177,17 @@ def request_input_chars(request: WorkerRequest) -> int:
     return sum(map(len, request.text)) if isinstance(request.text, tuple) else len(request.text)
 
 
+WorkerResult = (
+    ModerationEvaluationResult | str | list[str] | tuple[str, int] | SupervisedBatchResult | SubstitutionBatchResult
+)
+
+
 @dataclass(frozen=True)
 class WorkerResponse:
     """A typed operation result or allowlisted content-free failure."""
 
     # None is reserved for failures before request decoding (e.g. limit failure).
     operation: Operation | None
-    result: (
-        ModerationEvaluationResult | str | list[str] | tuple[str, int] | SupervisedBatchResult | SubstitutionBatchResult | None
-    ) = None
+    result: WorkerResult | None = None
     reason: str | None = None
     resource_limits: dict[str, bool] | None = None

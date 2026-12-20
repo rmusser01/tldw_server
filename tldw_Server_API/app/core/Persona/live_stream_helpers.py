@@ -901,9 +901,9 @@ def _persona_live_session_summary_snapshot(
 
 
 def _normalize_voice_runtime_config(msg: dict[str, Any]) -> dict[str, Any]:
-    voice_payload = msg.get("voice") if isinstance(msg.get("voice"), dict) else {}
-    stt_payload = msg.get("stt") if isinstance(msg.get("stt"), dict) else {}
-    tts_payload = msg.get("tts") if isinstance(msg.get("tts"), dict) else {}
+    voice_payload = msg["voice"] if isinstance(msg.get("voice"), dict) else {}
+    stt_payload = msg["stt"] if isinstance(msg.get("stt"), dict) else {}
+    tts_payload = msg["tts"] if isinstance(msg.get("tts"), dict) else {}
 
     normalized_trigger_phrases: list[str] = []
     seen_phrases: set[str] = set()
