@@ -179,6 +179,19 @@ semantics have their own migration design. The parallel legacy `WebSearch`
 package is unchanged. Phase 7 compatibility-wrapper and proven dead-code removal is
 also deferred until inventory-backed migration and deprecation gates are met.
 
+### Recursive crawl links
+
+Enhanced FIFO and best-first crawls retain the first resolved URL for requests and
+article provenance. Frontier keys ignore fragments, default HTTP(S) ports, host
+case and recognized tracking parameters. They retain query order, repeated keys,
+path parameters and slash distinctions. Collection and media deduplication still
+use the separate legacy URL normalizer.
+
+The content filter and scorer inspect only the final path segment. A dotted
+directory such as `/api/v1.2/` does not give `/api/v1.2/guide` an extension.
+A single leading dot is part of the filename. A further suffix such as
+`.pdf` still identifies a document.
+
 ## Extension Points
 
 For a web-search provider, add its `[Search-Engines]` loader entries when needed,

@@ -156,13 +156,14 @@ class _IngestionSourcesScheduler:
         async with pool.acquire() as db:
             rows = await list_sources_for_scheduler(db)
 
-        jm = None
+        jm: JobManager | None = None
         for source in rows:
             source_id = int(source["id"])
             user_id = int(source["user_id"])
             try:
                 with jobs_scope(user_id):
-                    jm = jm or await asyncio.to_thread(JobManager)
+                    if jm is None:
+                        jm = await asyncio.to_thread(JobManager)
                     previous = source.get("active_job_id")
                     if previous and not await asyncio.to_thread(terminal_job, jm, previous):
                         continue
@@ -208,5 +209,5 @@ async def stop_ingestion_sources_scheduler(task: asyncio.Task | None) -> None:
                 await task
     except _NONCRITICAL_EXCEPTIONS:
         pass
-    with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_NONCRITICAL_EXCEPTIONS):
         await get_ingestion_sources_scheduler().stop()

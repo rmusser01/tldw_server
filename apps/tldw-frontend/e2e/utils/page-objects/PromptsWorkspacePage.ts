@@ -167,7 +167,7 @@ export class PromptsWorkspacePage extends BasePage {
 
     if (fullEditorVisible) {
       // Full-page editor path
-      const nameInput = this.page.getByTestId("prompt-full-page-editor").locator("input").first()
+      const nameInput = this.fullPageEditor.getByTestId("full-editor-name")
       await expect(nameInput).toBeVisible({ timeout: 5_000 })
       await nameInput.fill(opts.name)
 

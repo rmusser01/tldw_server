@@ -5,9 +5,11 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from types import SimpleNamespace
+import psycopg_pool
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.services import workflows_webhook_dlq_service as dlq_mod
 
@@ -190,4 +192,39 @@ async def test_dlq_survives_a_failed_run_lookup(dlq_env, monkeypatch) -> None:
     monkeypatch.setattr(dlq_env.db, "get_run", _get_run)
     await asyncio.wait_for(dlq_mod.run_workflows_webhook_dlq_worker(dlq_env.stop), 5)
     assert dlq_env.urls == ["https://post.test/hook-7", "https://post.test/hook-8"]
+    assert dlq_env.db.list_webhook_dlq_all() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        DatabaseError("PostgreSQL query execution failed"),  # what the backend raises for a failed query
+        psycopg_pool.PoolTimeout("couldn't get a connection after 30.00 sec"),  # a checkout, raised unwrapped
+    ],
+)
+async def test_dlq_worker_goes_on_after_a_failed_fetch(dlq_env, monkeypatch, error) -> None:
+    """A database error in one pass is logged and the next pass delivers (TASK-15894)."""
+    dlq_env.db.create_run(run_id="r8", tenant_id="default", user_id="8", inputs={})
+    dlq_env.db.enqueue_webhook_dlq(
+        tenant_id="default", run_id="r8", url="https://post.test/hook-8", body={}, last_error="init",
+    )
+    real_due = dlq_env.db.list_webhook_dlq_due
+    failed = []
+
+    def _due(**kwargs):
+        if not failed:
+            failed.append(True)
+            raise error
+        return real_due(**kwargs)
+
+    monkeypatch.setattr(dlq_env.db, "list_webhook_dlq_due", _due)
+    messages = []
+    sink_id = dlq_mod.logger.add(lambda message: messages.append(str(message)), level="WARNING")
+    try:
+        await asyncio.wait_for(dlq_mod.run_workflows_webhook_dlq_worker(dlq_env.stop), 5)
+    finally:
+        dlq_mod.logger.remove(sink_id)
+    assert [m for m in messages if "DLQ fetch failed" in m] != []
+    assert dlq_env.urls == ["https://post.test/hook-8"]
     assert dlq_env.db.list_webhook_dlq_all() == []

@@ -316,7 +316,11 @@ def test_voice_assistant_calls_name_their_surface(module):
     calls = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "chat_api_call_async"
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "llm_gateway"
+        and node.func.attr == "perform_chat_api_call_async"
     ]
     assert calls
     for call in calls:
