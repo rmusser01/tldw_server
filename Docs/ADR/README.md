@@ -217,6 +217,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-343](343-research-radar-monitoring-and-identity.md) | Proposed | Commit academic observations and progress atomically under one managed Watchlists occurrence. |
+| [ADR-344](344-research-radar-daily-selection.md) | Proposed | Freeze one owner-scoped daily selection with versioned paper evidence. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.

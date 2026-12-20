@@ -153,7 +153,9 @@ dispatch pending work from durable intents and reconcile unacknowledged work
 
 ### Stage 3 · Daily reading
 
-**Status:** Not Started
+**Status:** In Progress
+
+An ADR is required for daily publication identity and frozen evidence. See [proposed ADR-344](../../ADR/344-research-radar-daily-selection.md) and TASK-16933. The Phase 2 review found that the first match marker already identifies the responsible monitor, while collection receipts vary by schedule generation. Keep the first assignment and enforce a separate daily publication key across generations. Require a pinned model before processing existing analysis intents.
 
 **Goal:** Let a researcher save a search and inspect an evidence-linked briefing while analysis continues in the background.
 
