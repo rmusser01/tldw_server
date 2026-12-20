@@ -72,6 +72,8 @@ import { isWatchlistRunActive, isWatchlistRunTerminal } from "../shared/runStatu
 import { stripHtmlToText } from "../ItemsTab/items-utils"
 import { mapWatchlistsError } from "../shared/watchlists-error"
 import { classifyRunFailure, getRunFailureHint } from "./run-notifications"
+import type { RadarCheck } from "@/types/research-radar"
+import { AcademicCoverage } from "../SourcesTab/SourceHealthSummary"
 import { RunSourceResults } from "./RunSourceResults"
 import { usePatchRunLists } from "./usePatchRunLists"
 import {
@@ -1445,7 +1447,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       label: t("watchlists:runs.detail.stats", "Statistics"),
       children: (
         <div className="space-y-4">
-          {renderAudioStatusPanel()}
+          {data?.stats?.providers && data.stats.occurrence ? (
+            <AcademicCoverage check={data.stats as unknown as RadarCheck} />
+          ) : renderAudioStatusPanel()}
 
           {data && (
             <Descriptions

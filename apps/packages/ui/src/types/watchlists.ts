@@ -162,6 +162,7 @@ export interface WatchlistFiltersPayload {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface JobScope {
+  academic_monitor_id?: string
   sources?: number[]
   groups?: number[]
   tags?: string[]
@@ -943,6 +944,7 @@ export interface WatchlistReportExcludedItem {
 }
 
 export interface WatchlistReportEvidenceSnapshot {
+  academic_briefing?: import("@/services/research-radar-reading").RadarBriefing | null
   schema_version: number
   snapshot_id: string
   generated_at: string

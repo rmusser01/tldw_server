@@ -1,4 +1,394 @@
 {
+  "radar_pagination": {
+    "message": "Paper monitors are managed here and counted in the monitor totals below."
+  },
+  "radarReading_abstractOnly": {
+    "message": "Abstract only · "
+  },
+  "radarReading_unanalyzed": {
+    "message": "No analysis"
+  },
+  "radarReading_unknown": {
+    "message": "Unknown · {{fields}}"
+  },
+  "radarReading_partial": {
+    "message": "Partial coverage"
+  },
+  "radarReading_activity": {
+    "message": "View monitor activity"
+  },
+  "radarReading_oldest": {
+    "message": "Oldest pending since {{date}}"
+  },
+  "radarReading_question": {
+    "message": "Research question"
+  },
+  "radarReading_method": {
+    "message": "Method"
+  },
+  "radarReading_finding": {
+    "message": "Principal finding"
+  },
+  "radarReading_limitations": {
+    "message": "Limitations"
+  },
+  "radarReading_pending": {
+    "message": "Analysis pending"
+  },
+  "radarReading_failed": {
+    "message": "Analysis failed"
+  },
+  "radarReading_deferred": {
+    "message": "Daily analysis limit reached"
+  },
+  "radarReading_ready": {
+    "message": "Verified excerpts"
+  },
+  "radarReading_metadata": {
+    "message": "Metadata only"
+  },
+  "radarReading_live": {
+    "message": "Live card"
+  },
+  "radarReading_frozen": {
+    "message": "Saved at briefing time"
+  },
+  "radarReading_discovered": {
+    "message": "Discovered {{date}}"
+  },
+  "radarReading_published": {
+    "message": "Published {{date}}"
+  },
+  "radarReading_match": {
+    "message": "Matched search “{{query}}”"
+  },
+  "radarReading_restricted": {
+    "message": " · No permitted abstract"
+  },
+  "radarReading_confirm": {
+    "message": " · Confirm the model in Setup"
+  },
+  "radarReading_unavailable": {
+    "message": "Evidence unavailable"
+  },
+  "radarReading_suggestions": {
+    "message": "Suggested questions"
+  },
+  "radarReading_abstract": {
+    "message": "Source abstract"
+  },
+  "radarReading_date": {
+    "message": "Academic briefing · {{date}}"
+  },
+  "radarReading_uncertain": {
+    "message": "Delivery uncertain. Check the destination before resending."
+  },
+  "radarReading_delivery": {
+    "message": "Delivery incomplete. Review delivery in Activity."
+  },
+  "radarReading_artifact": {
+    "message": "Report creation failed. Review the run in Activity."
+  },
+  "radarReading_empty": {
+    "message": "No new papers in this selection."
+  },
+  "radarReading_omitted": {
+    "message": "Additional papers in Updates · {{total}}"
+  },
+  "radarReading_view": {
+    "message": "View all academic updates"
+  },
+  "radarReading_loading": {
+    "message": "Loading evidence…"
+  },
+  "radarReading_retry": {
+    "message": "Retry analysis"
+  },
+  "radarReading_counts": {
+    "message": "Pending {{pending}} · Deferred {{deferred}} · Failed {{failed}}"
+  },
+  "radarReading_noPapers": {
+    "message": "No papers discovered yet."
+  },
+  "radarReading_previous": {
+    "message": "Previous papers"
+  },
+  "radarReading_next": {
+    "message": "More papers"
+  },
+  "radarReading_updates": {
+    "message": "Academic updates"
+  },
+  "radarReading_papers": {
+    "message": "Research Radar"
+  },
+  "radarReading_search": {
+    "message": "Academic search"
+  },
+  "radarReading_waiting": {
+    "message": "Waiting for the first daily selection."
+  },
+  "radar_abstract": {
+    "message": "Abstract only"
+  },
+  "radar_active": {
+    "message": "Active"
+  },
+  "radar_add": {
+    "message": "Watch academic papers"
+  },
+  "radar_ambiguous": {
+    "message": "Ambiguous identity. Check the ORCID or ISSN."
+  },
+  "radar_analysis": {
+    "message": "Model analysis"
+  },
+  "radar_approve": {
+    "message": "Confirm exact identities"
+  },
+  "radar_audio": {
+    "message": "Send briefing text to the server’s configured speech provider for audio"
+  },
+  "radar_baseline": {
+    "message": "Initial history"
+  },
+  "radar_blocked": {
+    "message": "Blocked by server policy"
+  },
+  "radar_briefing": {
+    "message": "Daily in-app briefing"
+  },
+  "radar_budget": {
+    "message": "Run limit reached"
+  },
+  "radar_busy": {
+    "message": "Too many requests. Wait a moment and retry."
+  },
+  "radar_cards": {
+    "message": "Daily card budget (maximum {{cap}})"
+  },
+  "radar_catchingUp": {
+    "message": "Catching up"
+  },
+  "radar_category": {
+    "message": "arXiv category"
+  },
+  "radar_chatbook": {
+    "message": "Save a copy to my Chatbooks"
+  },
+  "radar_checkFailed": {
+    "message": "Search failed"
+  },
+  "radar_choose": {
+    "message": "Choose a Watchlist"
+  },
+  "radar_complete": {
+    "message": "Complete"
+  },
+  "radar_conflict": {
+    "message": "The monitor or Watchlist changed. Reopen it to review the current revision."
+  },
+  "radar_consent": {
+    "message": "Send eligible abstracts to {{provider}} ({{model}}) for analysis"
+  },
+  "radar_cost": {
+    "message": "Up to {{cards}} model cards daily. Provider fees may apply."
+  },
+  "radar_counts": {
+    "message": "{{added}} new from {{total}} records"
+  },
+  "radar_create": {
+    "message": "Watch a paper search"
+  },
+  "radar_days": {
+    "message": "History in days (1–31)"
+  },
+  "radar_delete": {
+    "message": "Delete monitor"
+  },
+  "radar_deleteWarning": {
+    "message": "Stop checks and cancel delivery of outstanding papers. Updates stay available until you purge history."
+  },
+  "radar_deleted": {
+    "message": "Deleted"
+  },
+  "radar_denied": {
+    "message": "Access expired or unavailable. Check your account and Watchlist."
+  },
+  "radar_destination": {
+    "message": "Watchlist"
+  },
+  "radar_disclosure": {
+    "message": "Preview sends the topic and filters to the checked providers. Up to five papers per provider are shown. Licensing or missing abstracts can limit results to metadata."
+  },
+  "radar_edit": {
+    "message": "Edit paper monitor"
+  },
+  "radar_email": {
+    "message": "Email the briefing to my account address"
+  },
+  "radar_empty": {
+    "message": "Create an active Watchlist in Setup & Health first."
+  },
+  "radar_failed": {
+    "message": "Provider unavailable"
+  },
+  "radar_filters": {
+    "message": "ORCID and ISSN require OpenAlex alone. Categories require arXiv alone."
+  },
+  "radar_history": {
+    "message": "The first {{days}} days populate Updates as history, up to {{works}} records per check. No historical alerts or PDF downloads."
+  },
+  "radar_incomplete": {
+    "message": "Incomplete window"
+  },
+  "radar_invalid": {
+    "message": "Check your filters, time zone and limits, then preview again."
+  },
+  "radar_limited": {
+    "message": "Rate limited"
+  },
+  "radar_loading": {
+    "message": "Loading Watchlists…"
+  },
+  "radar_maxItems": {
+    "message": "Papers per briefing (1–20)"
+  },
+  "radar_metadata": {
+    "message": "Metadata only"
+  },
+  "radar_missed": {
+    "message": "Missed check on {{date}}. Check now to recover."
+  },
+  "radar_modelOff": {
+    "message": "Model analysis off"
+  },
+  "radar_more": {
+    "message": "More results available"
+  },
+  "radar_new": {
+    "message": "{{total}} new papers"
+  },
+  "radar_next": {
+    "message": "Next check"
+  },
+  "radar_noCoverage": {
+    "message": "No provider completed a preview. Check the settings and retry."
+  },
+  "radar_noPapers": {
+    "message": "No new papers"
+  },
+  "radar_noSample": {
+    "message": "No papers in this window."
+  },
+  "radar_now": {
+    "message": "Check now"
+  },
+  "radar_offline": {
+    "message": "Could not reach the server. Check your connection and retry."
+  },
+  "radar_overdue": {
+    "message": "Overdue since {{date}}. Catch-up is pending."
+  },
+  "radar_partial": {
+    "message": "Partial coverage"
+  },
+  "radar_partialPreview": {
+    "message": "Partial coverage. Saving keeps every selected provider."
+  },
+  "radar_pause": {
+    "message": "Pause"
+  },
+  "radar_paused": {
+    "message": "Paused"
+  },
+  "radar_pending": {
+    "message": "Awaiting schedule"
+  },
+  "radar_preview": {
+    "message": "Preview search"
+  },
+  "radar_previewing": {
+    "message": "Checking providers…"
+  },
+  "radar_purge": {
+    "message": "Purge history"
+  },
+  "radar_purgeWarning": {
+    "message": "Permanently remove this monitor’s history. Shared papers and imports are kept."
+  },
+  "radar_reload": {
+    "message": "Retry loading monitors"
+  },
+  "radar_remove": {
+    "message": "Remove unsupported sources"
+  },
+  "radar_restore": {
+    "message": "Restore"
+  },
+  "radar_resume": {
+    "message": "Resume"
+  },
+  "radar_retryAt": {
+    "message": "Retry after {{time}}"
+  },
+  "radar_retryLists": {
+    "message": "Retry loading Watchlists"
+  },
+  "radar_revision": {
+    "message": "Revision {{number}}"
+  },
+  "radar_sample": {
+    "message": "Search preview"
+  },
+  "radar_save": {
+    "message": "Save monitor"
+  },
+  "radar_saving": {
+    "message": "Saving monitor…"
+  },
+  "radar_start": {
+    "message": "Follow a topic on OpenAlex or arXiv with a daily check."
+  },
+  "radar_time": {
+    "message": "Daily check"
+  },
+  "radar_timeout": {
+    "message": "Provider timed out"
+  },
+  "radar_title": {
+    "message": "Research Radar"
+  },
+  "radar_topic": {
+    "message": "Topic"
+  },
+  "radar_unavailable": {
+    "message": "Model analysis is unavailable on this server."
+  },
+  "radar_unconfigured": {
+    "message": "Provider not configured"
+  },
+  "radar_unresolved": {
+    "message": "No verified identity. Check the ID or extend the window."
+  },
+  "radar_unsupported": {
+    "message": "Daily monitoring is unavailable for {{sources}}."
+  },
+  "radar_viewRun": {
+    "message": "View last check"
+  },
+  "radar_watch": {
+    "message": "Watch this search"
+  },
+  "radar_working": {
+    "message": "Updating monitor…"
+  },
+  "radar_works": {
+    "message": "Records per check (1–500)"
+  },
+  "radar_zone": {
+    "message": "Time zone"
+  },
   "title": {
     "message": "Watchlists"
   },

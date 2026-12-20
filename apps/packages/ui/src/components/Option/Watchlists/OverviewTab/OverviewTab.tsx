@@ -1025,6 +1025,7 @@ export const OverviewTab: React.FC = () => {
 
       {data && (
         <LatestBriefing
+          watchlistId={selectedWatchlistId}
           projection={data.latestBriefing}
           emptyJobId={data.jobs.nextActiveJob?.id}
           nextRunAt={data.jobs.nextActiveJob?.nextRunAt}

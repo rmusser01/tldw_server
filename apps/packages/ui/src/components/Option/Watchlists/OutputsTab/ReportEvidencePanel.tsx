@@ -3,6 +3,7 @@ import { Button, Empty, Spin, Table, Tag } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { useTranslation } from "react-i18next"
 import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { FrozenSelection } from "../ItemsTab/AcademicPaperCard"
 import { Alert } from "@/components/ui"
 import { getWatchlistOutputEvidence } from "@/services/watchlists"
 import { useWatchlistsStore } from "@/store/watchlists"
@@ -319,6 +320,9 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
     )
   }
 
+  if (snapshot.academic_briefing) {
+    return <FrozenSelection briefing={snapshot.academic_briefing} />
+  }
   const uniqueSourceCount = Number(snapshot.source_summary?.unique_source_count ?? 0)
   const missingSourceCount = Number(snapshot.source_summary?.missing_source_count ?? 0)
 

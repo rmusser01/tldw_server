@@ -18,6 +18,7 @@ import {
 } from "antd"
 import { createPortal } from "react-dom"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { AcademicUpdates } from "./AcademicPaperCard"
 import type { InputRef } from "antd"
 import DOMPurify from "dompurify"
 import {
@@ -2712,6 +2713,7 @@ export const ItemsTab: React.FC = () => {
 
   return (
     <div className="space-y-3" data-testid="watchlists-items-tab">
+      <AcademicUpdates watchlistId={selectedWatchlistId} />
       {replacementReport && (
         <ReplacementReportNotice title={replacementReport} onCancel={() => setReplacementReport(null)} />
       )}
