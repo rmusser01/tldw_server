@@ -81,7 +81,7 @@ class SentenceChunkingStrategy(BaseChunkingStrategy):
         self._th_sent_tokenize = None
         if self.language == 'th':
             try:
-                from pythainlp.tokenize import sent_tokenize  # type: ignore
+                from pythainlp.tokenize import sent_tokenize
                 self._th_sent_tokenize = sent_tokenize
                 self.pythainlp_available = True
             except (ImportError, OSError):

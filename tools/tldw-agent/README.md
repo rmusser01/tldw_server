@@ -147,6 +147,8 @@ agent:
 | `git.log` | Recent commits |
 | `git.branch` | Branch information |
 
+Both `fs.read` and `search.grep` accept individual text lines up to the workspace file limit (`workspace.max_file_size_bytes`). Reads return an error for oversized or unreadable files. Grep reports the counts in `skipped_too_large` and `skipped_unreadable`, including unavailable search paths in the latter. It keeps earlier matches if a later read fails. The `max_results` budget applies across all paths. Lines and byte columns are one-based.
+
 ### Tier 1: Write (requires approval)
 
 | Tool | Description |

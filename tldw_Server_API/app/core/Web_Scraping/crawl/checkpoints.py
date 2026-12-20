@@ -172,7 +172,7 @@ def _article(value: Any, limit: int) -> dict:
 
     # Existing structured projection retains direct intentional article prose
     # but strips execution keys, URL credentials and arbitrary diagnostics.
-    result = bounded_snapshot(without_paths(value), limit, redact=True, article_path=())[0]
+    result: dict = bounded_snapshot(without_paths(value), limit, redact=True, article_path=())[0]
     if type(value.get("error")) is str and value["error"] in INTERRUPTION_REASONS | {"browser_transport_unavailable"}:
         result["error"] = value["error"]
     return result
@@ -201,6 +201,11 @@ class CheckpointStore:
 
     scope: CheckpointScope
     limits: CheckpointLimits
+    _name: str
+    _root: Path
+    _parent: Path
+    _parts: tuple[str, ...]
+    _root_identity: os.stat_result
 
     def __init__(self) -> None:
         self._mutex = threading.RLock()
@@ -208,7 +213,7 @@ class CheckpointStore:
         self._directory_fd: int | None = None
         self._lock_fd: int | None = None
         self._locked = False
-        self._key = None
+        self._key: tuple[int, int, str] | None = None
         self._closed = False
 
     @classmethod
@@ -222,6 +227,7 @@ class CheckpointStore:
             if type(scope.trusted_local_path) is not bool:
                 raise CheckpointError()
             path = Path(path)
+            parts: tuple[str, ...]
             if scope.trusted_local_path:
                 path = path.absolute()
                 parent = path.parent.resolve(strict=True)
@@ -312,7 +318,9 @@ class CheckpointStore:
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise CheckpointError()
 
-    def _check_file(self, fd: int, name: str) -> None:
+    def _check_file(self, fd: int | None, name: str) -> None:
+        if fd is None:
+            raise CheckpointError()
         info, current = os.fstat(fd), self._stat(name)
         if (
             not stat.S_ISREG(info.st_mode)
@@ -418,7 +426,6 @@ class CheckpointStore:
             raise CheckpointError()
         budget = _wire_object(data["budget"], _BUDGET_FIELDS)
         raw = _wire_object(data["frontier"], _FRONTIER_FIELDS)
-        collections = {}
         for name, maximum in (
             ("queued", self.limits.max_frontier),
             ("inflight", self.limits.max_frontier),
@@ -429,16 +436,20 @@ class CheckpointStore:
             values = raw[name]
             if type(values) is not list or len(values) > maximum:
                 raise CheckpointError()
-            collections[name] = (
-                tuple(FrontierEntry(**_wire_object(item, _ENTRY_FIELDS)) for item in values)
-                if name in {"queued", "inflight", "completed"}
-                else tuple(values)
-            )
-        collections["results"] = tuple(_article(item, self.limits.max_file_bytes) for item in collections["results"])
+
+        def entries(name: str) -> tuple[FrontierEntry, ...]:
+            return tuple(FrontierEntry(**_wire_object(item, _ENTRY_FIELDS)) for item in raw[name])
+
         state = CheckpointState(
             self.scope,
             plan,
-            FrontierSnapshot(**collections),
+            FrontierSnapshot(
+                entries("queued"),
+                entries("inflight"),
+                entries("completed"),
+                tuple(_article(item, self.limits.max_file_bytes) for item in raw["results"]),
+                tuple(raw["visited"]),
+            ),
             BudgetSnapshot(**budget),
             data["stop_reason"],
             data["accounting_complete"],
@@ -467,14 +478,15 @@ class CheckpointStore:
         completed = tuple(
             FrontierEntry(_url(item["url"], plan), None, 0, index, 0.0) for index, item in enumerate(articles)
         )
-        pending, seen = [], set(visited)
+        pending_entries: list[FrontierEntry] = []
+        seen = set(visited)
         for url, depth in queued:
             _url(url, plan)
             _integer(depth, self.limits.max_candidates)
             if url not in seen:
-                pending.append(FrontierEntry(url, None, depth, len(completed) + len(pending), 0.0))
+                pending_entries.append(FrontierEntry(url, None, depth, len(completed) + len(pending_entries), 0.0))
                 seen.add(url)
-        pending = tuple(pending)
+        pending = tuple(pending_entries)
         state = CheckpointState(
             self.scope,
             plan,
@@ -604,7 +616,7 @@ class CheckpointStore:
                     except OSError:
                         failed = True
                 with _registry.lock:
-                    if _registry.owners.get(self._key) is self:
+                    if self._key is not None and _registry.owners.get(self._key) is self:
                         del _registry.owners[self._key]
             if failed:
                 raise CheckpointError() from None

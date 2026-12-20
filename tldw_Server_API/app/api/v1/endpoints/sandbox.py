@@ -354,7 +354,7 @@ def _is_admin_user(user: User) -> bool:
 
 
 def _require_run_owner(run_id: str, current_user: User) -> str:
-    owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]
+    owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     if owner is None:
         raise HTTPException(status_code=404, detail="run_not_found")
     if not _is_admin_user(current_user) and str(owner) != str(current_user.id):
@@ -363,7 +363,7 @@ def _require_run_owner(run_id: str, current_user: User) -> str:
 
 
 def _require_session_owner(session_id: str, current_user: User) -> str:
-    owner = _sandbox_default.sandbox_service._orch.get_session_owner(session_id)  # type: ignore[attr-defined]
+    owner = _sandbox_default.sandbox_service._orch.get_session_owner(session_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     if owner is None:
         raise HTTPException(status_code=404, detail="session_not_found")
     if not _is_admin_user(current_user) and str(owner) != str(current_user.id):
@@ -865,7 +865,7 @@ async def create_session(
     # Compute canonical policy hash for reproducibility
     try:
         from tldw_Server_API.app.core.Sandbox.policy import compute_policy_hash
-        cfg = _sandbox_default.sandbox_service.policy.cfg  # type: ignore[attr-defined]
+        cfg = _sandbox_default.sandbox_service.policy.cfg  # type: ignore[attr-defined]  # the policy implementation supplies runtime configuration
         ph = compute_policy_hash(cfg)
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         ph = None
@@ -1699,7 +1699,7 @@ async def list_artifacts(
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         # If guard fails, continue with normal listing
         pass
-    sizes = _sandbox_default.sandbox_service._orch.list_artifacts(run_id)  # type: ignore[attr-defined]
+    sizes = _sandbox_default.sandbox_service._orch.list_artifacts(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     items = []
     for p, sz in sizes.items():
         items.append({
@@ -1773,7 +1773,7 @@ async def download_artifact(
     if _invalid_artifact_path(path):
         raise HTTPException(status_code=400, detail="invalid_path")
 
-    artifact_path = _sandbox_default.sandbox_service._orch.get_artifact_path(run_id, path)  # type: ignore[attr-defined]
+    artifact_path = _sandbox_default.sandbox_service._orch.get_artifact_path(run_id, path)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     data = None
     if artifact_path is not None:
         try:
@@ -1781,7 +1781,7 @@ async def download_artifact(
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             raise HTTPException(status_code=404, detail="artifact_not_found") from None
     else:
-        data = _sandbox_default.sandbox_service._orch.get_artifact(run_id, path)  # type: ignore[attr-defined]
+        data = _sandbox_default.sandbox_service._orch.get_artifact(run_id, path)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         if data is None:
             raise HTTPException(status_code=404, detail="artifact_not_found")
         size = len(data)
@@ -1908,7 +1908,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             return  # noqa: B012
     # Ownership check before streaming
     try:
-        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]
+        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         owner = None
     if owner is None:
@@ -2011,8 +2011,8 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         hub.set_loop(asyncio.get_running_loop())
         # Optional resume from specific sequence
         try:
-            qp = websocket.query_params  # type: ignore[attr-defined]
-            from_seq_raw = qp.get("from_seq") if qp else None  # type: ignore[assignment]
+            qp = websocket.query_params
+            from_seq_raw = qp.get("from_seq") if qp else None
             from_seq = int(str(from_seq_raw)) if from_seq_raw is not None else 0
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             from_seq = 0
@@ -2407,7 +2407,7 @@ async def admin_list_runs(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminRunListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch.list_runs(  # type: ignore[attr-defined]
+    items_raw = _sandbox_default.sandbox_service._orch.list_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2420,7 +2420,7 @@ async def admin_list_runs(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch.count_runs(  # type: ignore[attr-defined]
+    total = _sandbox_default.sandbox_service._orch.count_runs(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         image_digest=image_digest,
         user_id=user_id,
         workspace_id=workspace_id,
@@ -2493,7 +2493,7 @@ async def admin_get_run_details(
     if not st:
         raise HTTPException(status_code=404, detail="run_not_found")
     try:
-        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]
+        owner = _sandbox_default.sandbox_service._orch.get_run_owner(run_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         owner = None
     status_reason_code = _status_reason_code(
@@ -2597,7 +2597,7 @@ async def admin_list_idempotency(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminIdempotencyListResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_idempotency(  # type: ignore[attr-defined]
+    items_raw = _sandbox_default.sandbox_service._orch._store.list_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2607,7 +2607,7 @@ async def admin_list_idempotency(
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_idempotency(  # type: ignore[attr-defined]
+    total = _sandbox_default.sandbox_service._orch._store.count_idempotency(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         endpoint=endpoint,
         user_id=user_id,
         key=key,
@@ -2656,13 +2656,13 @@ async def admin_usage(
     principal: AuthPrincipal = Depends(RequireRole("admin")),
     current_user: User = Depends(get_request_user),
 ) -> SandboxAdminUsageResponse:
-    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]
+    items_raw = _sandbox_default.sandbox_service._orch._store.list_usage(  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
         user_id=user_id,
         limit=limit,
         offset=offset,
         sort_desc=(str(sort).lower() != "asc"),
     )
-    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]
+    total = _sandbox_default.sandbox_service._orch._store.count_usage(user_id=user_id)  # type: ignore[attr-defined]  # the concrete sandbox service exposes the orchestration adapter
     items: list[SandboxAdminUsageItem] = []
     for r in items_raw:
         items.append(

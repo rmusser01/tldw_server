@@ -41,6 +41,23 @@ class FakeRedisBP:
         return True
 
 
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("stream_id", [b"1000-0", "1000-0"])
+async def test_orchestrator_queue_age_accepts_bytes_and_text(monkeypatch, stream_id):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.utils import embeddings_requests
+
+    client = FakeRedisBP(depth=2)
+    client.xrange = AsyncMock(return_value=[(stream_id, {})])
+    queues = SimpleNamespace(streams={"embedding": "test:embedding"})
+    monkeypatch.setattr(embeddings_requests, "load_queues", lambda: queues)
+    monkeypatch.setattr(embeddings_requests, "time", SimpleNamespace(time=lambda: 10.0))
+
+    assert await embeddings_requests._orchestrator_depth_and_age(client) == (2, 9.0)
+
+
 def _override_user(admin=False, uid="u1"):
 
 

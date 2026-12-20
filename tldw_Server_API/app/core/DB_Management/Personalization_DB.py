@@ -960,6 +960,21 @@ class PersonalizationDB:
                     (uuid.uuid4().hex, str(user_id), label, float(score), last),
                 )
 
+    def profile_counts(self, user_id: str) -> dict[str, int]:
+        """Count an owner's topics, all semantic memories and distinct resources in one snapshot."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM topic_profiles WHERE user_id = :owner) AS topic_count,
+                    (SELECT COUNT(*) FROM semantic_memories WHERE user_id = :owner) AS memory_count,
+                    (SELECT COUNT(DISTINCT resource_id) FROM usage_events
+                     WHERE user_id = :owner AND resource_id IS NOT NULL) AS session_count
+                """,
+                {"owner": str(user_id)},
+            ).fetchone()
+            return dict(row)
+
     def topic_counts(self, user_id: str) -> int:
         with self._lock:
             conn = self._connect()
@@ -979,7 +994,7 @@ class PersonalizationDB:
                 conn.close()
 
     def session_count(self, user_id: str) -> int:
-        """Count distinct sessions (unique event timestamps with type containing 'session')."""
+        """Count distinct non-null usage event resource IDs."""
         with self._lock:
             conn = self._connect()
             try:
@@ -1239,35 +1254,48 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
-    def delete_companion_reflection_activity_events(self, user_id: str) -> tuple[list[str], int]:
-        """Delete persisted reflection activity rows and return their ids."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT id
-                    FROM companion_activity_events
-                    WHERE user_id = ?
-                      AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
-                    """,
-                    (str(user_id),),
-                ).fetchall()
-                reflection_ids = [str(row["id"]) for row in rows]
-                if not reflection_ids:
-                    return [], 0
-                cur = conn.execute(
-                    """
-                    DELETE FROM companion_activity_events
-                    WHERE user_id = ?
-                      AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
-                    """,
-                    (str(user_id),),
-                )
-                conn.commit()
-                return reflection_ids, int(cur.rowcount or 0)
-            finally:
-                conn.close()
+    @staticmethod
+    def get_companion_reflection_metadata(
+        conn: sqlite3.Connection, user_id: str, reflection_id: str
+    ) -> dict[str, Any] | None:
+        """Read the exact committed slot on the caller's delivery transaction."""
+        row = conn.execute(
+            """
+            SELECT metadata_json FROM companion_activity_events
+            WHERE user_id = ? AND id = ?
+              AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+            """,
+            (str(user_id), reflection_id),
+        ).fetchone()
+        return None if row is None else json.loads(row["metadata_json"] or "{}")
+
+    def list_companion_reflection_activity_ids(self, user_id: str) -> list[str]:
+        """Capture the owner's reflection IDs before starting cross-store cleanup."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM companion_activity_events
+                WHERE user_id = ?
+                  AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+                """,
+                (str(user_id),),
+            )
+            return [str(row["id"]) for row in rows]
+
+    @staticmethod
+    def delete_companion_reflection_activity_events(
+        conn: sqlite3.Connection, user_id: str, reflection_ids: list[str]
+    ) -> int:
+        """Delete only captured owner reflections whose linked notifications were cleared."""
+        cursor = conn.executemany(
+            """
+            DELETE FROM companion_activity_events
+            WHERE user_id = ? AND id = ?
+              AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+            """,
+            ((str(user_id), reflection_id) for reflection_id in reflection_ids),
+        )
+        return cursor.rowcount
 
     def upsert_companion_knowledge_card(
         self,

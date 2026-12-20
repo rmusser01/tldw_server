@@ -279,4 +279,3 @@ async def test_corrupted_bz2_and_encrypted_zip_return_400_invalid_archive(upload
         await upload(UploadFile(filename="encrypted.zip", file=io.BytesIO(bytes(data))))
     assert (zip_err.value.status_code, zip_err.value.detail) == (400, "invalid_archive")
     assert not list(tmp_path.iterdir())
-

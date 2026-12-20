@@ -453,7 +453,7 @@ class _InMemoryRedisCore:
         lower_id = self._stream_id_tuple(lower.removeprefix("("))
         upper_id = self._stream_id_tuple(upper.removeprefix("("), default_seq=2**64 - 1)
         entries = self._streams.get(name, [])
-        result = []
+        result: list[tuple[str, dict[str, str]]] = []
         for entry_id, data in reversed(entries) if reverse else entries:
             if count is not None and len(result) >= count:
                 break
