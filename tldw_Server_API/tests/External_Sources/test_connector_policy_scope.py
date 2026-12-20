@@ -186,3 +186,26 @@ async def test_unscoped_job_does_not_assume_the_first_of_multiple_organizations(
     monkeypatch.setattr(orgs_teams, "list_memberships_for_user", AsyncMock(return_value=[{"org_id": 5}, {"org_id": 7}]))
     with pytest.raises(ValueError, match="Ambiguous"):
         await worker._load_import_policy(None, None, 42, None)
+
+
+async def test_membership_read_error_is_handled_without_crashing_worker(monkeypatch):
+    from tldw_Server_API.app.core.exceptions import MembershipReadError
+
+    assert issubclass(MembershipReadError, worker._CONNECTOR_NONCRITICAL_EXCEPTIONS)
+    assert issubclass(MembershipReadError, worker._CONNECTOR_STATE_ERRORS)
+
+    monkeypatch.setattr(
+        orgs_teams,
+        "list_memberships_for_user",
+        AsyncMock(side_effect=MembershipReadError()),
+    )
+    policy = await worker._load_import_policy(None, None, 42, None)
+    assert policy["org_id"] == 1
+
+    monkeypatch.setattr(
+        AuthnzOrgsTeamsRepo,
+        "list_org_memberships_for_user",
+        AsyncMock(side_effect=MembershipReadError()),
+    )
+    with pytest.raises(MembershipReadError):
+        await worker._load_import_policy(None, None, 42, 7)

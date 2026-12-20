@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_state_ops imp
 from tldw_Server_API.app.core.exceptions import (
     DatabaseError,
     EgressPolicyError,
+    MembershipReadError,
     NetworkError,
     RetryExhaustedError,
     TransactionPassthroughError,
@@ -54,6 +55,7 @@ _CONNECTOR_PROVIDER_ERRORS = (httpx.HTTPError, NetworkError, RetryExhaustedError
 
 _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
     *_CONNECTOR_PROVIDER_ERRORS,
+    MembershipReadError,
     ArithmeticError,
     AssertionError,
     AttributeError,
@@ -1605,8 +1607,15 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 error=str(_e),
                             )
                 jm.fail_job(
-                    jid, error=str(_e), retryable=isinstance(_e, (_ConnectorPDFConversionError, _FileBootstrapIncomplete)),
-                    worker_id=worker_id, lease_id=lease_id, completion_token=lease_id,
+                    jid,
+                    error=str(_e),
+                    retryable=isinstance(
+                        _e,
+                        (_ConnectorPDFConversionError, _FileBootstrapIncomplete, MembershipReadError),
+                    ),
+                    worker_id=worker_id,
+                    lease_id=lease_id,
+                    completion_token=lease_id,
                 )
         except _CONNECTOR_STATE_ERRORS:
             await asyncio.sleep(poll_sleep)
