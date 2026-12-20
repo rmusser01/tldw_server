@@ -97,7 +97,7 @@ def _read_prompt_studio_migrations(filenames: Iterable[str]) -> dict[str, str]:
         try:
             scripts[filename] = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc
     return scripts
 
 
@@ -546,7 +546,7 @@ class BackendPromptStudioDatabaseBase:
         return writers.get(_current_write_task()) if writers else None
 
     @contextmanager
-    def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
+    def transaction(self) -> Iterator[PromptStudioBackendConnectionWrapper]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -782,7 +782,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
                     connection=conn,
                 )
             except BackendDatabaseError as exc:
-                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc  # noqa: TRY003
+                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc
         self._ensure_postgres_fts()
 
     def _ensure_extensions(self, conn) -> None:
@@ -1039,7 +1039,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             and hasattr(self._local, "write_task")
             and self._local.write_task is not _current_write_task()
         ):
-            raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
+            raise ConflictError("Another operation owns this SQLite write transaction")
         return conn
 
     @property
@@ -1048,7 +1048,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return conn if conn.in_transaction else None
 
     @contextmanager
-    def transaction(self) -> Iterable[sqlite3.Connection]:
+    def transaction(self) -> Iterator[sqlite3.Connection]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -1251,7 +1251,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
                 try:
                     execute_sqlite_script(conn, sql)
                 except sqlite3.Error as exc:
-                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
+                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################
@@ -1409,6 +1409,10 @@ class PromptStudioDatabase:
 
     def get_project(self, project_id: int, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return ProjectsRepository(self._impl).get(project_id, include_deleted)
+
+    def get_project_stats(self, project_id: int) -> dict[str, Any]:
+        """Read the project totals from a single database snapshot."""
+        return ProjectsRepository(self._impl).stats(project_id)
 
     def list_projects(
         self,
