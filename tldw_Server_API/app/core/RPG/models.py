@@ -137,6 +137,7 @@ class RPGSnapshotState:
     custom_rules: dict[str, Any] | None = None
     quests: dict[str, dict[str, Any]] = field(default_factory=dict)
     adventure: dict[str, Any] = field(default_factory=dict)
+    atlas: dict[str, Any] = field(default_factory=dict)
     calendar: dict[str, Any] = field(default_factory=dict)
     quest_plans: dict[str, dict[str, Any]] = field(default_factory=dict)
     npcs: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -153,6 +154,7 @@ class RPGSnapshotState:
             encounter=self.encounter if self.encounter.get("active") else {},
             scene=self.scene, actors=self.actors, resources=self.resources,
             adventure=self.adventure,
+            atlas=self.atlas,
             calendar=self.calendar, clocks=self.clocks, quest_plans=self.quest_plans,
             quests=self.quests, npcs=self.npcs,
             inventory=self.inventory, locations=self.locations, factions=self.factions,

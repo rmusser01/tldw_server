@@ -17,6 +17,9 @@ from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS
 
 _REQUIRED_EVENT_IDS = {
+    "atlas.set": "atlas_id",
+    "atlas.travel": "atlas_id",
+    "atlas.marked": "atlas_id",
     "adventure.visibility": "section_id",
     "adventure.published": "source_id",
     **PROGRESS_IDS,
@@ -95,6 +98,8 @@ def validate_event_envelope(event: Mapping[str, Any]) -> dict[str, Any]:
 
     if event_type.startswith("adventure.") and source_type != "user":
         raise RPGValidationError("adventure_requires_owner")
+    if event_type.startswith("atlas.") and source_type != "user":
+        raise RPGValidationError("atlas_requires_owner")
     if (event_type in PROGRESS_IDS or event_type in CALENDAR_IDS) and source_type != "user":
         raise RPGValidationError("progression_requires_owner")
     payload = event.get("event_payload")

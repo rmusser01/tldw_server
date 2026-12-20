@@ -29,3 +29,7 @@ Both `GET /sessions/{id}/adventure/preview?media_id=…` and `POST /sessions/{id
 ### Discovery and search
 
 In a reviewed passage, change Visible to when the party discovers a fact. Players see player and table excerpts. Spectators and the linked AI receive table excerpts only. Search runs on the current projection with section type and line number, without source identifiers. Withdrawing a passage affects future reads. Already seen or quoted text cannot be recalled. Linking the original media separately as rules, including through a collection, excludes the entire source from rules retrieval while its reviewed edition is in the session.
+
+### Regional atlas
+
+Create one 2–20 by 2–20 region per timeline with an open northwest corner. Coordinates on screen start at 1. Events use zero-based x and y. Each orthogonal step costs 1 for plains, 2 for hills or 3 for water. Walls block movement. Travel commits up to 100 steps atomically, revealing visited cells, saving the last route and accumulating distance cost. Edit waypoints to annotate a square. Players and spectators see only explored terrain and explicitly shared annotations on explored cells. The GM sees the full map and controls travel. Continuing a session retains the region, separately from combat.

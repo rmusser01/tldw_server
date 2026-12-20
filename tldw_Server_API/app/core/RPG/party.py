@@ -4,6 +4,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from tldw_Server_API.app.core.RPG.adventure import visible_passages
+from tldw_Server_API.app.core.RPG.atlas import public_atlas
 from tldw_Server_API.app.core.RPG.errors import RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import canonical_request_hash
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
@@ -78,6 +79,7 @@ class PartyService:
         turn = encounter.get("current")
         passages = visible_passages(state, member["role"])
         return {
+            **({"atlas": public_atlas(state.atlas)} if state.atlas else {}),
             **({"adventure": passages} if passages else {}),
             "owner_id": self.owner, "session_id": sid, "role": member["role"],
             "actor_ids": member["actor_ids"], "actors": actors,

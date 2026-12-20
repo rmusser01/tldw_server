@@ -45,6 +45,7 @@ import {
   useRpgWrite
 } from "./workspace-data"
 import { AdventureLibrary } from "./AdventureLibrary"
+import { WorldAtlas } from "./WorldAtlas"
 import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
@@ -564,6 +565,14 @@ function OwnerTable({
         )}
         {state && (
           <AdventureLibrary
+            key={session.id}
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <WorldAtlas
             key={session.id}
             session={session}
             state={state}

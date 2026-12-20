@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Any
 
 from tldw_Server_API.app.core.RPG.adventure import disclose, replace_source
+from tldw_Server_API.app.core.RPG.atlas import reduce_atlas
 from tldw_Server_API.app.core.RPG.calendar import CALENDAR_IDS, reduce_calendar
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
@@ -65,6 +66,8 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
         return replace_source(snapshot, payload)
     if event_type == "adventure.visibility":
         return disclose(snapshot, payload)
+    if event_type.startswith("atlas."):
+        return reduce_atlas(snapshot, event_type, payload)
     if event_type in CALENDAR_IDS:
         return reduce_calendar(snapshot, event_type, payload)
     if event_type in PROGRESS_IDS:

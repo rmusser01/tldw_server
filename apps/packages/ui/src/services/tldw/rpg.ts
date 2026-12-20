@@ -35,7 +35,19 @@ export type SceneBoard = {
   terrain: string[]
   tokens: BoardToken[]
 }
+export type Atlas = {
+  atlas_id: string
+  terrain: string[]
+  position: { x: number; y: number }
+  cost: number
+  marks: Record<
+    string,
+    { x: number; y: number; label: string; note: string; public?: boolean }
+  >
+  route: { x: number; y: number }[]
+}
 export type PartyView = {
+  atlas?: Atlas
   adventure?: { kind: string; line: number; text: string }[]
   board?: SceneBoard | null
   owner_id: number

@@ -214,3 +214,27 @@ def test_retrieve_only_disclosed_adventure_sections_on_each_read(party):
     shared.grant(sid, 2, "revoke", [], shared.roster(sid)["version"], "remove")
     with pytest.raises(RPGNotFoundError):
         read()
+
+
+def test_waypoints_require_discovery_and_explicit_sharing(party):
+    gm, sid, shared = party
+
+    def send(action, **payload):
+        seq = gm.get_session_detail(sid)[0].last_event_sequence
+        gm.record_events(
+            sid,
+            [{"event_type": "atlas." + action, "event_payload": {"atlas_id": "isles", **payload}}],
+            "user",
+            seq,
+            "atlas" + str(seq),
+        )
+
+    send("set", terrain=[".~", "##"])
+    send("marked", x=1, y=0, label="Pier", note="Ferry", public=True)
+    send("marked", x=0, y=0, label="Trap", note="Thieves", public=False)
+    assert shared.view(sid, 2)["atlas"]["marks"] == {}
+    send("travel", route=[{"x": 1, "y": 0}])
+    view = shared.view(sid, 3)["atlas"]
+    assert view["terrain"] == [".~", "??"] and view["cost"] == 3
+    assert "Ferry" in json.dumps(view) and "Thieves" not in json.dumps(view)
+    assert len(gm.get_snapshot(sid).snapshot.atlas["marks"]) == 2
