@@ -25,7 +25,7 @@ test.describe("Notes round 2", () => {
     expect(new URL(authedPage.url()).searchParams.get("view")).toBe("tasks")
   })
 
-  test("R2-WRI-01: a Rich edit cannot rewrite a note with a table (ADR-031)", async ({
+  test("R2-WRI-01: table + fenced-code opens in Rich while indented code stays in Markdown (TASK-16452, ADR-031)", async ({
     authedPage,
     serverInfo,
     request,
@@ -33,14 +33,33 @@ test.describe("Notes round 2", () => {
     skipIfServerUnavailable(serverInfo)
     const api = createSeedApi(request)
     await warmBackendOnce(api)
-    const body = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```\nkeep  \n```"
-    const created = await (
-      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-table"), content: body })
+
+    // Table + fenced-code note now opens in Rich and preserves its Markdown on save (TASK-16452).
+    const richBody = "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```\nkeep  \n```"
+    const richNote = await (
+      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-table"), content: richBody })
     ).json()
 
-    await authedPage.goto(`/notes?note=${encodeURIComponent(String(created.id))}`)
+    await authedPage.goto(`/notes?note=${encodeURIComponent(String(richNote.id))}`)
+    const richEditor = authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)
+    await expect(richEditor).toHaveValue(richBody)
+    await authedPage.getByTestId("notes-input-mode-wysiwyg").click()
+
+    const wysiwyg = authedPage.getByTestId("notes-wysiwyg-editor")
+    await expect(wysiwyg).toBeVisible()
+    await expect(wysiwyg.locator("tbody td")).toHaveCount(2)
+    await authedPage.getByRole("button", { name: "Save note" }).click()
+    await expect.poll(async () => (await readNote(api, String(richNote.id))).content).toBe(richBody)
+
+    // Indented code blocks still cannot round-trip through Rich and stay in Markdown (ADR-031).
+    const guardedBody = "    print(1)"
+    const guardedNote = await (
+      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-indented"), content: guardedBody })
+    ).json()
+
+    await authedPage.goto(`/notes?note=${encodeURIComponent(String(guardedNote.id))}`)
     const editor = authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)
-    await expect(editor).toHaveValue(body)
+    await expect(editor).toHaveValue(guardedBody)
     await authedPage.getByTestId("notes-input-mode-wysiwyg").click()
 
     await expect(authedPage.locator("#tldw-portal-root").getByText(/This note stays in Markdown/)).toBeVisible()
@@ -49,7 +68,7 @@ test.describe("Notes round 2", () => {
     await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length))
     await authedPage.keyboard.type("Z")
     await authedPage.getByRole("button", { name: "Save note" }).click()
-    await expect.poll(async () => (await readNote(api, String(created.id))).content).toBe(`${body}Z`)
+    await expect.poll(async () => (await readNote(api, String(guardedNote.id))).content).toBe(`${guardedBody}Z`)
   })
 
   test("R2-LNK-02: a Markdown [[link to a missing title offers + Create note", async ({
