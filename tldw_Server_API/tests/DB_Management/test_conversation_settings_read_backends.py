@@ -160,4 +160,8 @@ def test_postgres_standalone_settings_read_returns_connections_idle(settings_db,
 
     monkeypatch.setattr(pool, "return_connection", observe_return)
     assert settings_db.get_conversation_settings(conversation_id)["settings"] == {"temperature": 0.2}
+    # The read reuses the facade's checkout. Observe that connection before
+    # returning it explicitly, so unrelated catalog queries cannot satisfy the test.
+    assert settings_db.get_connection()._connection.info.transaction_status.name == "IDLE"
+    settings_db.close_connection()
     assert returned_states and set(returned_states) == {"IDLE"}

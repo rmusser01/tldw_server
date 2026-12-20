@@ -1347,7 +1347,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       if (isEditing && initialValues) {
         await updateWatchlistJob(initialValues.id, {
           ...jobData,
-          schedule_expr: jobData.schedule_expr ?? null
+          schedule_expr: jobData.schedule_expr ?? (initialValues.schedule_expr ? null : undefined)
         })
         message.success(t("watchlists:jobs.updated", "Monitor updated"))
       } else {

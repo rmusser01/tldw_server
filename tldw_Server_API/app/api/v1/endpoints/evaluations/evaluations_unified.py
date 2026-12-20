@@ -23,7 +23,6 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_auth_principal, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Import unified schemas
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
@@ -45,9 +44,12 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     ResponseQualityRequest,
     ResponseQualityResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_READ
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    SYNC_ADAPTER_CALL_POOL,
     DaemonCapacityError,
+    await_bounded_sync_call,
     await_owned_worker,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
@@ -561,6 +563,24 @@ def _estimate_tokens_from_texts(*texts: Optional[str], provider: Optional[str] =
     return max(0, total_chars // 4)
 
 
+async def _estimate_proposition_tokens(pairs: list[tuple[list[str], list[str]]]) -> int:
+    """Run the existing quota estimate once per pair, with one bounded dispatch per request."""
+
+    def estimate() -> int:
+        return sum(_estimate_tokens_from_texts("\n".join(ex), "\n".join(ref)) for ex, ref in pairs)
+
+    try:
+        tokens: int = await await_bounded_sync_call(
+            estimate, pool=SYNC_ADAPTER_CALL_POOL, exhaustion_message="Proposition tokenization capacity is exhausted"
+        )
+        return tokens
+    except DaemonCapacityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proposition tokenization is temporarily busy.",
+        ) from exc
+
+
 # ============= Rate Limiting =============
 
 # check_evaluation_rate_limit imported
@@ -706,7 +726,7 @@ async def delete_embeddings_abtest(
         response.headers["X-Idempotent-Replay"] = "true"
         response.headers["Idempotency-Key"] = idempotency_key
     elif result["abtests_deleted"]:
-        _audit_adapter.log_evaluation_deleted(user_id=identity.user_scope, eval_id=test_id)
+        await _audit_adapter.log_evaluation_deleted_async(user_id=identity.user_scope, eval_id=test_id)
     else:
         raise HTTPException(status_code=404, detail="A/B test not found")
     return {"status": "deleted", "test_id": test_id}
@@ -788,7 +808,7 @@ async def export_embeddings_abtest(
                 svc.db.record_idempotency("emb_abtest_export_json", idempotency_key, f"{test_id}:json", identity.created_by)
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
-        _audit_adapter.log_evaluation_exported(
+        await _audit_adapter.log_evaluation_exported_async(
             user_id=identity.user_scope,
             eval_id=test_id,
             eval_type="embeddings_abtest",
@@ -813,7 +833,7 @@ async def export_embeddings_abtest(
             svc.db.record_idempotency("emb_abtest_export_csv", idempotency_key, f"{test_id}:csv", identity.created_by)
     except _EVALS_NONCRITICAL_EXCEPTIONS:
         pass
-    _audit_adapter.log_evaluation_exported(
+    await _audit_adapter.log_evaluation_exported_async(
         user_id=identity.user_scope,
         eval_id=test_id,
         eval_type="embeddings_abtest",
@@ -1114,30 +1134,7 @@ async def evaluate_geval(
                     explanation=explanations_fallback.get(metric_name, ""),
                 )
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "geval",
-                    "average_score": result["results"].get("average_score", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "geval",
-                    "average_score": result["results"].get("average_score", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
+        # The service emits completion after storing the evaluation.
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
             average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
@@ -1317,30 +1314,7 @@ async def evaluate_rag(
                     explanation=""
                 )
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score"),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score"),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
+        # The service emits completion after storing the evaluation.
         resp_payload = RAGEvaluationResponse(
             metrics=formatted_metrics,
             overall_score=result["results"].get("overall_score"),
@@ -1525,30 +1499,7 @@ async def evaluate_response_quality(
             else:
                 format_compliance = None
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "response_quality",
-                    "overall_quality": result["results"].get("overall_quality", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "response_quality",
-                    "overall_quality": result["results"].get("overall_quality", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
+        # The service emits completion after storing the evaluation.
         resp_payload = ResponseQualityResponse(
             metrics=metrics,
             overall_quality=result["results"].get("overall_quality", 0.0),
@@ -1613,10 +1564,7 @@ async def evaluate_propositions_endpoint(
     try:
         # Per-user usage limits (approximate with total text tokens)
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
-        tokens_est = _estimate_tokens_from_texts(
-            "\n".join(request.extracted or []),
-            "\n".join(request.reference or []),
-        )
+        tokens_est = await _estimate_proposition_tokens([(request.extracted, request.reference)])
         allowed, meta = await limiter.check_rate_limit(
             str(current_user.id),
             endpoint="evals:propositions",
@@ -1637,7 +1585,7 @@ async def evaluate_propositions_endpoint(
             extracted=request.extracted,
             reference=request.reference,
             method=request.method or 'semantic',
-            threshold=request.threshold or 0.7,
+            threshold=request.threshold if request.threshold is not None else 0.7,
             user_id=stable_user_id
         )
 
@@ -1666,6 +1614,11 @@ async def evaluate_propositions_endpoint(
             pass
         return resp_payload
 
+    except DaemonCapacityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proposition scoring is temporarily busy.",
+        ) from exc
     except _EVALS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Proposition evaluation failed: {e}")
         raise HTTPException(
@@ -1737,6 +1690,7 @@ async def batch_evaluate(
         # Per-user usage limits (aggregate all items)
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
         tokens_total = 0
+        proposition_pairs = []
         etype = (request.evaluation_type or "").lower()
         for item in request.items or []:
             provider_hint = item.get("api_name") if isinstance(item, dict) else None
@@ -1774,17 +1728,9 @@ async def batch_evaluate(
                     model=model_hint,
                 )
             elif etype == "propositions":
-                extracted = []
-                reference = []
-                if isinstance(item, dict):
-                    if isinstance(item.get("extracted"), list):
-                        extracted = item.get("extracted")
-                    if isinstance(item.get("reference"), list):
-                        reference = item.get("reference")
-                tokens_total += _estimate_tokens_from_texts(
-                    "\n".join(extracted),
-                    "\n".join(reference),
-                )
+                proposition_pairs.append((item.get("extracted", []), item.get("reference", [])))
+        if proposition_pairs:
+            tokens_total = await _estimate_proposition_tokens(proposition_pairs)
 
         allowed, meta = await limiter.check_rate_limit(
             str(current_user.id),
@@ -2235,16 +2181,16 @@ async def batch_evaluate(
 
 # ============= OCR Evaluation Endpoint =============
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
-    OCREvaluationRequest,
-    OCREvaluationResponse,
-)
 import tldw_Server_API.app.core.Evaluations.audit_adapter as _audit_adapter
 import tldw_Server_API.app.core.Evaluations.unified_evaluation_service as _unified_evaluation_service
 import tldw_Server_API.app.core.Evaluations.user_rate_limiter as _user_rate_limiter
 import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
+    OCREvaluationRequest,
+    OCREvaluationResponse,
+)
 
 
 @router.post("/ocr", response_model=OCREvaluationResponse, dependencies=[Depends(check_evaluation_rate_limit)])

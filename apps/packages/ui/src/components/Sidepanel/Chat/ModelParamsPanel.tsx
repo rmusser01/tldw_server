@@ -378,7 +378,7 @@ const ModelParamsPanelBase: React.FC<ModelParamsPanelProps> = ({
             />
           </div>
           {topKUnavailableReason && (
-            <p id="sidepanel-topk-unavailable" className="-mt-1 text-[11px] italic text-text-muted">
+            <p id="sidepanel-topk-unavailable" className="-mt-1 text-caption italic text-text-muted">
               {topKUnavailableReason}
             </p>
           )}

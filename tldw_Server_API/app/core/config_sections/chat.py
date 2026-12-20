@@ -312,3 +312,13 @@ def max_request_size_chars(
 def chat_max_tool_calls_cap_env(env: Mapping[str, str] | None = None) -> str | None:
     """Return the live ``CHAT_MAX_TOOL_CALLS_CAP`` override text, blank kept, ``None`` when unset."""
     return resolve(("CHAT_MAX_TOOL_CALLS_CAP",), env=env, blank_env=True).value
+
+
+def provider_fallback_enabled_env() -> str | None:
+    """An explicitly empty override disables provider fallback."""
+    return resolve(("CHAT_ENABLE_PROVIDER_FALLBACK",), blank_env=True).value
+
+
+def visual_state_tool_enabled() -> bool:
+    value = resolve(("TLDW_VISUAL_STATE_TOOL_ENABLED",)).value
+    return (value or "").strip().lower() == "true"

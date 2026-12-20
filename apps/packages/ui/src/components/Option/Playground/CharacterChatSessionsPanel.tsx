@@ -182,22 +182,23 @@ const CharacterSessionList = ({
             key={session.id}
             className={cn(
               cockpitRailStyles.inset,
+              "flex flex-wrap items-start gap-2",
               isActive && "border-primary/40 bg-primary/5",
             )}
           >
-            <div className="flex items-start gap-2">
-              <span className="mt-0.5 rounded border border-border bg-surface2 p-1 text-text-muted">
+            <div className="flex min-w-0 flex-1 basis-36 items-start gap-2">
+              <span className="mt-0.5 shrink-0 rounded border border-border bg-surface2 p-1 text-text-muted">
                 <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 <p
-                  className="truncate text-sm font-medium text-text"
+                  className="text-body font-medium text-text"
                   title={title}
                 >
                   {title}
                 </p>
                 {duplicateTitle ? (
-                  <p className="mt-1 break-all text-[11px] text-text-muted">
+                  <p className="mt-1 text-caption text-text-muted">
                     {t(
                       "characterChatSessions.sessionReference",
                       "Session {{id}}",
@@ -205,21 +206,19 @@ const CharacterSessionList = ({
                     )}
                   </p>
                 ) : null}
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
-                  {characterLabel ? (
-                    <span className="truncate">{characterLabel}</span>
-                  ) : null}
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
+                  {characterLabel ? <span>{characterLabel}</span> : null}
                   {updatedLabel ? (
                     <time
                       dateTime={updatedAt ?? undefined}
                       title={updatedAt ?? undefined}
                       className="inline-flex items-center gap-1"
                     >
-                      <Clock className="h-3 w-3" aria-hidden="true" />
+                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                       {updatedLabel}
                     </time>
                   ) : null}
-                  {topic ? <span className="truncate">{topic}</span> : null}
+                  {topic ? <span>{topic}</span> : null}
                   {messageCount != null ? (
                     <span>
                       {t(
@@ -232,40 +231,42 @@ const CharacterSessionList = ({
                   <span>{persistenceLabel}</span>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={isActive || !canResume}
-                onClick={() => {
-                  onSelectSession(session);
-                }}
-                aria-label={
-                  isActive
-                    ? t(
-                        "characterChatSessions.currentSessionAction",
-                        "Current {{title}}",
-                        {
-                          title: actionTitle,
-                        },
-                      )
-                    : t(
-                        "characterChatSessions.resumeSessionAction",
-                        "Resume {{title}}",
-                        {
-                          title: actionTitle,
-                        },
-                      )
-                }
-                className={cn(
-                  cockpitRailStyles.action,
-                  "shrink-0 px-2 py-1 text-[11px]",
-                  isActive && "cursor-default opacity-70",
-                )}
-              >
+            </div>
+            <button
+              type="button"
+              disabled={isActive || !canResume}
+              onClick={() => {
+                onSelectSession(session);
+              }}
+              aria-label={
+                isActive
+                  ? t(
+                      "characterChatSessions.currentSessionAction",
+                      "Current {{title}}",
+                      {
+                        title: actionTitle,
+                      },
+                    )
+                  : t(
+                      "characterChatSessions.resumeSessionAction",
+                      "Resume {{title}}",
+                      {
+                        title: actionTitle,
+                      },
+                    )
+              }
+              className={cn(
+                cockpitRailStyles.action,
+                "max-w-full justify-center [overflow-wrap:anywhere]",
+                isActive && "cursor-default opacity-70",
+              )}
+            >
+              <span className="min-w-0 text-caption">
                 {isActive
                   ? t("characterChatSessions.current", "Current")
                   : t("characterChatSessions.resume", "Resume")}
-              </button>
-            </div>
+              </span>
+            </button>
           </li>
         );
       })}
