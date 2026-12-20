@@ -13,7 +13,10 @@ vi.mock("react-i18next", () => ({
       defaultValueOrOptions?: string | { defaultValue?: string; [key: string]: unknown }
     ) => {
       if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
-      if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
+      if (defaultValueOrOptions?.defaultValue) {
+        return defaultValueOrOptions.defaultValue.replace(/{{(\w+)}}/g,
+          (_, name) => String(defaultValueOrOptions[name]))
+      }
       return key
     }
   })
@@ -68,6 +71,26 @@ const rowButton = (index: number) =>
   screen.getByRole("button", { name: `Open note Note ${index} title` })
 
 describe("NotesListPanel AX-03 keyboard access", () => {
+  it("reports absolute positions and the actual range on a short page", () => {
+    renderPanel({ page: 6, pageSize: 20, total: 1053 })
+    const rows = screen.getByTestId("notes-results-scroll").querySelectorAll('[role="listitem"]')
+    expect(rows[0]).toHaveAttribute("aria-posinset", "101")
+    expect(rows[2]).toHaveAttribute("aria-posinset", "103")
+    expect(rows[2]).toHaveAttribute("aria-setsize", "1053")
+    expect(screen.getByText("Showing 101-103 of 1053")).toBeInTheDocument()
+  })
+
+  it("keeps deferred rows reachable by End and bulk selection", () => {
+    const { props } = renderPanel({ notes: makeNotes(100), pageSize: 100, total: 1053 })
+    const first = screen.getByTestId("notes-open-button-n1")
+    const last = screen.getByTestId("notes-open-button-n100")
+    expect(last.closest('[role="listitem"]')).toHaveClass("[content-visibility:auto]")
+    fireEvent.keyDown(first, { key: "End" })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: "x" })
+    expect(props.onToggleBulkSelection).toHaveBeenCalledWith("n100", true, false)
+  })
+
   it("exposes the results as one Tab stop with row controls out of the Tab order", () => {
     renderPanel({ selectedId: "n2" })
 
