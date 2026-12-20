@@ -31,6 +31,22 @@ def extract_citation_ids(text: str) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+def qa_copy_key(text: str, ids: list[str]) -> tuple[str, tuple[str, ...]] | None:
+    """Match answer prose to its evidence row within one resolved passage map."""
+    if not ids or not all(re.fullmatch(r"P[1-9]\d*", key) for key in ids):
+        return None
+    suffix = CITATION_RUN.search(text)
+    if not suffix or suffix.end() != len(text):
+        return None
+    # A period after the preceding citation belongs to the previous sentence.
+    # Keep decimal points, case, internal punctuation and ordered evidence intact.
+    body = text[:suffix.start()].rstrip()
+    if body.startswith(". "):
+        body = body[2:].lstrip()
+    body = body.removesuffix(".")
+    return (body, tuple(ids)) if body else None
+
+
 def section_references(text: str) -> set[str]:
     """Collect literal evidence references, including malformed and passage-only IDs."""
     references = set(re.findall(r"\bE\d+(?:\.\d+)*\b", text))

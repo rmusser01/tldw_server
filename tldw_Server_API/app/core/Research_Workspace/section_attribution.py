@@ -101,8 +101,10 @@ def _context(
     }
 
 
-def _footnote_scope(section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any]) -> str:
-    """Require complete reference scope without interpreting titles as chapter names."""
+def _ancestors(
+    section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any],
+) -> list[tuple[dict[str, Any], tuple[int, int]]] | None:
+    """Only enclosing, acyclic navigation spans may supply structural context."""
     nodes, content = snapshot["nodes"], snapshot["content"]
     by_id = {item["id"]: item for item in nodes}
     current, visited, ancestors = node, {node["id"]}, []
@@ -110,14 +112,23 @@ def _footnote_scope(section: dict[str, Any], snapshot: dict[str, Any], node: dic
     while parent_id := current.get("parent_id"):
         parent = by_id.get(parent_id)
         if parent is None or parent_id in visited or parent.get("level", 1) >= current.get("level", 1):
-            return "unresolved"
+            return None
         parent_span = resolve_navigation_span(parent, nodes, snapshot.get("page_map"), len(content), content=content)
         if not parent_span or not parent_span[0] <= child_span[0] < child_span[1] <= parent_span[1]:
-            return "unresolved"
+            return None
         visited.add(parent_id)
-        ancestors.append(parent_span)
+        ancestors.append((parent, parent_span))
         current, child_span = parent, parent_span
-    for left, right in ancestors:
+    return ancestors
+
+
+def _footnote_scope(section: dict[str, Any], snapshot: dict[str, Any], node: dict[str, Any]) -> str:
+    """Require complete reference scope without interpreting titles as chapter names."""
+    ancestors = _ancestors(section, snapshot, node)
+    if ancestors is None:
+        return "unresolved"
+    content = snapshot["content"]
+    for _, (left, right) in ancestors:
         if (left < section["start_char"] and right == section["end_char"]
                 and _reference_start(content, left, section["start_char"]) is None):
             return "selected_scope"
@@ -260,6 +271,16 @@ def build_section_attribution_contexts(section: dict[str, Any], snapshot: dict[s
         cursor = right
     if cursor < end:
         contexts.append(_context(section, {}, snapshot, cursor, end, kind="unresolved"))
+    # A named contribution can inherit a chapter locator, never the parent's byline.
+    for context in contexts:
+        child = by_id.get(context["node_id"])
+        if not child or not child.get("parent_id") or context["type"] == "unresolved":
+            continue
+        parents = _ancestors(context, snapshot, child)
+        numbers = [m[1] for parent, _ in parents or []
+                   if (m := re.match(r"^(\d+)\.\s+", str(parent.get("title"))))]
+        if len(numbers) == 1 and not re.match(r"^\d+\.\s+", str(context["title"])):
+            context["chapter_number"] = numbers[0]
     # Preserve an explicit omission instead of silently offering a partial author map.
     if (
         sum(len(item["heading_quote"]) + sum(len(note["quote"]) for note in item["author_notes"])
@@ -283,7 +304,7 @@ def render_attribution_context(
     """Project attribution fields only; saved provenance IDs are not model citations."""
     prompt_fields = (
         "type", "title", "start_char", "end_char", "heading_start_char", "heading_end_char",
-        "heading_quote", "heading_truncated", "author_notes", "omitted",
+        "heading_quote", "heading_truncated", "author_notes", "omitted", "chapter_number",
     )
 
     def overlaps(item: dict[str, Any]) -> bool:

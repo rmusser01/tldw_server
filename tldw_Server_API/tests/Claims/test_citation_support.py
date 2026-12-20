@@ -470,16 +470,22 @@ async def test_total_deadline_preserves_completed_checks_and_cancels_remaining(m
 
 
 @given(
-    st.lists(st.binary(min_size=1, max_size=30), min_size=1, max_size=8),
+    st.binary(min_size=8 * 31, max_size=8 * 31),
+    st.integers(min_value=1, max_value=8),
     st.sampled_from([None, *range(9)]),
 )
-def test_splitter_preserves_every_nonwhitespace_character_and_offsets(samples, maximum):
+def test_splitter_preserves_every_nonwhitespace_character_and_offsets(samples, count, maximum):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
-    # Draw a whole part at once so long examples need no per-character draws.
+    # One bounded draw covers eight independently sized parts without nested list draws.
+    # Each block holds a length byte followed by up to 30 alphabet indices.
     alphabet = "abc XYZé🌙"
-    parts = ["".join(alphabet[value % len(alphabet)] for value in data) for data in samples]
-    parts = [part if part.strip() else "a" for part in parts]
+    parts = []
+    for start in range(0, 31 * count, 31):
+        size = 1 + samples[start] % 30
+        data = samples[start + 1:start + 1 + size]
+        part = "".join(alphabet[value % len(alphabet)] for value in data)
+        parts.append(part if part.strip() else "a")
     text = "\n\n".join(part + " [P1]" for part in parts)
     units = _units(text, maximum)
     assert maximum is None or len(units) <= maximum + 1
@@ -1967,3 +1973,119 @@ def test_table_checks_refresh_old_receipts_without_reusing_decimal_judgments():
     assert not compatible_finding("propositions-v36", "Revenue rose 2.3 percent.", {})
     assert compatible_finding("propositions-v36", "Access is free.", {})
     assert compatible_finding("propositions-v37", "Blue reached 10 on Monday.", evidence)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("source", "correct", "wrong"), [
+    ("WIC covers _50 percent_ of purchases.", "50 percent", "55 percent"),
+    ("The cost ranges from $85.1 to $120 billion.", "$85.1 billion", "$85.1 million"),
+    ("The reserve contains 440 million acres.", "440-million-acre", "440-thousand-acre"),
+    ("There were 2 .7 million reports.", "2.7 million", "27 million"),
+    ("The rule was proposed in 1960.", "1960 K-Percent Rule", "1961 K-Percent Rule"),
+    ("The budget is $1 billion.", "10. The budget is $1 billion", "10. The budget is $10 billion"),
+    ("|Area|Net<br>**($ Billions)**|Rate|\n|---|---|---|\n|Total|**35.4**|12%|",
+     "$35.4 billion", "$12 billion"),
+])
+async def test_pdf_quantity_checks_only_use_original_cited_units(source, correct, wrong):
+    for claim, status in [(correct, "supported"), (wrong, "unsupported")]:
+        result = await verify_cited_text(
+            f"{claim} [P1]", {"P1": {"text": source}}, provider="openai", model="test",
+            analyze_fn=lambda *a, **kw: response(),
+        )
+        assert result["findings"][0]["status"] == status
+        assert result["evidence"]["P1"]["text_sha256"] == hashlib.sha256(source.encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("source", "claim"), [
+    ("A grant of $85.1. A separate $120 billion fund.", "$85.1 billion"),
+    ("There were 2.7 million filings.", "2.7 billion filings"),
+    ("The period ends in 1960.", "1960 K units"),
+    ("Sales rose 12 percent.", "10.5 percent"),
+    ("The budget is $1 billion.", "10 million dollars"),
+    ("|Line|($ Billions)|\n|---|---|\n|A|17|\n\n|Line|Units|\n|---|---|\n|B|25|", "$25 billion"),
+])
+async def test_pdf_quantity_guard_never_transfers_scale_to_other_numbers(source, claim):
+    result = await verify_cited_text(
+        f"The proposal gives {claim}. [P1]", {"P1": {"text": source}}, provider="openai", model="test",
+        analyze_fn=lambda *a, **kw: response(),
+    )
+    assert result["findings"][0]["status"] == "unsupported"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["supported", "unsupported", "error"])
+async def test_duplicate_qa_verifies_one_copy_preserving_all_original_spans(status, monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support
+
+    calls = []
+
+    async def check(unit, *args, **kwargs):
+        calls.append(unit["text"])
+        return {**unit, "status": status if len(calls) == 1 else "contradicted", "reason": "decision"}
+
+    monkeypatch.setattr(citation_support, "_confirm_scope", check)
+    text = "Intro [P3]. Workers choose a representative [P1][P2].\n\nWorkers choose a representative. [P1] [P2]"
+    rows = await verify_cited_text(
+        text, {"P1": {"text": "Voice."}, "P2": {"text": "Choice."}},
+        provider="openai", model="test", analyze_fn=check,
+    )
+    assert len(calls) == 1
+    a, b, c = rows["findings"]
+    assert a["status"] == "not_checked"
+    assert b["status"] == c["status"] == status
+    assert b["id"] != c["id"] and b["end"] < c["start"]
+    assert all(row["text"] == text[row["start"]:row["end"]] for row in (a, b, c))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", [
+    "Workers may not choose. [P1]", "Workers may choose. [P2]", "Workers may choose? [P1]",
+    "Workers may choose. [P1][P2]", "Workers may choose only on Friday. [P1]",
+])
+async def test_different_qa_meaning_or_citations_stays_independent(other, monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support
+
+    calls = []
+
+    async def check(unit, *args, **kwargs):
+        calls.append(unit["text"])
+        return {**unit, "status": "supported" if len(calls) == 1 else "unsupported", "reason": "decision"}
+
+    monkeypatch.setattr(citation_support, "_confirm_scope", check)
+    report = await verify_cited_text(
+        "Workers may choose [P1].\n\n" + other, {"P1": {"text": "A"}, "P2": {"text": "B"}},
+        provider="openai", model="test", analyze_fn=check,
+    )
+    assert len(calls) == 2
+    assert report["verdict"] == "needs_revision"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_qa_timeout_keeps_both_copies_pending(monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support
+
+    calls = []
+
+    async def delayed(unit, *args, **kwargs):
+        calls.append(unit["text"])
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(citation_support, "_confirm_scope", delayed)
+    monkeypatch.setitem(citation_support.LIMITS, "total_timeout_seconds", 0.01)
+    text = "A rule applies [P1].\n\nA rule applies. [P1]"
+    result = await verify_cited_text(
+        text, {"P1": {"text": "A rule applies."}}, provider="test", model="test", analyze_fn=delayed,
+    )
+    assert len(calls) == 1
+    assert [r["reason"] for r in result["findings"]] == ["verification_deadline"] * 2
+    assert result["coverage"]["uncovered"] == 2
+
+
+def test_pdf_quantity_upgrade_refreshes_only_affected_old_receipts():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+
+    example = {"P1": {"text": "We received 2 .7 million reports."}}
+    assert not compatible_finding("propositions-v37", "2.7 million reports. [P1]", example)
+    assert compatible_finding("propositions-v38", "2.7 million reports. [P1]", example)
+    assert compatible_finding("propositions-v37", "The budget is $20 million. [P1]", {})

@@ -32,7 +32,7 @@ from .citation_protocol import (
 )
 from .citation_relationships import relationship_failure, relationship_guidance, tentative_requirement
 from .citation_scope_checks import scope_conflict, source_review
-from .citation_syntax import CITATION_RUN, extract_citation_ids
+from .citation_syntax import CITATION_RUN, extract_citation_ids, qa_copy_key
 from .claims_engine import (
     CITATION_CHECKS,
     NEGATION_TERM,
@@ -137,6 +137,9 @@ def _bound_chapter(context: str, start: int, end: int) -> str | None:
         return None
     if match := re.match(r"^(\d+)\.\s+", str(headings[0].get("title"))):
         return match[1]
+    number = headings[0].get("chapter_number")
+    if isinstance(number, str) and number.isdecimal():
+        return number
     return None
 
 
@@ -1029,12 +1032,25 @@ async def verify_cited_text(
     # Only server-owned, validated section checkpoints supply retained decisions.
     # Seed the result before starting tasks so even an immediate deadline preserves them.
     completed = dict(retained_findings or {})
+    # Only the decision is shared. Every occurrence keeps its own receipt and offsets.
+    leaders: dict[tuple[str, tuple[str, ...]], int] = {}
+    copies: dict[int, int] = {}
+    for index, unit in enumerate(units):
+        if index in completed or unit.get("limit") or index >= LIMITS["max_units"]:
+            continue
+        key = qa_copy_key(unit["text"], unit["evidence_ids"])
+        if key and (leader := leaders.setdefault(key, index)) != index:
+            copies[index] = leader
     tasks = {index: asyncio.create_task(check(index, unit)) for index, unit in enumerate(units)
-             if index not in completed}
+             if index not in completed and index not in copies}
     try:
         if tasks:
             await asyncio.wait(tasks.values(), timeout=LIMITS["total_timeout_seconds"])
         completed.update((index, task.result()) for index, task in tasks.items() if task.done())
+        for index, leader in copies.items():
+            if leader in completed:
+                decision = completed[leader]
+                completed[index] = {**units[index], "status": decision["status"], "reason": decision["reason"]}
     finally:
         for task in tasks.values():
             if not task.done():

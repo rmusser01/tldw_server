@@ -45,6 +45,11 @@ from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import (
     needs_scope_comparison,
     revised_scope,
 )
+from tldw_Server_API.app.core.Claims_Extraction.citation_quantities import (
+    COLUMN_DOLLARS,
+    extra_quantity,
+    numeric_copy,
+)
 from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN
 from tldw_Server_API.app.core.Claims_Extraction.extractor_registry import (
     extract_heuristic_claims_texts,
@@ -435,6 +440,34 @@ _UNIT_TABLE = re.compile(
     r"(?:[# *]*table [^\n|]{1,320}\n{1,2})?"
     r"(?P<header>\|[^\n]+\|\n)(?:\|[ :\-]+)+\|\n"
 )
+
+
+def _expand_dollar_columns(text: str) -> str:
+    """Bind a parenthesized dollar scale to its own column in one Markdown table."""
+    if "($" not in text:
+        return text
+    lines = text.split("\n")
+    scales: dict[int, str] = {}
+    width = 0
+    for index, line in enumerate(lines):
+        if not line.startswith("|") or not line.endswith("|"):
+            scales.clear()
+            continue
+        cells = line[1:-1].split("|")
+        if index + 1 < len(lines) and re.fullmatch(r"(?:\|[ :\-]+)+\|", lines[index + 1]):
+            width = line.count("|")
+            scales = {i: match[1] for i, cell in enumerate(cells)
+                      if (match := COLUMN_DOLLARS.search(cell.strip(" \t*_")))}
+            if lines[index + 1].count("|") != width:
+                scales.clear()
+        elif line.count("|") != width:
+            scales.clear()
+        elif scales:
+            for column, unit in scales.items():
+                if amount := _DOLLAR_CELL.fullmatch(cells[column].strip(" \t*_")):
+                    cells[column] = _scaled_amount(amount[1], unit)
+            lines[index] = "|" + "|".join(cells) + "|"
+    return "\n".join(lines)
 
 
 def _expand_unit_tables(text: str) -> str:
@@ -1606,6 +1639,7 @@ class HybridClaimVerifier:
             or (nums_dates["numbers"] and numeric_precision_mode in {"strict", "academic"})
             or (self._strict_citation_support and (
                 re.search(r"\$\s*\d", claim_text)
+                or extra_quantity(claim_text)
                 or (nums_dates["numbers"] and any("|" in doc.content for doc in candidate_docs))
             ))
         )
@@ -1616,6 +1650,8 @@ class HybridClaimVerifier:
                 numeric_text = CITATION_RUN.sub(" ", claim_text) if self._strict_citation_support else claim_text
                 numeric_docs = candidate_docs
                 if self._strict_citation_support:
+                    numeric_text = numeric_copy(numeric_text, claim=True)
+                    numeric_docs = [replace(doc, content=numeric_copy(doc.content)) for doc in candidate_docs]
                     # Only a locator matching the bound heading is metadata. Never
                     # add chapter numbers to the set of evidence for quantities.
                     chapters = {doc.metadata.get("bound_chapter") for doc in candidate_docs}
@@ -1636,7 +1672,7 @@ class HybridClaimVerifier:
                                         for doc in numeric_docs]
                     if "|" in source:
                         expanded = [
-                            replace(doc, content=_expand_unit_tables(_expand_dollar_rows(doc.content)))
+                            replace(doc, content=_expand_unit_tables(_expand_dollar_rows(_expand_dollar_columns(doc.content))))
                             for doc in numeric_docs
                         ]
                         if any(a.content != b.content for a, b in zip(expanded, numeric_docs)):

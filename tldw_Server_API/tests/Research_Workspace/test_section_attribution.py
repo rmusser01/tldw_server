@@ -676,3 +676,17 @@ def test_run_in_byline_requires_unique_contribution_heading(line, resolved):
     if resolved:
         assert author_at("Ada Example", "The first contributor's final sentence.", source, contexts)
         assert not author_at("Bert A. Sample", "The first contributor's final sentence.", source, contexts)
+
+
+def test_nested_chapter_number_does_not_lend_the_parent_byline():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _bound_chapter
+    from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import _attribution_context
+
+    section, snapshot = fixture()
+    start = snapshot["content"].index("The agency should change.")
+    end = start + len("The agency should change.")
+    contexts = module().build_section_attribution_contexts(section, snapshot)
+    for context in (module().render_attribution_context(contexts, start, end),
+                    _attribution_context(snapshot, {"id": "source1", "media_id": 7}, start, end)):
+        assert _bound_chapter(context, start, end) == "1"
+        assert "Bert Sample" in context and "Volume Editor" not in context

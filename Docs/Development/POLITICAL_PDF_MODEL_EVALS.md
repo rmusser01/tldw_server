@@ -12,6 +12,10 @@ The [actor and scope review](POLITICAL_PDF_LUNA_ROLES_20261217.md) follows up on
 
 The [December 20 v37 walkthrough](POLITICAL_PDF_LUNA_V37_20261220.md) reports one fresh run across all 230 controls, recovery after a server interruption, and a source review of 98 findings. It distinguishes matching citation locations from support for the associated statements.
 
+The [quantity and repeated QA cases](../../Helper_Scripts/Evals/configs/political_pdf_quantities_qa.v1.json) add a separate panel of 20 cases. Set `verification_regressions.path` to that file and `verification_regressions.sha256` to `58ef61fbcef887914c08dcae6f3b6bf1130b23033414de3abddfa3663b0df3fb`. Run `source,verification_regressions` in a fresh directory. Report these ten pairs separately from the frozen 230. Each pair uses an identical passage for a supported statement and a distortion. Four cases repeat the statement in answer and evidence-row form, giving 24 findings. Labels await human review.
+
+In strict verification, `duplicate_groups` counts statements repeated with the same ordered passage IDs within one answer. A terminal period and spacing before the citations can differ. Check `conflicting_groups` for disagreements. Any conflicting group invalidates the receipt in the evaluation. Identical rejections still count as consistent, so also inspect whether the evidence supports each rejected statement. Review incomplete checks separately.
+
 ## Prepare a local configuration
 
 Run commands from the repository root with the project's installed environment:

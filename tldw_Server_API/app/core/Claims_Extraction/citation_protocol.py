@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from .citation_quantities import quantity_revision
 from .citation_relationships import (
     proposal_guidance,
     relationship_guidance,
@@ -14,7 +15,7 @@ from .citation_relationships import (
 from .citation_scope_checks import scope_conflict, source_review
 from .citation_syntax import CITATION_RUN
 
-SUPPORT_PROTOCOL = "propositions-v37"
+SUPPORT_PROTOCOL = "propositions-v38"
 _OPEN_LIST = re.compile(r"\b(?:and|or|including)(?: other)?\s*$", re.I)
 JOINED_RATE = re.compile(r"(\$\s*\d[\d,.]*\s+(?:thousand|million|billion|trillion))per(?=-year\b)", re.I)
 _BACKWARD_REJECTION = r"\b(?:this|that) (?:claim|argument|assertion) is (?:false|wrong|incorrect)\s*:"
@@ -167,6 +168,10 @@ def compatible_finding(protocol: str | None, text: str, cited: Mapping[str, Any]
     if protocol == SUPPORT_PROTOCOL:
         return True
     passages = [row.get("text") or "" for row in (cited or {}).values()]
+    if quantity_revision(CITATION_RUN.sub(" ", text), passages):
+        return False
+    if protocol == "propositions-v37":
+        return True
     if any("|" in passage for passage in passages) or re.search(r"\d\.\d", CITATION_RUN.sub(" ", text)) or any(
         re.search(r"\d\.\d", passage) for passage in passages
     ):

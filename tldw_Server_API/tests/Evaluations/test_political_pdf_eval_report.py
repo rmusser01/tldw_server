@@ -1086,3 +1086,21 @@ def test_luna_evaluation_requires_production_reasoning_receipt():
     assert not verification_metrics(*args)["integrity_valid"]
     receipt["context"].update(reasoning_effort="medium", max_completion_tokens=16384)
     assert verification_metrics(*args)["integrity_valid"]
+
+
+@pytest.mark.parametrize("second,conflicts", [("unsupported", 0), ("contradicted", 1)])
+def test_duplicate_qa_report_detects_inconsistent_rejections(second, conflicts):
+    from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
+
+    a, b = "An exception applies [P1]", "An exception applies. [P1]"
+    text = a + ".\n\n" + b
+    result = _strict_report(text, "unsupported")
+    first = result["findings"][0]
+    first.update(text=a, end=len(a))
+    result["findings"].append({**first, "id": "C2", "start": len(a) + 3,
+                                "end": len(text), "text": b, "status": second})
+    result["coverage"].update(total=2, evaluated=2)
+    metrics = verification_metrics(result, text, {"P1": "Exact source."})
+    assert metrics["duplicate_groups"] == 1
+    assert metrics["conflicting_groups"] == conflicts
+    assert metrics["integrity_valid"] is (not conflicts)

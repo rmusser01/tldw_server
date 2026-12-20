@@ -543,3 +543,35 @@ def test_role_controls_keep_evidence_fixed_and_change_only_the_claim(runner_modu
     assert missing["evidence"][0]["quote"] == complete["evidence"][1]["quote"]
     assert "export finance" in complete["evidence"][0]["quote"]
     assert "export finance" not in missing["evidence"][0]["quote"]
+
+
+def test_quantity_and_duplicate_qa_controls_keep_pairs_and_occurrences(runner_module):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+    from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import qa_copy_key
+
+    path = CONFIGS / "political_pdf_quantities_qa.v1.json"
+    cases, _ = runner_module.load_verification_regressions({
+        "source": {"sha256": SOURCE_SHA256},
+        "verification_regressions": {
+            "path": str(path), "sha256": "58ef61fbcef887914c08dcae6f3b6bf1130b23033414de3abddfa3663b0df3fb",
+        },
+    })
+    assert len(cases) == 20
+    copies = 0
+    for yes, no in zip(cases[::2], cases[1::2]):
+        assert yes["id"].removesuffix("-exact") == no["id"].removesuffix("-changed")
+        assert yes["evidence"] == no["evidence"]
+        assert yes["expected_statuses"] == ["supported"]
+        assert no["expected_statuses"] == ["unsupported", "contradicted"]
+        keys = []
+        for item in (yes, no):
+            units = _units(item["text"])
+            repeated = item["id"].startswith("duplicate-")
+            assert len(units) == (2 if repeated else 1)
+            copies += int(repeated)
+            assert all(unit["evidence_ids"] == ["P1"] for unit in units)
+            key, = {qa_copy_key(unit["text"], unit["evidence_ids"]) for unit in units}
+            assert key is not None
+            keys.append(key)
+        assert keys[0] != keys[1]
+    assert copies == 4

@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN, extract_citation_ids
+from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import CITATION_RUN, extract_citation_ids, qa_copy_key
 from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage import overview_coverage
 
 _IDENTITY = ("stage", "case_id", "model_key", "context", "mode")
@@ -219,6 +219,7 @@ def verification_metrics(report: Any, text: str, evidence: dict[str, str], *, ex
     if expected_identity is not None:
         valid &= (report.get("provider"), report.get("model")) == expected_identity
     previous_end, ids = 0, set()
+    groups: dict[tuple[str, tuple[str, ...]], list[str]] = {}
     for finding in findings:
         if not isinstance(finding, dict):
             valid = False
@@ -236,10 +237,17 @@ def verification_metrics(report: Any, text: str, evidence: dict[str, str], *, ex
             counts[status] += 1
         valid_citations = isinstance(cited, list) and all(isinstance(value, str) for value in cited)
         valid &= valid_citations
+        if valid_citations and isinstance(finding.get("text"), str) and isinstance(status, str):
+            if group := qa_copy_key(finding["text"], cited):
+                groups.setdefault(group, []).append(status)
         literal_ids = extract_citation_ids(finding.get("text", "") if isinstance(finding.get("text"), str) else "")
         valid &= cited == list(dict.fromkeys(literal_ids)) or (status in ("error", "not_checked") and cited == [])
         if status in ("supported", "unsupported", "contradicted"):
             valid &= bool(cited) and valid_citations and all(value in evidence and value in recorded_evidence for value in cited)
+    conflicts = sum(len(set(values)) > 1 for values in groups.values())
+    result.update(duplicate_groups=sum(len(values) > 1 for values in groups.values()),
+                  conflicting_groups=conflicts)
+    valid &= conflicts == 0
     valid &= not any(character.isalnum() for character in text[previous_end:])
     for identifier, item in recorded_evidence.items():
         valid &= isinstance(item, dict) and identifier in evidence and item.get("text_sha256") == hashlib.sha256(evidence.get(identifier, "").encode()).hexdigest()
@@ -556,12 +564,13 @@ def _markdown(report: dict) -> str:
     claim_rows = [(op, row, checks) for op, row, checks in strict_rows
                   if isinstance(checks, dict) and "expected_reports" not in checks]
     if claim_rows:
-        lines.extend(["", "## Strict verification", "", "| Operation | Attempt | Receipt valid | Automated verdict | Evaluated / total | Supported | Uncovered |", "| --- | ---: | --- | --- | --- | ---: | ---: |"])
+        lines.extend(["", "## Strict verification", "", "| Operation | Attempt | Receipt valid | Automated verdict | Evaluated / total | Supported | Uncovered | Duplicate groups | Conflicting groups |", "| --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: |"])
         for op, row, checks in claim_rows:
             coverage = checks.get("coverage", {})
             lines.append("| " + " | ".join(cell(value) for value in (op["operation_id"], row["attempt"],
                 checks.get("integrity_valid"), checks.get("verdict"), f"{coverage.get('evaluated', '?')} / {coverage.get('total', '?')}",
-                coverage.get("supported"), coverage.get("uncovered"))) + " |")
+                coverage.get("supported"), coverage.get("uncovered"), checks.get("duplicate_groups"),
+                checks.get("conflicting_groups"))) + " |")
     regressions = [(op, row) for op in report["operations"] if op["stage"] == "verification_regression" for row in op["attempts"]]
     if regressions:
         lines.extend(["", "## Source-audited regression expectations", "", "These are agent-authored source regressions, not human labels or a calibrated accuracy benchmark.", "", "| Operation | Expected statuses | Observed statuses | Expectation met |", "| --- | --- | --- | --- |"])
