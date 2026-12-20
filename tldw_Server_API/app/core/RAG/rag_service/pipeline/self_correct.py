@@ -166,6 +166,9 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                         retrieval_config = up.RetrievalConfig(
                             max_results=state.retrieval_top_k,
                             min_score=state.retrieval_min_score,
+                            workspace_vector_scope=state.workspace_id is not None and rcfg.scope.include_media_ids is not None,
+                            vector_selection=state.vector_selection,
+                            hybrid_alpha=state.hybrid_alpha,
                             use_fts=(state.retrieval_search_mode in ["fts", "hybrid"]),
                             use_vector=(state.retrieval_search_mode in ["vector", "hybrid"]),
                             include_metadata=True,
@@ -185,6 +188,8 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             source_failures=state.source_failures,
                             index_namespace=state.retrieval_index_namespace,
                             retrieval_plan=state.retrieval_plan_for(rewritten_query),
+                            allowed_media_ids=rcfg.scope.include_media_ids,
+                            allowed_note_ids=rcfg.scope.include_note_ids,
                         )
 
                         if new_docs:

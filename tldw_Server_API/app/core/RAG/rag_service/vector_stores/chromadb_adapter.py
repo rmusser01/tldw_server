@@ -7,15 +7,21 @@ the existing ChromaDBManager functionality.
 
 import asyncio
 import re
-from collections.abc import Sequence, Sized
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence, Sized
+from contextlib import contextmanager, nullcontext
 from typing import Any, Literal, Optional, cast
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_vector_proof import page_size
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import (
+    VectorSearchChanged,
+    VectorSearchSnapshot,
+    VectorSearchUnavailable,
+    VectorSpace,
+    page_size,
+)
 from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
@@ -384,13 +390,94 @@ class ChromaDBAdapter(VectorStoreAdapter):
             data = {**data, "embeddings": rows}
         return {"items": vector_page_items(data), "total": total}
 
+    @contextmanager
+    def _search_session(self, allowed_ids: tuple[int, ...]) -> Iterator[tuple[Any, VectorSearchSnapshot]]:
+        """Resolve the native collection and its live receipts under one owner guard."""
+        if not allowed_ids or any(type(mid) is not int or mid <= 0 for mid in allowed_ids):
+            raise VectorSearchUnavailable("media_vector_selection_invalid")
+        ids = sorted(set(allowed_ids))
+        try:
+            owner = validate_user_id(self.config.user_id)
+            access = (
+                nullcontext(self._require_manager()) if self._initialized
+                else ChromaDBManager.existing_media_writer(owner, self._embedding_config())
+            )
+            with access as manager:
+                if manager is None or manager.user_id != owner or not manager.is_persistent:
+                    raise VectorSearchUnavailable("media_vector_store_unavailable")
+                with manager.storage_access():
+                    name = publication.media_embedding_collection(owner)
+                    collection = manager.get_existing_collection_strict(name)
+                    proofs = publication.read_session_proofs(manager, str(collection.id), ids)
+                    if collection.name != name or proofs.keys() != set(ids):
+                        raise VectorSearchUnavailable("media_vector_proof_unavailable")
+                    generations = tuple(proofs[mid] for mid in ids)
+                    spaces = {VectorSpace.from_proof(receipt) for receipt in generations}
+                    if len(spaces) != 1:
+                        raise VectorSearchUnavailable("media_vector_space_mixed")
+                    yield collection, VectorSearchSnapshot(owner, tuple(ids), generations, spaces.pop())
+        except VectorSearchUnavailable:
+            raise
+        except Exception:  # noqa: BLE001 - native errors may disclose private rows.
+            raise VectorSearchUnavailable("media_vector_search_unavailable") from None
+
+    async def vector_search_snapshot(self, allowed_ids: tuple[int, ...]) -> VectorSearchSnapshot:
+        """Release storage before the caller performs asynchronous query embedding."""
+        def read() -> VectorSearchSnapshot:
+            with self._search_session(allowed_ids) as (_, snapshot):
+                return snapshot
+
+        return await asyncio.to_thread(read)
+
+    def _scoped_search(
+        self,
+        collection_name: str,
+        query_vector: list[float],
+        k: int,
+        caller_filter: Optional[dict[str, Any]],
+        include_metadata: bool,
+        snapshot: VectorSearchSnapshot,
+    ) -> list[VectorSearchResult]:
+        """Recheck every pass and rank only selected rows before releasing storage."""
+        with self._search_session(snapshot.allowed_ids) as (collection, current):
+            if collection_name != collection.name or snapshot.owner != current.owner:
+                raise VectorSearchUnavailable("media_vector_scope_invalid")
+            if snapshot != current:
+                raise VectorSearchChanged("media_vector_snapshot_changed")
+
+            counts = {str(p.media_id): p.chunks for p in current.generations}
+            scope = {"media_id": {"$in": list(counts)}}
+            rows = collection.query(
+                query_embeddings=[current.space.query_vector(query_vector)],
+                n_results=k,
+                where={"$and": [scope, caller_filter]} if caller_filter else scope,
+                include=["documents", "metadatas", "distances"],
+            )
+            results = []
+            for key, text, metadata, distance in zip(
+                rows["ids"][0], rows["documents"][0], rows["metadatas"][0], rows["distances"][0], strict=True,
+            ):
+                mid, index = metadata["media_id"], metadata["chunk_index"]
+                if (
+                    mid not in counts or type(index) is not int or not 0 <= index < counts[mid]
+                    or key != f"media_{mid}_chunk_{index}"
+                ):
+                    raise VectorSearchUnavailable("media_vector_result_invalid")
+                results.append(VectorSearchResult(
+                    id=key, content=text, metadata=metadata if include_metadata else {},
+                    score=1.0 - distance, distance=distance,
+                ))
+            return results
+
     async def search(
         self,
         collection_name: str,
         query_vector: list[float],
         k: int = 10,
         filter: Optional[dict[str, Any]] = None,
-        include_metadata: bool = True
+        include_metadata: bool = True,
+        *,
+        snapshot: VectorSearchSnapshot | None = None,
     ) -> list[VectorSearchResult]:
         """
         Search for similar vectors in ChromaDB collection.
@@ -401,10 +488,15 @@ class ChromaDBAdapter(VectorStoreAdapter):
             k: Number of results to return
             filter: Optional metadata filters
             include_metadata: Whether to include metadata in results
+            snapshot: Required generation binding for scoped Media queries
 
         Returns:
             List of search results ordered by similarity
         """
+        if snapshot is not None:
+            return await asyncio.to_thread(
+                self._scoped_search, collection_name, query_vector, k, filter, include_metadata, snapshot,
+            )
         if not self._initialized:
             await self.initialize()
 

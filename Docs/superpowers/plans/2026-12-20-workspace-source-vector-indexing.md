@@ -19,7 +19,7 @@ Do not change ADR-022 or activate ADR-060.
 ## Global Constraints
 
 - TASK-12020.45. Stage 1 **Complete**; Stage 2 **In Progress**; later stages **Not Started**.
-  Tasks 1 and 2 are authorized. Update using backlog-py and record each checkpoint,
+  Tasks 1 through 3 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
 - Paths below: A = `tldw_Server_API/app`, T = `tldw_Server_API/tests`,
@@ -157,21 +157,28 @@ with replace_media=False, checking both affected and sibling proof.
 
 ### Task 3: Bind query embedding to search (finding 5)
 
-**Files:** A/core/RAG/rag_service/{database_retrievers,vector_stores/chromadb_adapter,cache_invalidation}.py;
-new T/RAG/test_workspace_vector_generation_search.py.
+**Files:** A/core/RAG/rag_service/{database_retrievers,vector_stores/chromadb_adapter,hyde,vector_search_space}.py,
+pipeline/{scope,query_prep,retrieval,run_state,self_correct,processing}.py,
+A/core/DB_Management/media_vector_{proof,publication}.py and corresponding
+Embeddings tests; T/RAG/test_workspace_vector_{generation_search,search_space,search_pipeline}.py.
+T/RAG_NEW/unit/test_rag_pipeline_types.py: preserve the existing evaluation query
+embedder as a runtime-only exception, not a new public request field.
+Carry verified route facts forward from publication. The existing explicit-selection
+cache bypass precedes retrieval, so protect it and the request's secondary passes
+instead of invalidating unrelated owners' caches.
 
-- [ ] Pause query embedding, replace with another equal-dimensional model,
+- [x] Pause query embedding, replace with another equal-dimensional model,
   then resume. Test mixed selection, stale cache hit, deletion between
   search passes, unavailable proof and sibling exclusion. Run red.
-- [ ] Produce `VectorSearchSnapshot(owner, allowed_ids, generations, space)`
+- [x] Produce `VectorSearchSnapshot(owner, allowed_ids, generations, space)`
   from Task 2. Release the guard before embedding. Pass the snapshot into
   the Chroma adapter; compare model space and generations under the search guard
   and query before releasing that same synchronous storage session off-loop.
   Bind cache reads and writes to the snapshot. Reject mixed
   spaces; permit one bounded compatible retry only. Preserve other stores.
-- [ ] Run green including T/RAG/test_restricted_postgres_media_retrieval.py.
+- [x] Run green including T/RAG/test_restricted_postgres_media_retrieval.py.
   Check FTS independence and vector-only misses without lexical fallback.
-- [ ] Commit: `Keep scoped vector searches within one compatible generation set`.
+- [x] Commit: `Keep scoped vector searches within one compatible generation set`.
 
 ## Stage 3: Execution authority
 

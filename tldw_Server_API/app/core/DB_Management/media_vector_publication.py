@@ -490,6 +490,17 @@ def invalidate_media_proofs(manager: Any, media_ids: set[int] | None = None) -> 
             db.executemany("DELETE FROM media_vector_proof WHERE media=?", ((mid,) for mid in media_ids))
 
 
+def _journal_exists(journal: Path) -> bool:
+    """Only genuine absence is equivalent to an empty journal."""
+    try:
+        mode = journal.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+    return True
+
+
 def read_proofs(
     owner: str,
     media_ids: Iterable[int],
@@ -507,13 +518,8 @@ def read_proofs(
 
         config = _user_embedding_config()
     path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=config["USER_DB_BASE_DIR"])
-    journal = journal_path(path)
-    try:
-        mode = journal.lstat().st_mode
-    except FileNotFoundError:
+    if not _journal_exists(journal_path(path)):
         return {}
-    if not stat.S_ISREG(mode):
-        raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
     ids = list(dict.fromkeys(media_ids))
     if not ids:
         return {}
@@ -522,27 +528,36 @@ def read_proofs(
     except FileNotFoundError:
         recover_media_publication(path)
         return {}
-    result = {}
     with ChromaDBManager(owner, config, existing_only=True) as manager, manager.storage_access():
         identity = manager.client.validate(media_embedding_collection(owner))
-        with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
-            if not identity or db.execute("PRAGMA user_version").fetchone()[0] != 2:
-                return {}
-            for batch in _pages(ids, _BATCH):
-                placeholders = ",".join("?" for _ in batch)
-                for mid, generation, data in db.execute(
-                    "SELECT p.media, p.generation, v.data FROM published p JOIN media_vector_proof v "
-                    f"ON p.media=v.media WHERE p.media IN ({placeholders}) AND p.tombstone=0",  # nosec B608
-                    batch,
+        return read_session_proofs(manager, identity, ids)
+
+
+def read_session_proofs(manager: Any, identity: str | None, ids: list[int]) -> dict[int, VectorProof]:
+    """Read the journal for the collection resolved under the caller's storage_access."""
+    journal = journal_path(manager.user_chroma_path)
+    if not identity or not _journal_exists(journal):
+        return {}
+    result = {}
+    with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+            return {}
+        for batch in _pages(ids, _BATCH):
+            placeholders = ",".join("?" for _ in batch)
+            for mid, generation, chunks, data in db.execute(
+                "SELECT p.media, p.generation, p.chunks, v.data FROM published p JOIN media_vector_proof v "
+                f"ON p.media=v.media WHERE p.media IN ({placeholders}) AND p.tombstone=0",  # nosec B608
+                batch,
+            ):
+                proof = VectorProof(**json.loads(data))
+                if (
+                    proof.valid is True
+                    and proof.collection_id == identity
+                    and proof.media_id == mid
+                    and proof.generation == generation
+                    and proof.chunks == chunks > 0
                 ):
-                    proof = VectorProof(**json.loads(data))
-                    if (
-                        proof.valid
-                        and proof.collection_id == identity
-                        and proof.media_id == mid
-                        and proof.generation == generation
-                    ):
-                        result[mid] = proof
+                    result[mid] = proof
     return result
 
 

@@ -17,13 +17,13 @@ import threading
 import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Awaitable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
-from collections import OrderedDict
 
 from loguru import logger
 
@@ -36,8 +36,6 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
-from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
@@ -54,6 +52,13 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     append_sqlite_media_visibility,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import (
+    VectorSearchChanged,
+    VectorSearchSnapshot,
+    VectorSearchUnavailable,
+)
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_from_config,
     _embedding_model_spec_from_config,
@@ -67,8 +72,10 @@ from tldw_Server_API.app.core.testing import is_production_like_env
 from .hyde import _embed_texts_via_runtime
 from .retrieval_plan import RetrievalPlan
 from .types import DataSource, Document
-from .utils import get_float_env as _get_float_env, normalize_scores as _normalize_scores
+from .utils import get_float_env as _get_float_env
+from .utils import normalize_scores as _normalize_scores
 from .vector_stores import (
+    ChromaDBAdapter,
     VectorStoreAdapter,
     create_from_settings_for_user,
 )
@@ -104,8 +111,9 @@ def reset_late_chunker() -> None:
 # Query-embedding memoization: the same query text is embedded up to 4x per
 # pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
 # across requests. Bounded, lock-guarded process LRU keyed on
-# (provider, model_id, base_url, dimension, text digest).
-_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str, str, str, str], Any]" = OrderedDict()
+# (provider, model_id, base_url, dimension, text digest, selected generation set).
+_QueryEmbeddingKey = tuple[str, str, str, str, str, VectorSearchSnapshot | None]
+_QUERY_EMBEDDING_CACHE: OrderedDict[_QueryEmbeddingKey, Any] = OrderedDict()
 _QUERY_EMBEDDING_CACHE_LOCK = threading.Lock()
 _QUERY_EMBEDDING_CACHE_MAX = 128
 
@@ -129,7 +137,8 @@ def _query_embedding_cache_key(
     provider: Any = None,
     base_url: Any = None,
     dimension: Any = None,
-) -> tuple[str, str, str, str, str]:
+    snapshot: VectorSearchSnapshot | None = None,
+) -> _QueryEmbeddingKey:
     import hashlib
 
     return (
@@ -138,6 +147,7 @@ def _query_embedding_cache_key(
         str(base_url or "").strip(),
         str(dimension if dimension is not None else "").strip(),
         hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        snapshot,
     )
 
 
@@ -148,6 +158,7 @@ def get_cached_query_embedding(
     provider: Any = None,
     base_url: Any = None,
     dimension: Any = None,
+    snapshot: VectorSearchSnapshot | None = None,
 ) -> Any | None:
     key = _query_embedding_cache_key(
         text,
@@ -155,6 +166,7 @@ def get_cached_query_embedding(
         provider=provider,
         base_url=base_url,
         dimension=dimension,
+        snapshot=snapshot,
     )
     with _QUERY_EMBEDDING_CACHE_LOCK:
         if key in _QUERY_EMBEDDING_CACHE:
@@ -171,6 +183,7 @@ def put_cached_query_embedding(
     provider: Any = None,
     base_url: Any = None,
     dimension: Any = None,
+    snapshot: VectorSearchSnapshot | None = None,
 ) -> None:
     key = _query_embedding_cache_key(
         text,
@@ -178,6 +191,7 @@ def put_cached_query_embedding(
         provider=provider,
         base_url=base_url,
         dimension=dimension,
+        snapshot=snapshot,
     )
     stored = _copy_query_embedding(vector)
     with _QUERY_EMBEDDING_CACHE_LOCK:
@@ -662,6 +676,18 @@ def _apply_location_metadata(document: Document) -> None:
 
 
 @dataclass
+class VectorSelection:
+    """Request-local generation pin shared by all query variants."""
+
+    snapshot: VectorSearchSnapshot | None = None
+
+    def check(self, current: VectorSearchSnapshot) -> None:
+        """Reject a different generation even if its route is compatible."""
+        if self.snapshot is not None and self.snapshot != current:
+            raise VectorSearchUnavailable("media_vector_selection_changed")
+
+
+@dataclass
 class RetrievalConfig:
     """Configuration for database retrieval."""
 
@@ -685,6 +711,8 @@ class RetrievalConfig:
     require_existing_index: bool = False
     hybrid_alpha: float = 0.7
     query_vector: list[float] | None = None
+    workspace_vector_scope: bool = False
+    vector_selection: VectorSelection | None = None
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -2357,6 +2385,42 @@ class MediaDBRetriever(BaseRetriever):
             )
         return None
 
+    def _uses_selected_chroma(self, allowed_media_ids: Any) -> bool:
+        """Include a missing store so a scoped vector miss cannot masquerade as FTS."""
+        return (
+            not self.config.require_existing_index
+            and (self.config.workspace_vector_scope or allowed_media_ids is not None)
+            and (self.vector_store is None or isinstance(self.vector_store, ChromaDBAdapter))
+        )
+
+    @staticmethod
+    def _selected_vector_ids(value: Any) -> tuple[int, ...]:
+        """Normalize the entire selection or fail closed; never drop a bad ID."""
+        if not isinstance(value, (tuple, list)) or not value:
+            raise VectorSearchUnavailable("media_vector_selection_invalid")
+        ids = set()
+        for item in value:
+            if isinstance(item, str) and item.isascii() and item.isdecimal():
+                item = int(item)
+            if type(item) is not int or item <= 0:
+                raise VectorSearchUnavailable("media_vector_selection_invalid")
+            ids.add(item)
+        return tuple(sorted(ids))
+
+    @staticmethod
+    def _selected_vector_model(snapshot: VectorSearchSnapshot, config: dict[str, Any] | None = None) -> str:
+        """Verify the actual configured route, not just the requested model name."""
+        from .vector_search_space import model_override, resolve_vector_space
+
+        if config is None:
+            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+
+            config = get_embedding_config()
+        space = snapshot.space
+        if resolve_vector_space(config, space.provider, space.model, space.dimensions) != space:
+            raise VectorSearchUnavailable("media_vector_route_changed")
+        return model_override(space)
+
     async def _memoized_query_embedding(
         self,
         query: str,
@@ -2364,6 +2428,7 @@ class MediaDBRetriever(BaseRetriever):
         user_app_config: Any,
         model_id_override: Any,
         credential_runtime: Any = None,
+        snapshot: VectorSearchSnapshot | None = None,
     ) -> list[Any]:
         """The query's embedding, served from the process-wide memo when it has one.
 
@@ -2380,6 +2445,7 @@ class MediaDBRetriever(BaseRetriever):
                 user_app_config,
                 credential_runtime=credential_runtime,
                 model_id_override=model_id_override,
+                cache_scope_sensitive=snapshot is not None,
             )
 
         if credential_runtime is not None:
@@ -2394,6 +2460,7 @@ class MediaDBRetriever(BaseRetriever):
             provider=provider,
             base_url=base_url,
             dimension=dimension,
+            snapshot=snapshot,
         )
         if cached_vector is not None:
             # The memo must not outlive an admin denial: check the policy the runtime would apply before its cache.
@@ -2405,6 +2472,9 @@ class MediaDBRetriever(BaseRetriever):
                 _refuse_admin_denied_provider(canonical, f"{canonical}:{model}" if model else None)
             return [cached_vector]
         embeddings = await embed()
+        if snapshot is not None and embeddings:
+            self._selected_vector_model(snapshot)
+            embeddings = [snapshot.space.query_vector(embeddings[0])]
         if embeddings and embeddings[0]:
             put_cached_query_embedding(
                 query,
@@ -2413,6 +2483,7 @@ class MediaDBRetriever(BaseRetriever):
                 provider=provider,
                 base_url=base_url,
                 dimension=dimension,
+                snapshot=snapshot,
             )
         return embeddings
 
@@ -2431,20 +2502,43 @@ class MediaDBRetriever(BaseRetriever):
         """
         allow_fts_fallback = kwargs.pop("allow_fts_fallback", True)
         vector_store = self.vector_store
+        selected = self._uses_selected_chroma(kwargs.get("allowed_media_ids"))
         if vector_store is None:
+            if selected:
+                return []
             logger.warning("Vector store not initialized, falling back to FTS")
             return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
+
+        scoped_store = vector_store if selected and isinstance(vector_store, ChromaDBAdapter) else None
+        snapshot: VectorSearchSnapshot | None = None
+        selection = self.config.vector_selection
 
         def _finalize_docs(documents: list[Document]) -> list[Document]:
             for doc in documents:
                 _apply_location_metadata(doc)
+            if snapshot is not None and selection is not None:
+                # Check and pin without yielding: a concurrent variant may have finished first.
+                selection.check(snapshot)
+                selection.snapshot = snapshot
             return documents
 
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
             provided_vector = kwargs.get("query_vector", self.config.query_vector)
-            # Initialize vector store if needed
-            if not vector_store._initialized:
+            if scoped_store is not None:
+                # No caller-supplied vector carries a verified route or generation.
+                if provided_vector is not None or kwargs.get("index_namespace") not in (
+                    None, "", f"user_{self.user_id}_media_embeddings"
+                ):
+                    return []
+                ids = self._selected_vector_ids(kwargs.get("allowed_media_ids"))
+                kwargs["allowed_media_ids"] = ids
+                snapshot = await scoped_store.vector_search_snapshot(ids)
+                if snapshot.owner != str(self.user_id) or snapshot.allowed_ids != ids:
+                    return []
+                if selection is not None:
+                    selection.check(snapshot)
+            elif not vector_store._initialized:
                 await vector_store.initialize()
 
             # Search collection selection; support multi-search via wildcard/list namespace
@@ -2478,10 +2572,14 @@ class MediaDBRetriever(BaseRetriever):
                     )
 
                     user_app_config = get_embedding_config()
-                    model_id_override = self._resolve_scoped_query_embedding_override(
-                        collection_name=collection_name,
-                        allowed_media_ids=kwargs.get("allowed_media_ids"),
-                    )
+                    model_id_override: str | None
+                    if snapshot is not None:
+                        model_id_override = self._selected_vector_model(snapshot, user_app_config)
+                    else:
+                        model_id_override = self._resolve_scoped_query_embedding_override(
+                            collection_name=collection_name,
+                            allowed_media_ids=kwargs.get("allowed_media_ids"),
+                        )
                     provider = _embedding_provider_from_config(
                         user_app_config,
                         model_id_override,
@@ -2492,6 +2590,7 @@ class MediaDBRetriever(BaseRetriever):
                         user_app_config=user_app_config,
                         model_id_override=model_id_override,
                         credential_runtime=credential_runtime,
+                        snapshot=snapshot,
                     )
 
                     if not embeddings or not embeddings[0]:
@@ -2508,8 +2607,10 @@ class MediaDBRetriever(BaseRetriever):
                     query_vector = embeddings[0]
                     if hasattr(query_vector, "tolist"):
                         query_vector = query_vector.tolist()
+                except VectorSearchUnavailable:
+                    return []
                 except (ByokResolutionError, ChatAPIError):
-                    if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
+                    if scoped_store is not None or self.config.require_existing_index or self.credential_runtime is not None:
                         raise
                     logger.error("Failed to generate query embedding")
                     return []
@@ -2624,6 +2725,18 @@ class MediaDBRetriever(BaseRetriever):
                 else:
                     f = base_filter if base_filter else None
 
+                if snapshot is not None and scoped_store is not None:
+                    # Re-resolve after embedding and between reads, including the retry.
+                    self._selected_vector_model(snapshot)
+                    return await scoped_store.search(
+                        collection_name=f"user_{snapshot.owner}_media_embeddings",
+                        query_vector=query_vector,
+                        k=k_,
+                        filter=f,
+                        include_metadata=True,
+                        snapshot=snapshot,
+                    )
+
                 try:
                     # Multi-namespace search when patterns provided
                     if multi_namespace:
@@ -2649,14 +2762,33 @@ class MediaDBRetriever(BaseRetriever):
                     logger.debug(f"Vector search with filter {f} failed, reason={exc}")
                     return []
 
-            # 1) Baseline chunk search (prefer kind='chunk', fallback to no kind filter)
-            base_results = await _search_with_filter("chunk", k)
-            if not base_results:
-                base_results = await _search_with_filter(None, k)
+            async def _read_passes():
+                baseline = await _search_with_filter("chunk", k)
+                if not baseline:
+                    baseline = await _search_with_filter(None, k)
+                max_base = max((r.score for r in baseline), default=0.0)
+                if not hyde_enabled or (hyde_only_if_needed and len(baseline) >= k and max_base >= hyde_score_floor):
+                    return baseline, None
+                return baseline, await _search_with_filter("hyde_q", max(1, int(k * hyde_k_frac)))
 
-            # Optional early exit
-            max_base = max((r.score for r in base_results), default=0.0)
-            if not hyde_enabled or (hyde_only_if_needed and len(base_results) >= k and max_base >= hyde_score_floor):
+            try:
+                base_results, hyde_results = await _read_passes()
+            except VectorSearchChanged:
+                # Discard every pass. Only the same route may reuse the query, once.
+                if snapshot is None or scoped_store is None:
+                    raise
+                current = await scoped_store.vector_search_snapshot(snapshot.allowed_ids)
+                if (
+                    current.owner != snapshot.owner or current.allowed_ids != snapshot.allowed_ids
+                    or current.space != snapshot.space
+                ):
+                    return []
+                if selection is not None:
+                    selection.check(current)
+                snapshot = current
+                base_results, hyde_results = await _read_passes()
+
+            if hyde_results is None:
                 # Convert and return baseline
                 documents: list[Document] = []
                 allowed_media_ids = kwargs.get("allowed_media_ids")
@@ -2681,11 +2813,7 @@ class MediaDBRetriever(BaseRetriever):
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (baseline)")
                 return _finalize_docs(documents)
 
-            # 2) HYDE search on question vectors
-            k_hyde = max(1, int(k * hyde_k_frac))
-            hyde_results = await _search_with_filter("hyde_q", k_hyde)
-
-            # 3) Merge - two modes: media-level (default) and optional chunk-level (by parent_chunk_id)
+            # Merge by media (default) or by parent chunk.
             try:
                 dedupe_by_parent = bool(_settings.get("HYDE_DEDUPE_BY_PARENT", False))
             except (AttributeError, TypeError, ValueError):
@@ -2811,14 +2939,19 @@ class MediaDBRetriever(BaseRetriever):
             logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, chunk-level)")
             return _finalize_docs(documents)
 
+        except VectorSearchUnavailable:
+            return []
         except (ByokResolutionError, ChatAPIError):
-            if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
+            if scoped_store is not None or self.config.require_existing_index or self.credential_runtime is not None:
                 raise
             logger.error("Vector search failed")
             return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
             if self.config.require_existing_index:
                 raise
+            if scoped_store is not None:
+                logger.error("Scoped vector search failed ({})", type(e).__name__)
+                return []
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
             return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
@@ -2837,8 +2970,14 @@ class MediaDBRetriever(BaseRetriever):
         Returns:
             Merged and re-ranked documents
         """
+        def _merge(fts: list[Document], vectors: list[Document]) -> list[Document]:
+            if not vectors and self._uses_selected_chroma(kwargs.get("allowed_media_ids")):
+                for doc in fts:
+                    doc.metadata.setdefault("retrieval_mode", "fts")
+            return self._reciprocal_rank_fusion(fts, vectors, alpha)
+
         if alpha == 0:
-            return self._reciprocal_rank_fusion(await self._retrieve_fts(query, media_type, **kwargs), [], alpha)
+            return _merge(await self._retrieve_fts(query, media_type, **kwargs), [])
         if alpha == 1:
             vector_docs = await self._retrieve_vector(query, media_type, allow_fts_fallback=False, **kwargs)
             return self._reciprocal_rank_fusion([], vector_docs, alpha)
@@ -2872,7 +3011,7 @@ class MediaDBRetriever(BaseRetriever):
             )
 
         # Merge using reciprocal rank fusion
-        return self._reciprocal_rank_fusion(fts_docs, vector_docs, alpha)
+        return _merge(fts_docs, vector_docs)
 
     def _reciprocal_rank_fusion(
         self, fts_docs: list[Document], vector_docs: list[Document], alpha: float = 0.7, k: int = 60

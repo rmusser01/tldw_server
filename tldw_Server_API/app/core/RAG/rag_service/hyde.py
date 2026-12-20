@@ -4,6 +4,7 @@ HyDE (Hypothetical Document Embeddings) utilities.
 This module provides helpers to generate a hypothetical answer for a query
 using a lightweight LLM and to compute its embedding for use in retrieval.
 """
+
 import asyncio
 import math
 from collections.abc import Awaitable
@@ -13,7 +14,6 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
     await_bounded_sync_call,
@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
     embedding_call_target,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.openai_credentials import (
     provider_credential_base_url as _credential_base_url,  # agentic_execution imports this name from here
 )
@@ -294,10 +295,7 @@ async def _mark_runtime_used_for_embeddings(
         if not isinstance(vector, (list, tuple)) or not vector:
             raise ValueError
         if not all(
-            not isinstance(value, bool)
-            and isinstance(value, Real)
-            and math.isfinite(float(value))
-            for value in vector
+            not isinstance(value, bool) and isinstance(value, Real) and math.isfinite(float(value)) for value in vector
         ):
             raise ValueError
     except (AttributeError, IndexError, OverflowError, TypeError, ValueError):
@@ -316,6 +314,7 @@ async def _embed_texts_via_runtime(
     model_id_override: str | None = None,
     hosted_providers: frozenset[str] = frozenset({"openai"}),
     metadata: dict[str, Any] | None = None,
+    cache_scope_sensitive: bool = False,
 ) -> list[list[float]]:
     """Embed ``texts`` through the embeddings runtime, which applies admin policy to every call (TASK-13950.222).
 
@@ -323,7 +322,7 @@ async def _embed_texts_via_runtime(
     its model spec names an endpoint; otherwise it runs in process). ``local_api`` always takes the selected
     deployment's endpoint and key. A refusal propagates. Any other runtime HTTP error becomes the type the engine
     raised on that path before: a typed provider error on the explicit path (a runtime with openai or local_api),
-    else ``RuntimeError``.
+    else ``RuntimeError``. Scoped searches bypass shared provider memoization even without a handle.
     """
     from fastapi import HTTPException
 
@@ -339,6 +338,10 @@ async def _embed_texts_via_runtime(
             # The credential resolves for the bare model name.
             model = _embedding_model_from_config(user_app_config, model_id_override)
             handle, _ = await _resolve_runtime_embedding_call(credential_runtime, provider, model)
+    if cache_scope_sensitive and provider == "openai":
+        from .vector_search_space import check_openai_destination
+
+        check_openai_destination(user_app_config, handle)
     explicit = credential_runtime is not None and provider in {"openai", "local_api"}
     mark = partial(_mark_runtime_used_for_embeddings, credential_runtime=credential_runtime, handle=handle)
     try:
@@ -350,7 +353,7 @@ async def _embed_texts_via_runtime(
                 api_key=api_key,
                 api_url=api_url,
                 metadata=metadata,
-                cache_scope_sensitive=explicit,
+                cache_scope_sensitive=explicit or cache_scope_sensitive,
                 credentials=handle,
             ),
             on_cancel_result=mark if handle is not None else None,

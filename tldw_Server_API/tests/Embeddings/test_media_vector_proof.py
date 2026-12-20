@@ -46,8 +46,16 @@ def test_verify_native_generation(collection):
         "chunks": 1,
         "verified_at": result.verified_at,
         "valid": True,
+        "provider": "local",
+        "model": "fixture",
+        "dimensions": 2,
     }
     assert datetime.fromisoformat(result.verified_at).tzinfo is not None
+    legacy = asdict(result)
+    for field in ("provider", "model", "dimensions"):
+        del legacy[field]
+    with pytest.raises(proof.VectorSearchUnavailable):
+        proof.VectorSpace.from_proof(proof.VectorProof(**legacy))
     collection.update(ids=candidate.ids, embeddings=[[0.1, -0.70001]])
     with pytest.raises(ChromaStorageError, match="media_vector_verification_failed"):
         proof.verify_generation(candidate, collection)

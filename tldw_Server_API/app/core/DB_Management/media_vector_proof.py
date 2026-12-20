@@ -62,6 +62,60 @@ class VectorProof:
     chunks: int
     verified_at: str
     valid: bool
+    provider: str = ""
+    model: str = ""
+    dimensions: int = 0
+
+
+class VectorSearchUnavailable(RuntimeError):
+    """Selected Media cannot be searched in one verified vector space."""
+
+
+class VectorSearchChanged(VectorSearchUnavailable):
+    """A new snapshot is required before another search pass."""
+
+
+@dataclass(frozen=True)
+class VectorSpace:
+    """The full route and preprocessing identity of comparable vectors."""
+
+    provider: str
+    model: str
+    dimensions: int
+    space_fingerprint: str
+
+    @classmethod
+    def from_proof(cls, proof: VectorProof) -> VectorSpace:
+        """Never infer missing route facts from legacy receipts or vector width."""
+        if (
+            proof.valid is not True
+            or type(proof.dimensions) is not int
+            or not 1 <= proof.dimensions <= 4096
+            or not all(isinstance(s, str) and s.strip() for s in (
+                proof.provider, proof.model, proof.space_fingerprint,
+            ))
+        ):
+            raise VectorSearchUnavailable("media_vector_space_unavailable")
+        return cls(proof.provider, proof.model, proof.dimensions, proof.space_fingerprint)
+
+    def query_vector(self, values: Sequence[float]) -> list[float]:
+        """Validate and freeze the query in native precision before ranking."""
+        try:
+            if len(values) == self.dimensions and not any(isinstance(v, (bool, np.bool_)) for v in values):
+                return [float(value) for value in _vector(values)]
+        except (TypeError, ValueError, OverflowError):
+            raise VectorSearchUnavailable("media_vector_query_invalid") from None
+        raise VectorSearchUnavailable("media_vector_query_invalid")
+
+
+@dataclass(frozen=True)
+class VectorSearchSnapshot:
+    """Immutable search and cache binding, in ascending Media ID order."""
+
+    owner: str
+    allowed_ids: tuple[int, ...]
+    generations: tuple[VectorProof, ...]
+    space: VectorSpace
 
 
 @contextmanager
@@ -256,4 +310,7 @@ def verify_generation(candidate: VectorCandidate, collection: Any) -> VectorProo
         chunks=len(ids),
         verified_at=datetime.now(timezone.utc).isoformat(),
         valid=bool(ids) and facts is not None,
+        provider=facts.provider if facts else "",
+        model=candidate.model if facts else "",
+        dimensions=len(candidate.embeddings[0]) if ids else 0,
     )

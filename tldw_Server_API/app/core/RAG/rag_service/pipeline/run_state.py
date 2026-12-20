@@ -6,7 +6,7 @@ read that fails today fails the same way: ``UnboundLocalError``, which the pipel
 ladder does not catch, rather than an ``AttributeError``, which it would.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .run_config import RagRunConfig
 from dataclasses import replace
@@ -19,6 +19,9 @@ import os
 import time
 from fastapi import HTTPException
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+
+if TYPE_CHECKING:
+    from ..database_retrievers import VectorSelection
 
 # (group, name) of every parameter the pipeline body assigns; frozen by test_rag_pipeline_types.py.
 MUTATED_PARAMS: tuple[tuple[str, str], ...] = (
@@ -66,6 +69,9 @@ class EarlyReturn(Exception):
 
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
+
+    vector_selection: "VectorSelection | None"
+    hyde_query: str | None
 
     __slots__: tuple[str, ...] = (
         "rcfg",
@@ -164,6 +170,8 @@ class PipelineState:
         "generation_start",
         "generator",
         "hyde_vector",
+        "hyde_query",
+        "vector_selection",
         "include_rerank_snapshots",
         "job_budget",
         "job_context",

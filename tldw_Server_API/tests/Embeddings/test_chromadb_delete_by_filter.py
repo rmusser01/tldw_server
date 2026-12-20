@@ -1,10 +1,12 @@
 import asyncio
 import sys
 import threading
+from dataclasses import replace
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import media_vector_proof as proof
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -25,6 +27,162 @@ def owner_config(tmp_path, monkeypatch):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     return {"USER_DB_BASE_DIR": str(tmp_path)}
+
+
+@pytest.fixture
+async def search_store(owner_config):
+    """Publish native rows with independent route facts and no provider calls."""
+    adapter = ChromaDBAdapter(VectorStoreConfig(
+        store_type=VectorStoreType.CHROMADB, connection_params={}, embedding_dim=2, user_id=OWNER,
+    ))
+    await adapter.initialize()
+    with adapter.manager as manager:
+        def publish(mid, *, model="first", provider="local", fingerprint="v1", vector=(0.0, 1.0)):
+            generation = journal.reserve_media_generation(OWNER, owner_config)
+            facts = proof.VectorProvenance(
+                f"media-{mid}", "revision", fingerprint, f"job-{generation}", 1, ("21",), provider,
+            )
+            return manager.publish_media_vectors(
+                mid, generation, texts=[f"source {mid}"], embeddings=[list(vector)], model=model,
+                metadatas=[{
+                    "media_id": str(mid), "chunk_id": "21", "chunk_index": 0, "kind": "chunk",
+                    "embedding_provider": provider, "embedding_model": model,
+                }],
+                provenance=facts,
+            )
+
+        yield adapter, publish
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scoped_search_native_selection(search_store, monkeypatch):
+    adapter, publish = search_store
+    first = publish(42)
+    second = publish(43)
+    publish(44, model="sibling", vector=(1.0, 0.0))
+    proof_sessions = []
+    query_sessions = []
+    guard = adapter.manager.storage_access()
+    read_proofs = journal.read_session_proofs
+    lookup = adapter.manager.get_existing_collection_strict
+
+    def record_proofs(*args):
+        receipts = read_proofs(*args)
+        proof_sessions.append((threading.get_ident(), guard.epoch))
+        return receipts
+
+    def record_lookup(name):
+        collection = lookup(name)
+        query = collection.query
+
+        def record_query(**kwargs):
+            rows = query(**kwargs)
+            query_sessions.append((threading.get_ident(), guard.epoch))
+            return rows
+
+        collection.query = record_query
+        return collection
+
+    monkeypatch.setattr(journal, "read_session_proofs", record_proofs)
+    monkeypatch.setattr(adapter.manager, "get_existing_collection_strict", record_lookup)
+    snapshot = await adapter.vector_search_snapshot((43, 42))
+    assert snapshot == proof.VectorSearchSnapshot(
+        OWNER, (42, 43), (first, second), proof.VectorSpace("local", "first", 2, "v1"),
+    )
+    assert snapshot in {await adapter.vector_search_snapshot((42, 43))}
+    assert proof_sessions and all(thread != threading.get_ident() for thread, _ in proof_sessions)
+    proof_sessions.clear()
+    hits = await adapter.search(SHARED, [1, 0], k=1, snapshot=snapshot)
+    assert len(hits) == 1 and hits[0].metadata["media_id"] in {"42", "43"}
+    assert not await adapter.search(SHARED, [1, 0], filter={"media_id": "44"}, snapshot=snapshot)
+    hits = await adapter.search(
+        SHARED, [1, 0], filter={"$and": [{"kind": "chunk"}, {"media_id": "42"}]}, snapshot=snapshot,
+    )
+    assert [hit.id for hit in hits] == ["media_42_chunk_0"]
+    assert query_sessions == proof_sessions
+    assert len(set(query_sessions)) == 3
+    assert all(thread != threading.get_ident() for thread, _ in query_sessions)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scoped_search_cold_adapter_without_provisioning(owner_config):
+    adapter = ChromaDBAdapter(VectorStoreConfig(
+        store_type=VectorStoreType.CHROMADB, connection_params={}, embedding_dim=2, user_id=OWNER,
+    ))
+    path = DatabasePaths.resolve_user_chroma_directory(OWNER, base_dir_override=owner_config["USER_DB_BASE_DIR"])
+    with pytest.raises(proof.VectorSearchUnavailable):
+        await adapter.vector_search_snapshot((42,))
+    assert not path.exists()
+    assert not journal.journal_path(path).exists()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scoped_search_cold_adapter_rejects_recreated_collection(search_store):
+    writer, publish = search_store
+    publish(42)
+    reader = ChromaDBAdapter(writer.config)
+    snapshot = await reader.vector_search_snapshot((42,))
+    hits = await reader.search(SHARED, [1, 0], snapshot=snapshot, include_metadata=False)
+    assert [(hit.id, hit.metadata) for hit in hits] == [("media_42_chunk_0", {})]
+    # Simulate an out-of-band replacement that left the old receipt in place.
+    with writer.manager.storage_access():
+        writer.manager.client.delete_collection(name=SHARED)
+        writer.manager.get_or_create_collection(SHARED)
+    with pytest.raises(proof.VectorSearchUnavailable):
+        await reader.search(SHARED, [1, 0], snapshot=snapshot)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scoped_search_revalidates_every_pass(search_store):
+    adapter, publish = search_store
+    publish(42)
+    snapshot = await adapter.vector_search_snapshot((42,))
+    for changes in ({}, {"model": "second"}):
+        publish(42, **changes)
+        with pytest.raises(proof.VectorSearchChanged):
+            await adapter.search(SHARED, [1, 0], snapshot=snapshot)
+        snapshot = await adapter.vector_search_snapshot((42,))
+    journal.delete_media_generation(adapter.manager, 42)
+    with pytest.raises(proof.VectorSearchUnavailable):
+        await adapter.search(SHARED, [1, 0], snapshot=snapshot)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scoped_search_requires_complete_compatible_proofs(search_store):
+    adapter, publish = search_store
+    with pytest.raises(proof.VectorSearchUnavailable):
+        await adapter.vector_search_snapshot((42,))
+    assert SHARED not in await adapter.list_collections()
+    publish(42)
+    for ids in ((), (True,), (42, 43)):
+        with pytest.raises(proof.VectorSearchUnavailable):
+            await adapter.vector_search_snapshot(ids)
+    for change in ({"model": "other"}, {"provider": "other"}, {"fingerprint": "v2"}):
+        publish(43, **change)
+        with pytest.raises(proof.VectorSearchUnavailable):
+            await adapter.vector_search_snapshot((42, 43))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scoped_search_rejects_invalid_binding_and_query(search_store):
+    adapter, publish = search_store
+    publish(42)
+    publish(43)
+    snapshot = await adapter.vector_search_snapshot((42,))
+    for change in ({"owner": "72"}, {"allowed_ids": (42, 43)}, {"space": replace(snapshot.space, model="other")}):
+        with pytest.raises(proof.VectorSearchUnavailable):
+            await adapter.search(SHARED, [1, 0], snapshot=replace(snapshot, **change))
+    with pytest.raises(proof.VectorSearchUnavailable):
+        await adapter.search("other_collection", [1, 0], snapshot=snapshot)
+    for vector in ([1], [0, 0], [1, float("nan")], [1, 1e100], [True, 0], ["1", "0"]):
+        with pytest.raises(proof.VectorSearchUnavailable):
+            await adapter.search(SHARED, vector, snapshot=snapshot)
 
 
 @pytest.mark.integration

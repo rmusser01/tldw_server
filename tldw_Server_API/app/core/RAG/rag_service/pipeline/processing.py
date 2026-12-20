@@ -227,6 +227,9 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                     config = up.RetrievalConfig(
                         max_results=state.retrieval_top_k,
                         min_score=state.retrieval_min_score,
+                        workspace_vector_scope=state.workspace_id is not None and rcfg.scope.include_media_ids is not None,
+                        vector_selection=state.vector_selection,
+                        hybrid_alpha=state.hybrid_alpha,
                         use_fts=(state.retrieval_search_mode in ["fts", "hybrid"]),
                         use_vector=(state.retrieval_search_mode in ["vector", "hybrid"]),
                         include_metadata=True,
