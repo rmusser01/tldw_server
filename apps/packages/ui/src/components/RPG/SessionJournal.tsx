@@ -30,7 +30,7 @@ const historyLimit = 50
 export function SessionJournal(props: Props & { hosting: boolean }) {
   const { session, readOnly } = props
   return (
-    <div className="min-w-0 space-y-4">
+    <div id="rpg-log" tabIndex={-1} className="min-w-0 space-y-4">
       {session.pending_proposal_count > 0 && <PendingChanges {...props} />}
       <section className={panel}>
         <h3 className={heading}>
@@ -90,7 +90,7 @@ export function CharacterChat({
       () => setChoosing(false)
     )
   return (
-    <section className={panel}>
+    <section id="rpg-play" tabIndex={-1} className={panel}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className={heading}>
           <MessageSquare size={17} aria-hidden />

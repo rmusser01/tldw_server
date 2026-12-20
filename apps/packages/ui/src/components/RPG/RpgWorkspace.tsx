@@ -1,4 +1,5 @@
 import { actionChoices } from "./gm-turn"
+import { SoloDashboard } from "./SoloDashboard"
 import { QuickPlay } from "./QuickPlay"
 import { TabletopScene } from "./TabletopScene"
 import { PartyManager, SharedCampaign } from "./SharedCampaign"
@@ -482,6 +483,9 @@ function OwnerTable({
         title={title}
         caption={hosting ? "DM screen" : "Solo adventure"}
       />
+      {!hosting && state && !stale && (
+        <SoloDashboard state={state} readOnly={readOnly} />
+      )}
       {hosting ? (
         state && (
           <HostConversation
