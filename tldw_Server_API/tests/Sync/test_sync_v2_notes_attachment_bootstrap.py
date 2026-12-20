@@ -15,14 +15,14 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     QueryResult,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LegacyAttachmentSource,
+    legacy_attachment_note_directory,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     SYNC_POSTGRES_SCHEMA,
     SYNC_SQLITE_SCHEMA,
     SyncDatabase,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LegacyAttachmentSource,
-    legacy_attachment_note_directory,
 )
 from tldw_Server_API.app.core.Sync.v2.adapters import (
     AttachmentRefAdapter,

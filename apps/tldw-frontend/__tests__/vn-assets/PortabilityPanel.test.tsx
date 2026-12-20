@@ -270,6 +270,14 @@ describe('PortabilityPanel', () => {
     expect(screen.getByLabelText('Import VN pack archive')).toBeEnabled();
   });
 
+  it('explains why a two-character pack cannot use a single-character archive', () => {
+    render(<PortabilityPanel recovery={recovery} selectedPack={{
+      ...pack, cast: { lead: pack.primary_character_id, guest: 73 },
+    }} />);
+    expect(screen.getByText(/Archive transfers support one character/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Export backup bundle' })).toBeDisabled();
+  });
+
   it('renders backup warning and explicit export toggles', () => {
     render(<PortabilityPanel recovery={recovery} selectedPack={pack} />);
 
@@ -430,12 +438,7 @@ describe('PortabilityPanel', () => {
   });
 
   it('polls an import preview until it reaches a terminal status', async () => {
-    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, _timeout, ...args) => {
-      if (typeof handler === 'function') {
-        queueMicrotask(() => handler(...args));
-      }
-      return 0 as ReturnType<typeof globalThis.setTimeout>;
-    });
+    vi.useFakeTimers();
     mocks.getVNPackImportPreview
       .mockResolvedValueOnce({
         preview_id: 33,
@@ -491,16 +494,17 @@ describe('PortabilityPanel', () => {
         fireEvent.change(screen.getByLabelText('Import VN pack archive'), {
           target: { files: [archive] },
         });
-        for (let index = 0; index < 8; index += 1) {
-          await Promise.resolve();
-        }
       });
-
-      expect(setTimeoutSpy).toHaveBeenCalledTimes(2);
+      expect(mocks.getVNPackImportPreview).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(mocks.getVNPackImportPreview).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(mocks.getVNPackImportPreview).toHaveBeenCalledTimes(3);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
       expect(mocks.getVNPackImportPreview).toHaveBeenCalledTimes(3);
       expect(screen.getByText('Preview status: completed')).toBeInTheDocument();
     } finally {
-      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 
