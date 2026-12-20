@@ -531,6 +531,23 @@ describe("RPG session workspace", () => {
     }
   })
 
+  it("starts a solo adventure in one batch without contacting a model", async () => {
+    const { mount, user, writes } = setup({ empty: true })
+    await mount()
+    await user.click(await button("Start adventure"))
+    expect(await screen.findByText("Follow the tide")).toBeVisible()
+    expect(writes.map((w) => w.path)).toEqual([
+      "/campaigns",
+      "/campaigns/9/sessions",
+      "/sessions/2/events"
+    ])
+    expect(writes[2].body).toMatchObject({
+      events: expect.arrayContaining([
+        expect.objectContaining({ event_type: "scene.updated" })
+      ])
+    })
+    expect(getChat).not.toHaveBeenCalled()
+  })
   it("starts a new campaign and fresh session using only the keyboard", async () => {
     const { mount, writes, user } = setup({ empty: true })
     await mount()

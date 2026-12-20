@@ -262,6 +262,11 @@ export const rpg = {
       `/api/v1/rpg/sessions/${id}/events?after_sequence=${after}&limit=${limit}`,
       signal
     ),
+  recordBatch: (key: string, session: RpgSessionSummary, events: RpgEvent[]) =>
+    write(`/api/v1/rpg/sessions/${session.id}/events`, key, {
+      expected_last_event_sequence: session.last_event_sequence,
+      events
+    }),
   record: (key: string, session: RpgSession, event: RpgEvent) =>
     write(`/api/v1/rpg/sessions/${session.id}/events`, key, {
       expected_last_event_sequence: session.last_event_sequence,

@@ -1,3 +1,4 @@
+import { QuickPlay } from "./QuickPlay"
 import { TabletopScene } from "./TabletopScene"
 import { PartyManager, SharedCampaign } from "./SharedCampaign"
 import { CustomRules } from "./CustomRules"
@@ -185,71 +186,82 @@ function CampaignForm({
   const [title, setTitle] = useState("")
   const write = useRpgWrite()
   return (
-    <form
-      className={panel + " mx-auto max-w-lg sm:mt-12 sm:p-7"}
-      onSubmit={(e) => {
-        e.preventDefault()
-        const adapter = String(
-          new FormData(e.currentTarget).get("adapter") ?? ""
-        )
-        if (title.trim() && adapter)
-          write.save(
-            (key) => rpg.createCampaign(key, title.trim(), adapter),
-            (c) => created(c.id)
-          )
-      }}
+    <div
+      className={
+        mode === "solo"
+          ? "mx-auto grid max-w-4xl items-start gap-4 sm:mt-8 lg:grid-cols-2"
+          : "mx-auto max-w-lg sm:mt-12"
+      }
     >
-      <div className="grid h-14 w-14 place-items-center rounded-full bg-primary/10 text-primary">
-        <BookOpen size={26} aria-hidden />
-      </div>
-      <h2 className="text-xl font-semibold">Start a campaign</h2>
-      <p className="text-text-muted">
-        {mode === "host"
-          ? "Choose a rules system for your group. Start a session, add characters, then invite accounts through Manage party."
-          : "Choose a rules system and start a session. Link a saved roleplay to use the AI GM or begin with your own notes and dice."}
-      </p>
-      <label className="block font-medium">
-        Campaign title
-        <input
-          className={field}
-          placeholder="The Sunken Isles"
-          maxLength={200}
-          required
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </label>
-      <ReadStatus query={adapters} label="rules systems" />
-      {adapters.data && (
-        <label className="block font-medium">
-          Rules system
-          <select name="adapter" required className={field}>
-            {adapters.data.adapters.map((a) => (
-              <option key={a.adapter_key} value={a.adapter_key}>
-                {a.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
+      {mode === "solo" && adapters.data && (
+        <QuickPlay adapters={adapters.data.adapters} created={created} />
       )}
-      {write.issue}
-      <div className="flex flex-wrap justify-end gap-2 pt-2">
-        {cancel && (
-          <Button variant="ghost" onClick={cancel}>
-            Cancel
-          </Button>
+      <form
+        className={panel + " sm:p-7"}
+        onSubmit={(e) => {
+          e.preventDefault()
+          const adapter = String(
+            new FormData(e.currentTarget).get("adapter") ?? ""
+          )
+          if (title.trim() && adapter)
+            write.save(
+              (key) => rpg.createCampaign(key, title.trim(), adapter),
+              (c) => created(c.id)
+            )
+        }}
+      >
+        <div className="grid h-14 w-14 place-items-center rounded-full bg-primary/10 text-primary">
+          <BookOpen size={26} aria-hidden />
+        </div>
+        <h2 className="text-xl font-semibold">Start a campaign</h2>
+        <p className="text-text-muted">
+          {mode === "host"
+            ? "Choose a rules system for your group. Start a session, add characters, then invite accounts through Manage party."
+            : "Choose a rules system and start a session. Link a saved roleplay to use the AI GM or begin with your own notes and dice."}
+        </p>
+        <label className="block font-medium">
+          Campaign title
+          <input
+            className={field}
+            placeholder="The Sunken Isles"
+            maxLength={200}
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </label>
+        <ReadStatus query={adapters} label="rules systems" />
+        {adapters.data && (
+          <label className="block font-medium">
+            Rules system
+            <select name="adapter" required className={field}>
+              {adapters.data.adapters.map((a) => (
+                <option key={a.adapter_key} value={a.adapter_key}>
+                  {a.display_name}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
-        <Button
-          type="submit"
-          variant="primary"
-          disabled={
-            !title.trim() || !adapters.data?.adapters.length || write.busy
-          }
-        >
-          Create campaign
-        </Button>
-      </div>
-    </form>
+        {write.issue}
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          {cancel && (
+            <Button variant="ghost" onClick={cancel}>
+              Cancel
+            </Button>
+          )}
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={
+              !title.trim() || !adapters.data?.adapters.length || write.busy
+            }
+          >
+            Create campaign
+          </Button>
+        </div>
+      </form>
+    </div>
   )
 }
 
