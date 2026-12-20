@@ -1517,7 +1517,7 @@ def test_cleanup_request_requires_explicit_approved_opt_in() -> None:
 def test_cast_pack_manifest_reports_each_missing_actor(
     client: TestClient, auth_headers: dict[str, str], character_id: int, chacha_db: CharactersRAGDB,
 ) -> None:
-    """Round-trip the explicit cast through the authenticated pack API."""
+    """Report both neutral actors and every shared starter asset awaiting approval."""
     guest = chacha_db.add_character_card({"name": "Jules", "description": "Guest"})
     cast = {"lead": character_id, "guest": guest}
     url = "/api/v1/vn/vn-assets/packs"
@@ -1529,6 +1529,11 @@ def test_cast_pack_manifest_reports_each_missing_actor(
     manifest = client.get(f"{url}/{response.json()['id']}/manifest", headers=auth_headers)
     assert manifest.status_code == 200
     assert manifest.json()["member_keys"] == ["lead", "guest"]
-    assert {row["slot_key"] for row in manifest.json()["missing_required"]} == {
-        "sprite.lead.neutral", "sprite.guest.neutral",
-    }
+    missing = sorted(manifest.json()["missing_required"], key=lambda row: row["slot_key"])
+    assert missing == [
+        {"slot_key": f"background.{character_id}.exterior", "reason": "no_approved_item"},
+        {"slot_key": f"background.{character_id}.interior", "reason": "no_approved_item"},
+        {"slot_key": f"cg.{character_id}.opening", "reason": "no_approved_item"},
+        {"slot_key": "sprite.guest.neutral", "member_key": "guest", "reason": "no_approved_item"},
+        {"slot_key": "sprite.lead.neutral", "member_key": "lead", "reason": "no_approved_item"},
+    ]
