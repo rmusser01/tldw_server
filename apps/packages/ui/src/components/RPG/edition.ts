@@ -83,7 +83,11 @@ export async function previewEdition(
         if (data.visibility === "table") include("scene-" + data.section_id)
         else waiting.delete("scene-" + data.section_id)
       } else if (event.event_type === "adventure.published") {
-        for (const { id, item } of entities(data.sections).reverse()) {
+        // Stored object keys sort lexically. Walk backwards in numeric source order.
+        const sections = entities(data.sections).sort(
+          (a, b) => Number(b.item.index) - Number(a.item.index)
+        )
+        for (const { id, item } of sections) {
           const row = scenes[id]
           if (
             record(row) &&

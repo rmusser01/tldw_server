@@ -234,3 +234,26 @@ it("rejects ranges outside committed history without reading the event log", asy
   }
   expect(api.events).not.toHaveBeenCalled()
 })
+
+it("restores numeric chapter order when storage sorts keys as strings", async () => {
+  const stored = {
+    "1-10": { ...scene, index: 10, line: 44, text: "Later" },
+    "1-2": { ...scene, index: 2, line: 12, text: "Earlier" }
+  }
+  const session = { ...head, last_event_sequence: 1 }
+  api.session.mockResolvedValue(session)
+  api.events.mockResolvedValue({
+    items: [
+      entry(1, "adventure.published", { source_id: "1", sections: stored })
+    ]
+  })
+  const selected = await previewEdition(
+    session,
+    { adventure: stored },
+    1,
+    1,
+    signal
+  )
+  expect(selected.map((row) => row.text)).toEqual(["Earlier", "Later"])
+  expect(renderEdition(selected, "audio")).toMatch(/Earlier[\s\S]*Later/)
+})
