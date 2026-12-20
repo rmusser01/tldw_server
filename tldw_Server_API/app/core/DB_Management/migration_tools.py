@@ -60,14 +60,17 @@ class TableMeta:
 _EVALUATION_RECOVERY_TABLES = {"evaluation_run_dispatch", "evaluation_run_items"}
 
 # The PostgreSQL content database can also hold data owned by other modules.
+_ABTEST_TABLES = {
+    'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
+    'embedding_abtest_results', 'embedding_abtest_score_runs', 'embedding_abtest_score_inputs',
+}
 _EVALUATION_TABLES = {
     *_EVALUATION_RECOVERY_TABLES,
     'datasets', 'evaluations', 'evaluation_runs', 'evaluations_unified', 'internal_evaluations',
     'evaluation_recipe_runs', 'evaluation_recipe_run_children', 'synthetic_eval_draft_samples',
     'synthetic_eval_review_actions', 'synthetic_eval_promotions', 'pipeline_presets',
     'ephemeral_collections', 'webhook_registrations', 'webhook_deliveries', 'user_rate_limits',
-    'idempotency_keys', 'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
-    'embedding_abtest_results', 'embedding_abtest_score_runs', 'evaluation_create_receipts',
+    'idempotency_keys', 'evaluation_create_receipts', *_ABTEST_TABLES,
 }
 
 
@@ -306,6 +309,11 @@ def _evaluation_source_tables(
     # The fingerprint and dispatch acknowledgement share the parent key's lifetime.
     if skipped.intersection({"idempotency_keys", "evaluation_create_receipts"}):
         skipped.update({"idempotency_keys", "evaluation_create_receipts"})
+    # Replacing the parent test cascades through score runs to their input receipts.
+    # Keep the associated arms, queries and results with any skipped parent.
+    if skipped.intersection({"embedding_abtests", "embedding_abtest_score_runs", "embedding_abtest_score_inputs"}):
+        skipped.update(_ABTEST_TABLES)
+        logger.info("Skipping the A/B test family to preserve scoring receipts")
     names = {row[0].lower() for row in source.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
     # Replacing a run cascades to its dispatch and sample checkpoints.
     if "evaluation_runs" in skipped:

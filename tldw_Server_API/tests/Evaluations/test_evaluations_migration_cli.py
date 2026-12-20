@@ -322,3 +322,25 @@ def test_restricted_import_preserves_all_owners_without_weakening_rls(source, cl
             assert backend.execute("SELECT request_digest FROM evaluation_create_receipts", connection=native).rows == [
                 {"request_digest": "request-" + owner}
             ]
+
+
+def test_score_input_identity_migrates_and_survives_skipped_imports(source, cli_args, target):
+    """A scoring receipt belongs to one run and must survive an explicit skip."""
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("INSERT INTO embedding_abtests (test_id, name, config_json) VALUES ('test', 'fixture', '{}')")
+        conn.execute("INSERT INTO embedding_abtest_score_runs VALUES ('test', 'score', 1, 0)")
+        conn.execute(
+            "INSERT INTO embedding_abtest_score_inputs VALUES ('test', 'score', ?)",
+            ('{"width": 128}',),
+        )
+    read = "SELECT identity_json FROM embedding_abtest_score_inputs WHERE test_id='test' AND run_key='score'"
+    for _ in range(2):
+        assert migration_main(cli_args) == 0
+        assert target.execute(read).scalar == '{"width": 128}'
+
+    target.execute("UPDATE embedding_abtest_score_inputs SET identity_json = 'destination'")
+    for table in ("embedding_abtest_score_inputs", "embedding_abtest_score_runs", "embedding_abtests"):
+        target.execute("UPDATE datasets SET name = 'old'")
+        assert migration_main([*cli_args, "--skip-table", table]) == 0
+        assert target.execute(read).scalar == "destination"
+        assert target.execute("SELECT name FROM datasets WHERE id='ds'").scalar == "sample"

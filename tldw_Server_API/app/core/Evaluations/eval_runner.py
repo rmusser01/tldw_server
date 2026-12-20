@@ -12,6 +12,7 @@ Handles:
 import asyncio
 import base64
 import inspect
+import json
 import os
 import re
 import statistics
@@ -40,7 +41,7 @@ except ImportError:
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding
-from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_propositions
+from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions_async
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_evaluations_database as _create_evals_db,
 )
@@ -57,8 +58,8 @@ from tldw_Server_API.app.core.Evaluations.run_state import (
 )
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.Evaluations.webhook_security import webhook_validator
+from tldw_Server_API.app.core.Evaluations.webhook_transport import send_webhook_request
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import ChatProviderRegistry
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -669,6 +670,106 @@ class EvaluationRunner:
                 grid = grid[:max_trials]
         return grid
 
+    @staticmethod
+    def _rag_custom_metrics(rp: dict[str, Any]) -> tuple[bool, Any, float]:
+        # Metrics helpers (lazy-load only if enabled)
+        enable_custom_metrics = True
+        try:
+            enable_custom_metrics = bool(rp.get("custom_metrics", True))
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            enable_custom_metrics = True
+
+        custom_metrics = None
+        if enable_custom_metrics:
+            try:
+                custom_metrics = get_custom_metrics()
+            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
+                logger.debug(f"Custom metrics initialization skipped: {e}")
+                custom_metrics = None
+
+        # Resolve custom metrics timeout (seconds)
+        metrics_timeout: float = 2.0
+        try:
+            if rp.get("custom_metrics_timeout_seconds") is not None:
+                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
+            else:
+                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
+                if env_val:
+                    metrics_timeout = float(env_val)
+        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
+            metrics_timeout = 2.0
+        return enable_custom_metrics, custom_metrics, metrics_timeout
+
+    @staticmethod
+    def _rag_pipeline_options(
+        cfg: dict[str, Any], rp: dict[str, Any], resolved_user_id: str,
+    ) -> dict[str, Any]:
+        """Build scoped retrieval and generation options for one grid entry."""
+        rt = cfg.get("retriever", {}) or {}
+        rr = cfg.get("reranker", {}) or {}
+        rg = cfg.get("rag", {}) or {}
+
+        # Map to unified_rag_pipeline args
+        upr_args_common = {
+            # Retrieval
+            "search_mode": rt.get("search_mode") or "hybrid",
+            "hybrid_alpha": rt.get("hybrid_alpha") if rt.get("hybrid_alpha") is not None else 0.7,
+            "top_k": rt.get("top_k") or 10,
+            "min_score": rt.get("min_score") or 0.0,
+            "keyword_filter": rt.get("keyword_filter"),
+            # Reranking
+            "enable_reranking": True,
+            "reranking_strategy": rr.get("strategy") or "flashrank",
+            "rerank_top_k": rr.get("top_k") or rt.get("top_k") or 10,
+            # Generation
+            "enable_generation": True,
+            "generation_model": (rg.get("model") or [None])[0] if isinstance(rg.get("model"), list) else rg.get("model"),
+            "generation_prompt": (rg.get("prompt_template") or [None])[0] if isinstance(rg.get("prompt_template"), list) else rg.get("prompt_template"),
+            "max_generation_tokens": (rg.get("max_tokens") or [None])[0] if isinstance(rg.get("max_tokens"), list) else (rg.get("max_tokens") or 500),
+            "user_id": resolved_user_id,
+        }
+
+        # Additional retrieval knobs (safe pass-through)
+        if rt.get("fts_level") in ("media", "chunk"):
+            upr_args_common["fts_level"] = rt.get("fts_level")
+
+        # Advanced pass-through from an optional 'advanced' block
+        adv = rp.get("advanced") or {}
+        if isinstance(adv, dict):
+            allowed_adv_keys = {
+                # Search/expansion/cache
+                "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
+                # Security/filters
+                "enable_security_filter","detect_pii","redact_pii","sensitivity_level","content_filter",
+                # Tables/VLM
+                "enable_table_processing","table_method","enable_vlm_late_chunking","vlm_backend","vlm_detect_tables_only","vlm_max_pages","vlm_late_chunk_top_k_docs",
+                # Context/chunking
+                "enable_enhanced_chunking","chunk_type_filter","enable_parent_expansion","parent_context_size","include_parent_document","sibling_window","include_sibling_chunks",
+                # Advanced retrieval
+                "enable_multi_vector_passages","mv_span_chars","mv_stride","mv_max_spans","mv_flatten_to_spans","enable_numeric_table_boost",
+                # Reranking extras
+                "reranking_model","rerank_min_relevance_prob","rerank_sentinel_margin",
+                # Citations/generation guardrails
+                "enable_citations","citation_style","include_page_numbers","enable_chunk_citations","strict_extractive","require_hard_citations","enable_numeric_fidelity","numeric_fidelity_behavior",
+                # Generation extras
+                "enable_abstention","abstention_behavior","enable_multi_turn_synthesis","synthesis_time_budget_sec","synthesis_draft_tokens","synthesis_refine_tokens",
+                # Post-verification/adaptive
+                "enable_post_verification","adaptive_max_retries","adaptive_unsupported_threshold","adaptive_max_claims","adaptive_time_budget_sec","low_confidence_behavior","adaptive_advanced_rewrites","adaptive_rerun_on_low_confidence","adaptive_rerun_include_generation","adaptive_rerun_bypass_cache","adaptive_rerun_time_budget_sec","adaptive_rerun_doc_budget",
+                # Observability/perf
+                "enable_monitoring","enable_observability","trace_id","enable_performance_analysis","timeout_seconds",
+                # Namespace and UX
+                "index_namespace","highlight_results","highlight_query_terms","track_cost","debug_mode",
+                # Claims/factuality
+                "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
+                # Filtering/date/media type
+                "enable_date_filter","date_range","filter_media_types",
+            }
+            for k, v in adv.items():
+                if k in allowed_adv_keys:
+                    upr_args_common[k] = v
+
+        return upr_args_common
+
     async def _execute_rag_pipeline_run(
         self,
         run_id: str,
@@ -696,32 +797,7 @@ class EvaluationRunner:
         leaderboard = []
         built_collections: list[str] = []
 
-        # Metrics helpers (lazy-load only if enabled)
-        enable_custom_metrics = True
-        try:
-            enable_custom_metrics = bool(rp.get("custom_metrics", True))
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            enable_custom_metrics = True
-
-        custom_metrics = None
-        if enable_custom_metrics:
-            try:
-                custom_metrics = get_custom_metrics()
-            except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Custom metrics initialization skipped: {e}")
-                custom_metrics = None
-
-        # Resolve custom metrics timeout (seconds)
-        metrics_timeout: float = 2.0
-        try:
-            if rp.get("custom_metrics_timeout_seconds") is not None:
-                metrics_timeout = float(rp.get("custom_metrics_timeout_seconds"))
-            else:
-                env_val = os.getenv("TLDW_CUSTOM_METRICS_TIMEOUT_SECONDS")
-                if env_val:
-                    metrics_timeout = float(env_val)
-        except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-            metrics_timeout = 2.0
+        enable_custom_metrics, custom_metrics, metrics_timeout = self._rag_custom_metrics(rp)
 
         # Resolve the user scope used by vector-store operations.
         resolved_user_id = self._resolve_rag_pipeline_user_id(run_user_id, eval_config)
@@ -757,68 +833,7 @@ class EvaluationRunner:
 
                 # Unpack blocks
                 ck = cfg.get("chunking", {}) or {}
-                rt = cfg.get("retriever", {}) or {}
-                rr = cfg.get("reranker", {}) or {}
-                rg = cfg.get("rag", {}) or {}
-
-                # Map to unified_rag_pipeline args
-                upr_args_common = {
-                    # Retrieval
-                    "search_mode": rt.get("search_mode") or "hybrid",
-                    "hybrid_alpha": rt.get("hybrid_alpha") if rt.get("hybrid_alpha") is not None else 0.7,
-                    "top_k": rt.get("top_k") or 10,
-                    "min_score": rt.get("min_score") or 0.0,
-                    "keyword_filter": rt.get("keyword_filter"),
-                    # Reranking
-                    "enable_reranking": True,
-                    "reranking_strategy": rr.get("strategy") or "flashrank",
-                    "rerank_top_k": rr.get("top_k") or rt.get("top_k") or 10,
-                    # Generation
-                    "enable_generation": True,
-                    "generation_model": (rg.get("model") or [None])[0] if isinstance(rg.get("model"), list) else rg.get("model"),
-                    "generation_prompt": (rg.get("prompt_template") or [None])[0] if isinstance(rg.get("prompt_template"), list) else rg.get("prompt_template"),
-                    "max_generation_tokens": (rg.get("max_tokens") or [None])[0] if isinstance(rg.get("max_tokens"), list) else (rg.get("max_tokens") or 500),
-                    "user_id": resolved_user_id,
-                }
-
-                # Additional retrieval knobs (safe pass-through)
-                if rt.get("fts_level") in ("media", "chunk"):
-                    upr_args_common["fts_level"] = rt.get("fts_level")
-
-                # Advanced pass-through from an optional 'advanced' block
-                adv = rp.get("advanced") or {}
-                if isinstance(adv, dict):
-                    allowed_adv_keys = {
-                        # Search/expansion/cache
-                        "expand_query","expansion_strategies","spell_check","enable_cache","cache_threshold","adaptive_cache",
-                        # Security/filters
-                        "enable_security_filter","detect_pii","redact_pii","sensitivity_level","content_filter",
-                        # Tables/VLM
-                        "enable_table_processing","table_method","enable_vlm_late_chunking","vlm_backend","vlm_detect_tables_only","vlm_max_pages","vlm_late_chunk_top_k_docs",
-                        # Context/chunking
-                        "enable_enhanced_chunking","chunk_type_filter","enable_parent_expansion","parent_context_size","include_parent_document","sibling_window","include_sibling_chunks",
-                        # Advanced retrieval
-                        "enable_multi_vector_passages","mv_span_chars","mv_stride","mv_max_spans","mv_flatten_to_spans","enable_numeric_table_boost",
-                        # Reranking extras
-                        "reranking_model","rerank_min_relevance_prob","rerank_sentinel_margin",
-                        # Citations/generation guardrails
-                        "enable_citations","citation_style","include_page_numbers","enable_chunk_citations","strict_extractive","require_hard_citations","enable_numeric_fidelity","numeric_fidelity_behavior",
-                        # Generation extras
-                        "enable_abstention","abstention_behavior","enable_multi_turn_synthesis","synthesis_time_budget_sec","synthesis_draft_tokens","synthesis_refine_tokens",
-                        # Post-verification/adaptive
-                        "enable_post_verification","adaptive_max_retries","adaptive_unsupported_threshold","adaptive_max_claims","adaptive_time_budget_sec","low_confidence_behavior","adaptive_advanced_rewrites","adaptive_rerun_on_low_confidence","adaptive_rerun_include_generation","adaptive_rerun_bypass_cache","adaptive_rerun_time_budget_sec","adaptive_rerun_doc_budget",
-                        # Observability/perf
-                        "enable_monitoring","enable_observability","trace_id","enable_performance_analysis","timeout_seconds",
-                        # Namespace and UX
-                        "index_namespace","highlight_results","highlight_query_terms","track_cost","debug_mode",
-                        # Claims/factuality
-                        "enable_claims","claim_extractor","claim_verifier","claims_top_k","claims_conf_threshold","claims_max","nli_model","claims_concurrency",
-                        # Filtering/date/media type
-                        "enable_date_filter","date_range","filter_media_types",
-                    }
-                    for k, v in adv.items():
-                        if k in allowed_adv_keys:
-                            upr_args_common[k] = v
+                upr_args_common = self._rag_pipeline_options(cfg, rp, resolved_user_id)
 
                 # Enhanced chunking toggles (note: retrieval-time placeholder in unified pipeline)
                 if ck:
@@ -1110,7 +1125,7 @@ class EvaluationRunner:
                 if not scored_samples:
                     config_score = None
 
-                config_summary: dict[str, Any] = {
+                config_summary: dict[str, object] = {
                     "config_id": cfg_id,
                     "config": cfg,
                     "aggregate": {
@@ -1425,8 +1440,8 @@ class EvaluationRunner:
         # Ratios for types
         type_ratios = {}
         if total_chunks > 0:
-            for k, v in type_counts.items():
-                type_ratios[k] = v / total_chunks
+            for kind, frequency in type_counts.items():
+                type_ratios[kind] = frequency / total_chunks
         chunk_stats = {
             "total_chunks": total_chunks,
             "cohesion_mean": statistics.mean(adj_sims) if adj_sims else 0.0,
@@ -2012,7 +2027,7 @@ class EvaluationRunner:
             threshold = float(eval_spec.get("threshold", 0.7))
             f1_threshold = float(eval_spec.get("threshold_f1", threshold))
 
-            result = eval_propositions(extracted=extracted, reference=reference, method=method, threshold=threshold)
+            result = await evaluate_propositions_async(extracted, reference, method, threshold)
 
             scores = {
                 "precision": result.precision,
@@ -2031,6 +2046,7 @@ class EvaluationRunner:
                 "scores": scores,
                 "passed": passed,
                 "avg_score": avg_score,
+                "details": result.details,
                 "counts": {
                     "matched": result.matched,
                     "total_extracted": result.total_extracted,
@@ -2649,21 +2665,13 @@ class EvaluationRunner:
                 "results_url": f"/api/v1/runs/{run_id}/results",
                 "summary": summary,
             }
-            delivery_url, host_headers = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
-            resp = await afetch(
-                method="POST",
-                url=delivery_url,
-                json=payload,
-                headers=host_headers,
-                timeout=10,
-                allow_redirects=False,
-                retry=RetryPolicy(attempts=1),
+            target = await webhook_validator.resolve_safe_delivery_target_async(webhook_url)
+            response = await send_webhook_request(
+                target, method="POST", headers={"Content-Type": "application/json"},
+                payload=json.dumps(payload, ensure_ascii=False, allow_nan=False), timeout=10,
             )
-            if resp.status_code >= 400:
-                try:
-                    resp.raise_for_status()
-                except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
-                    raise
+            if not response.acknowledged:
+                raise RuntimeError("Webhook not acknowledged")
             logger.info(f"Webhook sent for run {run_id}")
 
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS:
