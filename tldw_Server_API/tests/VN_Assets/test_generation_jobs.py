@@ -5158,3 +5158,12 @@ async def test_guest_generation_uses_frozen_guest_prompt(
     assert "A later edit." not in adapter.requests[0].prompt
     item = service.repo.list_items(pack.id)[0]
     assert json.loads(item["source_context_snapshot_json"])["character_id"] == guest
+    accepted = service.repo.get_batch_recipe(status.batch_id, slot.id, job["payload"]["variant_index"])
+    if accepted is None:
+        pytest.fail("Expected a frozen guest variant recipe")
+    expected = {
+        key: accepted[key]
+        for key in ("prompt", "negative_prompt", "token_estimates", "omitted_source_counts", "warnings")
+    }
+    if json.loads(item["source_prompt_snapshot_json"]) != expected:
+        pytest.fail("The persisted guest prompt snapshot differs from the accepted recipe")

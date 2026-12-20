@@ -37,8 +37,11 @@ from tldw_Server_API.app.core.claims_analytics_export_contract import (
     is_valid_persisted_claims_analytics_export_pagination,
 )
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
-from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
-from tldw_Server_API.app.core.Claims_Extraction import claims_analytics_exports, claims_jobs
+from tldw_Server_API.app.core.Claims_Extraction import (
+    claim_vector_reconciliation,
+    claims_analytics_exports,
+    claims_jobs,
+)
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     build_claims_alert_delivery_payload,
@@ -51,7 +54,6 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     normalize_claims_alert_channels as _normalize_channels,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
-from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation
 from tldw_Server_API.app.core.Claims_Extraction.claims_delivery_receipts import claim_destination
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     dispatch_claim_review_notifications,
@@ -74,13 +76,12 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_llm_config,
     resolve_claims_prompt_validation_config,
 )
-from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_cluster_members
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.claims_rebuild_selection import list_claims_rebuild_media_ids
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_cluster_members
 from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -93,8 +94,9 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Setup import setup_manager
+from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase

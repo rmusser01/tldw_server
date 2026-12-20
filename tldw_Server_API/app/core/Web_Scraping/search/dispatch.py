@@ -289,9 +289,6 @@ def perform_websearch(search_engine, search_query, content_country, search_lang,
             if type(result_count) is int and result_count > 0:
                 web_search_results_dict["results"] = results[:result_count]
             web_search_results_dict["result_count"] = len(web_search_results_dict["results"])
-        # FIXME
-        #logging.debug("After process_web_search_results:")
-        #logging.debug(json.dumps(web_search_results_dict, indent=2))
         return web_search_results_dict
 
     except WebSearchValidationError as e:

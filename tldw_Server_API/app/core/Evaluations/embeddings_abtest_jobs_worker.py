@@ -30,17 +30,16 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
-    EmbeddingsABTestConfig,
-)
-from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
+from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     get_user_media_db_path,
 )
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
+    EmbeddingsABTestConfig,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
-from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     ABTEST_JOBS_CLEANUP_TYPE,
     ABTEST_JOBS_DOMAIN,
@@ -51,10 +50,11 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
     EmbeddingsABTestPolicyError,
     EmbeddingsABTestRunError,
-    cleanup_abtest_resources,
     abtest_result_prefix,
+    cleanup_abtest_resources,
     run_abtest_full,
 )
+from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import (
     get_unified_evaluation_service_for_user,
 )
@@ -239,9 +239,8 @@ async def run_embeddings_abtest_jobs_worker(stop_event: asyncio.Event | None = N
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
     await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():

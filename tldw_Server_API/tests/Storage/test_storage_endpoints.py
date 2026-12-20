@@ -23,6 +23,7 @@ from tldw_Server_API.app.api.v1.endpoints import storage_admin_quotas
 from tldw_Server_API.app.api.v1.endpoints import storage_download
 from tldw_Server_API.app.api.v1.schemas.storage_schemas import SetUserQuotaRequest
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 
 def _storage_download_test_app(mock_user) -> FastAPI:
@@ -566,7 +567,7 @@ class TestDownloadFileEndpoint:
             AsyncMock(return_value=mock_storage_service),
         )
         monkeypatch.setattr(
-            storage_endpoint.DatabasePaths,
+            DatabasePaths,
             "get_user_outputs_dir",
             lambda user_id: temp_user_outputs_dir,
         )
@@ -590,7 +591,6 @@ class TestDownloadFileEndpointIntegration:
         monkeypatch,
     ):
         """Successful download returns file bytes."""
-        from tldw_Server_API.app.api.v1.endpoints import storage as storage_endpoint
 
         rel_path = "tts_audio/test.mp3"
         file_path = temp_user_outputs_dir / rel_path
@@ -614,7 +614,7 @@ class TestDownloadFileEndpointIntegration:
             AsyncMock(return_value=mock_storage_service),
         )
         monkeypatch.setattr(
-            storage_endpoint.DatabasePaths,
+            DatabasePaths,
             "get_user_outputs_dir",
             lambda user_id: temp_user_outputs_dir,
         )
@@ -635,7 +635,6 @@ class TestDownloadFileEndpointIntegration:
         monkeypatch,
     ):
         """Path traversal storage paths are rejected."""
-        from tldw_Server_API.app.api.v1.endpoints import storage as storage_endpoint
 
         file_record = {
             "id": 2,
@@ -654,7 +653,7 @@ class TestDownloadFileEndpointIntegration:
             AsyncMock(return_value=mock_storage_service),
         )
         monkeypatch.setattr(
-            storage_endpoint.DatabasePaths,
+            DatabasePaths,
             "get_user_outputs_dir",
             lambda user_id: temp_user_outputs_dir,
         )
@@ -674,7 +673,6 @@ class TestDownloadFileEndpointIntegration:
         monkeypatch,
     ):
         """Directory storage paths are rejected before FileResponse handling."""
-        from tldw_Server_API.app.api.v1.endpoints import storage as storage_endpoint
 
         rel_path = "tts_audio/not-a-file"
         (temp_user_outputs_dir / rel_path).mkdir(parents=True)
@@ -696,7 +694,7 @@ class TestDownloadFileEndpointIntegration:
             AsyncMock(return_value=mock_storage_service),
         )
         monkeypatch.setattr(
-            storage_endpoint.DatabasePaths,
+            DatabasePaths,
             "get_user_outputs_dir",
             lambda user_id: temp_user_outputs_dir,
         )
@@ -750,7 +748,6 @@ class TestDownloadFileEndpointIntegration:
         monkeypatch,
     ):
         """Voice clone downloads resolve against the voices directory."""
-        from tldw_Server_API.app.api.v1.endpoints import storage as storage_endpoint
 
         voices_dir = temp_storage_dir / "1" / "voices"
         file_rel = "processed/voice.wav"
@@ -775,7 +772,7 @@ class TestDownloadFileEndpointIntegration:
             AsyncMock(return_value=mock_storage_service),
         )
         monkeypatch.setattr(
-            storage_endpoint.DatabasePaths,
+            DatabasePaths,
             "get_user_voices_dir",
             lambda user_id: voices_dir,
         )

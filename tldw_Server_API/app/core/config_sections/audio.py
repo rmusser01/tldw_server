@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
+
 from .precedence import resolve
 from .types import ConfigParserLike
 
@@ -63,3 +65,25 @@ def speculative_voice_turn_config(
     except (TypeError, ValueError):
         rollout_pct = default_rollout_percent
     return server_enabled, max(0, min(100, rollout_pct))
+
+
+def voice_assistant_max_audio_bytes(default: int) -> int:
+    raw = resolve(("VOICE_ASSISTANT_MAX_AUDIO_BYTES",)).value
+    try:
+        limit = int(raw) if raw is not None else default
+    except ValueError:
+        return default
+    return limit if limit > 0 else default
+
+
+def audio_studio_section_editor_enabled() -> bool:
+    key = "TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED"
+    return parse_bool(resolve((key,), blank_env=True).value, default=False, key=key)
+
+
+def audiobook_artifact_quota_mb_env() -> str | None:
+    return resolve(("AUDIOBOOK_ARTIFACT_QUOTA_MB",), blank_env=True).value
+
+
+def audiobook_quota_recompute_env() -> str | None:
+    return resolve(("AUDIOBOOK_QUOTA_RECOMPUTE",), blank_env=True).value

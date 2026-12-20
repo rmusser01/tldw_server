@@ -40,7 +40,7 @@ from tldw_Server_API.app.services.recurring_schedule_inventory import local_sche
 REMINDERS_DOMAIN = "notifications"
 REMINDER_JOB_TYPE = "reminder_due"
 _MIN_RESCAN_SECONDS = 30
-_NONCRITICAL_EXCEPTIONS = (
+_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     DatabaseError,
     LookupError,

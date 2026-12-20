@@ -172,12 +172,10 @@ def _find_blocking_sensitive_values(env: Mapping[str, str]) -> dict[str, str]:
 
 
 def _write_minimal_env_file(env_file: Path, runtime_dir: Path, user_db_dir: Path) -> None:
-    """Write the minimal .env consumed by the OpenAPI export subprocess."""
+    """Write exporter settings. Test keys are passed only through the process environment."""
     config_file = runtime_dir / "config.txt"
     lines = [
         "AUTH_MODE=single_user",
-        f"SINGLE_USER_API_KEY={DEFAULT_TEST_API_KEY}",
-        f"SINGLE_USER_TEST_API_KEY={DEFAULT_TEST_API_KEY}",
         f"DATABASE_URL=sqlite:///{runtime_dir / 'users.db'}",
         f"USER_DB_BASE_DIR={user_db_dir}",
         f"TLDW_CONFIG_FILE={config_file}",
@@ -202,7 +200,6 @@ def _write_minimal_config_file(config_file: Path, runtime_dir: Path, user_db_dir
     lines = [
         "[Authentication]",
         "auth_mode = single_user",
-        f"single_user_api_key = {DEFAULT_TEST_API_KEY}",
         "",
         "[AuthNZ]",
         "auth_mode = single_user",
@@ -239,11 +236,9 @@ def _write_minimal_config_file(config_file: Path, runtime_dir: Path, user_db_dir
 
 
 def _write_server_env_file(env_file: Path, server_env: Mapping[str, str]) -> None:
-    """Write the server-side environment file used by the spawned uvicorn process."""
+    """Write only non-credential settings. The spawned server inherits the test keys."""
     names = (
         "AUTH_MODE",
-        "SINGLE_USER_API_KEY",
-        "SINGLE_USER_TEST_API_KEY",
         "DATABASE_URL",
         "USER_DB_BASE_DIR",
         "TLDW_CONFIG_FILE",
