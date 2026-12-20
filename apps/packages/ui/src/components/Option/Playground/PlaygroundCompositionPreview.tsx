@@ -1,4 +1,5 @@
 import React from "react";
+import { SavedRoleplayLorePreview } from "./SavedRoleplayLorePreview";
 import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getDesignSystemState } from "@/design-system";
@@ -260,6 +261,7 @@ export const PlaygroundCompositionPreview = ({
 
         {open ? (
           <div id={panelId} className="mt-3 space-y-3">
+            <SavedRoleplayLorePreview />
             <div>
               <p className="text-label font-semibold uppercase text-text-muted">
                 {t("cockpit.contextStack", "Context stack")}

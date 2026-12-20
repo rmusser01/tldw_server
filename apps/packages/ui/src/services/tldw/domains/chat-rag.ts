@@ -1633,14 +1633,17 @@ export const chatRagMethods = {
     this: TldwApiClientCore,
     chat_id: string | number,
     payload?: Record<string, any>,
-    options?: { scope?: ChatScope }
+    options?: Pick<ScopedRequestOptions, "requestScope" | "signal"> & { scope?: ChatScope }
   ): Promise<any> {
-    const cid = String(chat_id)
+    const cid = encodeURIComponent(String(chat_id))
     const query = buildQuery(toChatScopeParams(options?.scope))
+    const scopeFields = requestScopeFields(options?.requestScope)
     return await bgRequest<any>({
       path: appendPathQuery(`/api/v1/chats/${cid}/prompt-preview`, query),
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      ...scopeFields,
+      abortSignal: options?.signal,
+      headers: { "Content-Type": "application/json", ...scopeFields.headers },
       body: payload || {}
     })
   },

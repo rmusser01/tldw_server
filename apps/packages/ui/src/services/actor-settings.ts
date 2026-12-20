@@ -401,6 +401,7 @@ export const saveActorSettingsForChat = async (params: {
   target?: ActorSettingsTarget
   expectedRecord?: ActorSceneRecord | null
   validate_lease?: () => boolean
+  onSaved?: (record: ActorSceneRecord) => void
 }): Promise<boolean> => {
   try {
     if (
@@ -446,7 +447,9 @@ export const saveActorSettingsForChat = async (params: {
       })
       if (!scenes.isDurable()) return false
     }
-    return saved && target.isCurrent() && params.validate_lease?.() !== false
+    if (!saved || !target.isCurrent() || params.validate_lease?.() === false) return false
+    params.onSaved?.({ value: proposal, updatedAt })
+    return true
   } catch (error) {
     console.error("Failed to save Actor settings", error)
     return false

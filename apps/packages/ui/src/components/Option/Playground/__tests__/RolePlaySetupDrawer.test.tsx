@@ -772,7 +772,7 @@ describe("RolePlaySetupDrawer", () => {
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await screen.findByText(
-      /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
+      /Setup accepted\. The scene save on this device is unconfirmed\. Review the saved scene before retrying\./
     )
     view.rerender(
       <RolePlaySetupDrawer
@@ -784,7 +784,7 @@ describe("RolePlaySetupDrawer", () => {
     await waitFor(() =>
       expect(
         screen.queryByText(
-          /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
+          /Setup accepted\. The scene save on this device is unconfirmed\. Review the saved scene before retrying\./
         )
       ).not.toBeInTheDocument()
     )
@@ -1018,6 +1018,7 @@ describe("RolePlaySetupDrawer", () => {
       })
     )
     expect(actorSettingsMocks.saveActorSettingsForChat).toHaveBeenCalledWith({
+      onSaved: expect.any(Function),
       historyId: "history-1",
       serverChatId: "server-1",
       settings: expect.objectContaining({
@@ -1232,6 +1233,7 @@ describe("RolePlaySetupDrawer", () => {
 
     await waitFor(() =>
       expect(actorSettingsMocks.saveActorSettingsForChat).toHaveBeenCalledWith({
+        onSaved: expect.any(Function),
         historyId: "history-1",
         serverChatId: "server-1",
         settings: expect.objectContaining({
@@ -1356,6 +1358,7 @@ describe("RolePlaySetupDrawer", () => {
     expect(
       actorSettingsMocks.saveActorSettingsForChat
     ).toHaveBeenCalledExactlyOnceWith({
+      onSaved: expect.any(Function),
       historyId: null,
       serverChatId: null,
       settings: activeScene(),
@@ -1404,7 +1407,7 @@ describe("RolePlaySetupDrawer", () => {
     renderDrawer({ onApply, onClose })
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
-    await screen.findByText(/The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./)
+    await screen.findByText(/Setup accepted\. The scene save on this device is unconfirmed\. Review the saved scene before retrying\./)
     expect(onApply).toHaveBeenCalledTimes(1)
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -1524,7 +1527,7 @@ describe("RolePlaySetupDrawer", () => {
       await new Promise((resolve) => setTimeout(resolve, 30))
     })
     await screen.findByText(
-      /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
+      /Setup accepted\. The scene save on this device is unconfirmed\. Review the saved scene before retrying\./
     )
     expect(screen.getByLabelText("Scene notes")).toHaveValue(
       "Keep my edited scene after detachment"

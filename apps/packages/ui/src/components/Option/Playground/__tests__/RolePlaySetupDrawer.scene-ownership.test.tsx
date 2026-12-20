@@ -234,7 +234,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
     const f = renderDrawer(onApply)
     await stageAndApply()
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "the scene couldn't be saved"
+      "The scene save on this device is unconfirmed"
     )
     expect(io.values.get(ownedKey(target))).toEqual(newer)
     expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue(
@@ -272,7 +272,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
       const f = renderDrawer(onApply)
       await stageAndApply()
       expect(await screen.findByRole("alert")).toHaveTextContent(
-        "the scene couldn't be saved"
+        "The scene save on this device is unconfirmed"
       )
       fireEvent.click(
         screen.getByRole("button", { name: "Review saved scene" })
@@ -294,7 +294,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
       )
       if (changedAgain) {
         expect(await screen.findByRole("alert")).toHaveTextContent(
-          "the scene couldn't be saved"
+          "The scene save on this device is unconfirmed"
         )
         expect(io.values.get(ownedKey(target))).toEqual(newest)
         expect(f.onClose).not.toHaveBeenCalled()
@@ -306,6 +306,43 @@ describe("actual role-play Scene ownership and original-read Save", () => {
         expect(useActorStore.getState().applied?.target.key).toBe(target.key)
       }
       expect(onApply).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each([false, true])(
+    "retries activation without rewriting a locally saved Scene (intervening write: %s)",
+    async (interveningWrite) => {
+      const target = currentTarget()
+      const originalApply = useActorStore.getState().applyScene
+      const activate = vi.fn(originalApply).mockReturnValueOnce(false)
+      useActorStore.setState({ applyScene: activate })
+      try {
+        const f = renderDrawer()
+        await stageAndApply()
+        expect(await screen.findByRole("alert")).toHaveTextContent("Scene saved on this device")
+        expect(f.onClose).not.toHaveBeenCalled()
+        const owned = ownedKey(target)
+        const saved = io.values.get(owned)
+        expect(saved).toMatchObject({ value: { notes: "Frozen proposed scene." } })
+        if (interveningWrite) io.values.set(owned, { value: foreignScene, updatedAt: 99 })
+        const retry = screen.getByRole("button", { name: "Apply" })
+        await waitFor(() => expect(retry).not.toHaveClass("ant-btn-loading"))
+        await act(async () => { fireEvent.click(retry) })
+        if (interveningWrite) {
+          expect(await screen.findByRole("alert")).toHaveTextContent("Review the saved scene")
+          expect(f.onClose).not.toHaveBeenCalled()
+          expect(activate).toHaveBeenCalledOnce()
+          expect(io.values.get(owned)).toMatchObject({ value: foreignScene })
+        } else {
+          await waitFor(() => expect(f.onClose).toHaveBeenCalledOnce())
+          expect(activate).toHaveBeenCalledTimes(2)
+          expect(io.values.get(owned)).toEqual(saved)
+        }
+        expect(f.onApply).toHaveBeenCalledOnce()
+        expect(io.set.mock.calls.filter(([key]) => key === owned)).toHaveLength(1)
+      } finally {
+        useActorStore.setState({ applyScene: originalApply })
+      }
     }
   )
 
@@ -384,7 +421,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
       await stageAndApply()
       if (conflict) {
         expect(await screen.findByRole("alert")).toHaveTextContent(
-          "the scene couldn't be saved"
+          "The scene save on this device is unconfirmed"
         )
         expect(io.values.get(ownedKey(destination!))).toMatchObject({
           value: foreignScene,
