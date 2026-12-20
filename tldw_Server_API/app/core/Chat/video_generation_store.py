@@ -196,7 +196,7 @@ def public_live_session(session: dict[str, Any]) -> dict[str, Any]:
 
 def is_regular_media_file(media_path: str | None) -> bool:
     """Return True iff ``media_path`` points to an existing regular file on disk."""
-    return bool(media_path) and Path(media_path).is_file()
+    return media_path is not None and bool(media_path) and Path(media_path).is_file()
 
 
 def _user_video_store_dir(user_id: str | int) -> Path:

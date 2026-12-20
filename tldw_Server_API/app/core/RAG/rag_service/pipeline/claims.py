@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Build the claims engine and its closures."""
+    if state.claims_engine_type is None:
+        raise RuntimeError("Claims engine is unavailable")
     state.engine = state.claims_engine_type(state._analyze)
 
     async def _mark_claims_used() -> None:

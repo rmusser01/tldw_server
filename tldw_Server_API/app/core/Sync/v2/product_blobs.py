@@ -83,8 +83,14 @@ def publish_product_blob(
     lock = service._require_blob_transfer().resolve_storage_key(f"_locks/product/{stripe}.lock")
     with FileLock(lock):
         session = service.create_blob_upload_session(
-            **scope,
-            **binding,
+            user_id=user_id,
+            dataset_id=dataset_id,
+            domain=domain,
+            entity_id=entity_id,
+            attachment_id=attachment_id,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            payload_hash=payload_hash,
             device_id=None,
             chunk_size=chunk_size,
             chunk_count=count,
