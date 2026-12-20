@@ -84,3 +84,16 @@ export interface RadarMonitors {
   items: RadarMonitor[]
   settings: RadarSettings
 }
+
+export interface RadarSelection {
+  match_id: string
+  observation_id: string
+}
+
+export interface RadarOutcome extends RadarSelection {
+  status: "existing" | "added" | "processing" | "metadata_only" | "restricted" | "failed"
+  media_id?: number | null
+  source_id?: string | null
+  observation_href?: string | null
+  reason?: string | null
+}

@@ -8,6 +8,7 @@ import {
   getCardSummary, getPaper, getPapers, getSelection, retryAnalysis,
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
+import { usePaperSelection } from "./AcademicHandoffDialog"
 import { isRadarProvider, providerNames, radarError, radarStatus } from "../shared/radar-labels"
 
 function paperUrl(value?: string | null) {
@@ -22,9 +23,25 @@ function paperUrl(value?: string | null) {
 
 function verified(claim: Paper["card"]["claims"][number], source: Observation) {
   // Python evidence offsets count Unicode code points, including astral characters.
-  return claim.evidence_version === source.id && claim.locator && claim.start >= 0 &&
+  const text = Array.from(source.abstract ?? "")
+  return Number.isInteger(claim.start) && Number.isInteger(claim.end) && claim.end <= text.length &&
+    claim.evidence_version === source.id && claim.locator && claim.start >= 0 &&
     claim.end > claim.start && claim.text === claim.excerpt && !!source.abstract &&
-    Array.from(source.abstract).slice(claim.start, claim.end).join("") === claim.excerpt
+    text.slice(claim.start, claim.end).join("") === claim.excerpt
+}
+
+function highlightedAbstract(abstract: string, claims: Paper["card"]["claims"]) {
+  const text = Array.from(abstract)
+  const parts: React.ReactNode[] = []
+  let cursor = 0
+  for (const { start, end } of [...claims].sort((a, b) => a.start - b.start)) {
+    if (end <= cursor) continue
+    if (start > cursor) parts.push(text.slice(cursor, start).join(""))
+    parts.push(<mark key={end}>{text.slice(Math.max(cursor, start), end).join("")}</mark>)
+    cursor = end
+  }
+  parts.push(text.slice(cursor).join(""))
+  return parts
 }
 
 const providerName = (id: string) => isRadarProvider(id) ? providerNames[id] : id
@@ -100,7 +117,7 @@ export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?
       )}
       {observation.abstract && observation.id === card.observation_id && <details onToggle={e => setShowAbstract(e.currentTarget.open)}>
         <summary className="cursor-pointer">{t("watchlists:radarReading.abstract", "Source abstract")}</summary>
-        {showAbstract && <p className="whitespace-pre-wrap">{observation.abstract}</p>}
+        {showAbstract && <p className="whitespace-pre-wrap">{highlightedAbstract(observation.abstract, claims)}</p>}
       </details>}
     </article>
   )
@@ -108,6 +125,7 @@ export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?
 
 export function FrozenSelection({ briefing }: { briefing: RadarBriefing }) {
   const { t } = useTranslation("watchlists")
+  const generation = useWatchlistsAccountGeneration()
   const setActiveTab = useWatchlistsStore(s => s.setActiveTab)
   const select = useWatchlistsStore(s => s.setSelectedWatchlistId)
   const filterRuns = useWatchlistsStore(s => s.setRunsJobFilter)
@@ -122,9 +140,7 @@ export function FrozenSelection({ briefing }: { briefing: RadarBriefing }) {
         <p role="alert">{t("watchlists:radarReading.delivery", "Delivery incomplete. Review delivery in Activity.")}</p>}
       {briefing.artifact_status === "failed" && <p role="alert">{t("watchlists:radarReading.artifact", "Report creation failed. Review the run in Activity.")}</p>}
       {briefing.selected.length === 0 && <p>{t("watchlists:radarReading.empty", "No new papers in this selection.")}</p>}
-      <div className="divide-y divide-border">
-        {briefing.selected.map(paper => <AcademicPaperCard key={paper.id} paper={paper} />)}
-      </div>
+      <FrozenPapers key={generation + ":" + briefing.id} papers={briefing.selected} />
       {briefing.omitted_count > 0 && <p>{t("watchlists:radarReading.omitted", "Additional papers in Updates · {{total}}", { total: briefing.omitted_count })}</p>}
       <Button onClick={() => { select(briefing.watchlist_id); setActiveTab("items") }}>
         {t("watchlists:radarReading.view", "View all academic updates")}
@@ -140,13 +156,31 @@ export function FrozenSelection({ briefing }: { briefing: RadarBriefing }) {
   )
 }
 
-function LivePaper({ id, refresh }: { id: string; refresh: () => void }) {
+function FrozenPapers({ papers }: { papers: Paper[] }) {
+  const selection = usePaperSelection()
+  return <>
+    <div className="divide-y divide-border">
+      {papers.map(paper => <div key={paper.id} className="flex items-start">
+        {paper.observation.id === paper.card.observation_id &&
+          selection.checkbox(paper.id, paper.observation.title ?? paper.title, paper.observation.id)}
+        <AcademicPaperCard paper={paper} />
+      </div>)}
+    </div>
+    {selection.controls}
+  </>
+}
+
+function useLivePaper(id: string | null) {
+  return useWatchlistsQuery("radarPaper", id, ({ signal }) => getPaper(id!, signal), {
+    enabled: !!id,
+    refetchInterval: query => query.state.data?.card?.status === "pending" ? 30000 : false
+  })
+}
+
+function LivePaper({ id, refresh, result }: { id: string; refresh: () => void; result: ReturnType<typeof useLivePaper> }) {
   const { t } = useTranslation("watchlists")
   const [retrying, setRetrying] = useState(false)
   const [failure, setFailure] = useState("")
-  const result = useWatchlistsQuery("radarPaper", id, ({ signal }) => getPaper(id, signal), {
-    refetchInterval: query => query.state.data?.card?.status === "pending" ? 30000 : false
-  })
   const paper = result.data
   const observation = paper?.observations.find(o => o.id === paper.card?.observation_id)
   if (result.isLoading) return <p role="status">{t("watchlists:radarReading.loading", "Loading evidence…")}</p>
@@ -175,8 +209,10 @@ function LivePaper({ id, refresh }: { id: string; refresh: () => void }) {
 
 function PaperList({ id }: { id: number }) {
   const { t } = useTranslation("watchlists")
+  const selection = usePaperSelection()
   const [cursors, setCursors] = useState<string[]>([])
   const [open, setOpen] = useState<string | null>(null)
+  const live = useLivePaper(open)
   const cursor = cursors.at(-1) ?? null
   const counts = useWatchlistsQuery("radarSummary", id, ({ signal }) => getCardSummary(id, signal), {
     refetchInterval: query => query.state.data?.pending ? 30000 : false
@@ -193,18 +229,24 @@ function PaperList({ id }: { id: number }) {
         date: new Date(summary.oldest_pending_at).toLocaleString()
       })}
     </p>}
-    {page.isError && <p role="alert">{radarError(page.error, t)}</p>}
+    {page.isError && <p role="alert">{radarError(page.error, t)}
+      <Button onClick={() => void page.refetch()}>{t("watchlists:radarHandoff.retryPapers", "Retry loading papers")}</Button>
+    </p>}
     {page.data?.items.length === 0 && <p>{t("watchlists:radarReading.noPapers", "No papers discovered yet.")}</p>}
     <ul className="divide-y divide-border">
-      {page.data?.items.map(item => <li key={item.id}>
-        <button type="button" className="flex min-h-11 w-full items-center justify-between gap-3 text-start text-sm"
-          aria-expanded={open === item.id} aria-label={item.title} onClick={() => setOpen(open === item.id ? null : item.id)}>
-          <span className="break-words font-medium">{item.title}</span>
-          <span className="shrink-0 text-xs text-text-muted">{item.first_seen.slice(0, 10)}</span>
-        </button>
-        {open === item.id && <LivePaper id={item.id} refresh={() => void counts.refetch()} />}
+      {!page.isError && page.data?.items.map(item => <li key={item.id}>
+        <div className="flex items-center">
+          {selection.checkbox(item.id, item.title, live.isSuccess && live.data?.id === item.id ? live.data.card?.observation_id : undefined)}
+          <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-3 text-start text-sm"
+            aria-expanded={open === item.id} aria-label={item.title} onClick={() => setOpen(open === item.id ? null : item.id)}>
+            <span className="min-w-0 break-words font-medium">{item.title}</span>
+            <span className="shrink-0 text-xs text-text-muted">{item.first_seen.slice(0, 10)}</span>
+          </button>
+        </div>
+        {open === item.id && <LivePaper key={item.id} id={item.id} result={live} refresh={() => void counts.refetch()} />}
       </li>)}
     </ul>
+    {selection.controls}
     <div className="flex gap-2">
       {cursor && <Button onClick={() => setCursors(cursors.slice(0, -1))}>{t("watchlists:radarReading.previous", "Previous papers")}</Button>}
       {next && <Button onClick={() => setCursors([...cursors, next])}>{t("watchlists:radarReading.next", "More papers")}</Button>}

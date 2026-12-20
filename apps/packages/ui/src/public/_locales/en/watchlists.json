@@ -1,4 +1,97 @@
 {
+  "radarHandoff_sourceFailed": {
+    "message": "Source attached. Retry processing in Research Workspace."
+  },
+  "radarHandoff_add": {
+    "message": "Add to Research Workspace"
+  },
+  "radarHandoff_select": {
+    "message": "Select {{title}}"
+  },
+  "radarHandoff_retry": {
+    "message": "Retry {{title}}"
+  },
+  "radarHandoff_selected": {
+    "message": "Selected {{total}} of 20"
+  },
+  "radarHandoff_view": {
+    "message": "View evidence for {{title}}"
+  },
+  "radarHandoff_denied": {
+    "message": "Access expired or unavailable. Choose a private workspace and check your permissions."
+  },
+  "radarHandoff_existing": {
+    "message": "Existing · Ready"
+  },
+  "radarHandoff_added": {
+    "message": "Added · Ready"
+  },
+  "radarHandoff_processing": {
+    "message": "Processing"
+  },
+  "radarHandoff_metadata": {
+    "message": "Metadata only"
+  },
+  "radarHandoff_restricted": {
+    "message": "Restricted"
+  },
+  "radarHandoff_failed": {
+    "message": "Failed"
+  },
+  "radarHandoff_reload": {
+    "message": "Retry loading workspaces"
+  },
+  "radarHandoff_loading": {
+    "message": "Loading workspaces…"
+  },
+  "radarHandoff_empty": {
+    "message": "Create a private Research Workspace first."
+  },
+  "radarHandoff_destination": {
+    "message": "Destination workspace"
+  },
+  "radarHandoff_choose": {
+    "message": "Choose a workspace"
+  },
+  "radarHandoff_download": {
+    "message": "Download eligible full text"
+  },
+  "radarHandoff_explain": {
+    "message": "Choose a private workspace. Without downloads, only existing Media can be added. Downloads send identifiers to OpenAlex or arXiv to find permitted PDFs."
+  },
+  "radarHandoff_blocked": {
+    "message": "Access or provider policy prevents this import."
+  },
+  "radarHandoff_noPdf": {
+    "message": "No eligible PDF was found. The paper remains in Updates."
+  },
+  "radarHandoff_attach": {
+    "message": "Could not attach the source. Retry to finish the import."
+  },
+  "radarHandoff_active": {
+    "message": "Another import is in progress. Check the workspace before trying again."
+  },
+  "radarHandoff_consent": {
+    "message": "Allow full-text retrieval to import this paper."
+  },
+  "radarHandoff_working": {
+    "message": "Importing papers…"
+  },
+  "radarHandoff_open": {
+    "message": "Open Research Workspace"
+  },
+  "radarHandoff_done": {
+    "message": "Done"
+  },
+  "radarHandoff_cancel": {
+    "message": "Cancel"
+  },
+  "radarHandoff_confirm": {
+    "message": "Confirm import"
+  },
+  "radarHandoff_retryPapers": {
+    "message": "Retry loading papers"
+  },
   "radar_pagination": {
     "message": "Paper monitors are managed here and counted in the monitor totals below."
   },
