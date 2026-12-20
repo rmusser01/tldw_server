@@ -231,23 +231,36 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("disables desktop Save & new while a save is in progress", () => {
+  it("disables desktop Save & new in the menu while a save is in progress", async () => {
     responsiveState.isMobile = false
     renderHeader({
       isSaving: true,
       onSaveAndNew: () => undefined
     })
 
-    expect(screen.getByTestId("notes-save-and-new-button")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveAttribute("aria-disabled", "true")
   })
 
-  it("moves desktop Save & new into More actions below 1440 px so the header fits one row (R2-WRI-02, R2-WRI-03)", async () => {
+  it("offers Save & new only in the ⋯ menu", async () => {
     responsiveState.isMobile = false
-    renderHeader({ onSaveAndNew: () => undefined })
+    renderHeader({ selectedId: "n1", isDirty: false, onSaveAndNew: () => undefined })
 
-    expect(screen.getByTestId("notes-save-and-new-button")).toHaveClass("max-[1439px]:!hidden")
+    expect(screen.queryByTestId("notes-save-and-new-button")).toBeNull()
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveClass("min-[1440px]:!hidden")
+    expect(await screen.findByRole("menuitem", { name: "Save & new" })).not.toHaveClass("min-[1440px]:!hidden")
+  })
+
+  it("keeps Save visible and clickable on a clean saved note", () => {
+    responsiveState.isMobile = false
+    const onSave = vi.fn()
+    renderHeader({ selectedId: "n1", isDirty: false, canSave: true, onSave })
+
+    const save = screen.getByRole("button", { name: "Save note" })
+    expect(save).toBeEnabled()
+    expect(save.className).not.toMatch(/(^|\s)(max-|min-)[^\s]*:!?hidden/)
+    fireEvent.click(save)
+    expect(onSave).toHaveBeenCalled()
   })
 
   it("disables mobile Save & new overflow item while a save is in progress", async () => {

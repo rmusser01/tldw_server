@@ -6,6 +6,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import NotesManagerPage from '../NotesManagerPage'
 
+const clickSaveAndNew = async () => {
+  fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Save & new" }))
+}
+
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -350,7 +355,7 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     mockOnlineState.value = false
     const first = renderPage()
     changeDraft('Alpha', 'First body')
-    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await clickSaveAndNew()
     await waitFor(() => expect(queued().map(draft => draft.content)).toEqual(['First body']))
     await waitFor(() => expect(titleInput()).toHaveFocus())
     expect(titleInput()).toHaveValue('')
@@ -386,7 +391,7 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     mockOnlineState.value = false
     const first = renderPage()
     changeDraft('Alpha', 'First body')
-    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await clickSaveAndNew()
     await waitFor(() => expect(queued()).toHaveLength(1))
     await waitFor(() => expect(titleInput()).toHaveFocus())
     changeDraft('Beta', 'Second body')
@@ -453,7 +458,7 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     mockOnlineState.value = false
     const view = renderPage()
     await waitFor(() => expect(titleInput()).toHaveValue('Legacy'))
-    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await clickSaveAndNew()
     await waitFor(() => expect(titleInput()).toHaveFocus())
     changeDraft('Second', 'Second body')
     fireEvent.click(screen.getByTestId('notes-save-button'))

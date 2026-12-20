@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesEditorHeader from "../NotesEditorHeader"
 
@@ -24,7 +24,7 @@ vi.mock("@/hooks/useMediaQuery", () => ({
 }))
 
 describe("NotesEditorHeader label in name", () => {
-  it("names the Save & new button by its visible label", () => {
+  it("names the Save & new menu item by its visible label", async () => {
     render(
       <NotesEditorHeader
         title="Label note"
@@ -55,8 +55,9 @@ describe("NotesEditorHeader label in name", () => {
       />
     )
 
-    const button = screen.getByTestId("notes-save-and-new-button")
-    expect(button).toHaveAccessibleName(expect.stringContaining("Save & new"))
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    const item = await screen.findByRole("menuitem", { name: "Save & new" })
+    expect(item).toHaveAccessibleName(expect.stringContaining("Save & new"))
   })
 
   it("calls a saved note without a title \"Untitled note\", not by its id (R2-WRI-07)", () => {

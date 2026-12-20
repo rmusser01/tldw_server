@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 import type { NotesLeaveGuardState } from "../hooks/useNotesEditorState"
 
+const clickSaveAndNew = async () => {
+  fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Save & new" }))
+}
+
 // The Notes page on the save state machine (#3102: NS-01, NS-03, NS-N2,
 // NS-05, NS-02, NS-06).
 
@@ -287,7 +292,8 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     renderPage()
     fireEvent.change(screen.getByPlaceholderText("Title"), { target: { value: "Orchid note" } })
     type("Orchid body")
-    fireEvent.click(screen.getByTestId(action === "new" ? "notes-save-button" : "notes-save-and-new-button"))
+    if (action === "new") fireEvent.click(screen.getByTestId("notes-save-button"))
+    else await clickSaveAndNew()
     await waitFor(() => expect(requestsTo("GET", "/api/v1/notes/51")).toHaveLength(1))
     if (action === "new") fireEvent.click(screen.getAllByRole("button", { name: "New note" })[0])
     try {
@@ -435,6 +441,17 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     expect(mockMessageSuccess).toHaveBeenCalledExactlyOnceWith("Note updated")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Version 2")
     expect(screen.getByTestId("notes-editor-revision-meta")).toHaveTextContent("Stored on notes.example.test")
+  })
+
+  it("keeps Save enabled on a clean saved note and follows the save path when clicked (RN-WRI-03)", async () => {
+    renderPage()
+    await openSavedNote()
+
+    const save = screen.getByRole("button", { name: "Save note" })
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+
+    await waitFor(() => expect(requestsTo("PUT", "/api/v1/notes/11")).toHaveLength(1))
   })
 
   it("makes Save the primary action only while there are unsaved edits (NS-06)", async () => {

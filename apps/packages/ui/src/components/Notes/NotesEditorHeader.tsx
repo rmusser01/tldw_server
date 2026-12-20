@@ -227,14 +227,13 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     if (!editorDisabled) {
       const createChildren: MenuProps['items'] = []
 
-      // Below 1280 px the header button hides and this item stands in, so the header fits one row (R2-WRI-02).
+      // Save & new lives only here at every width; Save stays inline (RN-WRI-03).
       if (onSaveAndNew && (isMobileViewport || !hideSecondaryActions)) {
         createChildren.push({
           key: 'save-and-new',
           label: t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' }),
           icon: (<FilePlusIcon className="w-4 h-4" />),
-          disabled: !canSave || isSaving,
-          className: 'min-[1440px]:!hidden'
+          disabled: !canSave || isSaving
         })
       }
 
@@ -602,33 +601,6 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             {t('common:save', { defaultValue: 'Save' })}
           </Button>
         </Tooltip>
-
-        {!isMobileViewport && !hideSecondaryActions && onSaveAndNew ? (
-          <Tooltip
-            title={
-              saveUnavailableReason || (!canSave
-                ? t('option:notesSearch.toolbarSaveDisabledTooltip', {
-                    defaultValue: 'Add a title or content to save'
-                  })
-                : t('option:notesSearch.toolbarSaveAndNewTooltip', {
-                    defaultValue: 'Save and start another note'
-                  }))
-            }
-          >
-            <Button
-              size={toolbarButtonSize}
-              onClick={onSaveAndNew}
-              loading={isSaving}
-              disabled={!canSave || isSaving}
-              aria-description={saveUnavailableReason || undefined}
-              icon={(<FilePlusIcon className="w-4 h-4" />)}
-              className={`${touchTargetClass} max-[1439px]:!hidden`}
-              data-testid="notes-save-and-new-button"
-            >
-              {t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' })}
-            </Button>
-          </Tooltip>
-        ) : null}
 
         {/* Editor mode toggle - visible on desktop, hidden on mobile */}
         {!isMobileViewport && (
