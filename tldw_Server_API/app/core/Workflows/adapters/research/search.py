@@ -229,7 +229,15 @@ def _pubmed_object(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or not value or "error" in value or "ERROR" in value:
         raise ValueError("Invalid PubMed response")
     errors = value.get("errorlist", {})
-    if not isinstance(errors, dict) or any(errors.values()):
+    if not isinstance(errors, dict):
+        raise ValueError("PubMed reported search errors")
+    phrases_not_found = errors.get("phrasesnotfound")
+    if phrases_not_found is not None and (
+        not isinstance(phrases_not_found, list) or any(not isinstance(item, str) for item in phrases_not_found)
+    ):
+        raise ValueError("PubMed reported search errors")
+    # NCBI populates phrasesnotfound for ordinary zero-match and partial-match searches.
+    if any(val for key, val in errors.items() if key != "phrasesnotfound"):
         raise ValueError("PubMed reported search errors")
     return value
 

@@ -84,6 +84,44 @@ async def test_empty_search_skips_summary(pubmed):
     assert len(calls) == 1
 
 
+async def test_empty_search_with_phrasesnotfound_is_zero_match_not_error(pubmed):
+    run, calls = pubmed
+    result = await run(
+        (
+            200,
+            {
+                "esearchresult": {
+                    "idlist": [],
+                    "count": "0",
+                    "errorlist": {"phrasesnotfound": ["unmatched term"], "fieldsnotfound": []},
+                }
+            },
+        )
+    )
+    assert result == {"papers": [], "query": "topic", "total_results": 0}
+    assert len(calls) == 1
+
+
+async def test_partial_match_with_phrasesnotfound_returns_matching_papers(pubmed):
+    run, calls = pubmed
+    result = await run(
+        (
+            200,
+            {
+                "esearchresult": {
+                    "idlist": ["42", "23"],
+                    "count": "2",
+                    "errorlist": {"phrasesnotfound": ["unmatched phrase"], "fieldsnotfound": []},
+                }
+            },
+        ),
+        (200, {"result": _RECORDS}),
+    )
+    assert len(calls) == 2
+    assert "error" not in result
+    assert [p["pmid"] for p in result["papers"]] == ["42", "23"]
+
+
 async def test_papers_follow_search_order_and_keep_metadata(pubmed):
     run, calls = pubmed
     records = {
