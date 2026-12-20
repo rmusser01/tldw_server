@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS
 
 _REQUIRED_EVENT_IDS = {
+    "adventure.visibility": "section_id",
     "adventure.published": "source_id",
     **PROGRESS_IDS,
     **CALENDAR_IDS,

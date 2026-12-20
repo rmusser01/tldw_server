@@ -36,6 +36,7 @@ class RulesLookupService:
         adapter_key: str,
         query: str,
         linked_rules_pack_refs: list[dict[str, Any]],
+        excluded_media_ids: frozenset[int] = frozenset(),
         mode: Literal["lookup", "answer"] = "lookup",
         answer_options: RulesAnswerOptions | None = None,
     ) -> RuleLookupResult:
@@ -74,6 +75,7 @@ class RulesLookupService:
                     query=normalized_query,
                     refs=refs,
                     max_results=8,
+                    excluded_media_ids=excluded_media_ids,
                 )
             except RPGError:
                 raise

@@ -36,6 +36,7 @@ export type SceneBoard = {
   tokens: BoardToken[]
 }
 export type PartyView = {
+  adventure?: { kind: string; line: number; text: string }[]
   board?: SceneBoard | null
   owner_id: number
   session_id: number

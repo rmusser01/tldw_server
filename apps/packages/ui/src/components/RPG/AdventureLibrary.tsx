@@ -41,6 +41,7 @@ export function AdventureLibrary({ session, state, readOnly }: Props) {
     select(0)
     setChoices({})
   }
+  const [search, filter] = useState("")
   const library = entities(state.adventure)
   return (
     <section
@@ -159,14 +160,87 @@ export function AdventureLibrary({ session, state, readOnly }: Props) {
         </fieldset>
       )}
       {write.issue}
-      {library.map(({ id, item }) => (
-        <details key={id}>
-          <summary>
-            {label(item.kind)} · Media {label(item.media_id)} · line{" "}
-            {label(item.line)} · {label(item.visibility)}
-          </summary>
-          <p>{label(item.text)}</p>
-        </details>
+      {!!library.length && (
+        <label>
+          Search reviewed passages
+          <input
+            className={field}
+            value={search}
+            onChange={(e) => filter(e.target.value)}
+          />
+        </label>
+      )}
+      {library
+        .filter(({ item }) => matches(item, search))
+        .map(({ id, item }) => (
+          <details key={id}>
+            <summary>
+              {label(item.kind)} · Media {label(item.media_id)} · line{" "}
+              {label(item.line)} · {label(item.visibility)}
+            </summary>
+            <p>{label(item.text)}</p>
+            {!readOnly && (
+              <label>
+                Visible to
+                <select
+                  className={field}
+                  value={label(item.visibility)}
+                  disabled={write.busy}
+                  onChange={(e) => {
+                    const visibility = e.target.value
+                    write.save((key) =>
+                      rpg.record(key, session, {
+                        event_type: "adventure.visibility",
+                        event_payload: { section_id: id, visibility }
+                      })
+                    )
+                  }}
+                >
+                  <option value="private">GM only</option>
+                  <option value="hidden">Hidden until discovered</option>
+                  <option value="players">Players</option>
+                  <option value="table">Whole table and AI GM</option>
+                </select>
+              </label>
+            )}
+          </details>
+        ))}
+    </section>
+  )
+}
+
+function matches(item: World, search: string) {
+  return (label(item.kind) + " " + label(item.text))
+    .toLowerCase()
+    .includes(search.trim().toLowerCase())
+}
+
+export function SharedExcerpts({
+  sections
+}: {
+  sections: { kind: string; line: number; text: string }[]
+}) {
+  const [search, filter] = useState("")
+  const results = sections.filter((item) => matches(item, search))
+  return (
+    <section className={panel + " text-sm break-words"}>
+      <h3 className={heading}>Known passages</h3>
+      <label>
+        Search known passages
+        <input
+          className={field}
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+        />
+      </label>
+      {!results.length && <p>No matching passages.</p>}
+      {results.map((row, i) => (
+        <article key={i}>
+          <small>
+            {row.kind} · line {row.line}
+          </small>
+          <p>{row.text}</p>
+        </article>
       ))}
     </section>
   )

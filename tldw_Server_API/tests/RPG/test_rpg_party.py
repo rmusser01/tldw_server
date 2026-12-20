@@ -163,3 +163,54 @@ def test_undiscovered_schedule_and_contact_notes_are_absent_from_shared_views(pa
     for guest in (2, 3):
         view = shared.view(sid, guest)
         assert "calendar" not in view and "npcs" not in view and "Hidden plot" not in json.dumps(view)
+
+
+def test_retrieve_only_disclosed_adventure_sections_on_each_read(party):
+    """Role changes affect retries even when the session cursor is unchanged."""
+    from tldw_Server_API.app.core.RPG.context import SessionContextBuilder
+
+    gm, sid, shared = party
+    sections = {
+        f"77199-{i}": {
+            "media_id": 77199,
+            "revision": "SECRET EDITION",
+            "line": i + 1,
+            "index": i,
+            "kind": "npc",
+            "visibility": role,
+            "text": text,
+        }
+        for i, (role, text) in enumerate(
+            [("private", "traitor"), ("hidden", "ambush"), ("players", "whisper"), ("table", "ferry")]
+        )
+    }
+    gm.record_events(
+        sid,
+        [{"event_type": "adventure.published", "event_payload": {"source_id": "77199", "sections": sections}}],
+        "user",
+        3,
+        "doc",
+        internal_command="adventure.published",
+    )
+
+    def read():
+        return shared.view(sid, 2).get("adventure", [])
+
+    def prompt():
+        return SessionContextBuilder(5000).build("fate", "Dock", gm.get_snapshot(sid).snapshot, []).text
+
+    assert [s["text"] for s in read()] == ["whisper", "ferry"]
+    for secret in ("77199", "SECRET EDITION", "traitor", "ambush"):
+        assert secret not in json.dumps(read()) and secret not in prompt()
+    assert "whisper" not in prompt() and "ferry" in prompt()
+    assert [s["text"] for s in shared.view(sid, 3)["adventure"]] == ["ferry"]
+    shared.grant(sid, 2, "spectator", [], shared.roster(sid)["version"], "demote")
+    assert [s["text"] for s in read()] == ["ferry"]
+    reveal = {"event_type": "adventure.visibility", "event_payload": {"section_id": "77199-1", "visibility": "table"}}
+    for _ in range(2):
+        gm.record_events(sid, [reveal], "user", 4, "show")
+    assert "ambush" in prompt()
+    assert [s["text"] for s in read()] == ["ambush", "ferry"]
+    shared.grant(sid, 2, "revoke", [], shared.roster(sid)["version"], "remove")
+    with pytest.raises(RPGNotFoundError):
+        read()

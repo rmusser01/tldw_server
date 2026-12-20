@@ -773,6 +773,9 @@ class RPGService:
             adapter_key="custom" if pinned else session.adapter_key,
             query=query,
             linked_rules_pack_refs=session.active_rules_pack_refs,
+            excluded_media_ids=frozenset(
+                item["media_id"] for item in self.get_snapshot(session_id).snapshot.adventure.values()
+            ),
             mode=mode,  # type: ignore[arg-type]
             answer_options=answer_options,
         )

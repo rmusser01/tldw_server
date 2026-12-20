@@ -97,6 +97,7 @@ class RulesRetriever(Protocol):
         query: str,
         refs: list[RulesPackRef],
         max_results: int,
+        excluded_media_ids: frozenset[int] = frozenset(),
     ) -> RulesRetrievalResult:
         ...
 
@@ -120,6 +121,7 @@ class RulesRetrievalAdapter:
         query: str,
         refs: list[RulesPackRef],
         max_results: int,
+        excluded_media_ids: frozenset[int] = frozenset(),
     ) -> RulesRetrievalResult:
         enabled_refs = [ref for ref in refs if ref.enabled]
         skipped_refs = [{"ref_id": ref.ref_id, "reason": "disabled"} for ref in refs if not ref.enabled]
@@ -138,7 +140,7 @@ class RulesRetrievalAdapter:
                 skipped_refs.append({"ref_id": ref.ref_id, "reason": "no_ready_media"})
                 continue
             for media_id in ref_ready_ids:
-                if media_id <= 0 or media_id in seen_media_ids:
+                if media_id <= 0 or media_id in seen_media_ids or media_id in excluded_media_ids:
                     continue
                 seen_media_ids.add(media_id)
                 ready_media_ids.append(media_id)

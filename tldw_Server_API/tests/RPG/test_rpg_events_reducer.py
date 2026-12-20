@@ -86,6 +86,7 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "calendar.configured",
             "calendar.scheduled",
             "calendar.advanced",
+            "adventure.visibility",
             "adventure.published",
             "quest.planned",
             "quest.step.completed",

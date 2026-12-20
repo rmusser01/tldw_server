@@ -1,4 +1,4 @@
-import { AdventureLibrary } from "../AdventureLibrary"
+import { AdventureLibrary, SharedExcerpts } from "../AdventureLibrary"
 import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -54,4 +54,16 @@ it("requires a disclosure decision before publishing a cited excerpt", async () 
     revision: "v",
     sections: [{ index: 0, visibility: "private" }]
   })
+})
+
+it("searches only the current projection and drops stale results when demoted", () => {
+  const article = { kind: "npc", line: 7, text: "Ferryman" }
+  const { rerender } = render(
+    <SharedExcerpts sections={[article, { ...article, text: "Pilot" }]} />
+  )
+  set("Search known passages", "pilot")
+  expect(screen.getByText("Pilot")).toBeVisible()
+  expect(screen.queryByText("Ferryman")).toBeNull()
+  rerender(<SharedExcerpts sections={[article]} />)
+  expect(screen.queryByText("Pilot")).toBeNull()
 })

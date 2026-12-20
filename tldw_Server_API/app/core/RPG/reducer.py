@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 
-from tldw_Server_API.app.core.RPG.adventure import replace_source
+from tldw_Server_API.app.core.RPG.adventure import disclose, replace_source
 from tldw_Server_API.app.core.RPG.calendar import CALENDAR_IDS, reduce_calendar
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
@@ -63,6 +63,8 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
         return replace(snapshot, npcs=_merged_mapping(snapshot.npcs, payload["npc_id"], payload))
     if event_type == "adventure.published":
         return replace_source(snapshot, payload)
+    if event_type == "adventure.visibility":
+        return disclose(snapshot, payload)
     if event_type in CALENDAR_IDS:
         return reduce_calendar(snapshot, event_type, payload)
     if event_type in PROGRESS_IDS:

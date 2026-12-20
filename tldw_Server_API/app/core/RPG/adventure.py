@@ -5,7 +5,7 @@ import re
 from dataclasses import replace
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from .errors import RPGConflictError, RPGNotFoundError, RPGValidationError
 from .models import RPGSnapshotState
@@ -107,3 +107,33 @@ def replace_source(state: RPGSnapshotState, data: dict[str, Any]) -> RPGSnapshot
     """Replace this document's reviewed edition, including withdrawals."""
     retained = {k: v for k, v in state.adventure.items() if str(v["media_id"]) != data["source_id"]}
     return replace(state, adventure={**retained, **data["sections"]})
+
+
+class Disclosure(Command):
+    """Owner-only visibility change for a previously reviewed passage."""
+
+    section_id: str = Field(min_length=1, max_length=100)
+    visibility: Literal["private", "hidden", "players", "table"]
+
+
+def disclose(state: RPGSnapshotState, data: dict[str, Any]) -> RPGSnapshotState:
+    """Release or withdraw a passage without mutating the prior snapshot."""
+    try:
+        choice = Disclosure.model_validate(data)
+    except ValidationError as exc:
+        raise RPGValidationError("invalid_disclosure") from exc
+    existing = state.adventure.get(choice.section_id)
+    if not existing:
+        raise RPGValidationError("unknown_section")
+    entry = {**existing, "visibility": choice.visibility}
+    return replace(state, adventure={**state.adventure, choice.section_id: entry})
+
+
+def visible_passages(state: RPGSnapshotState, role: str) -> list[dict[str, Any]]:
+    """Construct search candidates from disclosed text only. Never copy media identifiers."""
+    allowed = ("table", "players") if role == "player" else ("table",)
+    return [
+        {"kind": row["kind"], "text": row["text"], "line": row["line"]}
+        for row in sorted(state.adventure.values(), key=lambda r: (r["media_id"], r["index"]))
+        if row.get("visibility") in allowed
+    ]

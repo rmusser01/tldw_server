@@ -25,3 +25,7 @@ Keep current-head continuation unchanged. A distinct owner command selects a his
 In Adventure library enter a Media ID, choose Preview adventure and classify each excerpt as omitted, GM only, hidden, players or table. Use clear headings such as `## NPCs`, `Map`, `Encounter`, `Treasure`, `Objective` or `Scene`. Plain prose defaults to a scene. Map references use text supplied by ingestion, including captions. This parser does not extract image pixels. The limit is 750,000 text characters, 500 preview sections and 100 published sections within the existing 64 KiB event limit. Publishing again replaces the selected document's previous edition.
 
 Both `GET /sessions/{id}/adventure/preview?media_id=…` and `POST /sessions/{id}/adventure` live under `/api/v1/rpg`. The write accepts a revision, media ID, expected event sequence and reviewed section indexes and visibility. Re-read after a source conflict. Contract artifacts follow [ADR 069](../ADR/069-frontend-api-contract-package.md).
+
+### Discovery and search
+
+In a reviewed passage, change Visible to when the party discovers a fact. Players see player and table excerpts. Spectators and the linked AI receive table excerpts only. Search runs on the current projection with section type and line number, without source identifiers. Withdrawing a passage affects future reads. Already seen or quoted text cannot be recalled. Linking the original media separately as rules, including through a collection, excludes the entire source from rules retrieval while its reviewed edition is in the session.
