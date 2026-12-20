@@ -357,10 +357,7 @@ async def test_cancelled_attempt_preserves_jobs_ownership(stores, monkeypatch, u
 
 
 async def test_mounted_upload_reports_sanitized_durable_failure(stores, test_client, auth_headers, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs
-
     manager, _, _ = stores
-    monkeypatch.setattr(ingest_jobs, "upload_staging_directory", staged_upload.upload_staging_directory)
 
     async def convert(**kwargs):
         return {"status": "Error", "error": "Invalid document token=" + REDACTION_PROBE}
