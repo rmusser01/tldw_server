@@ -40,6 +40,8 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
         return reduce_board(snapshot, event_type, payload)
     if event_type in ENCOUNTER_FIELDS:
         return reduce_encounter(snapshot, event_type, payload)
+    if event_type == "journal.upserted":
+        return replace(snapshot, journal=_merged_mapping(snapshot.journal, payload["entry_id"], payload))
     if event_type == "recap.accepted":
         fields = ("source_session_id", "start", "end")
         prior = [item for item in snapshot.memory if any(item[k] != payload[k] for k in fields)]

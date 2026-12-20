@@ -1,4 +1,5 @@
 import { actionChoices } from "./gm-turn"
+import { CampaignJournal } from "./CampaignJournal"
 import { SoloDashboard } from "./SoloDashboard"
 import { QuickPlay } from "./QuickPlay"
 import { TabletopScene } from "./TabletopScene"
@@ -513,6 +514,13 @@ function OwnerTable({
             readOnly={readOnly}
           />
         </fieldset>
+      )}
+      {!hosting && state && (
+        <CampaignJournal
+          session={session}
+          state={state}
+          readOnly={readOnly || stale}
+        />
       )}
       <SessionJournal
         opening={session.linked_chat_id ? undefined : opening}
