@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chach
 from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
@@ -131,17 +132,20 @@ async def _generate(owner: int, messages: list[dict[str, str]]) -> str:
     )
     try:
         credentials = await runtime.resolve(provider)
-        response = await perform_chat_api_call_async(
-            api_provider=credentials.provider,
-            model=configured_provider_model_from_snapshot(credentials.provider, credentials.app_config),
-            messages=messages,
-            max_tokens=1024,
-            timeout=90,
-            llm_surface="telegram.ask",
-            **{PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: credentials},
-        )
-        await runtime.mark_used(credentials)
-        raise_if_content_filtered(response)
+        try:
+            response = await perform_chat_api_call_async(
+                api_provider=credentials.provider,
+                model=configured_provider_model_from_snapshot(credentials.provider, credentials.app_config),
+                messages=messages,
+                max_tokens=1024,
+                timeout=90,
+                llm_surface="telegram.ask",
+                **{PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: credentials},
+            )
+            await runtime.mark_used(credentials)
+            raise_if_content_filtered(response)
+        except LLMPolicyRefusal:
+            raise AskFailure("telegram_policy_refused", retryable=False) from None
         answer = extract_response_content(response)
         if not isinstance(answer, str) or not answer.strip():
             raise AskFailure("telegram_empty_answer")
@@ -155,8 +159,15 @@ def _save_turn(manager: JobManager, job: dict[str, Any], db: CharactersRAGDB, co
     request = UUID(job["request_id"])
     # Take the Chat write lock first, then hold the Jobs lease guard through commit.
     with ExitStack() as guards, db.transaction() as conn:
-        if not db.get_conversation_by_id(conversation):
+        existing = db.get_conversation_by_id(conversation, include_deleted=True)
+        if not existing:
             db.add_conversation({"id": conversation, "title": "Telegram", "source": "telegram"}, conn=conn)
+        elif existing.get("deleted"):
+            conn.execute(
+                "UPDATE conversations SET deleted = 0, version = version + 1, last_modified = ?, client_id = ? "
+                "WHERE id = ? AND deleted = 1",
+                (datetime.now(timezone.utc).isoformat(), db.client_id, conversation),
+            )
         for role, content in (("user", job["payload"]["telegram"]["command"]["input"]), ("assistant", answer)):
             db.add_message(
                 {

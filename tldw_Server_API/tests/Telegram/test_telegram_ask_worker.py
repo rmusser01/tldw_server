@@ -354,3 +354,29 @@ def test_lease_lost_during_staging_rolls_back_exchange(client, ask, monkeypatch)
     conversation = claim["payload"]["session"]["assistant_conversation_id"]
     assert not ask.db.get_conversation_by_id(conversation)
     ask.transport.assert_not_called()
+
+
+def test_policy_refusal_fails_without_retrying(client, ask):
+    from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+
+    ask.model.side_effect = LLMPolicyRefusal(detail="blocked by moderation")
+    claim = _claim(ask)
+    with pytest.raises(ask.worker.AskFailure) as exc_info:
+        client.portal.call(ask.worker.handle_telegram_ask, ask.manager, claim)
+    assert exc_info.value.failure_code == "telegram_policy_refused"
+    assert exc_info.value.retryable is False
+    ask.transport.assert_not_called()
+
+
+def test_soft_deleted_telegram_conversation_is_restored_on_ask(client, ask):
+    conversation = ask.job["payload"]["session"]["assistant_conversation_id"]
+    ask.db.add_conversation({"id": conversation, "title": "Telegram", "source": "telegram"})
+    existing = ask.db.get_conversation_by_id(conversation)
+    assert ask.db.soft_delete_conversation(conversation, int(existing["version"]))
+    assert ask.db.get_conversation_by_id(conversation) is None
+
+    result = client.portal.call(_run, ask)
+    assert result["status"] == "completed"
+    restored = ask.db.get_conversation_by_id(conversation)
+    assert restored is not None and not restored.get("deleted")
+    ask.transport.assert_called_once()
