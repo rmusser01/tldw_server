@@ -43,7 +43,7 @@ const renderPanel = (overrides: PanelOverrides = {}) => {
     isFetching: false,
     demoEnabled: false,
     capsLoading: false,
-    capabilities: { hasNotes: true } as any,
+    capabilities: { hasNotes: true } as PanelOverrides["capabilities"],
     notes: makeNotes(3),
     total: 3,
     page: 1,
@@ -71,6 +71,12 @@ const rowButton = (index: number) =>
   screen.getByRole("button", { name: `Open note Note ${index} title` })
 
 describe("NotesListPanel AX-03 keyboard access", () => {
+  it("keeps the default 20-row page fully rendered", () => {
+    renderPanel({ notes: makeNotes(20), pageSize: 20, total: 1053 })
+    const last = screen.getByTestId("notes-open-button-n20")
+    expect(last.closest('[role="listitem"]')).not.toHaveClass("[content-visibility:auto]")
+  })
+
   it("reports absolute positions and the actual range on a short page", () => {
     renderPanel({ page: 6, pageSize: 20, total: 1053 })
     const rows = screen.getByTestId("notes-results-scroll").querySelectorAll('[role="listitem"]')

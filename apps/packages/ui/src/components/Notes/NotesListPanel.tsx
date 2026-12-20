@@ -668,7 +668,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 return (
                   <div
                     key={itemIdText}
-                    className={`w-full py-2 text-left transition-colors ${rowRendering} ${
+                    className={`w-full py-2 text-left transition-colors ${
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
@@ -676,7 +676,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           : isBulkSelected
                             ? 'bg-surface2/70 px-4'
                             : 'px-4 hover:bg-surface2'
-                    }`}
+                    } ${rowRendering}`}
                     data-testid={isTrashView ? `notes-trash-row-${itemIdText}` : undefined}
                     role="listitem"
                     aria-posinset={startItem + index}
