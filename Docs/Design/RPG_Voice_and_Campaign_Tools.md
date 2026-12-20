@@ -24,6 +24,10 @@ Select a table-visible scene from the adventure library or choose **Allow cards 
 
 Let the owner select and preview a range of committed history. Use an allowlist and current disclosure checks. Include event and source attribution. Omit private notes, raw chat, undiscovered data and internal payloads. Offer readable journal and book downloads, a structured archive, and a narrated recording. A canceled or failed audio export leaves the selection available for retry. Local copies already saved by the user cannot be recalled.
 
+Choose an inclusive range of session events. Each scene or approved milestone appears at its most recent release in this session. A later replacement, withdrawal or new release can remove it from an earlier range. Inherited milestones retain the original session attribution. Open that session to export its events. The journal places citations before the text, the book puts them after each chapter, and the JSON archive contains only the previewed entries. The WAV edition reads chapter titles and text, with attribution in the preview.
+
+Narration uses one authenticated speech request per entry. The browser combines audio locally and stops after 64 MiB of downloaded chapter audio to bound the memory used for decoding. Choose a shorter range for larger recordings. An interrupted export keeps the selection. Requests already sent may incur costs.
+
 ## 21. NPC decisions
 
 Give a discovered NPC bounded goals, memories and a voice. Send only permitted facts and the owner's explicit direction to a selected model. Accept a bounded set of structured intentions, enforce actor scope and request limits, and require a separate GM review before any proposed change can affect history. Invalid replies and stale state must fail safely.

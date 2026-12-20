@@ -46,6 +46,7 @@ import {
 } from "./workspace-data"
 import { AdventureLibrary } from "./AdventureLibrary"
 import { MilestoneCards } from "./MilestoneCards"
+import { CampaignExport } from "./CampaignExport"
 import { WorldAtlas } from "./WorldAtlas"
 import { TacticalActions } from "./TacticalActions"
 import { Inventory } from "./Inventory"
@@ -584,11 +585,12 @@ function OwnerTable({
           snapshot.data?.snapshot_version ===
             session.current_snapshot_version &&
           snapshot.data.last_event_sequence === session.last_event_sequence && (
-            <MilestoneCards
+            <React.Fragment
               key={`${session.id}-${session.version}-${session.current_snapshot_version}-${session.last_event_sequence}`}
-              session={session}
-              state={state}
-            />
+            >
+              <MilestoneCards session={session} state={state} />
+              <CampaignExport session={session} state={state} />
+            </React.Fragment>
           )}
         {state && (
           <WorldAtlas
