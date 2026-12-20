@@ -24,7 +24,10 @@ export function AdventureLibrary({ session, state, readOnly }: Props) {
     (signal) => rpg.previewAdventure(session.id, media, signal),
     !!media
   )
-  const write = useRpgWrite({ preserveRetryOnRefresh: true })
+  const write = useRpgWrite({
+    preserveRetryOnRefresh: true,
+    refreshOnSuccess: "adventure"
+  })
   const revision = draft.data?.revision ?? ""
   const choices = selection?.revision === revision ? selection.choices : {}
   const setChoices = (next: Record<number, string>) =>

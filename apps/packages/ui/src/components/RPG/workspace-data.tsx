@@ -85,7 +85,7 @@ export function useRpgList<T>(
   }
 }
 
-type RefreshScope = "all" | "lists" | "review" | "reply"
+type RefreshScope = "all" | "lists" | "review" | "reply" | "adventure"
 
 export function useRpgRefresh() {
   const client = useQueryClient()
@@ -119,6 +119,11 @@ export function useRpgRefresh() {
             query.queryKey[2] === "session" ||
             query.queryKey[2] === "chat" ||
             query.queryKey[2] === "chat-messages") &&
+          // Publishing changes the session, not its Media source. React may
+          // still have a preview observer while the editor is closing.
+          !(
+            scope === "adventure" && query.queryKey[2] === "adventure-preview"
+          ) &&
           !polls.includes(query) &&
           !(scope === "review" && query.queryKey[2] === "proposals")
       }),

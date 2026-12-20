@@ -48,12 +48,78 @@ it("requires a disclosure decision before publishing a cited excerpt", async () 
   ).toBeDisabled()
   set("Visibility for section 1", "private")
   click("Publish reviewed sections")
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(screen.queryByText("Jem")).toBeNull())
+  expect(request.mock.calls.map(([call]) => call.path)).toEqual([
+    "/api/v1/rpg/sessions/2/adventure/preview?media_id=7",
+    "/api/v1/rpg/sessions/2/adventure"
+  ])
   expect(request.mock.calls[1][0].body).toMatchObject({
     media_id: 7,
     revision: "v",
     sections: [{ index: 0, visibility: "private" }]
   })
+})
+
+it("allows the owner to re-read a changed source and requires a new decision", async () => {
+  const response = (revision: string, text: string) => ({
+    media_id: 7,
+    revision,
+    sections: [{ kind: "scene", line: 1, text, index: 0 }]
+  })
+  request
+    .mockResolvedValueOnce(response("v1", "At the quay"))
+    .mockResolvedValueOnce(response("v2", "At the mill"))
+  mount(<AdventureLibrary session={session} state={{}} readOnly={false} />)
+  set("Media ID", "7")
+  click("Preview adventure")
+  await screen.findByText("At the quay")
+  set("Visibility for section 1", "table")
+  click("Preview adventure")
+  expect(await screen.findByText("At the mill")).toBeVisible()
+  expect(
+    screen.getByRole("button", { name: "Publish reviewed sections" })
+  ).toBeDisabled()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it("does not reload a source preview when saving a disclosure", async () => {
+  const edition = {
+    revision: "v",
+    sections: [{ kind: "npc", line: 1, text: "New excerpt", index: 0 }]
+  }
+  request.mockImplementation(async ({ method }) =>
+    method === "POST" ? { committed_events: [] } : edition
+  )
+  const state = {
+    adventure: {
+      old: {
+        text: "Older excerpt",
+        kind: "scene",
+        line: 5,
+        media_id: 1,
+        visibility: "hidden"
+      }
+    }
+  }
+  mount(<AdventureLibrary session={session} state={state} readOnly={false} />)
+  set("Media ID", "7")
+  click("Preview adventure")
+  await screen.findByText("New excerpt")
+  set("Visibility for section 1", "private")
+  fireEvent.click(screen.getByText(/scene · Media/))
+  set("Visible to", "table")
+  await waitFor(() =>
+    expect(request.mock.calls.some(([call]) => call.method === "POST")).toBe(
+      true
+    )
+  )
+  await waitFor(() => expect(screen.getByLabelText("Visible to")).toBeEnabled())
+  expect(
+    request.mock.calls.filter(([call]) => call.path.includes("/preview"))
+  ).toHaveLength(1)
+  expect(screen.getByLabelText("Visibility for section 1")).toHaveValue(
+    "private"
+  )
 })
 
 it("searches only the current projection and drops stale results when demoted", () => {
