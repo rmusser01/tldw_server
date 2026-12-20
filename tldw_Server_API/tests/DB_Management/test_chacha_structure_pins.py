@@ -170,6 +170,26 @@ def test_ladder_helper_reads_callee_names_and_keywords_by_ast() -> None:
     assert ladder.branch_calls(ladder_fn, 8) == []  # nosec B101
 
 
+def test_ladder_helper_requires_both_locks_in_migration_order() -> None:
+    """A preflight read must not stand in for the row lock that drives migration."""
+    from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
+
+    advisory = ladder.LadderCall("postgres_schema_migration", {})
+    read = ladder.LadderCall("_get_schema_version_postgres", {})
+    check = ladder.LadderCall("verify_postgres_predecessor", {})
+    locked = ladder.LadderCall(read.name, {"lock": True})
+    step = ladder.LadderCall("migrate", {})
+    ladder.assert_schema_locks_before([advisory, read, check, locked, step], step.name)
+    for sequence in (
+        [read, advisory, check, locked, step],
+        [advisory, read, check, step, locked],
+        [advisory, read, check, read, step],
+        [advisory, read, check, locked, read, step],
+    ):
+        with pytest.raises(AssertionError):
+            ladder.assert_schema_locks_before(sequence, step.name)
+
+
 def test_ladder_helper_expands_a_registry_loop_into_the_registry_names_in_key_order() -> None:
     from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
     from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
