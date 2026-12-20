@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
+import re
+import stat
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-import re
-import stat
-import threading
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
+import yaml
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
-import yaml
 
+from tldw_Server_API.app.core.config_sections.watchlists import get_watchlists_starter_lists_file
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 from tldw_Server_API.app.core.Watchlists.source_validation import SourceValidationError, validate_http_url
-from tldw_Server_API.app.core.config_sections.watchlists import get_watchlists_starter_lists_file
 
 STARTER_LISTS_ENV_VAR = "WATCHLISTS_STARTER_LISTS_FILE"
 DEFAULT_STARTER_LISTS_REL_PATH = Path("tldw_Server_API") / "Config_Files" / "watchlist_starter_lists.yaml"

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as api
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps as api
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
 from tldw_Server_API.app.main import app
@@ -89,7 +89,7 @@ def test_tuning_isolated_by_owner_and_resolved_settings(pg_settings, admin_user,
     owner = adapters[-1].config.user_id
 
     def value(uid):
-        fresh = asyncio.run(api._get_adapter_for_user(SimpleNamespace(id=uid), 12))
+        fresh = asyncio.run(api.get_adapter_for_user(SimpleNamespace(id=uid), 12))
         return fresh._ef_search
 
     assert value(owner) == 99
