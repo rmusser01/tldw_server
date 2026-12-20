@@ -52,7 +52,7 @@ type Props = {
   readOnly?: boolean
   sessionId: number
   chatId: string
-  onRefresh: () => void
+  onRefresh: (scope?: "reply") => void
 }
 type GmContext = { session: RpgSession; evidence: GmEvidence }
 type Pending = RoleplayResumeRecovery & {
@@ -466,7 +466,7 @@ export function RpgTurnComposer({
       } finally {
         scope.release()
       }
-      onRefresh()
+      onRefresh("reply")
     } catch (cause) {
       if (controller.signal.aborted) return
       const status = Number((cause as { status?: number })?.status)
