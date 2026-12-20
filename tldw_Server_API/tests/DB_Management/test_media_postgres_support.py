@@ -634,6 +634,9 @@ def test_media_repository_uses_execution_helper_for_postgres_chunk_persistence(m
 
             return _ctx()
 
+        def execute_query(self, query: str, params: Any, *, connection: Any):
+            return self._execute_with_connection(connection, query, params)
+
         def _execute_with_connection(self, conn_arg: Any, query: str, params: Any = None):
             assert conn_arg is conn
             executed.append((query, params))
@@ -678,6 +681,9 @@ def test_media_repository_uses_execution_helper_for_postgres_chunk_persistence(m
     assert media_id == 41
     assert media_uuid == "uuid-1"
     assert message == "Media 'Chunked PG doc' added."
+    savepoints = [(sql, args) for sql, args in executed if "SAVEPOINT" in sql]
+    if savepoints != [("SAVEPOINT document_version_write", ()), ("RELEASE SAVEPOINT document_version_write", ())]:
+        pytest.fail(f"Unexpected document version savepoints: {savepoints}")
     assert any("INSERT INTO UnvectorizedMediaChunks" in sql for sql, _ in executed)
 
 

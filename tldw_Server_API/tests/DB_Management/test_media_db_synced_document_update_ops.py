@@ -204,6 +204,7 @@ def test_apply_synced_document_content_update_updates_media_creates_version_logs
         client_id="sync-client",
         backend=object(),
         transaction=lambda: _Txn(),
+        _get_txn_conn=lambda: None,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T20:00:00Z",
         _fetchone_with_connection=_fetchone,
         _execute_with_connection=_execute,
@@ -296,11 +297,14 @@ def test_apply_synced_document_content_update_swallows_best_effort_post_commit_h
     def _fetchone(_conn, _query, _params):
         return fetch_rows.pop(0)
 
+    attempted = []
+
     class _BrokenCollectionsDatabase:
         @classmethod
         def from_backend(cls, *, user_id, backend):
             class _Instance:
                 def mark_highlights_stale_if_content_changed(self, media_id, content_hash):
+                    attempted.append(media_id)
                     raise RuntimeError("collections hook failed")
 
             return _Instance()
@@ -329,6 +333,7 @@ def test_apply_synced_document_content_update_swallows_best_effort_post_commit_h
         client_id="sync-client",
         backend=object(),
         transaction=lambda: _Txn(),
+        _get_txn_conn=lambda: None,
         _get_current_utc_timestamp_str=lambda: "2026-03-22T20:00:00Z",
         _fetchone_with_connection=_fetchone,
         _execute_with_connection=lambda *_args, **_kwargs: SimpleNamespace(rowcount=1),
@@ -347,6 +352,8 @@ def test_apply_synced_document_content_update_swallows_best_effort_post_commit_h
     )
 
     assert result["document_version_number"] == 4
+    if attempted != [9]:
+        pytest.fail(f"Expected a collections update for media 9, got {attempted}")
 
 
 def test_apply_synced_document_content_update_wraps_sqlite_errors() -> None:

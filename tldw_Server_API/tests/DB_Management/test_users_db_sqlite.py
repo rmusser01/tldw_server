@@ -8,6 +8,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import DuplicateUserError, UsersDB
+from tldw_Server_API.tests.AuthNZ.legacy_schema import create_legacy_policy_and_sharing_tables
 
 _CANONICAL_PROFILE_VERSION = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z"
@@ -125,6 +126,7 @@ async def test_users_db_repairs_legacy_nullable_profile_version_before_serving(
 ) -> None:
     db_file = tmp_path / "legacy-profile-version.db"
     with sqlite3.connect(db_file) as conn:
+        create_legacy_policy_and_sharing_tables(conn)
         conn.executescript(
             """
             CREATE TABLE users (
@@ -213,6 +215,7 @@ async def test_users_db_fails_closed_when_pool_leaves_profile_version_missing(
 ) -> None:
     db_file = tmp_path / "accepted-drift.db"
     with sqlite3.connect(db_file) as conn:
+        create_legacy_policy_and_sharing_tables(conn)
         conn.executescript(
             """
             CREATE TABLE users (

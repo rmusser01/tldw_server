@@ -165,6 +165,10 @@ def test_ensure_postgres_post_core_structures_runs_followup_ensures(
         "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_runtime_validation.validate_postgres_annotation_replay_index",
         calls.annotation_replay,
     )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_managed_originals.install",
+        calls.managed_originals,
+    )
     postgres_helpers_module.ensure_postgres_post_core_structures(db, conn)
 
     assert (  # nosec B101 -- Preserve the real coordinator order and arguments.
@@ -180,6 +184,7 @@ def test_ensure_postgres_post_core_structures_runs_followup_ensures(
                 postgres_helpers_module._SAFE_TRANSCRIPT_TEXT_FUNCTION_SQL,
                 connection=conn,
             ),
+            call.safe_transcript_extractor(postgres_helpers_module._SAFE_METADATA_FIELD_SQL, connection=conn),
             call.document_workspace(conn),
             call.annotation_replay(db, conn),
             call.source_hash(conn),
@@ -192,6 +197,7 @@ def test_ensure_postgres_post_core_structures_runs_followup_ensures(
             ),
             call.email_schema(conn),
             call.policies(conn),
+            call.managed_originals(db, conn),
             call.keyword_identity(db, conn),
         ]
     )
