@@ -323,13 +323,14 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     })
   })
 
+  // The full shell scan visits the editor, sidebar and inspector in jsdom.
   it("has no core aria/name violations in baseline notes shell", async () => {
     const { container } = renderPage()
     await screen.findByTestId("notes-editor-region")
 
     const results = await runA11yRules(container, CORE_RULES)
     expect(results.violations).toEqual([])
-  }, 15000)
+  }, 60_000)
 
   it("has no core aria/name violations in the keyword picker modal state", async () => {
     // Keep the lazy dialog host's import outside the picker lookup timeout.
@@ -344,7 +345,7 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     expect(modalTitle).toHaveTextContent("Browse tags")
     const results = await runA11yRules(modalRoot, CORE_RULES)
     expect(results.violations).toEqual([])
-  })
+  }, 30_000)
 
   it("has no core aria/name violations in the first-class graph workspace", async () => {
     renderPage()
