@@ -382,51 +382,80 @@ func (w *promptReplyWriter) Write(data []byte) (int, error) {
 func TestRunnerPromptSuccessorAfterReply(t *testing.T) {
 	downstream, peer, cleanup := makeD5TestPair(t)
 	defer cleanup()
+	prompt2Seen := make(chan struct{}, 1)
+	peerCalls := 0
 	peer.SetHandler(func(msg *RPCMessage) (*RPCResponse, error) {
+		peerCalls++
+		if peerCalls == 2 {
+			select {
+			case prompt2Seen <- struct{}{}:
+			default:
+			}
+		}
 		return NewResultResponse(msg.ID, map[string]string{"stopReason": "end_turn"}), nil
 	})
 	go func() { _ = downstream.Run() }()
 	go func() { _ = peer.Run() }()
 
-	out := &promptReplyWriter{replies: make(chan []byte, 2), release: make(chan struct{}, 1)}
+	inR, inW := io.Pipe()
+	out := &promptReplyWriter{replies: make(chan []byte, 2), release: make(chan struct{}, 2)}
 	defer close(out.release)
-	written := make(chan error, 2)
+
 	runner := NewRunner(&config.Config{})
-	runner.upstream = NewConn(bytes.NewReader(nil), out)
+	runner.upstream = NewConn(inR, out)
+	runner.upstream.SetHandler(runner.handleUpstreamRequest)
 	runner.sessions["s"] = &Session{id: "s", downstream: downstream}
 
-	for _, id := range []string{"1", "2"} {
-		response, err := runner.handleSessionPrompt(&RPCMessage{
-			ID: json.RawMessage(id), Params: json.RawMessage(`{"sessionId":"s"}`),
-		})
-		if err != nil || response == nil || response.Error != nil {
-			t.Fatalf("prompt %s rejected after settlement: %+v, %v", id, response, err)
-		}
-		// The bounded request worker now publishes each returned response.
-		go func(reply *RPCResponse) { written <- runner.upstream.SendResponse(reply) }(response)
-		if id == "2" {
-			// Only release the first write after the next prompt was admitted.
-			out.release <- struct{}{}
-		}
-		select {
-		case data := <-out.replies:
-			var reply RPCMessage
-			if err := json.Unmarshal(data, &reply); err != nil || string(reply.ID) != id || reply.Error != nil {
-				t.Fatalf("prompt %s returned %s, %v", id, data, err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("prompt %s did not reply", id)
+	runDone := make(chan error, 1)
+	go func() { runDone <- runner.upstream.Run() }()
+
+	sendPrompt := func(id string) {
+		t.Helper()
+		payload := []byte(`{"jsonrpc":"2.0","id":` + id + `,"method":"session/prompt","params":{"sessionId":"s"}}`)
+		if err := WriteLineMessage(inW, payload); err != nil {
+			t.Fatalf("write prompt %s: %v", id, err)
 		}
 	}
-	out.release <- struct{}{}
-	for i := 0; i < 2; i++ {
-		select {
-		case err := <-written:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("reply writer did not finish")
+
+	sendPrompt("1")
+	select {
+	case data := <-out.replies:
+		var reply RPCMessage
+		if err := json.Unmarshal(data, &reply); err != nil || string(reply.ID) != "1" || reply.Error != nil {
+			t.Fatalf("prompt 1 returned %s, %v", data, err)
 		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("prompt 1 did not reply")
+	}
+
+	// Worker 1 is still blocked inside out.Write; send prompt 2 and prove it is
+	// read, dispatched, and admitted downstream before write 1 completes.
+	sendPrompt("2")
+	select {
+	case <-prompt2Seen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("prompt 2 was not admitted downstream while prompt 1 reply write was blocked")
+	}
+
+	out.release <- struct{}{}
+	select {
+	case data := <-out.replies:
+		var reply RPCMessage
+		if err := json.Unmarshal(data, &reply); err != nil || string(reply.ID) != "2" || reply.Error != nil {
+			t.Fatalf("prompt 2 returned %s, %v", data, err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("prompt 2 did not reply")
+	}
+
+	out.release <- struct{}{}
+	_ = inW.Close()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("upstream Run returned error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream Run did not exit after pipe close")
 	}
 }
