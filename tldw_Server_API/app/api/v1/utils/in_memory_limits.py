@@ -29,7 +29,7 @@ class TTLReceiptStore:
             ts = now if now is not None else time.time()
             while self._expiries and self._expiries[0][0] <= ts:
                 _, expired = heapq.heappop(self._expiries)
-                del self._seen[expired]
+                self._seen.pop(expired, None)
             if key in self._seen:
                 return True
             expiry = ts + max(1, ttl_seconds)
@@ -67,7 +67,9 @@ class SlidingWindowLimiter:
             cutoff = ts - self._window_seconds
             while self._oldest and self._oldest[0][0] <= cutoff:
                 _, due_key = heapq.heappop(self._oldest)
-                due = self._windows[due_key]
+                due = self._windows.get(due_key)
+                if due is None:
+                    continue
                 while due and due[0] <= cutoff:
                     due.popleft()
                 if due:

@@ -74,6 +74,17 @@ def test_idle_windows_are_reclaimed_on_unrelated_traffic() -> None:
     assert limiter.allow("active", 1, now=179) == (False, 2)
 
 
+def test_direct_windows_clear_does_not_raise_keyerror_on_expiry() -> None:
+    limiter = SlidingWindowLimiter()
+    assert limiter.allow("stale-key", 1, now=0) == (True, 0)
+    limiter._windows.clear()
+    assert limiter.allow("fresh-key", 1, now=120) == (True, 0)
+    store = TTLReceiptStore()
+    assert not store.seen_or_store("stale-receipt", 10, now=0)
+    store._seen.clear()
+    assert not store.seen_or_store("fresh-receipt", 10, now=120)
+
+
 @given(st.lists(st.tuples(st.integers(0, 30), st.sampled_from("abc"), st.integers(1, 8)), max_size=80))
 def test_window_matches_per_key_reference(events: list[tuple[int, str, int]]) -> None:
     hits: dict[str, list[int]] = {}
