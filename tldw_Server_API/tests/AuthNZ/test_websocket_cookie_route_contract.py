@@ -19,6 +19,7 @@ FIRST_PARTY_WEBSOCKET_AUTH_FILES = (
     "tldw_Server_API/app/api/v1/endpoints/persona.py",
     "tldw_Server_API/app/api/v1/endpoints/watchlists.py",
     "tldw_Server_API/app/api/v1/endpoints/workflows.py",
+    "tldw_Server_API/app/api/v1/endpoints/workspaces.py",
     "tldw_Server_API/app/api/v1/endpoints/meetings.py",
     "tldw_Server_API/app/api/v1/API_Deps/Meetings_DB_Deps.py",
     "tldw_Server_API/app/api/v1/endpoints/prompt_studio/prompt_studio_websocket.py",
@@ -43,6 +44,7 @@ EXPECTED_WEBSOCKET_HANDLERS = {
     "tldw_Server_API/app/api/v1/endpoints/persona.py": {"persona_stream"},
     "tldw_Server_API/app/api/v1/endpoints/watchlists.py": {"stream_run"},
     "tldw_Server_API/app/api/v1/endpoints/workflows.py": {"workflows_ws"},
+    "tldw_Server_API/app/api/v1/endpoints/workspaces.py": {"stream_workspace_terminal"},
     "tldw_Server_API/app/api/v1/endpoints/meetings.py": {"stream_session_ws"},
     "tldw_Server_API/app/api/v1/endpoints/prompt_studio/prompt_studio_websocket.py": {
         "websocket_endpoint_base",
@@ -110,7 +112,7 @@ def test_first_party_websocket_auth_files_use_shared_cookie_resolver():
             # First-message-frame routes: the core resolver reads the cookie before accept, then the frame.
             assert re.search(r"\bresolve_ws_principal_first_frame\b", source), relative_path
             assert "resolve_single_user_cookie_websocket" not in source, relative_path
-        elif relative_path.endswith(("endpoints/workflows.py", "endpoints/sandbox.py")):
+        elif relative_path.endswith(("endpoints/workflows.py", "endpoints/workspaces.py", "endpoints/sandbox.py")):
             # A whole word, so the deprecated query shim's longer name cannot satisfy it.
             assert re.search(r"\bresolve_ws_principal\b", source), relative_path
             assert "resolve_single_user_cookie_websocket" not in source, relative_path  # the resolver owns it
