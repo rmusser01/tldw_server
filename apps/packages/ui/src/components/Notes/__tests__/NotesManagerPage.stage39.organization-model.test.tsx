@@ -313,7 +313,8 @@ describe("NotesManagerPage stage 39 organization model", () => {
     seededServerNotebooks = [{ id: 11, name: "Research", keywords: ["research", "ml"] }]
     renderPage()
 
-    // Open the nested Organize section (collapsed by default)
+    // Open the Filter & sort panel, then the nested Organize section (collapsed by default)
+    await openFilterSortPanel()
     await waitFor(() => {
       expect(screen.getByTestId("notes-section-organize-toggle")).toBeInTheDocument()
     })
@@ -354,13 +355,12 @@ describe("NotesManagerPage stage 39 organization model", () => {
     mockPromptModal.mockResolvedValue("Research Notebook")
     renderPage()
 
-    // Open the nested Organize section (collapsed by default)
+    // Open the Filter & sort panel, then the nested Organize section (collapsed by default)
+    await openFilterSortPanel()
     await waitFor(() => {
       expect(screen.getByTestId("notes-section-organize-toggle")).toBeInTheDocument()
     })
     fireEvent.click(screen.getByTestId("notes-section-organize-toggle"))
-
-    await openFilterSortPanel()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     const modalBody = await screen.findByTestId("notes-keyword-picker-modal")

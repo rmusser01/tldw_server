@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
-import { openRecentSection } from "./notes-filter-sort-helpers"
+import { openFilterSortPanel, openRecentSection } from "./notes-filter-sort-helpers"
 vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
   useNotesGraphAuthorityScope: () => mockAuthority.value
 }))
@@ -278,6 +278,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
       expect(screen.getByTestId("notes-recent-section")).toBeInTheDocument()
     })
     expect(screen.getByText("Seeded recent note")).toBeInTheDocument()
+    await openFilterSortPanel()
     expect(screen.getByTestId("notes-in-note-search-guidance")).toHaveTextContent(
       "For in-note search, use browser Ctrl/Cmd+F."
     )

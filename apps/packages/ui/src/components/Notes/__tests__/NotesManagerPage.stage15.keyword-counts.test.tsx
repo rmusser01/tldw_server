@@ -188,13 +188,12 @@ describe("NotesManagerPage stage 15 keyword counts", () => {
       expect(mockGetAllNoteKeywordStats).toHaveBeenCalled()
     })
 
+    await openFilterSortPanel()
     fireEvent.mouseDown(screen.getByText("Filter by tag"))
     await waitFor(() => {
       expect(screen.getByText("research (12)")).toBeInTheDocument()
       expect(screen.getByText("ml (0)")).toBeInTheDocument()
     })
-
-    await openFilterSortPanel()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     await waitFor(() => {

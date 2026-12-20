@@ -214,7 +214,10 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     renderPage()
     await screen.findByRole("button", { name: "Notes actions" })
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" }))
+    const exportItem = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
+    // Export stays disabled until the notes have loaded.
+    await waitFor(() => expect(exportItem).not.toHaveAttribute("aria-disabled", "true"))
+    fireEvent.click(exportItem)
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalledWith(
@@ -269,7 +272,10 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     renderPage()
     await screen.findByRole("button", { name: "Notes actions" })
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" }))
+    const exportItem = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
+    // Export stays disabled until the notes have loaded.
+    await waitFor(() => expect(exportItem).not.toHaveAttribute("aria-disabled", "true"))
+    fireEvent.click(exportItem)
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()
