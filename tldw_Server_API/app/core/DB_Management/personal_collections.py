@@ -8,14 +8,14 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4, uuid5
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import (
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
     BookmarkConflict,
     BookmarkEpochError,
     BookmarkSelectionError,
     check_collections_actor,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.Sync_Contracts.personal_collections import (
+from tldw_Server_API.app.core.Utils.sync_wire.personal_collections import (
     FEATURE,
     MAX_BYTES,
     fingerprint,
@@ -109,11 +109,12 @@ def _head(epoch: str, native: dict) -> str:
 
 
 def _version_head(db, conn, epoch: str, collection_id: str, revision: int) -> str | None:
-    return db.backend.execute(
+    head: str | None = db.backend.execute(
         "SELECT head FROM personal_collection_versions WHERE user_id=? AND id=? AND owner_epoch=? AND revision=?",
         (db.user_id, collection_id, epoch, revision),
         connection=conn,
     ).scalar
+    return head
 
 
 def _remember(db, conn, epoch: str, native: dict) -> str:
@@ -249,7 +250,7 @@ def list_collections(db: CollectionsDatabase, limit: int, offset: int) -> dict:
         return {"items": items, "total": total}
 
 
-def _scope(db, conn, dataset: str, device: str, *, epoch=None, require_selected=True):
+def _scope(db, conn, dataset: str, device: str, *, epoch=None, require_selected=True) -> dict:
     # The historical bookmark store owns the generation of this Collections database.
     row = db.backend.execute(
         """SELECT generation, EXISTS(SELECT 1 FROM personal_collection_devices
@@ -338,7 +339,12 @@ def ancestry(
         if current is None:
             raise BookmarkConflict
         # Only catalogs upgraded without evidence need to read the record body.
-        current_head = current["head"] or _head(epoch, _lookup(db, conn, collection_id))
+        current_head = current["head"]
+        if not current_head:
+            native = _lookup(db, conn, collection_id)
+            if native is None:
+                raise BookmarkConflict
+            current_head = _head(epoch, native)
         if current_head != head:
             raise BookmarkConflict
         descends = ancestor == head

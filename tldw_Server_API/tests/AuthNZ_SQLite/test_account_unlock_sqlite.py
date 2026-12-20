@@ -123,7 +123,7 @@ def _redeem(ctx, outbox, address: str, *, mfa_token: str | None = None, **kwargs
 # Two-factor authentication (TASK-15680). MFA is turned on after _lock, which signs in with the password alone.
 
 
-async def test_plain_unlock_of_an_mfa_account_needs_the_code(two_user_client, lockable, monkeypatch):  # noqa: F811
+async def test_plain_unlock_of_an_mfa_account_needs_the_code(two_user_client, lockable, monkeypatch):  # noqa: F811 -- pytest injects the imported fixture by name.
     ctx = two_user_client
     _lock(ctx)
     secret = await enable_mfa_for(ctx.alice_id, monkeypatch)

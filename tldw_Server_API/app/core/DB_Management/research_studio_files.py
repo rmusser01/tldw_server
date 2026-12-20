@@ -7,9 +7,9 @@ import hashlib
 import json
 import time
 
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict
-from tldw_Server_API.app.core.Sync_Contracts.research_studio import MAX_ENTRIES, fingerprint, originals
-from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio import MAX_ENTRIES, fingerprint, originals
+from tldw_Server_API.app.core.Utils.sync_wire.research_studio_files import (
     CHUNK_BYTES,
     FILE_TYPES,
     MAX_FILE_BYTES,
@@ -26,7 +26,7 @@ def _chunk_length(descriptor: dict, index: int) -> int:
     size = descriptor["size_bytes"]
     if type(index) is not int or index < 0 or index * CHUNK_BYTES >= size:
         raise ValueError("Invalid Studio file chunk")
-    return min(CHUNK_BYTES, size - index * CHUNK_BYTES)
+    return min(CHUNK_BYTES, int(size) - index * CHUNK_BYTES)
 
 
 def _chunk_hashes(data: bytes) -> list[str]:

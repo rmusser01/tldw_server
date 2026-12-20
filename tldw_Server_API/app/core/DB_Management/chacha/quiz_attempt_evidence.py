@@ -18,9 +18,10 @@ def _postgres_snapshot_arrays(db: CharactersRAGDB, attempt_id: int) -> tuple[str
     columns = ("questions_snapshot", "answers")
     connection = db.get_connection()
     if connection._connection.info.server_version >= 160000:
-        return tuple(
+        questions, answers = (
             f"CASE WHEN qa.{col} IS JSON ARRAY THEN CAST(qa.{col} AS json) END" for col in columns
         )
+        return questions, answers
 
     # Older Postgres has no nonthrowing text-to-JSON predicate. Probe shape
     # inside a savepoint, catching only the driver's invalid input exception.
@@ -29,6 +30,8 @@ def _postgres_snapshot_arrays(db: CharactersRAGDB, attempt_id: int) -> tuple[str
 
     expressions: list[str] = []
     with db.transaction(preserve_existing=True) as conn:
+        if not hasattr(conn, "_connection"):
+            raise RuntimeError("PostgreSQL evidence requires a backend connection")
         raw = conn._connection
         if raw.info.transaction_status.name == "IDLE":
             conn.execute("BEGIN")

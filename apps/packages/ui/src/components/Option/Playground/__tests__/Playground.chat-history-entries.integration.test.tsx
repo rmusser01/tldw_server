@@ -25,7 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useStoreMessageOption } from "@/store/option"
 
 /** Lets a test lose the next navigation, as a cancelled one is lost. */
-const router = vi.hoisted(() => ({ dropNext: false }))
+const router = vi.hoisted(() => ({ dropNext: false, urlKeys: false, landed: vi.fn() }))
 
 vi.mock("react-router-dom", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-router-dom")>()
@@ -33,6 +33,10 @@ vi.mock("react-router-dom", async (importOriginal) => {
   let inFlight: ReturnType<typeof setTimeout> | null = null
   return {
     ...actual,
+    useLocation: () => {
+      const location = actual.useLocation()
+      return router.urlKeys ? { ...location, key: location.pathname + location.search } : location
+    },
     useNavigate: () => {
       const navigate = actual.useNavigate()
       return React.useCallback(
@@ -50,6 +54,7 @@ vi.mock("react-router-dom", async (importOriginal) => {
           inFlight = setTimeout(() => {
             inFlight = null
             navigate(to, options)
+            router.landed(to)
           }, 20)
         },
         [navigate]
@@ -66,6 +71,8 @@ const BrowserChrome = () => {
     <>
       <output data-testid="harness-address">{`${location.pathname}${location.search}`}</output>
       <button type="button" onClick={() => navigate(-1)}>Harness browser: Back</button>
+      <button type="button" onClick={() => navigate(1)}>Harness browser: Forward</button>
+      <button type="button" onClick={() => navigate("/chat")}>Harness browser: Chat link</button>
     </>
   )
 }
@@ -105,13 +112,14 @@ const chrome = (
 describe("Playground chat history entries under a slow router (#3119)", { timeout: 60_000 }, () => {
   beforeEach(async () => {
     router.dropNext = false
+    router.urlKeys = false
     await resetPlaygroundHarness()
   })
   afterEach(() => {
     window.history.replaceState(null, "", "/")
   })
 
-  it("Back after New chat returns to the chat that was open", async () => {
+  it("Back after New chat returns to the chat that was open and Forward restores New chat", async () => {
     const view = await renderPlayground({ server: seedChat(), extras: chrome })
     await openSavedServerChat(view, { title: "Alpha topic", lastMessage: "Alpha answer" })
     await waitFor(() => expect(address()).toBe("/chat?chat=chat-a"), HARNESS_WAIT)
@@ -127,6 +135,53 @@ describe("Playground chat history entries under a slow router (#3119)", { timeou
       expect(useStoreMessageOption.getState().serverChatId).toBe("chat-a")
       expect(screen.getByText("Alpha answer")).toBeInTheDocument()
     }, HARNESS_WAIT)
+
+    await view.user.click(screen.getByRole("button", { name: "Harness browser: Forward" }))
+    await waitFor(() => {
+      expect(address()).toBe("/chat")
+      expect(useStoreMessageOption.getState().serverChatId).toBeNull()
+      expect(screen.queryByText("Alpha answer")).not.toBeInTheDocument()
+    }, HARNESS_WAIT)
+  })
+
+  it("does not clear a saved chat on an unrelated bare link with the same WebUI URL key", async () => {
+    router.urlKeys = true
+    const view = await renderPlayground({ server: seedChat(), extras: chrome })
+    await openSavedServerChat(view, { title: "Alpha topic", lastMessage: "Alpha answer" })
+    await waitFor(() => expect(address()).toBe("/chat?chat=chat-a"), HARNESS_WAIT)
+    window.history.replaceState({ __N: true, as: "/chat", key: "new" }, "", "/chat")
+    await clickHeaderNewChat(view)
+    await waitFor(() => expect(address()).toBe("/chat"), HARNESS_WAIT)
+    await view.user.click(screen.getByRole("button", { name: "Harness browser: Back" }))
+    await screen.findByText("Alpha answer", {}, HARNESS_WAIT)
+    window.history.replaceState({ __N: true, as: "/chat", key: "link" }, "", "/chat")
+    router.landed.mockClear()
+    await view.user.click(screen.getByRole("button", { name: "Harness browser: Chat link" }))
+    await waitFor(() => expect(router.landed).toHaveBeenCalledWith("/chat"), HARNESS_WAIT)
+    expect(useStoreMessageOption.getState().serverChatId).toBe("chat-a")
+    await waitFor(() => expect(address()).toBe("/chat?chat=chat-a"), HARNESS_WAIT)
+  })
+
+  it("recognizes the same WebUI New chat entry after remounting on the saved chat", async () => {
+    router.urlKeys = true
+    const server = seedChat()
+    const view = await renderPlayground({ server, extras: chrome })
+    await openSavedServerChat(view, { title: "Alpha topic", lastMessage: "Alpha answer" })
+    await waitFor(() => expect(address()).toBe("/chat?chat=chat-a"), HARNESS_WAIT)
+    window.history.replaceState({ __N: true, as: "/chat", key: "new-entry" }, "", "/chat")
+    await clickHeaderNewChat(view)
+    await waitFor(() => expect(address()).toBe("/chat"), HARNESS_WAIT)
+    await view.user.click(screen.getByRole("button", { name: "Harness browser: Back" }))
+    await screen.findByText("Alpha answer", {}, HARNESS_WAIT)
+    view.unmount()
+    const restored = await renderPlayground({
+      server, extras: chrome, initialPath: "/chat?chat=chat-a", keepBrowserState: true
+    })
+    await screen.findByText("Alpha answer", {}, HARNESS_WAIT)
+    // Revisit the original Next history key in the remounted router.
+    await restored.user.click(screen.getByRole("button", { name: "Harness browser: Chat link" }))
+    await waitFor(() => expect(useStoreMessageOption.getState().serverChatId).toBeNull(), HARNESS_WAIT)
+    expect(address()).toBe("/chat")
   })
 
   it("a planned chat navigation that never lands does not hold the address for good", async () => {

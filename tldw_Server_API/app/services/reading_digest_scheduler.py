@@ -60,7 +60,7 @@ _READING_DIGEST_NONCRITICAL_EXCEPTIONS = (
     ConnectionError,
     TimeoutError,
 )
-_INVENTORY_ERRORS: tuple[type[Exception], ...] = (
+_INVENTORY_ERRORS: tuple[type[BaseException], ...] = (
     *_READING_DIGEST_NONCRITICAL_EXCEPTIONS,
     DatabaseError,
     StoragePathValidationError,
