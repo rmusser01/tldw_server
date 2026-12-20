@@ -3,7 +3,7 @@
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
-from tldw_Server_API.tests.Sync.test_research_source_exchange import backend, migrated_runtime  # noqa: F401
+from tldw_Server_API.tests.Sync.test_research_source_exchange import backend, migrated_runtime  # noqa: F401 -- Register the imported fixture for pytest discovery.
 
 
 def test_conditional_unlink_and_reorder_keep_newer_work(tmp_path, backend):

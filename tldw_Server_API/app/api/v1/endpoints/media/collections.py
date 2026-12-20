@@ -31,7 +31,6 @@ from tldw_Server_API.app.api.v1.schemas.media_collections import (
     QuickIngestPlanResponse,
     QuickIngestRetryClaim,
     QuickIngestSourceStatusResponse,
-    positive_quick_ingest_media_id,
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_DELETE, MEDIA_READ
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
@@ -41,6 +40,7 @@ from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     QuickIngestPlanConflict,
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 
 router = APIRouter()
 _PLAN_DISPATCH_STATE = TypeAdapter[QuickIngestDispatchState](QuickIngestDispatchState)

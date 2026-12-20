@@ -246,3 +246,10 @@ async def test_create_version_requires_the_analyzed_source(monkeypatch, changed)
     db.create_document_version.assert_called_once_with(
         media_id=42, content=text, prompt="prompt", analysis_content="analysis", safe_metadata=None
     )
+
+
+def test_create_version_does_not_ignore_an_explicit_source_precondition():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="one source"):
+        VersionCreateRequest(prompt="prompt", analysis_content="analysis", content="text", source_sha256="a" * 64)

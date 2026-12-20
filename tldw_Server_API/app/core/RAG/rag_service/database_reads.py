@@ -59,6 +59,8 @@ async def run_database_read(db: Any, call: Callable[_P, _T], /, *args: _P.args, 
         with anyio.CancelScope(shield=True):
             result: _T = await await_cancellation_safe_cleanup(asyncio.to_thread(read))
             return result
+        # If the scope itself suppressed cancellation, there is no read result.
+        raise asyncio.CancelledError
 
 
 def offload_read(

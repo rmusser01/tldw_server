@@ -9,6 +9,7 @@ including media database, notes, prompts, and character cards.
 import asyncio
 import contextlib
 import copy
+import heapq
 import json
 import re
 import sqlite3
@@ -16,7 +17,7 @@ import threading
 import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -41,6 +42,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.selected_notes import NOTE_ID_BATCH_SIZE, read_selected_notes
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import KanbanDB
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     create_media_database,
@@ -87,7 +89,7 @@ def _get_late_chunker():
     global _LATE_CHUNKER
     with _LATE_CHUNKER_LOCK:
         if _LATE_CHUNKER is None:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker
 
             _LATE_CHUNKER = Chunker()
         return _LATE_CHUNKER
@@ -609,6 +611,12 @@ def _get_metadata_value(metadata: dict[str, Any], *keys: str) -> Any:
         if dotted_key in metadata and metadata.get(dotted_key) is not None:
             return metadata.get(dotted_key)
     return None
+
+
+def _finalize_vector_documents(documents: list[Document]) -> list[Document]:
+    for doc in documents:
+        _apply_location_metadata(doc)
+    return documents
 
 
 def _apply_location_metadata(document: Document) -> None:
@@ -1590,7 +1598,7 @@ class MediaDBRetriever(BaseRetriever):
 
         # Add ordering and limit (bm25: lower is better on SQLite)
         sql += " ORDER BY rank ASC LIMIT ?"
-        params.append(self.config.max_results)
+        params.append(kwargs.get("query_max_results", self.config.max_results))
 
         # Execute query and normalize scores to [0,1] (higher is better)
         rows = await run_database_read(self.media_db, self._execute_query, sql, tuple(params))
@@ -1639,12 +1647,6 @@ class MediaDBRetriever(BaseRetriever):
         if not media_documents:
             return []
 
-        try:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
-        except ImportError:
-            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
-            return []
-
         chunk_method = str(kwargs.get("chunk_method") or getattr(self.config, "chunk_method", None) or "sentences")
         chunk_size = (
             _coerce_int(kwargs.get("chunk_size") or kwargs.get("max_chunk_size"))
@@ -1659,6 +1661,9 @@ class MediaDBRetriever(BaseRetriever):
 
         try:
             chunker = _get_late_chunker()
+        except ImportError:
+            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
+            return []
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
@@ -1670,9 +1675,8 @@ class MediaDBRetriever(BaseRetriever):
         except (TypeError, ValueError):
             late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
-        for parent_rank, media_doc in enumerate(
-            media_documents[: max(1, min(self.config.max_results, late_chunk_doc_cap))]
-        ):
+        max_results = kwargs.get("query_max_results", self.config.max_results)
+        for parent_rank, media_doc in enumerate(media_documents[: max(1, min(max_results, late_chunk_doc_cap))]):
             parent_text = str(media_doc.content or "").strip()
             if not parent_text:
                 continue
@@ -1760,7 +1764,7 @@ class MediaDBRetriever(BaseRetriever):
                 late_chunk_docs.append(doc)
 
         late_chunk_docs.sort(key=lambda item: float(getattr(item, "score", 0.0)), reverse=True)
-        return late_chunk_docs[: self.config.max_results]
+        return late_chunk_docs[:max_results]
 
     def _retrieve_chunk_fts_with_stats(
         self,
@@ -1873,7 +1877,7 @@ class MediaDBRetriever(BaseRetriever):
             sql += " ORDER BY rank ASC LIMIT ?"
         else:
             sql += " ORDER BY rank DESC LIMIT ?"
-        params.append(self.config.max_results)
+        params.append(kwargs.get("query_max_results", self.config.max_results))
 
         try:
             execute_query = getattr(self.media_db, "execute_query", None)
@@ -2072,7 +2076,7 @@ class MediaDBRetriever(BaseRetriever):
                 date_range=date_range,
                 media_ids_filter=list(allowed_media_ids) if allowed_media_ids else None,
                 sort_by=sort_by,
-                results_per_page=self.config.max_results,
+                results_per_page=kwargs.get("query_max_results", self.config.max_results),
                 page=1,
                 include_trash=False,
                 include_deleted=False,
@@ -2423,12 +2427,12 @@ class MediaDBRetriever(BaseRetriever):
         return embeddings
 
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
-        """
-        Retrieve documents using vector search.
+        """Retrieve documents using vector search without changing shared defaults.
 
         Args:
             query: Search query text
             media_type: Optional media type filter
+            query_max_results: Per-call limit, also forwarded to FTS fallback.
 
         Returns:
             List of documents from vector search
@@ -2438,11 +2442,6 @@ class MediaDBRetriever(BaseRetriever):
         if vector_store is None:
             logger.warning("Vector store not initialized, falling back to FTS")
             return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
-
-        def _finalize_docs(documents: list[Document]) -> list[Document]:
-            for doc in documents:
-                _apply_location_metadata(doc)
-            return documents
 
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
@@ -2618,7 +2617,7 @@ class MediaDBRetriever(BaseRetriever):
                 hyde_k_frac = 0.5
                 hyde_weight = 0.05
 
-            k = int(self.config.max_results or 10)
+            k = int(kwargs.get("query_max_results", self.config.max_results) or 10)
 
             async def _search_with_filter(kind_filter: Optional[str], k_: int):
                 # Merge kind filter with base_filter
@@ -2683,7 +2682,7 @@ class MediaDBRetriever(BaseRetriever):
                         )
                     )
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (baseline)")
-                return _finalize_docs(documents)
+                return _finalize_vector_documents(documents)
 
             # 2) HYDE search on question vectors
             k_hyde = max(1, int(k * hyde_k_frac))
@@ -2755,7 +2754,7 @@ class MediaDBRetriever(BaseRetriever):
                 merged.sort(key=lambda d: d.score, reverse=True)
                 documents = merged[:k]
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, media-level)")
-                return _finalize_docs(documents)
+                return _finalize_vector_documents(documents)
 
             # Chunk-level merge (by parent_chunk_id)
             # Build best-per-parent maps for base and HYDE
@@ -2813,7 +2812,7 @@ class MediaDBRetriever(BaseRetriever):
             chunk_docs.sort(key=lambda d: d.score, reverse=True)
             documents = chunk_docs[:k]
             logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, chunk-level)")
-            return _finalize_docs(documents)
+            return _finalize_vector_documents(documents)
 
         except (ByokResolutionError, ChatAPIError):
             if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
@@ -2918,9 +2917,8 @@ class MediaDBRetriever(BaseRetriever):
 
         # Combine scores with weighting
         final_scores = {}
-        all_doc_ids = set(fts_scores.keys()) | set(vector_scores.keys())
-
-        for doc_id in all_doc_ids:
+        # Stable sorting breaks ties by first appearance: FTS, then vector-only hits.
+        for doc_id in doc_map:
             fts_score = fts_scores.get(doc_id, 0)
             vector_score = vector_scores.get(doc_id, 0)
             # Weighted combination
@@ -3270,17 +3268,7 @@ class NotesDBRetriever(BaseRetriever):
         require_existing_product_owner(self.chacha_db)
         allowed_note_ids = self._normalize_allowed_note_ids(kwargs.get("allowed_note_ids"))
         if allowed_note_ids:
-            if self.chacha_db is not None:
-                return self._retrieve_allowed_notes_via_chacha(
-                    allowed_note_ids,
-                    notebook_id,
-                    query,
-                )
-            return self._retrieve_allowed_notes_via_sql(
-                allowed_note_ids,
-                notebook_id,
-                query,
-            )
+            return self._retrieve_allowed_notes(allowed_note_ids, notebook_id, query)
 
         if self.chacha_db is not None and not self.config.tags_filter:
             return self._retrieve_via_chacha(query, notebook_id)
@@ -3325,85 +3313,32 @@ class NotesDBRetriever(BaseRetriever):
         """Normalize an explicit note ID restriction into a stable string list."""
         if not isinstance(value, (list, tuple)):
             return []
-        normalized: list[str] = []
-        for item in value:
-            text = str(item or "").strip()
-            if text and text not in normalized:
-                normalized.append(text)
-        return normalized
+        ids = (str(item or "").strip() for item in value)
+        return list(dict.fromkeys(note_id for note_id in ids if note_id))
 
-    def _retrieve_allowed_notes_via_chacha(
-        self,
-        allowed_note_ids: list[str],
-        notebook_id: Optional[int],
-        query: str = "",
+    def _retrieve_allowed_notes(
+        self, ids: list[str], notebook_id: Optional[int], query: str = ""
     ) -> list[Document]:
-        """Retrieve selected notes by ID without requiring a text-search match.
+        """Rank all eligible notes by relevance, breaking ties in selection order."""
 
-        No text match is REQUIRED -- the include list is the filter -- but the rows are
-        still scored against the query so the caller gets relevance order rather than
-        the order the ids happened to arrive in. See _retrieve_allowed_notes_via_sql.
-        """
-        documents: list[Document] = []
-        for note_id in allowed_note_ids[: int(self.config.max_results)]:
-            try:
-                row = self.chacha_db.get_note_by_id(note_id) if self.chacha_db else None
-            except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
-                logger.debug(f"Selected note lookup failed for {note_id}: {exc}")
-                continue
-            if not row:
-                continue
-            if notebook_id and row.get("notebook_id") != notebook_id:
-                continue
-            documents.append(
-                self._row_to_document(row, score=self._text_match_score(query, row))
-            )
-        documents.sort(key=lambda document: document.score, reverse=True)
-        return documents
+        def candidates() -> Iterator[Document]:
+            for start in range(0, len(ids), NOTE_ID_BATCH_SIZE):
+                batch = ids[start : start + NOTE_ID_BATCH_SIZE]
+                if self.chacha_db is not None:
+                    rows = self.chacha_db.get_notes_by_ids(batch, include_deleted=False)
+                    if notebook_id is not None:
+                        rows = [row for row in rows if row.get("notebook_id") == notebook_id]
+                else:
+                    rows = read_selected_notes(self._execute_query, batch, notebook_id)
+                by_id = {str(row["id"]): row for row in rows}
+                for note_id in batch:
+                    row = by_id.get(note_id)
+                    if row is not None:
+                        yield self._row_to_document(row, score=self._text_match_score(query, row))
 
-    def _retrieve_allowed_notes_via_sql(
-        self,
-        allowed_note_ids: list[str],
-        notebook_id: Optional[int],
-        query: str = "",
-    ) -> list[Document]:
-        """Retrieve selected notes by ID through the raw SQL fallback.
-
-        The include list decides WHICH notes come back; the query decides their order
-        and their score. This used to stamp score=1.0 on every row and return them in
-        last_modified order, so a caller asking for relevance got recency wearing a
-        perfect-relevance score. Cross-source fusion (ADR-053) stopped those rows
-        crowding out other sources, but within a single-source notes query nothing
-        rescued the ordering.
-        """
-        bounded_note_ids = allowed_note_ids[: int(self.config.max_results)]
-        if not bounded_note_ids:
-            return []
-        placeholders = ",".join(["?"] * len(bounded_note_ids))
-        sql = f"""
-            SELECT
-                n.id,
-                n.title,
-                n.content,
-                n.created_at,
-                n.last_modified AS updated_at
-            FROM notes n
-            WHERE n.deleted = 0 AND n.id IN ({placeholders})
-        """  # nosec B608 - placeholders are generated from the validated ID count.
-        params: list[Any] = list(bounded_note_ids)
-        if notebook_id is not None:
-            sql += " AND n.notebook_id = ?"
-            params.append(notebook_id)
-        # last_modified stays the TIE-BREAK, applied by the database; relevance is
-        # applied below, where the query text is available.
-        sql += " ORDER BY n.last_modified DESC LIMIT ?"
-        params.append(self.config.max_results)
-        documents = [
-            self._row_to_document(row, score=self._text_match_score(query, row))
-            for row in self._execute_query(sql, tuple(params))
-        ]
-        documents.sort(key=lambda document: document.score, reverse=True)
-        return documents
+        # Keep only K documents plus the current batch in memory. A later batch
+        # can still contain a better match even when the prefix already filled K.
+        return heapq.nlargest(int(self.config.max_results), candidates(), key=lambda doc: doc.score)
 
     @staticmethod
     def _text_match_score(query: str, row: dict[str, Any]) -> float:
@@ -3683,7 +3618,7 @@ class KanbanDBRetriever(BaseRetriever):
         )
         if not results:
             return []
-        card_ids = [r.get("card_id") for r in results if r.get("card_id")]
+        card_ids = [r["card_id"] for r in results if r.get("card_id")]
         score_map = {r["card_id"]: r.get("relevance_score", 0.0) for r in results if r.get("card_id")}
         cards = db.get_cards_by_ids(
             card_ids=card_ids,

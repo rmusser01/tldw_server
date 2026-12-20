@@ -1,11 +1,11 @@
 from pathlib import Path
+from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.RAG.rag_service import database_retrievers as database_retrievers_module
 from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
     ChatHistoryRetriever,
     MediaDBRetriever,
@@ -267,7 +267,7 @@ async def test_explicit_note_selection_excludes_unselected_media_sources(
 
 
 @pytest.mark.unit
-def test_selected_note_sql_allowlist_is_bounded_by_max_results(
+def test_selected_note_sql_batches_are_bounded_independently_of_max_results(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -276,18 +276,19 @@ def test_selected_note_sql_allowlist_is_bounded_by_max_results(
         config=RetrievalConfig(max_results=2),
         chacha_db=None,
     )
-    captured_params: tuple[object, ...] | None = None
+    batches: list[tuple[object, ...]] = []
 
     def fake_execute_query(sql: str, params: tuple[object, ...]) -> list[dict[str, object]]:
-        nonlocal captured_params
-        captured_params = params
-        return []
+        batches.append(params)
+        return [{"id": note_id, "title": "included"} for note_id in reversed(params)]
 
     monkeypatch.setattr(retriever, "_execute_query", fake_execute_query)
 
-    retriever._retrieve_allowed_notes_via_sql(["1", "2", "3", "4"], notebook_id=None)
+    ids = [str(index) for index in range(1002)]
+    documents = retriever._retrieve_allowed_notes(ids, notebook_id=None)
 
-    assert captured_params == ("1", "2", 2)
+    assert [len(batch) for batch in batches] == [500, 500, 2]
+    assert [doc.metadata["note_id"] for doc in documents] == ids[:2]
 
 
 @pytest.mark.unit
@@ -307,17 +308,21 @@ async def test_selected_note_retrieval_uses_thread_offload_for_sync_adapter(
         config=RetrievalConfig(max_results=5),
         chacha_db=chacha_db,
     )
-    offloaded_functions: list[str] = []
+    caller_thread = get_ident()
+    read_threads: list[int] = []
+    read_notes = chacha_db.get_notes_by_ids
 
-    async def fake_to_thread(function: object, *args: object, **kwargs: object) -> object:
-        offloaded_functions.append(getattr(function, "__name__", "unknown"))
-        return function(*args, **kwargs)  # type: ignore[misc]
+    def record_read(note_ids: list[str], include_deleted: bool = False) -> list[dict[str, object]]:
+        """Observe the real lookup without replacing the thread dispatcher."""
+        read_threads.append(get_ident())
+        return read_notes(note_ids, include_deleted=include_deleted)
 
-    monkeypatch.setattr(database_retrievers_module.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(chacha_db, "get_notes_by_ids", record_read)
 
     documents = await retriever.retrieve(SCOPED_INCLUDED_QUERY, allowed_note_ids=[note_id])
 
-    assert offloaded_functions == ["_retrieve_allowed_notes_via_chacha"]
+    assert len(read_threads) == 1
+    assert read_threads[0] != caller_thread
     assert any(str(_document_id(document)).replace("note_", "") == str(note_id) for document in documents)
 
 

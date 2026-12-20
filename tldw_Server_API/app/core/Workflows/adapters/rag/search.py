@@ -149,7 +149,7 @@ async def run_rag_search_adapter(config: dict[str, Any], context: dict[str, Any]
         if not is_embeddings_refusal(exc):
             raise
         # An admin denial or a bad embeddings configuration: the step reports its code, as it does missing_user_id.
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        detail: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
         return {"documents": [], "metadata": {"error": str(detail.get("error_code") or "provider_request_invalid")}}
 
     docs = []
