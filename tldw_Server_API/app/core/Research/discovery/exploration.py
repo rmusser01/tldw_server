@@ -33,6 +33,8 @@ def _identity(kind: str, value: Any) -> str | None:
         if re.fullmatch(r"\d{4}\.\d{4,5}|[a-z][a-z.-]*/\d{7}", value):
             return f"arxiv:{value}"
     elif kind == "doi":
+        # Providers also return resolver URLs and prefixed identifiers alongside bare DOIs.
+        value = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value)
         if re.fullmatch(r"10\.\d{4,9}/[-._;()/:a-z0-9]+", value) and not {"", ".", ".."}.intersection(value.split("/")):
             return f"doi:{value}"
     elif kind == "pmid" and re.fullmatch(r"[1-9]\d{0,15}", value):
