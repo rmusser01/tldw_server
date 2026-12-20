@@ -1,7 +1,7 @@
 ---
 id: TASK-16935
 title: Research Radar Phase 4 authorized Workspace handoff and rehearsal
-status: In Progress
+status: Done
 labels:
 - research
 - watchlists
@@ -19,7 +19,7 @@ Review Phase 3 at d5e2a762955 and implement Stage 4 of Docs/superpowers/plans/20
 - [x] #2 Recover permitted papers through current Discovery and Media policies with owner-scoped receipts
 - [x] #3 Reauthorize and attach Workspace sources exactly once with individual outcomes
 - [x] #4 Provide accessible confirmation and retry in Watchlists
-- [ ] #5 Exercise release gates, document deployment and record limits
+- [x] #5 Exercise release gates, document deployment and record limits
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -31,19 +31,22 @@ Phase 4.1 review: pin the current Media document version and exact observation, 
 UI handoff and review fixes: scoped confirmation, selected versions, per-paper retry, failed-source recovery in Workspace, bounds-checked highlights and stored evidence inspection. Browser tests exercised old feeds with the feature off and an interrupted handoff in both fixture modes. Manual screen reader and deployed pilot verification remain outstanding.
 14 Media handoff tests passed with 14 metadata search cases. Rechecked mixed-case DOI matching, exact arXiv revision, 5+1 batching, failed sibling isolation, legacy preview expiry, confirmed downloads, and visual analysis disabled even under server-wide VLM settings. Guard and scope hardening includes independent receipt recovery at full storage.
 Handoff and Workspace API checks passed across SQLite and PostgreSQL (25), as did focused post-review storage, role, schema and purge checks (4). Final metadata search suite passed all 20 cases, including the PostgreSQL fixture rerun. Local fast CI passed compilation, Ruff and mypy diff ratchets, guards and Bandit. A separate Bandit scan covered 16 production and 6 test files, with B101 excluded only for pytest assertions. Both scans found zero new issues. Regenerated OpenAPI path union and fingerprint.
+Local candidate bc12b547bbe in codex/research-radar-phase1. Broader Watchlists, Radar and Discovery regression run passed 132 tests. Separate focused reruns above overlap that suite. In the two-slot fixture the repeated record produced one then zero new memberships. Keyboard retry after a lost reply kept one ready source. Second-owner reads and import returned 404. Playwright passed in single and multi-user fixture modes and all six Watchlists demo scenarios passed after one cold-compile timeout was rerun. See Docs/Runbooks/research_radar.md and the Stage 4 acceptance table.
+Local implementation only. No production changes, live provider or paid model use. Browser authentication, shares, grants and quotas used fixtures. Real pilot A1-A7 across both authentication modes, manual screen reader, fleet migration, provider totals, two real daily slots, restart and operational cost and latency measurements remain release gates. Explicit destination each time. The independent stores cannot atomically serialize AuthNZ changes with Workspace writes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Reviewed Phase 3. Added authorized handoff from retained versions with guarded PDF retrieval, separate recoverable Media and Workspace receipts, version checks at publication, accessible per-paper recovery, an exact evidence endpoint, tests and deployment guidance. Proposed ADR-345. Local implementation verified. Production release pending pilot gates.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

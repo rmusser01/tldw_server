@@ -58,6 +58,14 @@ Env: the `WATCHLISTS_304_BACKOFF_*` family (base 3600 / jitter 0.1 / cap 21600 /
 7. Watchlists state follows the content-backend axis: a shared Postgres content backend moves these tables too.
 8. WebSub push arrives on the collections callback router (HMAC-verified), not under `/watchlists/*`.
 
+## Research Radar and private sources
+
+The academic routes use the same owner and Watchlists catalog as ordinary feeds. The Scheduler dispatches managed daily checks through the isolated Radar queue. Collection, card Jobs and delivery maintain separate progress. Frozen briefings and live Updates both submit an exact match and observation to one server operation. The UI uses Workspace source registration through that operation and never issues a second client-side source write.
+
+The catalog maintains a 30-minute lease and Media receipt per owner and canonical work in `radar_imports`. `radar_attachments` records each match, observation and destination independently. The catalog lock covers short transactions. A lease token fences a stale receipt after takeover. Recovery verifies the actual Media and Workspace contents again, including missing receipts after a lost response. Registration locks personal Media before the active Workspace and preserves the existing source position, selection and review. A new source records its evidence link in Workspace activity.
+
+Purging removes orphaned receipts with their retained evidence. A committed import or independent source survives. No transaction spans the provider, AuthNZ, Watchlists, Media and Workspace. Access checks narrow the interval before registration, and retries reconcile partial commits. See [ADR-345](../ADR/345-research-radar-workspace-handoff.md), [API behavior](../API-related/Watchlists_API.md#research-radar) and the [runbook](../Runbooks/research_radar.md).
+
 ## Governing decisions and docs
 
 Governing ADRs: [ADR-109](../ADR/109-watchlists-partial-runs.md) (partial runs), [ADR-116](../ADR/116-watchlists-feed-auto-pause.md) (feed auto-pause), [ADR-141](../ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) (cadence IA, ecosystem boundaries, legacy alert router removal); related: ADR-003 (Scheduler routing), ADR-026 (egress), ADR-041 (recurring scheduling feasibility — Watchlists keeps its contract). Current: the module README (accurate map); no `Code_Documentation` guide exists — this doc is the reference. `Docs/Monitoring/WATCHLISTS_*` policies are ops snapshots.

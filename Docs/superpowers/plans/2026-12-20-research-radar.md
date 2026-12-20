@@ -35,7 +35,7 @@ Each numbered task is a candidate reviewable commit or PR. Before editing, searc
 
 ### Proposed interfaces
 
-Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Use the existing error envelope and pagination conventions. The [private deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) covers monitoring, analysis and delivery. Workspace handoff remains planned for Stage 4.
+Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Use the existing error envelope and pagination conventions. The [private deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) covers monitoring, analysis and delivery. [Workspace handoff](../../API-related/Watchlists_API.md#research-radar) uses an explicit private destination for each confirmation.
 
 | Operation | Inputs and response | Failure to test |
 |---|---|---|
@@ -45,6 +45,7 @@ Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Us
 | `GET /academic/matches`, `GET /academic/matches/{id}` | Watchlist or run filter, cursor → work version, triage, provenance, coverage and card. Detail resolves authorized passages. | Evidence removed, cross-owner cursor, stale version |
 | `GET /academic/cards?watchlist_id={id}`, `GET /academic/monitors/{id}/briefing` | Live analysis counts and oldest pending time, or a frozen daily selection with coverage and receipt status | Updated card after publication, monitor archived, evidence purged |
 | `POST /academic/matches/{id}/retry`, `POST /academic/monitors/{id}/purge` | Idempotent analysis retry or separate confirmed history purge → receipt and status | Budget exhausted, stale request or retained shared membership |
+| `GET /academic/matches/{id}/observations/{observation_id}` | Exact retained evidence and work ID | Stale link, cross-owner read, more than 100 later observations |
 | `POST /academic/handoff` | Selected match versions and target workspace with retrieval confirmation → ordered outcomes and retry references | Restricted, stale, revoked, duplicate and partial-import cases |
 
 Illustrative creation request for a deployment advertising this provider and model in `GET /academic/monitors` settings
@@ -192,7 +193,7 @@ An ADR is required for daily publication identity and frozen evidence. See [prop
 
 ### Stage 4 · Workspace handoff and first release
 
-**Status:** In Progress · TASK-16935
+**Status:** Local implementation complete · Release gates pending · TASK-16935
 
 **ADR check.** A new ADR is required for the durable cross-database recovery contract. [Proposed ADR-345](../../ADR/345-research-radar-workspace-handoff.md) follows ADR-145, ADR-026, ADR-343 and ADR-344. Phase 3 review found a 100-observation live detail window, separate frozen and current versions and no retained PDF candidates. Resolve the exact pair directly from durable evidence, recheck permission and refresh candidate policy on explicit download only.
 
@@ -200,19 +201,36 @@ An ADR is required for daily publication identity and frozen evidence. See [prop
 
 **4.1 · Recover and import selections**
 
-- [ ] Create `T/MediaIngestion_NEW/unit/test_radar_handoff.py` and `T/Watchlists/test_radar_handoff_api.py`. Expire the snapshot, revoke a grant after confirmation, reuse an existing Media item, reject a restricted PDF, lose the response after ingestion and retry only unresolved items. Include six eligible PDFs alongside a restricted paper, a metadata-only record and an existing authorized item that no longer has a PDF candidate.
-- [ ] Add `API/core/Watchlists/academic_handoff.py`. Resolve authorized work versions from durable observations. Look up existing, readable Media by trusted identifiers before requiring any current PDF candidate. Recheck owner and access. For remaining items resolve current permitted candidates. Return restricted and metadata-only outcomes separately.
-- [ ] Persist a fresh owner-scoped discovery snapshot of eligible records using the Discovery snapshot writer. Resolve result and candidate pairs in batches of at most five through `API/core/Research/discovery/selection.py` and reuse `API/core/Ingestion_Media_Processing/research_discovery_handoff.py`. Keep input order across batches, isolate individual failures and recheck policy if access changes. Preserve policy checks, trusted identifiers and duplicate handling. Never manufacture a candidate from an arbitrary client URL.
-- [ ] Persist per-selection receipts for Media creation and workspace attachment separately. Recheck destination rights immediately before attach. Recover a missing attachment without creating another Media record. Use existing source readiness checks and keep denied or failed items selectable in Updates.
-- [ ] Add `WL/ItemsTab/AcademicHandoffDialog.tsx`, connect to `RW/SourcesPane/AddSourceModal.tsx` source registration behavior and use existing Workspace persistence. Show explicit destination, full-text confirmation and individual outcomes. Verify A5 and commit with `WL/__tests__/ResearchRadarHandoff.test.tsx`.
+- [x] Create `T/MediaIngestion_NEW/unit/test_radar_handoff.py` and `T/Watchlists/test_radar_handoff_api.py`. Expire the snapshot, revoke a grant after confirmation, reuse an existing Media item, reject a restricted PDF, lose the response after ingestion and retry only unresolved items. Include six eligible PDFs alongside a restricted paper, a metadata-only record and an existing authorized item that no longer has a PDF candidate.
+- [x] Add `API/core/Watchlists/academic_handoff.py`. Resolve authorized work versions from durable observations. Look up existing, readable Media by trusted identifiers before requiring any current PDF candidate. Recheck owner and access. For remaining items resolve current permitted candidates. Return restricted and metadata-only outcomes separately.
+- [x] Persist a fresh owner-scoped discovery snapshot of eligible records using the Discovery snapshot writer. Resolve result and candidate pairs in batches of at most five through `API/core/Research/discovery/selection.py` and reuse `API/core/Ingestion_Media_Processing/research_discovery_handoff.py`. Keep input order across batches, isolate individual failures and recheck policy if access changes. Preserve policy checks, trusted identifiers and duplicate handling. Never manufacture a candidate from an arbitrary client URL.
+- [x] Persist per-selection receipts for Media creation and workspace attachment separately. Recheck destination rights immediately before attach. Recover a missing attachment without creating another Media record. Use existing source readiness checks and keep denied or failed items selectable in Updates.
+- [x] Add `WL/ItemsTab/AcademicHandoffDialog.tsx`, connect to `RW/SourcesPane/AddSourceModal.tsx` source registration behavior and use existing Workspace persistence. Show explicit destination, full-text confirmation and individual outcomes. Verify A5 and commit with `WL/__tests__/ResearchRadarHandoff.test.tsx`.
+
+**Implementation notes.** Use the [operator runbook](../../Runbooks/research_radar.md). One server operation performs the source registration used by the Workspace picker. The browser never coordinates two writes. Each confirmation chooses a destination explicitly. A default Workspace preference remains outside this handoff. Authorization and document version checks run again before publication. If membership already exists and processing failed, continue recovery in Workspace. Reuse-only recovery does not require space for a second copy.
 
 **4.2 · Release rehearsal**
 
-- [ ] Add `apps/tldw-frontend/e2e/workflows/research-radar.spec.ts` using the real backend and deterministic upstream fixtures. Run A1–A7 with two users, then single-user mode. Include a role change, disabled capability, upgrade with old feeds, crash recovery, screen reader and keyboard checks. Keep live providers out of CI.
-- [ ] Update `Docs/API-related/Watchlists_API.md`, `Docs/Architecture/watchlists.md`, `Docs/Architecture/research.md` and add `Docs/Runbooks/research_radar.md`. Explain setup, current provider limits, missed windows, alert suppression, daily budgets, recovery, deletion, evidence access and known gaps. Record the release revision and attach test outcomes to the implementation task.
+- [x] Add `apps/tldw-frontend/e2e/workflows/research-radar.spec.ts` using the mounted academic backend and deterministic upstream fixtures. Exercise keyboard interaction, accessible status text, lost-response recovery, disabled capability and isolation with temporary principals.
+- [ ] Run the complete deployed A1–A7 rehearsal with two users, then single-user mode. Include a role change, disabled capability, upgrade with old feeds, crash recovery, screen reader and keyboard checks. Keep live providers out of CI.
+- [x] Update `Docs/API-related/Watchlists_API.md`, `Docs/Architecture/watchlists.md`, `Docs/Architecture/research.md` and add `Docs/Runbooks/research_radar.md`. Explain setup, current provider limits, missed windows, alert suppression, daily budgets, recovery, deletion, evidence access and known gaps. Record the release revision and attach test outcomes to the implementation task.
 - [ ] Deploy additive migrations and compatible readers before enabling any writes. Verify all schedulers and workers recognize the scope. Enable for an opt-in test owner, compare provider totals against the frozen corpus and observe at least two daily slots plus one restart. Expand only after the release gates below pass.
 
 **Success criteria and tests:** All A1–A7 pass, a card opens its supporting text and a permitted paper reaches a ready workspace exactly once after 48 simulated hours. No automatic downloads or unapproved model use. Existing Watchlists and interactive Research continue functioning. Record unavailable environments explicitly.
+
+#### Local rehearsal at `bc12b547bbe`
+
+| Gate | Evidence from the local run |
+| --- | --- |
+| A1 | Browser setup covered preview, cancel and confirmation. Lifecycle and Scheduler tests covered revisions, pause, resume, missed dispatch and daylight saving transitions. |
+| A2 | Run replay and page recovery tests covered shared works, provider overlap and abandoned runs. The browser fixture replayed a single paper across two simulated slots, with one new membership followed by zero. |
+| A3 | Health, briefing and delivery tests covered partial and failed days, manual and catch-up pooling, omitted entries and retries. |
+| A4 | Card tests rejected unsupported claims and verified extraction budgets. The browser opened a highlighted, version-bound passage. |
+| A5 | Expired preview, mixed eligibility, current Media version, permission changes, quota recovery and concurrent attachment tests used isolated catalogs. A dropped response and keyboard retry yielded the same source ID in both fixture modes. The second account could neither read nor import the first account's paper. |
+| A6 | Legacy migration, shared retention, frozen delivery and retry tests exercised the individual lifecycle boundaries. |
+| A7 | Chromium checked named controls, keyboard actions, focus restoration, offline retry and access to the original evidence. Manual screen-reader acceptance remains open. |
+
+These checks used deterministic providers and temporary accounts. The local fixture reopens the catalog. It does not exercise an actual fleet restart. Keep the production switch off pending the [operator rehearsal](../../Runbooks/research_radar.md#rehearsal-and-promotion).
 
 ### Stage 5 · Independently evaluated follow-ons
 

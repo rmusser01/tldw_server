@@ -117,7 +117,7 @@ Worker continuations use a separate authenticated purpose and remain resumable b
 
 ### Daily reading and delivery (Phase 3, private deployment)
 
-The [daily selection proposal](../ADR/344-research-radar-daily-selection.md) uses the same capability and continuation key as monitoring. Upgrade API, maintenance, Jobs and Scheduler processes together. Leave the capability off until all processes understand the new scope. The first release still depends on Phase 4 Workspace handoff.
+The [daily selection proposal](../ADR/344-research-radar-daily-selection.md) uses the same capability and continuation key as monitoring. Upgrade API, maintenance, Jobs and Scheduler processes together. Leave the capability off until all processes understand the new scope. Use the [Phase 4 runbook](../Runbooks/research_radar.md) before enabling the first release.
 
 1. Preview a search from Watchlists setup or Discovery. An optional `schedule` on preview returns `next_run_at`. Check the sample and confirm the Watchlist, schedule and provider limits. Preview does not save a search.
 2. Leave analysis off to collect metadata without model calls. To offer abstract analysis, set `RESEARCH_RADAR_CARD_PROVIDER` and `RESEARCH_RADAR_CARD_MODEL` to a configured gateway destination and restart the maintenance worker. Choose identifiers suitable for display. The monitor list exposes these names in `settings`. Users must opt in with `analysis_enabled: true` and a matching `analysis_target` containing `provider` and `model`. A changed target needs fresh confirmation. An external provider receives the permitted abstract and its opaque version. Radar never downloads a PDF for this step.
@@ -126,6 +126,12 @@ The [daily selection proposal](../ADR/344-research-radar-daily-selection.md) use
 5. Open Briefing or `GET /academic/monitors/{id}/briefing` for the last saved selection. The initial baseline and all-failed checks do not publish. Manual checks and catch-up add to the next scheduled selection. A successful day can have zero papers. Additional papers remain in Updates. Saved reports retain the evidence and analysis status at cutoff, even when the corresponding live card later gains verified passages. Removing a monitor cancels outstanding delivery. Purging removes its snapshots and unshared evidence. Separately delivered copies may still exist.
 
 **Rollback.** Pause monitors, drain the Radar queue and turn off the capability before rolling back workers. Keep additive tables and keys for recovery. Keep legacy producers away from managed academic schedules.
+
+### Confirmed paper handoff
+
+An observation retains trusted identifiers independently of the short-lived Discovery preview. The [handoff endpoint](../API-related/Watchlists_API.md#research-radar) checks for an unambiguous current personal Media version first. A confirmed download refreshes the exact OpenAlex work or versioned arXiv record under catalog policy. A current OA candidate must pass Discovery selection and Media download checks. Eligible results use fresh owner-scoped snapshots of at most five papers. The snapshot request omits the Watchlist search and Workspace contents. Radar disables analysis, claims, embeddings and visual model requests during import.
+
+A Workspace source can become queryable independently of the Radar card. The source keeps its bibliography URL. Workspace activity links to retained version evidence. A card continues to describe the original abstract after PDF retrieval. Studio and Deep Research require a separate user action. [ADR-345](../ADR/345-research-radar-workspace-handoff.md) covers the receipts and their recovery boundary.
 
 ## Config keys (exact)
 

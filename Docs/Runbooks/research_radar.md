@@ -1,0 +1,59 @@
+# Research Radar operator runbook
+
+[Setup example](../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) · [API](../API-related/Watchlists_API.md#research-radar) · [Release criteria](../Product/Research_Radar_PRD.md#release-acceptance) · [Handoff decision](../ADR/345-research-radar-workspace-handoff.md)
+
+## Prepare a private pilot
+
+1. Record the exact candidate revision, content backend and worker versions. Back up the Watchlists, Media and Workspace catalogs and protect the continuation key separately. Leave `RESEARCH_RADAR_ENABLED` off while upgrading.
+2. Run normal Watchlists schema initialization on SQLite and PostgreSQL. Check existing RSS jobs, outputs and views. In addition to the earlier Radar tables, initialization adds `radar_imports` and `radar_attachments`. No content backfill or manual row edits are needed.
+3. Upgrade API readers, Workflows recurring scheduler, Scheduler workers, maintenance, Jobs and briefing delivery processes together. Check support for `academic_monitor_id`, `radar_daily_v1`, the isolated `watchlists_radar_v1` queue and `research_radar` Jobs. Keep old producers and workers away from the pilot. Check that Media quotas and outbound policy apply.
+4. Provision one dedicated random Fernet key via the secret store as `RESEARCH_RADAR_CONTINUATION_KEY` on every process. Missing or invalid keys disable Radar. Changing the key invalidates in-flight proofs and can restart a frozen window. Configure only the providers permitted on this installation.
+5. The switch is process-wide. Use an isolated pilot deployment with one opt-in account. Enable `RESEARCH_RADAR_ENABLED=1` and restart the compatible processes there. Confirm unrelated feeds still run. Do not enable a shared production fleet from the local rehearsal results alone.
+
+## Daily operation
+
+- In Watchlists setup, preview the search and confirm provider, destination Watchlist, local time and IANA time zone. OpenAlex uses publication dates and supports ORCID and ISSN. Confirm exact identities before scheduling. arXiv uses submission dates and category. Both receive the search terms. Unsupported filter combinations are rejected.
+- Expect an initial history window of seven days (1–31). It suppresses new-work alerts. A run defaults to 200 records (1–500) shared across providers, with at most 12 pages per provider. Deduplication happens after records count against this limit. Progress resumes at the prior boundary with two days of overlap. Older late indexing can be missed.
+- The first matching monitor in a Watchlist reserves each new work once. Check Updates for omitted entries. A manual check or catch-up adds to the next scheduled pool. A partial run can still publish. Distinguish an empty success from an all-provider failure. The latter creates no selection. The first valid minute after a clock gap and the first occurrence in a repeated hour determine the slot.
+- Model use is opt-in. Set both `RESEARCH_RADAR_CARD_PROVIDER` and `RESEARCH_RADAR_CARD_MODEL` to approved public gateway labels. Confirm any changed target. Only the permitted abstract and evidence version go to extraction. `RESEARCH_RADAR_CARDS_PER_DAY` defaults to 20 attempts per owner per UTC day, capped at 100. Zero disables new spending. The monitor ceiling applies as well. Retries consume budget. Leave models unconfigured to collect metadata alone.
+- From Briefing or Updates, inspect the highlighted passage, select up to 20 papers and explicitly choose an active, private Research Workspace. Reuse existing personal Media first. Only confirm downloads if the provider may receive identifiers and eligible PDF hosts may receive requests. No automatic synthesis runs. The chooser requires an explicit destination on each handoff. A monitor has no saved default Workspace.
+
+## Diagnose and recover
+
+| Symptom | Check and action |
+| --- | --- |
+| No due run | Inspect monitor status, revision, scheduler generation and maintenance health. A stopped host reports missed slots after restart. The default grace is 30 minutes via `RESEARCH_RADAR_GRACE_MINUTES` (0–1440). Recovery reserves up to ten submissions per owner per pass, three attempts per slot, and waits 15 minutes before reclaiming stale runs. A terminal missed slot leaves provider progress intact. |
+| Coverage incomplete | Inspect `health.last_check.providers`, continuation and retry time. Respect rate limits. Avoid resetting the baseline. Compare each provider's totals against the fixed corpus, including shared DOIs. |
+| Analysis pending | Inspect `GET /academic/cards?watchlist_id=...` under the Watchlists prefix, oldest pending age, gateway target, budget and Jobs worker. Retry a failed card once the cause is fixed. The saved briefing stays frozen. |
+| Delivery uncertain | Inspect the occurrence and channel receipt and confirm delivery at the destination before authorizing a resend. Retry delivery or audio separately. Never start another collection to repair a send. |
+| Handoff interrupted | Check Workspace membership first. Retry an unresolved selection with downloads off. Media and attachment receipts commit separately. An outstanding import lease expires after 30 minutes. If a source already exists and its processing failed, recover it in Workspace. |
+| Access denied | Check account, Media permissions, workspace profile, archive state, active sharing grants and share links. Reopen the dialog after changing accounts. A previously granted import confers no continuing access. The stores have separate transactions, so concurrent permission changes can race the final write. |
+| Evidence unavailable | Open the authenticated exact observation link. Check membership and retention. Do not substitute another version. Archiving stops future checks and can be reversed. Confirmed purge removes unshared history and orphaned receipts. Independent Media, Workspace sources and delivered copies survive. |
+
+## Rehearsal and promotion
+
+Use temporary databases and synthetic upstreams. Activate the repository virtual environment, set `PYTHONPATH` to the checkout and run these from its root. Start the usual Next.js test server separately if the Playwright configuration requires it.
+
+```sh
+python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_*.py \
+  tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_handoff.py \
+  tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
+python -m tldw_Server_API.tests.Watchlists.radar_rehearsal
+```
+
+In a second shell run the browser checks.
+
+```sh
+cd apps/tldw-frontend
+export RADAR_E2E_URL=http://127.0.0.1:18085
+export TLDW_E2E_SERVER_URL="$RADAR_E2E_URL"
+bunx playwright test e2e/workflows/research-radar.spec.ts --project=chromium --workers=1
+```
+
+Repeat with `RADAR_E2E_SINGLE=1` in both shells, stopping the first fixture before restarting. Use `RADAR_E2E_PORT` to change its loopback port and adjust both URLs. For an existing frontend set `TLDW_WEB_AUTOSTART=false` and `TLDW_WEB_URL` to its local address. The fixture uses the actual academic router, catalogs, validated evidence and source registration. It substitutes temporary principals, share and quota checks, upstream results and a minimal workspace listing. It reopens the catalog between simulated dates. Browser results do not certify production authentication, live scheduling or assistive technology.
+
+Before expanding, run A1–A7 on the candidate in both authentication modes, including two real users, grant revocation, legacy upgrade and crash recovery. Exercise a screen reader with keyboard alone through preview, highlighted evidence, offline retry, destination selection and a ready source. Verify status announcements and focus recovery. Observe two daily slots and one real restart. Record duplicate alerts, missed slots, provider counts, queue age, denied imports, attempt counts and cost. Use aggregate counts only. Stop for any failed fixture, owner disclosure, missing evidence locator, unexplained omission, duplicate alert or unapproved spend. Record the candidate revision and outcomes in TASK-16935.
+
+## Rollback
+
+Pause monitors first. Stop new dispatch and drain Radar collection, card and delivery work. Disable the switch on all processes and restart them together. Retain additive tables and keys. Verify legacy feeds and isolate managed academic schedules from older producers. Reconcile uncertain deliveries and completed imports before resuming.

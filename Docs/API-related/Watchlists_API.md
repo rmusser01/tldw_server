@@ -137,6 +137,38 @@ Scoped list filters:
 
 `watchlist_id` filters return `404` when the Watchlist does not exist or has been deleted. The legacy `/{watchlist_id}/clusters` route currently uses a job id despite the path segment name; this route is preserved for compatibility.
 
+## Research Radar
+
+The private academic routes share the Watchlists prefix `/api/v1/watchlists/academic`. See [monitor setup and scheduling](../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) and the [operator runbook](../Runbooks/research_radar.md). A disabled deployment returns 404.
+
+1. Use `POST /preview` to sample a query. Confirm a new schedule with `POST /monitors`. Use the returned monitor ID and revision to read, edit, pause, resume or delete it.
+2. Read `GET /monitors/{monitor_id}/briefing` for the frozen selection. Use `GET /matches?watchlist_id=12` and `GET /matches/{match_id}` for current evidence. `GET /cards?watchlist_id=12` reports analysis progress. `POST /matches/{match_id}/retry` retries failed analysis.
+3. To attach a paper, send `POST /handoff` with the chosen private Research Workspace ID and up to 20 distinct matches. For a frozen entry use its observation ID. For current evidence use the ID on the displayed card. Both IDs are 64 lowercase hexadecimal characters. The example uses placeholders.
+
+```json
+{
+  "workspace_id": "my-study",
+  "confirm_full_text": false,
+  "selections": [
+    {"match_id": "<match_id>", "observation_id": "<observation_id>"}
+  ]
+}
+```
+
+Send `X-TLDW-Expected-User-ID` with the identity shown at confirmation. A stale identity returns 412. The route checks read and write scopes, Media read and create permissions, rate limits and API quotas. Storage quota admission applies when downloads are enabled. Inaccessible destinations return 404 before retrieval. Duplicate matches, extra fields such as URLs or owner IDs, and non-boolean confirmation return 422.
+
+A 200 response contains `outcomes` in selection order. Inspect each result, including when retrying after a timeout.
+
+| Status | Action |
+| --- | --- |
+| `existing`, `added` | The source is ready. Use `source_id`, `media_id` and the authenticated `observation_href`. |
+| `processing` | Check source readiness. With `import_in_progress` another request holds the work lease and a source may not exist yet. |
+| `metadata_only` | No eligible PDF was found. The paper remains in Updates. |
+| `restricted` | Review access or provider policy. No new source is promised. |
+| `failed` | Retry only the affected selection. For `confirmation_required`, obtain explicit consent before setting `confirm_full_text` to true. For `attachment_failed`, retry with downloads off to reuse the completed Media import. |
+
+With downloads off, only readable personal Media is eligible. With downloads on, absent papers are checked again at the provider. `GET /matches/{match_id}/observations/{observation_id}` returns the exact retained `record`, `id`, `work_id` and `discovered_at`, including versions outside the live detail window. A missing, purged or foreign pair returns 404 on a direct read and an individual unavailable outcome in a batch.
+
 ## Content alert rules
 
 Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.
