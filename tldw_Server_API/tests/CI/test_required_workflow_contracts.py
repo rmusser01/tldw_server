@@ -5,6 +5,7 @@ import fnmatch
 import json
 import math
 import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -331,9 +332,21 @@ def test_global_coverage_floor_measures_only_application_code() -> None:
 
 def test_coverage_required_enforces_authnz_coverage_floor() -> None:
     workflow = _load(".github/workflows/coverage-required.yml")
-    steps = workflow["jobs"]["authnz-coverage"]["steps"]
-    authnz_step = _get_step(steps, "AuthNZ coverage floor")
-    assert "--cov-fail-under=35" in authnz_step["run"]
+    step = _get_step(workflow["jobs"]["authnz-coverage"]["steps"], "AuthNZ coverage floor")
+    # A single pytest-cov invocation combines both workers before enforcing the floor.
+    args = shlex.split(step["run"].replace("\\\n", " "))
+    assert args == [
+        "pytest", "-q", "--disable-warnings",
+        "-p", "pytest_cov", "-p", "pytest_asyncio.plugin", "-p", "timeout", "--timeout=120",
+        "-p", "xdist.plugin", "-n", "2", "--dist=loadfile", "--max-worker-restart=0",
+        "tldw_Server_API/tests/AuthNZ_SQLite",
+        "--cov=tldw_Server_API/app/core/AuthNZ",
+        "--cov=tldw_Server_API/app/core/Provider_Credentials",
+        "--cov=tldw_Server_API.app.core.Usage.llm_budget_guard",
+        "--cov=tldw_Server_API.app.core.Usage.llm_budget_middleware",
+        "--cov=tldw_Server_API.app.services.authnz_scheduler",
+        "--cov-report=term", "--cov-fail-under=35",
+    ]
 
 
 def test_frontend_required_lane_exists() -> None:

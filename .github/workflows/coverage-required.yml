@@ -104,6 +104,7 @@ jobs:
             uv.lock
           extras: dev,multiplayer
 
+      # Keep file fixtures together and combine coverage before enforcing the single floor.
       - name: AuthNZ coverage floor
         env:
           PYTHONPATH: .
@@ -112,5 +113,6 @@ jobs:
           DISABLE_HEAVY_STARTUP: "1"
         run: |
           pytest -q --disable-warnings -p pytest_cov -p pytest_asyncio.plugin -p timeout --timeout=120 \
+            -p xdist.plugin -n 2 --dist=loadfile --max-worker-restart=0 \
             tldw_Server_API/tests/AuthNZ_SQLite \
             --cov=tldw_Server_API/app/core/AuthNZ --cov=tldw_Server_API/app/core/Provider_Credentials --cov=tldw_Server_API.app.core.Usage.llm_budget_guard --cov=tldw_Server_API.app.core.Usage.llm_budget_middleware --cov=tldw_Server_API.app.services.authnz_scheduler --cov-report=term --cov-fail-under=35

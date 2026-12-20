@@ -31,6 +31,19 @@ _SESSIONS_PASSWORD = "Kq7#vLm2$Zp9wRt"
 
 
 @pytest.fixture
+def admin_startup_db(tmp_path, monkeypatch, fresh_services):
+    """Run the full admin router startup against a private, file-backed AuthNZ database."""
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
+    reset_settings()
+    try:
+        yield
+    finally:
+        reset_settings()
+
+
+@pytest.fixture
 async def two_user_client(tmp_path, monkeypatch, fresh_services):
     """A fresh multi-user SQLite app with verified users alice and bob, both holding the ``user`` role."""
     from pathlib import Path

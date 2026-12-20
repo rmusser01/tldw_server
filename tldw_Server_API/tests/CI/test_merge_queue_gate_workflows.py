@@ -557,15 +557,13 @@ def test_server_ci_wake_only_handles_this_repository_pr_failures(mode, event, he
 @pytest.mark.parametrize(
     ("job_id", "step_name", "digest", "budget_minutes"),
     [
-        # The digests changed with TASK-15788 only because each step lost its `if:
-        # needs.changes.outputs.coverage_required == 'true'`: the lane runs only when coverage is
-        # required. The command, its environment and its budget are unchanged.
+        # TASK-15788 moved coverage detection into the caller. Pin both complete steps here.
         ("global-coverage", "Run global coverage floor",
          "a28ea3b31d7d8cdf18935e00be9407053657098c2531b3ea41141e2a9d2808d1", 30),
-        # 45 since TASK-15679: tests/AuthNZ_SQLite took 26 to 28.5 of its 30 minutes before the
-        # account-lock tests added about 10.5. The workload (the step's digest) is unchanged.
+        # TASK-16558: the serial run hit 45 minutes at 90%. Two workers share the same
+        # budget and pytest-cov checks their combined coverage against the same floor.
         ("authnz-coverage", "AuthNZ coverage floor",
-         "d0d231eff5e571cb8284115843fb4d261b7c7119e5a9c2ac83472ff0a75c8ea5", 45),
+         "0e5514e679cfdcc2ebab1538db6e05e7919eb39e669a4d06e5061b00ff332e9a", 45),
     ],
 )
 def test_coverage_execution_has_an_independent_budget_and_unchanged_workload(
