@@ -59,6 +59,7 @@ import type { SingleNoteCopyMode, SingleNoteExportFormat } from './export-utils'
 import type { NoteStudioState, NotesStudioDiagramType, NotesStudioPaperSize } from './notes-studio-types'
 import type { NotesTitleSuggestStrategy } from '@/services/settings/ui-settings'
 import type { NotesSaveIssue } from './hooks/useNotesEditorState'
+import { NotesMarkdownHelp } from './NotesMarkdownHelp'
 import { notesEditorSupportHint } from './notes-editor-hints'
 import { useConnectionsDisclosure, type ConnectionsMemory } from './notes-connections'
 import {
@@ -853,6 +854,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     appliedWysiwygRef.current = { node, revision: wysiwygRevision }
   })
   const contentDescribedBy = joinAriaIds(NOTES_EDITOR_CONTENT_HELP_ID, saveStatusDescriptionId)
+  const hint = notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)
+  const editorHelp = (
+    <MetaText id={NOTES_EDITOR_CONTENT_HELP_ID} className="block mt-1">
+      {editorInputMode === 'markdown' && (!showEmptyState || editorDisabled)
+        ? <NotesMarkdownHelp hint={hint} />
+        : hint}
+    </MetaText>
+  )
   const saveIssueKind = saveIssue?.kind ?? null
 
   // A new conflict or error after an explicit Save moves focus to its choices;
@@ -1668,7 +1677,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             />
           </div>
         )}
-        <div className="mt-2 flex-1 min-h-0">
+        {/* Let the body scroll before the editor overlaps its help and metrics. */}
+        <div className={editorMode === 'preview' ? 'mt-2 flex-1 min-h-0' : 'mt-2 flex-1 min-h-min'}>
           {editorMode === 'preview' ? (
             content.trim().length > 0 ? (
               <div className="flex h-full min-h-0 flex-col">
@@ -1765,7 +1775,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     />
                   </div>
                 ) : (
-                  <div className="relative flex min-h-0 flex-1 flex-col" {...wikilinkArea}>
+                  <div className="relative flex min-h-min flex-1 flex-col" {...wikilinkArea}>
                     <textarea
                       ref={contentTextareaRef}
                       className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
@@ -1800,12 +1810,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     />
                   </div>
                 )}
-                <MetaText
-                  id={NOTES_EDITOR_CONTENT_HELP_ID}
-                  className="block mt-1"
-                >
-                  {notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)}
-                </MetaText>
+                {editorHelp}
               </div>
               <div className="flex min-h-0 flex-col">
                 {selectedStudioState ? (
@@ -1911,7 +1916,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   />
                 </div>
               ) : (
-                <div className="relative flex min-h-0 flex-1 flex-col" {...wikilinkArea}>
+                <div className="relative flex min-h-min flex-1 flex-col" {...wikilinkArea}>
                   <textarea
                     ref={contentTextareaRef}
                     className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
@@ -1945,12 +1950,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   />
                 </div>
               )}
-              <MetaText
-                id={NOTES_EDITOR_CONTENT_HELP_ID}
-                className="block mt-1"
-              >
-                {notesEditorSupportHint(t, editorInputMode, showEmptyState, editorDisabled)}
-              </MetaText>
+              {editorHelp}
             </div>
           )}
         </div>

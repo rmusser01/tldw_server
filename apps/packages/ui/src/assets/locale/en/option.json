@@ -1939,6 +1939,19 @@
       "notes_graph_sync_not_ready": "Suggestion decisions are unavailable for this Notes dataset."
     },
     "controlsMoreBelow": "More filters below",
+    "markdownHelp": {
+      "title": "Markdown and LaTeX examples",
+      "heading": "Headings",
+      "bullet": "Bullet",
+      "numbered": "Numbered list",
+      "item": "Item",
+      "checklist": "Checklist",
+      "task": "Task",
+      "noteLink": "Note link",
+      "noteTitle": "Note title",
+      "code": "Inline code",
+      "math": "Inline math"
+    },
     "editorDraftHint": "Start typing to create a note. Ctrl/Cmd+S saves it to your server. Type [[ to link another note.",
     "moodboardCreateAction": "New collection",
     "moodboardCreateSuccess": "Created collection \"{{name}}\"",

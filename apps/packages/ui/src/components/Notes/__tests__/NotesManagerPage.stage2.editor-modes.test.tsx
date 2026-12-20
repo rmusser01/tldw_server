@@ -184,6 +184,34 @@ describe("NotesManagerPage stage 2 editor modes", () => {
     renderPage()
   })
 
+  it.each(["Edit", "Split"] as const)("opens Markdown help without editing the note in %s mode", async mode => {
+    const editor = () => screen.getByLabelText("Note content", { selector: "textarea" })
+    const hint = "Markdown + LaTeX supported"
+    const helpName = /Markdown \+ LaTeX supported/
+    expect(screen.queryByLabelText(helpName, { selector: "button" })).toBeNull()
+    fireEvent.change(editor(), { target: { value: "Keep this draft" } })
+    if (mode === "Split") selectEditorMode(mode)
+    expect(editor()).toHaveRole("textbox")
+    expect(editor()).toHaveAccessibleDescription(hint)
+    const trigger = screen.getByLabelText(helpName, { selector: "button" })
+    expect(trigger).toHaveRole("button")
+    expect(trigger).toHaveAccessibleName(helpName)
+    expect(trigger).toBeVisible()
+    fireEvent.click(trigger)
+    const panel = await screen.findByRole("dialog", { name: "Markdown and LaTeX examples" })
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    expect(trigger).toHaveAttribute("aria-controls", panel.id)
+    expect(panel).toHaveTextContent("- [ ] Task")
+    expect(panel).toHaveTextContent("1. Item")
+    expect(panel).toHaveTextContent("[[Note title]]")
+    expect(panel).toHaveTextContent("$x^2$")
+    await waitFor(() => expect(panel).toHaveFocus())
+    fireEvent.keyDown(panel, { key: "Escape" })
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(editor()).toHaveValue("Keep this draft")
+  }, 10000)
+
   it("switches between Edit, Split, and Preview modes", async () => {
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder)
