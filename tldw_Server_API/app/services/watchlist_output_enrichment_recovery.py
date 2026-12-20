@@ -25,6 +25,7 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
     stop_event_worker_spec,
 )
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
+from tldw_Server_API.app.services.startup_cleanup_workers import maintenance_worker_default
 
 
 def _sqlite_owners() -> list[tuple[int, Path, tuple[object, ...]]]:
@@ -160,6 +161,6 @@ def provide_enrichment_recovery_specs(_context: WorkerLifecycleContext | None = 
             category="watchlists",
             phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
             worker_service=_recover_until_stopped,
-            enabled=lambda context: not context.test_mode,
+            enabled=maintenance_worker_default,
         ),
     )
