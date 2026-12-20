@@ -10,6 +10,8 @@ The [December 17 Luna walkthrough](POLITICAL_PDF_LUNA_CONTINUITY_20261217.md) co
 
 The [actor and scope review](POLITICAL_PDF_LUNA_ROLES_20261217.md) follows up on eight disputed claims. To run the [28 paired cases](../../Helper_Scripts/Evals/configs/political_pdf_roles.v1.json), set `verification_regressions.path` to that file and `verification_regressions.sha256` to `29114a2b409ccd7f5bb74ded854bf773d0778116dea323e263f097c6c75d039d`. Run `source,verification_regressions` in a fresh run directory per model. Report approval of supported examples and rejection of distorted examples separately. These labels await human review.
 
+The [December 20 v37 walkthrough](POLITICAL_PDF_LUNA_V37_20261220.md) reports one fresh run across all 230 controls, recovery after a server interruption, and a source review of 98 findings. It distinguishes matching citation locations from support for the associated statements.
+
 ## Prepare a local configuration
 
 Run commands from the repository root with the project's installed environment:
