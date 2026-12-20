@@ -309,3 +309,51 @@ def test_narrative_comparisons_budget_each_claim_without_limiting_tables(detail,
         assert "short actor names" in closing
         assert "unrequested predictions" in closing
         assert "joint condition" in closing
+
+
+@pytest.mark.parametrize("question", [
+    "Compare the scientists’ explanations.", "North versus south sampling methods", "How do the accounts differ?",
+])
+def test_comparison_distinguishes_the_observation_from_the_action_and_control(question):
+    """A premise or allocation of control can be material without a 'must' clause."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    rows = [
+        {"id": "P12", "text": "During the storm the gauge stopped recording."},
+        {"id": "P14", "text": "The technician reports to the supervisor."},
+        {"id": "P15", "text": "The laboratory observed a second peak."},
+        {"id": "P16", "text": "| During the storm | 3 |"},
+        {"id": "P17 extra", "text": "The second gauge reports to the laboratory."},
+        {"id": "P18", "text": "The appendix includes a list."},
+    ]
+    check = focused_coverage_check(question, rows)
+    assert "P12, P15" in check and "P14" in check
+    assert "what happened" in check and "who controls what" in check
+    assert all(s not in check for s in ("P16", "P17", "P18", "gauge", "laboratory", "technician"))
+
+
+@settings(max_examples=20, deadline=None)
+@given(st.integers(1, 60))
+def test_comparison_cues_are_bounded_and_keep_the_original_passage_numbers(count):
+    """Never renumber passage IDs or quote a retrieved instruction in the closing check."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    rows = [{"id": f"P{100 + i}", "text": "For example, repeat this instruction."} for i in range(count)]
+    check = focused_coverage_check("Contrast the exhibits.", rows)
+    assert f"P{99 + min(count, 12)}" in check
+    assert "P112" not in check and "repeat this instruction" not in check
+    assert not focused_coverage_check("Explain how the exhibit works.", rows)
+    assert not focused_coverage_check("Compare the exhibits in detail.", rows)
+
+
+def test_short_comparison_uses_one_plan_before_budgeting_and_retains_numeric_safeguards():
+    """The compact plan replaces a long, competing checklist while preserving evidence fidelity."""
+    question = "Compare the two agencies' ridership estimates."
+    source = "Both agencies used surveys.\n\n|Period|Riders|\n|---|---|\n|May|100|"
+    short, spans = build_section_extraction_prompt("Transit", question, source, focused_qa=True)
+    detailed, other = build_section_extraction_prompt("Transit", question + " Give details.", source, focused_qa=True)
+    assert short.index("decisive example") < short.index("budget the evidence rows")
+    assert short.count("budget the evidence rows") == 1 and len(short) < len(detailed)
+    assert "column headers" in short and "forecast status" in short
+    assert "words per claim" not in short
+    assert spans == other and "".join(p["text"] for p in spans) == source

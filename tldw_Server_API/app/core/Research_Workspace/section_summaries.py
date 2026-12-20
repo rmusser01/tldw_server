@@ -360,6 +360,36 @@ _EXPLICIT_DETAIL = re.compile(
     r"details?|detailed|exhaustive\w*|comprehensive\w*|thorough\w*|in[- ]depth|step by step)\b", re.I,
 )
 
+# A reason can be an observed event, and a responsibility can be descriptive.
+# The matches supply reading pointers only, never passage text or an inferred answer.
+_OBSERVATION = re.compile(
+    r"\b(?:for (?:example|instance)|during|following|after|observed|found that|showed that|"
+    r"evidence of|as a result|because)\b", re.I,
+)
+_CONTROL = re.compile(
+    r"\b(?:reports? to|in charge of|authority|accountable to|oversees?|managed by|"
+    r"authorized to|delegates?|responsibilit(?:y|ies))\b", re.I,
+)
+
+_COMPARISON_COVERAGE = (
+    "Read all passages. Plan privately in parallel, one column for each side. "
+    "For every requested difference or similarity, match the following facts to passage IDs. "
+    "For an argument, connect the decisive example (what happened, when and to whom) to the "
+    "speaker's inference. Keep a quoted view distinct from the speaker's diagnosis and remedy. "
+    "An observed example can be the basis of the argument. A list of alternatives alone cannot establish it. "
+    "For a mechanism, check one row per actor per independent action. Name every group covered, "
+    "how authority is assigned and how the actor exercises it, including whose interests it represents. "
+    "Keep eligibility, selection, exceptions and limits with the action. Preserve every part of a joint condition "
+    "or omit the optional consequence. Distinguish proposals from results. "
+    "Keep each measure with its exact units, direction and period. Cite all parts of a split fact. "
+    "Flag only requested facts missing from the passages. "
+    "Now budget the evidence rows for one short paragraph per side. Aim for 50–65 words each for two sides. "
+    "Use parallel order and state the conclusion directly, including any yes/no answer. "
+    "Give each reason or mechanism once. Skip introductions, recaps and unrelated examples. "
+    "Compare the draft to the plan. If a point disappeared, restore the missing fact and shorten the wording. "
+    "Preserve coverage even when it takes extra words. "
+)
+
 
 def _concise_comparison(instruction: str) -> bool:
     """Respect explicit length, format and exhaustive requests before applying a default."""
@@ -368,22 +398,32 @@ def _concise_comparison(instruction: str) -> bool:
 
 def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> str:
     """Give the writer a bounded coverage check derived from local passage IDs only."""
-    if not _MULTIPART_QUESTION.search(instruction) or is_plain_brief(instruction, requested_word_range(instruction)):
+    compact = _concise_comparison(instruction)
+    if not compact and not _MULTIPART_QUESTION.search(instruction):
         return ""
-    duties, conditions = [], []
+    if is_plain_brief(instruction, requested_word_range(instruction)):
+        return ""
+    duties, conditions, observations = [], [], []
     for row in passages:
         if not re.fullmatch(r"P\d{1,6}", row["id"]):
             continue
         text = row["text"]
         if "|" in text:
             continue
-        if _OBLIGATION.search(text):
+        if compact and _OBSERVATION.search(text):
+            observations.append(row["id"])
+        if _OBLIGATION.search(text) or (compact and _CONTROL.search(text)):
             duties.append(row["id"])
         if _LINKED_SCOPE.search(text):
             conditions.append(row["id"])
-    if not duties and not conditions:
+    if not duties and not conditions and not observations:
         return ""
     checks = ["Coverage check after reading the evidence. Inspect only clauses relevant to the question."]
+    if observations:
+        checks.append(
+            f"Possible premises in {', '.join(observations[:12])}. If an argument rests on an event, "
+            "say what happened and why it matters. Retain the event even when dropping other examples."
+        )
     if duties:
         checks.append(
             f"Responsibilities and constraints in {', '.join(duties[:12])}. For each side, account for every requested "
@@ -400,23 +440,15 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
         "Group related actions in one cited sentence only with the same actor, the same support and "
         "the same conditions. Keep separate verbs and objects. These pointers are not evidence."
     )
-    if _concise_comparison(instruction):
+    if compact:
         checks.append(
-            "Keep the answer close to 150 words by removing optional examples or a repeated rationale. "
-            "For each side retain the decision maker, scope of authority, how control is organized, "
-            "and the specific means of carrying out the decision where relevant. Check who can do "
-            "what and under which conditions. Keep each verb with its full object, including words "
-            "limiting it to policy, oversight or review. Never turn setting rules into doing the work. "
-            "Keep all parts of a joint condition or omit the optional consequence. "
-            "Use short sentences. Keep the checklist private."
+            "Check the scope of authority and each verb's full object. Keep policy distinct from execution. "
+            "Aim below 150 words by removing optional examples and repetition."
         )
         if not any("|" in row["text"] for row in passages):
             checks.append(
-                "For prose, aim for 15–25 words per claim. Use short actor names from the source "
-                "and direct verbs. Describe the differences directly. Avoid restating the question. "
-                "Drop background, secondary duties and unrequested predictions. Keep all required conditions "
-                "and the mechanism on each side. If the draft exceeds 150 words, compress each claim "
-                "before copying it into the summary. Allow extra words only to preserve requested facts."
+                "Use short actor names and direct verbs, roughly 15–25 words per claim. "
+                "Preserve required conditions. Omit unrequested predictions."
             )
     return "\n\n" + "\n".join(checks)
 
@@ -452,19 +484,26 @@ def build_section_extraction_prompt(
         length += plan
         draft = "Draft a complete answer at the requested length" if budget or plan else "Draft the answer"
         # An exhaustive actor-by-actor inventory crowds out explanations in a short brief.
-        coverage = FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS + (
-            "Before drafting, list each part of the question privately and find a passage for each. "
-            "For a comparison, check each side separately for the position, reasoning, proposed action, "
-            "mechanism and limits. Read through the end of each view for concrete steps after its rationale. "
-            "Do not borrow proposals from other topics with similar headings. "
+        concise_comparison = _concise_comparison(instruction)
+        table_rules = (
             "For table claims cite the label, column headers, units, row and any status notes together. "
             "A number inside <sup> is a note marker, separate from the adjacent value. Use definitions "
             "attached to this table only. Do not infer a missing group label from a similar row. "
             "State requested units, time periods and estimate or forecast status for every series. "
-            "Keep the source's exact subject, qualifiers and alternatives with the action. "
-            "Omit unrequested assertions. Cite every necessary passage at the claim, including both "
-            "parts of a split condition. If a requested fact is absent, identify the gap precisely. "
         )
+        if concise_comparison:
+            coverage = _COMPARISON_COVERAGE + table_rules
+        else:
+            coverage = FOCUSED_QA_COVERAGE + ANSWER_QUALIFICATIONS + (
+                "Before drafting, list each part of the question privately and find a passage for each. "
+                "For a comparison, check each side separately for the position, reasoning, proposed action, "
+                "mechanism and limits. Read through the end of each view for concrete steps after its rationale. "
+                "Do not borrow proposals from other topics with similar headings. "
+                + table_rules
+                + "Keep the source's exact subject, qualifiers and alternatives with the action. "
+                "Omit unrequested assertions. Cite every necessary passage at the claim, including both "
+                "parts of a split condition. If a requested fact is absent, identify the gap precisely. "
+            )
         if is_plain_brief(instruction, budget):
             coverage = (
                 "Read all passages. Select the central ideas that directly answer the request. "
@@ -490,21 +529,10 @@ def build_section_extraction_prompt(
             "Use verified headings only to identify contributors. Never infer a position from a title. "
             + coverage
         )
-        concise_comparison = _concise_comparison(instruction)
-        if concise_comparison:
-            task += (
-                "First map every requested point to a supporting passage on each side. "
-                "Then budget the evidence rows for one short paragraph per side, about 150 words total. "
-                "Keep that map and shorten the wording. Prefer direct verbs and short subjects. "
-                "Give the actor, scope of authority, mechanism and essential limits once. "
-                "Replace long quotations with precise paraphrases. Skip optional examples, repeated "
-                "introductions and inventories of supporting tasks. A position and its basis can share "
-                "one cited sentence when their actor, conditions and support agree. "
-                "Compare the draft with the map. If any requested point was lost, restore the missing fact "
-                "before returning the rows. Completeness takes priority over the default length. "
-            )
-        if re.search(r"\b(?:compare|contrast|agree|disagree|agreement|difference|differ|alternative)\b"
-                     r"|(?:^|:\s*|\band\s+)(?:do|does|did|is|are|can|has|have)\b", instruction, re.I):
+        if not concise_comparison and re.search(
+            r"\b(?:compare|contrast|agree|disagree|agreement|difference|differ|alternative)\b"
+            r"|(?:^|:\s*|\band\s+)(?:do|does|did|is|are|can|has|have)\b", instruction, re.I,
+        ):
             task += (
                 "In the answer itself, state the conclusion and its basis together in a cited sentence. "
                 "For a comparison, explain the overlap or difference on the question's terms. For each "
@@ -512,18 +540,14 @@ def build_section_extraction_prompt(
                 "Use an observed example only if needed to answer the question. A list of alternatives alone does "
                 "not show which actually occurred. Keep each side's diagnosis and remedy distinct. "
             )
-        if re.search(r"\b(?:how|reorgani[sz]\w*|roles?|responsibilities)\b", instruction, re.I):
-            if concise_comparison:
-                task += (
-                    "Explain how each side achieves the requested outcome, who controls each step "
-                    "and where their responsibilities differ. Exclude duties unrelated to that outcome. "
-                )
-            else:
-                task += (
-                    "Explain the mechanism. When roles are involved, include all linked responsibilities "
-                    "and how separation, oversight or coordination between them works. Preserve the "
-                    "specific class of actions each duty covers. "
-                )
+        if not concise_comparison and re.search(
+            r"\b(?:how|reorgani[sz]\w*|roles?|responsibilities)\b", instruction, re.I,
+        ):
+            task += (
+                "Explain the mechanism. When roles are involved, include all linked responsibilities "
+                "and how separation, oversight or coordination between them works. Preserve the "
+                "specific class of actions each duty covers. "
+            )
     else:
         task = _REFERENCE_ATTRIBUTION_INSTRUCTION + "\n" + _FAITHFULNESS_INSTRUCTION + "\n" + (
             'Return {"summary":"factual summary", "evidence":[{"claim":"major supported point",'
