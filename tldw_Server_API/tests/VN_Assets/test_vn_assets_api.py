@@ -1529,11 +1529,18 @@ def test_cast_pack_manifest_reports_each_missing_actor(
     manifest = client.get(f"{url}/{response.json()['id']}/manifest", headers=auth_headers)
     assert manifest.status_code == 200
     assert manifest.json()["member_keys"] == ["lead", "guest"]
-    missing = sorted(manifest.json()["missing_required"], key=lambda row: row["slot_key"])
-    assert missing == [
-        {"slot_key": f"background.{character_id}.exterior", "reason": "no_approved_item"},
-        {"slot_key": f"background.{character_id}.interior", "reason": "no_approved_item"},
-        {"slot_key": f"cg.{character_id}.opening", "reason": "no_approved_item"},
-        {"slot_key": "sprite.guest.neutral", "member_key": "guest", "reason": "no_approved_item"},
-        {"slot_key": "sprite.lead.neutral", "member_key": "lead", "reason": "no_approved_item"},
-    ]
+    missing = manifest.json()["missing_required"]
+    assert len(missing) == 5
+    for row in missing:
+        assert row["reason"] == "no_approved_item"
+        expected_fields = {"slot_key", "reason"}
+        if row["slot_key"].startswith("sprite."):
+            expected_fields.add("member_key")
+        assert row.keys() == expected_fields
+    assert {row["slot_key"]: row.get("member_key") for row in missing} == {
+        f"background.{character_id}.exterior": None,
+        f"background.{character_id}.interior": None,
+        f"cg.{character_id}.opening": None,
+        "sprite.guest.neutral": "guest",
+        "sprite.lead.neutral": "lead",
+    }
