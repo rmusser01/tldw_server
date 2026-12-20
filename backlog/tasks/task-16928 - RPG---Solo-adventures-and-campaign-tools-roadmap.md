@@ -1,0 +1,43 @@
+---
+id: TASK-16928
+title: RPG - Solo adventures and campaign tools roadmap
+status: In Progress
+labels:
+- rpg
+- roadmap
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Track the 24 ordered enhancements from the LoneQuest product review. Implement 1 through 7 on codex/rpg-solo-adventures, based on RPG head 8dd4b447000. Keep the remaining 17 available for future work.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Record each of the 24 enhancements separately with testable criteria before implementation.
+- [ ] #2 Verify Quick Play through the solo oracle on the dedicated branch.
+- [ ] #3 Track the remaining 17 enhancements through their own follow-ups.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+User-approved sequence. Keep PR #5832 and its queue-managed branch untouched. ADR assessment for the first seven follows the gameplay contracts in Docs/ADR/345-rpg-session-continuation.md, Docs/ADR/346-rpg-roleplay-link.md and Docs/ADR/347-rpg-explicit-party-projection.md.
+All 24 tasks recorded before implementation. Design and staged checks in Docs/Design/RPG_Solo_Adventures.md. No new ADR needed. Retain existing event, continuation, chat and participant contracts.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->
