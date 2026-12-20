@@ -35,7 +35,7 @@ class ProviderStreamDecoder:
         self._framed = False
         self._max_pending = max_pending
 
-    def feed(self, chunk: str | bytes, *, final: bool = False) -> Iterable[tuple[str, bool]]:
+    def feed(self, chunk: str | bytes | bytearray, *, final: bool = False) -> Iterable[tuple[str, bool]]:
         """Return complete (line, framed) pairs and flush any plain tail at EOF."""
         if isinstance(chunk, str):
             decoded = self._decoder.decode(b"", final=True) + chunk

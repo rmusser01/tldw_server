@@ -224,13 +224,14 @@ async def test_selected_chat_rejects_invalid_utf8_inside_a_text_event(bad_bytes)
 
 
 @pytest.mark.asyncio
-async def test_selected_chat_reassembles_split_multibyte_text():
+@pytest.mark.parametrize("chunk_type", [bytes, bytearray])
+async def test_selected_chat_reassembles_split_multibyte_text(chunk_type):
     handler = su.StreamingResponseHandler("conv", "model")
     handler.selected_text_event_is_supported = lambda data: True
 
     async def stream():
         for byte in event(choice("猫")).encode():
-            yield bytes([byte])
+            yield chunk_type([byte])
         yield DONE
 
     frames = [frame async for frame in handler.safe_stream_generator(stream())]
