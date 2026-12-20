@@ -20,7 +20,10 @@ Draft · 20 December 2026 · TASK-16928 covers these documents only · [Reviewed
 | 2 · Continuity | Stage 1 | RR-01, RR-02, RR-03, RR-07 | Durable monitors, history, catch-up and health | Private test deployment |
 | 3 · Daily reading | Stage 2 | RR-01, RR-02, RR-03, RR-04, RR-05, RR-07 | Setup, Updates, verified cards and briefing | Internal end-to-end run |
 | 4 · Workspace and release | Stages 2–3 | RR-06, RR-07 and A1–A7 | Import and recovery, release testing | **First production release** |
-| 5 · Follow-ons | Stage 4 measurements | RR-08, RR-09, RR-10 | Ranking, additional providers, trends and review suggestions | Separate opt-ins and decisions |
+| 5A · Explore | Stage 4 retained evidence | RR-11 | Similar papers, citers and references | A8 |
+| 5B · Inspect | 5A identity checks | RR-12 | Question-specific passage inspection | A9 |
+| 5C · Watch | Stage 4 recovery and 5A | RR-13 | Citation watches and incremental coverage | A10 |
+| 5D–G · Follow-ons | Pilot measurements | RR-08, RR-09, RR-10 | Ranking, additional providers, trends and review suggestions | Separate opt-ins and decisions |
 
 Each numbered task is a candidate reviewable commit or PR. Before editing, search and create or reuse an implementation task with backlog-py, link the PRD and record its ADR check. Follow the repository test-first workflow per checkbox group. Keep implementation status in those tasks. Recheck integrated dev before execution. The planning checkout predates some UI client fixes. Reuse [the dev client](https://github.com/rmusser01/tldw_server/blob/83b1c595280/apps/packages/ui/src/services/research-discovery.ts) and its query parameter handling for DOI and arXiv. Never reintroduce the older JSON-body requests.
 
@@ -232,16 +235,41 @@ An ADR is required for daily publication identity and frozen evidence. See [prop
 
 These checks used deterministic providers and temporary accounts. The local fixture reopens the catalog. It does not exercise an actual fleet restart. Keep the production switch off pending the [operator rehearsal](../../Runbooks/research_radar.md#rehearsal-and-promotion).
 
-### Stage 5 · Independently evaluated follow-ons
+### Stage 5 · Explore, verify and watch
 
-**Status:** Not Started
+**Status:** 5A in progress · TASK-16936. 5B onward await separate design reviews and opt-ins.
 
-**Goal:** Use the PRD's 30-day measurement protocol to choose the next improvement. Each item needs its own backlog task and design review.
+**ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
-- [ ] **5.1 · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
-- [ ] **5.2 · RR-08.** Measure known journal misses. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
-- [ ] **5.3 · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
-- [ ] **5.4 · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
+**5A · RR-11 · Paper exploration**
+
+**Goal.** Explore one displayed paper through the [Firecrawl Research Index](https://docs.firecrawl.dev/features/research). Keep the Stage 4 rollout gates intact. Operator opt-in and manual submission are independent of daily collection.
+
+1. [x] Revise the PRD and plan. Keep the 30-day pilot and independently reversible follow-ons.
+2. [ ] Review Phase 4 ownership, historical evidence, recovery and quota handling. Reproduce actionable issues with fixtures before fixing them.
+3. [ ] Add an isolated operation in `API/core/Research/discovery` and a checked Third_Party adapter. Use a fixed provider endpoint, server-only credentials, one call, bounded payload and timeout. Accept DOI, arXiv, PMID or PMCID from retained aliases only. Test the three directions, duplicate aliases, self-links, malformed or partial results, limits and provider errors without live requests.
+4. [ ] Add `POST /academic/matches/{match_id}/observations/{observation_id}/explore` under Watchlists. Accept only mode, intent and limit. Check current owner, expected account, read scope, provider enablement and rate limits. Recheck the exact evidence before returning. Test disabled, denied, stale, purged and historical cases plus no daily side effects.
+5. [ ] Offer an accessible action on live and frozen cards. Disclose the provider and outgoing fields. Require a new submit for each direction. Test cancel, retry, stale responses, keyboard focus, safe links, empty and truncated states. Document configuration, rollback and local test results.
+
+**Acceptance.** A8 must pass with deterministic responses. Compare useful results and request cost by direction before enabling more broadly. Disable the exploration switch to return to the existing Radar experience.
+
+**5B · RR-12 · Passage inspection**
+
+- [ ] Gate on the 5A identity and ownership tests. Search authorized local text first. Add optional external question-based passage retrieval after rights and retention review. Keep leads distinct from verified claims. Test quote and locator validation, version loss, denial, missing text, failure and no automatic import. Require A9 and report verified yield per question.
+
+**5C · RR-13 · Expanded monitoring**
+
+- [ ] Preview and confirm a one-hop citation watch with a per-run cap, direction, provenance and budget. Suppress cycles and replays at Watchlist scope. Compare Firecrawl coverage against a frozen corpus and the existing providers. Test ranked caps, updated dates, pagination, overlap, cancellation and quota exhaustion. Require A10 and demonstrable incremental coverage before enabling any new recurring provider. Leave OpenAlex and arXiv schedules alone.
+- [ ] Keep passage inspection and monitoring independently switchable. Reassess provider terms, applicable plan limits and egress policy at rollout. Treat a specialized protein lookup as a separate low-priority proposal requiring a validated use case.
+
+**Subsequent work · RR-08 through RR-10**
+
+Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.
+
+- [ ] **5D · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
+- [ ] **5E · RR-08.** Measure known journal misses. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
+- [ ] **5F · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
+- [ ] **5G · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
 
 **Success criteria and tests:** Each follow-on has a comparison against the Stage 4 baseline, a named rollback switch and its own approved release decision. No follow-on blocks Stage 4.
 
