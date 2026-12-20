@@ -480,4 +480,64 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
     // not scrolling yet, which breaks the pane once its content grows.
     expect(screen.getByTestId("pane").style.overflow).toBe("auto")
   })
+
+  it("retires a point when the same DOM node ceases to be the offered control", async () => {
+    defineTutorial("point-change", [step("a")])
+    renderTour(<button data-testid="a">Before</button>)
+    const element = screen.getByTestId("a")
+    act(() =>
+      useTutorialStore
+        .getState()
+        .startTutorial("point-change", undefined, {
+          element,
+          stepIndex: 0,
+          message: "Look here",
+          expression: "happy"
+        })
+    )
+    await screen.findByTestId("tutorial-guide")
+    await act(async () => {
+      element.setAttribute("data-testid", "b")
+    })
+    await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+  })
+
+  it.each(["account change", "tab switch"])(
+    "stops narration on %s between steps",
+    async (reason) => {
+      defineTutorial("gap", [step("a"), step("later")])
+      renderTour(<div data-testid="a" />)
+      startTour("gap")
+      fireEvent.click(await screen.findByRole("button", { name: "Narrate tour" }))
+      await waitFor(() => expect(speech.speak).toHaveBeenCalledTimes(1))
+      clickPrimary()
+      await waitFor(() => expect(speech.cancel).toHaveBeenCalled())
+      if (reason === "account change") {
+        act(() => {
+          window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+        })
+      } else {
+        const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true)
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+        hidden.mockReturnValue(false)
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange"))
+        })
+      }
+      const node = document.createElement("div")
+      node.scrollIntoView = vi.fn()
+      node.dataset.testid = "later"
+      document.body.appendChild(node)
+      try {
+        await screen.findByText("Content later", {}, { timeout: 2000 })
+        await screen.findByTestId("tutorial-guide")
+        expect(speech.speak).toHaveBeenCalledTimes(1)
+        expect(screen.getByRole("button", { name: "Narrate tour" })).toBeVisible()
+      } finally {
+        node.remove()
+      }
+    }
+  )
 })

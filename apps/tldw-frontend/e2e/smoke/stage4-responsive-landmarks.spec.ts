@@ -249,7 +249,8 @@ test.describe('Chat mobile first action', () => {
                 stickyChatInput: true,
                 playgroundComposerOptionsExpanded: false,
                 playgroundChatLayoutMode: mode,
-                playgroundChatContextRailVisible: false,
+                // A saved rail preference shows the mobile controls without expanding either panel.
+                playgroundChatContextRailVisible: mode === 'cockpit',
                 playgroundChatRuntimeRailVisible: false,
                 playgroundChatMobileCockpitPanel: null,
                 selectedModel: 'tldw:openai/layout-chat',

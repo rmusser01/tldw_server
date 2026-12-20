@@ -426,7 +426,9 @@ def test_service_rechecks_persona_revoked_after_endpoint_admission(
     client, headers, provider_call = persona_chat_client
     monkeypatch.setattr(feature_flags, "is_persona_enabled", lambda: True)
     cid, _ = _create_persona_conversation(persona_chat_db, persona_id="revoked-persona")
-    original = chat_endpoint.require_current_persona
+    from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
+
+    original = require_current_persona
 
     def admit_then_revoke(*args, **kwargs):
         """Revoke the real profile after the point-in-time endpoint check."""
