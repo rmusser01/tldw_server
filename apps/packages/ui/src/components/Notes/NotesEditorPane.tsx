@@ -83,6 +83,10 @@ import { RecoveryCallout } from '@/components/ui/state'
 // Headings and lists need the typography styles to be visible: Tailwind's
 // preflight resets <h2> to body text and removes list bullets. Matches the
 // Markdown preview (MarkdownPreview size="sm").
+// Keyboard focus on the page shows as a left accent bar, not a box.
+const WRITING_FOCUS_CLASS =
+  'border-l-2 border-transparent pl-3 transition-colors focus-within:border-focus motion-reduce:transition-none'
+
 const WYSIWYG_EDITOR_TYPOGRAPHY_CLASS =
   'prose prose-sm dark:prose-invert max-w-none break-words prose-p:leading-relaxed'
 
@@ -1210,7 +1214,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         ) : (
           <>
         <div
-          className="flex flex-wrap items-center gap-2"
+          className={`flex flex-wrap items-center gap-2 ${WRITING_FOCUS_CLASS}`}
           data-testid="notes-title-row"
         >
           <Input
@@ -1231,7 +1235,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             }}
             disabled={editorDisabled}
             ref={titleInputRef}
-            className="!min-w-full flex-1 bg-transparent hover:bg-surface2 focus:bg-surface2 transition-colors sm:!min-w-[18rem]"
+            variant="borderless"
+            className="!min-w-full flex-1 !px-0 text-2xl font-semibold leading-tight sm:!min-w-[18rem]"
             style={{
               flex: '1 1 0%'
             }}
@@ -1706,7 +1711,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
             />
           </div>
         )}
-        <div className="mt-2 flex-1 min-h-0">
+        <div className={`mt-2 flex-1 min-h-0 ${WRITING_FOCUS_CLASS}`}>
           {editorMode === 'preview' ? (
             content.trim().length > 0 ? (
               <div className="flex h-full min-h-0 flex-col">
@@ -1778,7 +1783,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
                         defaultValue: 'Start writing your note...'
                       })}
-                      className={`relative w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-4 data-[empty=true]:before:top-4 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                      className={`relative w-full min-h-[220px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text overflow-auto focus:outline-none data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-0 data-[empty=true]:before:top-0 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
                       onInput={(event) => {
                         handleWysiwygInput(event)
                         detectRichWikilink()
@@ -1819,7 +1824,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   <div className="relative flex min-h-0 flex-1 flex-col">
                     <textarea
                       ref={contentTextareaRef}
-                      className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
+                      className="w-full min-h-[220px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text resize-none focus:outline-none"
                       value={content}
                       onChange={handleEditorChange}
                       onPaste={handleMarkdownPaste}
@@ -1936,7 +1941,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     data-placeholder={t('option:notesSearch.richEditorPlaceholder', {
                       defaultValue: 'Start writing your note...'
                     })}
-                    className={`relative w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text overflow-auto leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-4 data-[empty=true]:before:top-4 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
+                    className={`relative w-full min-h-[280px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text overflow-auto focus:outline-none data-[empty=true]:before:content-[attr(data-placeholder)] data-[empty=true]:before:absolute data-[empty=true]:before:left-0 data-[empty=true]:before:top-0 data-[empty=true]:before:text-text-muted data-[empty=true]:before:pointer-events-none ${WYSIWYG_EDITOR_TYPOGRAPHY_CLASS}`}
                     onInput={(event) => {
                       handleWysiwygInput(event)
                       detectRichWikilink()
@@ -1976,7 +1981,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 <div className="relative flex min-h-0 flex-1 flex-col">
                   <textarea
                     ref={contentTextareaRef}
-                    className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
+                    className="w-full min-h-[280px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text resize-none focus:outline-none"
                     value={content}
                     onChange={handleEditorChange}
                     onPaste={handleMarkdownPaste}

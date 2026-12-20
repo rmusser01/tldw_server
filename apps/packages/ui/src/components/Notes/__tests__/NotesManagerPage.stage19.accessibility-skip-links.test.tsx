@@ -193,6 +193,12 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(screen.getByRole("heading", { level, name })).toBeInTheDocument()
   })
 
+  it("renders the note title as a borderless heading field (RN-VIS-01)", () => {
+    renderPage()
+
+    expect(screen.getByLabelText("Note title")).toHaveClass("ant-input-borderless")
+  })
+
   it("renders skip links and focuses list/editor regions when activated", async () => {
     renderPage()
 

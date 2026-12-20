@@ -94,4 +94,38 @@ describe("NotesEditorHeader label in name", () => {
     expect(screen.getByText("Untitled note")).toBeInTheDocument()
     expect(screen.queryByText(/302daae4/)).not.toBeInTheDocument()
   })
+
+  it("keeps the header heading for screen readers only; the page title is the editor's (RN-VIS-01)", () => {
+    render(
+      <NotesEditorHeader
+        title=""
+        selectedId={null}
+        backlinkConversationId={null}
+        backlinkConversationLabel={null}
+        backlinkMessageId={null}
+        sourceLinks={[]}
+        editorDisabled={false}
+        openingLinkedChat={false}
+        editorMode="edit"
+        hasContent={false}
+        canSave={false}
+        canGenerateFlashcards={false}
+        canExport={false}
+        isSaving={false}
+        canDelete={false}
+        isDirty={false}
+        onOpenLinkedConversation={() => undefined}
+        onOpenSourceLink={() => undefined}
+        onChangeEditorMode={() => undefined}
+        onCopy={() => undefined}
+        onGenerateFlashcards={() => undefined}
+        onExport={() => undefined}
+        onSave={() => undefined}
+        onSaveAndNew={() => undefined}
+        onDelete={() => undefined}
+      />
+    )
+
+    expect(screen.getByRole("heading", { level: 2, name: "New note" })).toHaveClass("sr-only")
+  })
 })

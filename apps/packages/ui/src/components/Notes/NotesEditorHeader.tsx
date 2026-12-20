@@ -505,7 +505,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <Typography.Title
             level={2}
-            className="!mb-0 max-w-full truncate !text-text"
+            className="sr-only"
             style={{ fontSize: token.fontSizeHeading5, lineHeight: token.lineHeightHeading5 }}
           >
             {displayTitle}
