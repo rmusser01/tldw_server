@@ -120,21 +120,28 @@ def test_provider_auth_error_gets_credential_code():
 
 
 def test_missing_provider_key_gets_credential_code():
-    assert normalize_reason_code(ChatConfigurationError(provider="mistral", message="Mistral API Key required.")) == "provider_credential_error"
+    err = ChatConfigurationError(provider="mistral", message="Mistral API Key required.")
+    assert normalize_reason_code(err) == "provider_credential_error"
     err = ChatConfigurationError(message="x", error_code="missing_provider_credentials")
     assert normalize_reason_code(err) == "provider_credential_error"
 
 
 def test_other_configuration_error_keeps_its_code():
     err = ChatConfigurationError(provider="x", message="LLM provider is required.")
+    assert normalize_reason_code(err) == "runtime_error"
+
+
+def test_credential_store_error_is_not_matched_by_text():
+    err = ChatConfigurationError(message="API key store unreachable", error_code="credential_store_unavailable")
     assert normalize_reason_code(err) != "provider_credential_error"
 
 
-def test_refreshable_oauth_auth_error_stays_retryable():
+def test_flagged_stream_auth_error_still_gets_credential_code():
+    # The OpenAI stream flags every 401, and workflows don't refresh credentials.
     err = ChatAuthenticationError(provider="openai", message=_PROSE)
     err.credential_refresh_retry_safe = True
-    assert normalize_reason_code(err) != "provider_credential_error"
-    assert is_retriable_reason(normalize_reason_code(err)) is True
+    assert normalize_reason_code(err) == "provider_credential_error"
+    assert is_retriable_reason(normalize_reason_code(err)) is False
 
 
 def test_credential_failure_recommends_adding_the_key():
@@ -170,4 +177,6 @@ async def test_investigation_reports_credential_code(tmp_path, monkeypatch):
     investigation = build_run_investigation(db, run_id=run_id)
     assert investigation["primary_failure"]["reason_code_core"] == "provider_credential_error"
     assert investigation["primary_failure"]["category"] == "credential"
+    assert investigation["primary_failure"]["retryable"] is False
+    assert len(investigation["attempts"]) == 1
     assert investigation["recommended_actions"][0] == _KEY_ACTION

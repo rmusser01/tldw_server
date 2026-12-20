@@ -6,7 +6,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowEventSummary, WorkflowsDatabase
-from tldw_Server_API.app.core.Workflows.failures import build_failure_envelope
+from tldw_Server_API.app.core.Workflows.failures import PROVIDER_CREDENTIAL_REASON, build_failure_envelope
 
 _SCHEMA_VERSION = 1
 MAX_STEP_OUTPUTS_CHARS = 65536
@@ -313,7 +313,7 @@ def _recommended_actions(primary_failure: dict[str, Any] | None, artifacts: list
     if not primary_failure:
         return []
     recommendation = str(primary_failure.get("retry_recommendation") or "").strip().lower()
-    if primary_failure.get("reason_code_core") == "provider_credential_error":
+    if primary_failure.get("reason_code_core") == PROVIDER_CREDENTIAL_REASON:
         actions = ["Add or update the model provider's API key, then run the workflow again."]
     elif recommendation == "safe":
         actions = ["Retry the failed step with the same inputs."]

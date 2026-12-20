@@ -74,10 +74,11 @@ def normalize_reason_code(error: BaseException | str | None) -> str:
         return ""
     if isinstance(error, LLMPolicyRefusal):
         return LLMPolicyRefusal.failure_code  # its text starts with "400", as every HTTPException(400)'s does
-    if isinstance(error, ChatAuthenticationError) and getattr(error, "credential_refresh_retry_safe", None) is not True:
-        return PROVIDER_CREDENTIAL_REASON  # a refreshable OAuth credential stays retryable
+    if isinstance(error, ChatAuthenticationError):
+        return PROVIDER_CREDENTIAL_REASON
     if isinstance(error, ChatConfigurationError) and (
-        error.error_code == "missing_provider_credentials" or _API_KEY_TEXT.search(str(error))
+        error.error_code == "missing_provider_credentials"
+        or (error.error_code == "provider_configuration_invalid" and _API_KEY_TEXT.search(str(error)))
     ):
         return PROVIDER_CREDENTIAL_REASON
     text = str(error).strip().lower()
