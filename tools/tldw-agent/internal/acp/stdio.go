@@ -51,6 +51,13 @@ func ReadLineMessage(r *bufio.Reader) ([]byte, error) {
 
 // WriteLineMessage writes a single JSON-RPC message followed by a newline.
 func WriteLineMessage(w io.Writer, data []byte) error {
+	if err := validateLineMessage(data); err != nil {
+		return err
+	}
+	return writeValidatedLine(w, data)
+}
+
+func validateLineMessage(data []byte) error {
 	if len(data) == 0 {
 		return fmt.Errorf("message is empty")
 	}
@@ -60,7 +67,10 @@ func WriteLineMessage(w io.Writer, data []byte) error {
 	if len(data) > MaxMessageSize {
 		return fmt.Errorf("message length %d exceeds maximum %d", len(data), MaxMessageSize)
 	}
+	return nil
+}
 
+func writeValidatedLine(w io.Writer, data []byte) error {
 	if _, err := w.Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("write message: %w", err)
 	}

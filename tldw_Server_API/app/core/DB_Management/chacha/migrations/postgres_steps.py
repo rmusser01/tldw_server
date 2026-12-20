@@ -60,7 +60,7 @@ def _migrate_from_v54_to_v55_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(invalid or 0) or int(duplicates or 0):
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Cannot migrate {table_name} stable identities: "
                 f"invalid={int(invalid or 0)}, duplicates={int(duplicates or 0)}."
             )
@@ -94,7 +94,7 @@ def _web_clipper_v56_unforce_rls(backend: Any, conn: Any, locked_tables: list[st
     ).rows
     by_table = {row["table_name"]: row for row in states}
     if set(by_table) != set(locked_tables) or any(not row["is_schema_owner"] for row in states):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "WebClipper v56 requires the verified PostgreSQL schema-owner migration path."
         )
 
@@ -104,7 +104,7 @@ def _web_clipper_v56_unforce_rls(backend: Any, conn: Any, locked_tables: list[st
         if not state["relforcerowsecurity"]:
             continue
         if not state["relrowsecurity"]:
-            raise SchemaError(f"PostgreSQL RLS state cannot be verified for {table_name}.")  # noqa: TRY003
+            raise SchemaError(f"PostgreSQL RLS state cannot be verified for {table_name}.")
         quoted_table = postgres_schema._quoted_postgres_identifier(table_name)
         backend.execute(f"ALTER TABLE {quoted_table} NO FORCE ROW LEVEL SECURITY", connection=conn)  # nosec B608
         forced_tables.append(table_name)
@@ -165,7 +165,7 @@ def _web_clipper_v56_identity_constraints(
         for row in documents
     )
     if not (primary_key_shapes & clip_primary_keys and has_unique_note_id and has_cascading_note_fk):
-        raise SchemaError("WebClipper durable note mapping constraints cannot be verified.")  # noqa: TRY003
+        raise SchemaError("WebClipper durable note mapping constraints cannot be verified.")
 
     document_drops: list[str] = []
     for row in documents:
@@ -177,7 +177,7 @@ def _web_clipper_v56_identity_constraints(
             row["references_notes"] and row["referenced_columns"] == ["id"]
             and row["cascades"] and row["immediate_valid"]
         ):
-            raise SchemaError("WebClipper clip_id has an unverifiable PostgreSQL reference.")  # noqa: TRY003
+            raise SchemaError("WebClipper clip_id has an unverifiable PostgreSQL reference.")
         is_legacy_identity_check = constraint_type == "c" and bool(
             re.fullmatch(r"CHECK\s*\(+\s*(?:clip_id\s*=\s*note_id|note_id\s*=\s*clip_id)\s*\)+", definition)
         )
@@ -187,7 +187,7 @@ def _web_clipper_v56_identity_constraints(
             and "note_id" in definition
             and not is_legacy_identity_check
         ):
-            raise SchemaError("WebClipper identity check constraint cannot be verified.")  # noqa: TRY003
+            raise SchemaError("WebClipper identity check constraint cannot be verified.")
         if (
             is_legacy_clip_fk or is_legacy_identity_check
             or (constraint_type == "p" and row["immediate_valid"] and columns in clip_primary_keys)
@@ -209,7 +209,7 @@ def _web_clipper_v56_identity_constraints(
             and row["referenced_columns"] == row["columns"]
         ]
         if not (placement_keys and document_fks):
-            raise SchemaError("WebClipper placement constraints cannot be verified.")  # noqa: TRY003
+            raise SchemaError("WebClipper placement constraints cannot be verified.")
         placement_drops = document_fks + placement_keys
     return ("client_id", "clip_id") in primary_key_shapes, document_drops, placement_drops
 
@@ -270,7 +270,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
         connection=conn,
     ).scalar
     if int(invalid_owners or 0):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Cannot migrate WebClipper mappings: an authoritative note owner is missing or invalid."
         )
 
@@ -304,7 +304,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(invalid_placement_owners or 0):
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 "Cannot migrate WebClipper placements: owner relationships are invalid."
             )
 
@@ -333,7 +333,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).first
         if collision:
-            raise SchemaError(f"WebClipper note rekey target '{replacement}' already exists.")  # noqa: TRY003
+            raise SchemaError(f"WebClipper note rekey target '{replacement}' already exists.")
         owner_client_id = owner_by_note_id[old_id]
         sync_log_collision = backend.execute(
             "SELECT 1 FROM sync_log "
@@ -342,7 +342,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).first
         if sync_log_collision:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"WebClipper note rekey target '{replacement}' already has Sync history."
             )
 
@@ -360,7 +360,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
                 connection=conn,
             ).first
             if found:
-                raise SchemaError(  # noqa: TRY003
+                raise SchemaError(
                     f"WebClipper note '{old_id}' has canonical Sync history; explicit migration is required."
                 )
         for _, _, replacement in plan:
@@ -371,7 +371,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
                 connection=conn,
             ).first
             if found:
-                raise SchemaError(  # noqa: TRY003
+                raise SchemaError(
                     f"WebClipper note rekey target '{replacement}' already has canonical Sync history."
                 )
 
@@ -403,7 +403,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             column_name = str(foreign_key["column_name"])
             # SET NULL and SET DEFAULT can rewrite rows that RLS hides from the preflight.
             if on_update in {"n", "d"} and foreign_key["rls_filters_reference"]:
-                raise SchemaError(  # noqa: TRY003
+                raise SchemaError(
                     f"Cannot verify non-cascading WebClipper note references in {schema_name}.{table_name} under RLS."
                 )
             qualified_table = (
@@ -418,7 +418,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
                     connection=conn,
                 ).first
                 if found:
-                    raise SchemaError(  # noqa: TRY003
+                    raise SchemaError(
                         f"Cannot rekey WebClipper note '{old_id}': live non-cascading reference "
                         f"from {table_name}.{column_name}."
                     )
@@ -519,7 +519,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(invalid_payloads or 0):
-            raise SchemaError("WebClipper legacy sync_log payload cannot be verified.")  # noqa: TRY003
+            raise SchemaError("WebClipper legacy sync_log payload cannot be verified.")
         backend.execute(
             "UPDATE notes SET id = %s WHERE client_id = %s AND id = %s",
             (replacement, owner_client_id, old_id),
@@ -542,7 +542,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(invalid_rewrites or 0):
-            raise SchemaError("WebClipper sync_log payload rewrite verification failed.")  # noqa: TRY003
+            raise SchemaError("WebClipper sync_log payload rewrite verification failed.")
         mapping = backend.execute(
             "SELECT note_id FROM note_clipper_documents "
             "WHERE client_id = %s AND clip_id = %s",
@@ -550,7 +550,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).first
         if mapping is None or str(mapping["note_id"]) != replacement:
-            raise SchemaError("WebClipper v56 mapping verification failed.")  # noqa: TRY003
+            raise SchemaError("WebClipper v56 mapping verification failed.")
 
     if has_placements:
         mismatched = backend.execute(
@@ -565,7 +565,7 @@ def _migrate_from_v55_to_v56_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(mismatched or 0):
-            raise SchemaError("WebClipper v56 placement verification failed.")  # noqa: TRY003
+            raise SchemaError("WebClipper v56 placement verification failed.")
 
     for table_name in forced_rls_tables:
         quoted_table = postgres_schema._quoted_postgres_identifier(table_name)
@@ -649,7 +649,7 @@ def _migrate_from_v56_to_v57_postgres(ctx, conn: Any) -> None:
         not bool(state_by_table[table_name].get("is_schema_owner"))
         for table_name in locked_tables
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes organization v57 requires the verified PostgreSQL "
             "schema-owner migration path for every locked table."
         )
@@ -659,7 +659,7 @@ def _migrate_from_v56_to_v57_postgres(ctx, conn: Any) -> None:
         rls_enabled = bool(state.get("relrowsecurity"))
         rls_forced = bool(state.get("relforcerowsecurity"))
         if rls_forced and not rls_enabled:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"PostgreSQL RLS state cannot be verified for {table_name}."
             )
         if not rls_forced:
@@ -689,7 +689,7 @@ def _migrate_from_v56_to_v57_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(invalid_owners or 0):
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Cannot migrate {table_name}: {int(invalid_owners)} row(s) lack "
                 "a canonical authenticated owner. Refusing to infer ownership."
             )
@@ -717,7 +717,7 @@ def _migrate_from_v56_to_v57_postgres(ctx, conn: Any) -> None:
             connection=conn,
         ).scalar
         if int(collisions or 0):
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Cannot migrate {table_name} owner-scoped uniqueness: "
                 f"{int(collisions)} colliding owner/key group(s)."
             )
@@ -805,7 +805,7 @@ def _migrate_from_v56_to_v57_postgres(ctx, conn: Any) -> None:
     for relationship_name, statement in ownership_checks:
         cross_owner_rows = backend.execute(statement, connection=conn).scalar
         if int(cross_owner_rows or 0):
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Cannot migrate {relationship_name}: {int(cross_owner_rows)} "
                 "cross-owner relation(s) require authoritative repair."
             )
@@ -921,13 +921,13 @@ def _migrate_from_v57_to_v58_postgres(ctx, conn: Any) -> None:
     if set(state_by_table) != set(locked_tables) or any(
         not bool(state_by_table[table]["is_schema_owner"]) for table in locked_tables
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes link v58 requires the verified PostgreSQL schema-owner migration path."
         )
     notes_state = state_by_table["notes"]
     notes_forced = bool(notes_state["relforcerowsecurity"])
     if notes_forced and not bool(notes_state["relrowsecurity"]):
-        raise SchemaError("Notes link v58 cannot verify the notes RLS state.")  # noqa: TRY003
+        raise SchemaError("Notes link v58 cannot verify the notes RLS state.")
     if notes_forced:
         backend.execute("ALTER TABLE notes NO FORCE ROW LEVEL SECURITY", connection=conn)
 
@@ -1158,7 +1158,7 @@ def _migrate_from_v62_to_v63_postgres(ctx, conn: Any) -> None:
             conn.commit()
             return False
         if version != 62:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Notes moodboard/Studio v63 {label} observed schema version {version}."
             )
         return True
@@ -1338,7 +1338,7 @@ def _migrate_from_v62_to_v63_postgres(ctx, conn: Any) -> None:
             ):
                 raise SchemaError(
                     "Notes moodboard/Studio v61 aggregate verification failed."
-                )  # noqa: TRY003
+                )
         postgres_schema._complete_postgres_v61_phase(ctx, conn, "aggregate_verification")
         conn.commit()
         postgres_schema._notes_moodboard_studio_v61_postgres_checkpoint(
@@ -1551,20 +1551,20 @@ def _migrate_from_v58_to_v59_postgres(ctx, conn: Any) -> None:
         connection=conn,
     ).rows
     if len(states) != 1 or str(states[0].get("table_name")) != "notes":
-        raise SchemaError("Notes attachment v59 cannot verify the notes relation.")  # noqa: TRY003
+        raise SchemaError("Notes attachment v59 cannot verify the notes relation.")
     notes_state = states[0]
     if not bool(notes_state.get("is_schema_owner")) or not bool(
         notes_state.get("is_current_schema_owner")
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 requires the verified PostgreSQL schema-owner migration path."
         )
     notes_rls_enabled = bool(notes_state.get("relrowsecurity"))
     notes_rls_forced = bool(notes_state.get("relforcerowsecurity"))
     if notes_rls_forced and not notes_rls_enabled:
-        raise SchemaError("Notes attachment v59 cannot verify the notes RLS state.")  # noqa: TRY003
+        raise SchemaError("Notes attachment v59 cannot verify the notes RLS state.")
     if backend.table_exists("note_attachments", connection=conn):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 registry collision requires explicit repair."
         )
     if notes_rls_forced:
@@ -1588,7 +1588,7 @@ def _migrate_from_v58_to_v59_postgres(ctx, conn: Any) -> None:
         if "note_attachments" in statement
     ]
     if len(notes_rls) != 4 or len(attachment_rls) != 4:
-        raise SchemaError("Notes attachment v59 RLS definition is not canonical.")  # noqa: TRY003
+        raise SchemaError("Notes attachment v59 RLS definition is not canonical.")
     for statement in (*notes_rls, *attachment_rls):
         backend.execute(statement, connection=conn)
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn)
@@ -1650,14 +1650,14 @@ def _migrate_from_v59_to_v60_postgres(ctx, conn: Any) -> None:
         connection=conn,
     ).rows
     if collisions:
-        raise SchemaError("Notes task v60 target collision requires explicit repair.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 target collision requires explicit repair.")
     note_index_collision = backend.execute(
         "SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname=current_schema() AND c.relname='uq_notes_owner_id'",
         connection=conn,
     ).rows
     if note_index_collision:
-        raise SchemaError("Notes task v60 notes-owner index collision requires explicit repair.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 notes-owner index collision requires explicit repair.")
 
     for table in forced_relations:
         backend.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY", connection=conn)  # nosec B608
@@ -1764,7 +1764,7 @@ def _migrate_from_v59_to_v60_postgres(ctx, conn: Any) -> None:
         if len(source_rows) != len(target_rows) or ctx.note_task_v60_hash(
             ctx.note_task_v60_json_safe(source_rows)
         ) != ctx.note_task_v60_hash(ctx.note_task_v60_json_safe(target_rows)):
-            raise SchemaError(f"Notes task v60 source verification failed for {table}.")  # noqa: TRY003
+            raise SchemaError(f"Notes task v60 source verification failed for {table}.")
 
     for table in (
         "task_event_read_state", "task_note_projections", "note_task_reconciliation_state",
@@ -1789,7 +1789,7 @@ def _migrate_from_v59_to_v60_postgres(ctx, conn: Any) -> None:
         ):
             task_rls.append(statement)
     if len(task_rls) != 4 * len(schema_sql._NOTE_TASK_V60_RELATIONS):
-        raise SchemaError("Notes task v60 RLS definition is not canonical.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 RLS definition is not canonical.")
     for statement in task_rls:
         backend.execute(statement, connection=conn)
     postgres_schema._verify_note_task_schema_postgres(ctx, conn)
@@ -1800,13 +1800,13 @@ def _migrate_from_v59_to_v60_postgres(ctx, conn: Any) -> None:
         connection=conn,
     )
     if version_cursor.rowcount != 1 or postgres_schema._get_schema_version_postgres(ctx, conn) != 60:
-        raise SchemaError("Notes task v60 PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL migration failed version verification.")
 
 
 def _migrate_from_v60_to_v61_postgres(ctx, conn: Any) -> None:
     """Add recipient-owned shared chat state with verified forced RLS."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 60:
-        raise SchemaError("Shared workspace chat v61 migration requires schema version 60.")  # noqa: TRY003
+        raise SchemaError("Shared workspace chat v61 migration requires schema version 60.")
     migration_script = "\n".join(
         (
             schema_sql._MIGRATION_SQL_V60_TO_V61_POSTGRES,
@@ -1820,26 +1820,26 @@ def _migrate_from_v60_to_v61_postgres(ctx, conn: Any) -> None:
         expected_version=61,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 61:
-        raise SchemaError("Shared workspace chat v61 PostgreSQL version verification failed.")  # noqa: TRY003
+        raise SchemaError("Shared workspace chat v61 PostgreSQL version verification failed.")
 
 
 def _migrate_from_v61_to_v62_postgres(ctx, conn: Any) -> None:
     """Add operation-fenced staged Workspace clone lifecycle markers."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 61:
-        raise SchemaError("Workspace clone lifecycle v62 migration requires schema version 61.")  # noqa: TRY003
+        raise SchemaError("Workspace clone lifecycle v62 migration requires schema version 61.")
     postgres_schema._apply_postgres_migration_script(ctx,
         schema_sql._MIGRATION_SQL_V61_TO_V62_POSTGRES,
         conn,
         expected_version=62,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 62:
-        raise SchemaError("Workspace clone lifecycle v62 PostgreSQL version verification failed.")  # noqa: TRY003
+        raise SchemaError("Workspace clone lifecycle v62 PostgreSQL version verification failed.")
 
 
 def _migrate_from_v63_to_v64_postgres(ctx, conn: Any) -> None:
     """Add durable, forced-RLS Notes graph suggestion persistence."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 63:
-        raise SchemaError("Notes graph suggestion v64 PostgreSQL migration requires schema version 63.")  # noqa: TRY003
+        raise SchemaError("Notes graph suggestion v64 PostgreSQL migration requires schema version 63.")
     postgres_schema._apply_postgres_migration_script(ctx,
         schema_sql._MIGRATION_SQL_V63_TO_V64_POSTGRES,
         conn,
@@ -1847,33 +1847,33 @@ def _migrate_from_v63_to_v64_postgres(ctx, conn: Any) -> None:
     )
     postgres_schema._configure_note_graph_suggestion_receipt_delete_trigger_postgres(ctx, conn)
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 64:
-        raise SchemaError("Notes graph suggestion v64 PostgreSQL version verification failed.")  # noqa: TRY003
+        raise SchemaError("Notes graph suggestion v64 PostgreSQL version verification failed.")
 
 
 def _migrate_from_v85_to_v86_postgres(ctx, conn: Any) -> None:
     """Add durable, forced-RLS Notes semantic-index persistence."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 85:
-        raise SchemaError("Notes semantic v86 PostgreSQL migration requires schema version 85.")  # noqa: TRY003
+        raise SchemaError("Notes semantic v86 PostgreSQL migration requires schema version 85.")
     postgres_schema._apply_postgres_migration_script(ctx,
         schema_sql._MIGRATION_SQL_V85_TO_V86_POSTGRES,
         conn,
         expected_version=86,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 86:
-        raise SchemaError("Notes semantic v86 PostgreSQL version verification failed.")  # noqa: TRY003
+        raise SchemaError("Notes semantic v86 PostgreSQL version verification failed.")
 
 
 def _migrate_from_v86_to_v87_postgres(ctx, conn: Any) -> None:
     """Add forced-RLS crash-durable semantic cleanup authority."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 86:
-        raise SchemaError("Notes semantic v87 PostgreSQL migration requires schema version 86.")  # noqa: TRY003
+        raise SchemaError("Notes semantic v87 PostgreSQL migration requires schema version 86.")
     postgres_schema._apply_postgres_migration_script(ctx,
         schema_sql._MIGRATION_SQL_V86_TO_V87_POSTGRES,
         conn,
         expected_version=87,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 87:
-        raise SchemaError("Notes semantic v87 PostgreSQL version verification failed.")  # noqa: TRY003
+        raise SchemaError("Notes semantic v87 PostgreSQL version verification failed.")
 
 
 def _migrate_from_v87_to_v88_postgres(ctx, conn: Any) -> None:
@@ -1932,7 +1932,7 @@ def _migrate_from_v75_to_v76_postgres(ctx, conn: Any) -> None:
         (76, ctx.schema_name), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 76:
-        raise SchemaError("Native fork PostgreSQL migration V75->V76 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Native fork PostgreSQL migration V75->V76 failed version verification.")
 
 
 def _migrate_from_v84_to_v85_postgres(ctx, conn: Any) -> None:
@@ -1963,7 +1963,7 @@ def _migrate_from_v84_to_v85_postgres(ctx, conn: Any) -> None:
         connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 85:
-        raise SchemaError("Conversation incarnation migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Conversation incarnation migration failed version verification.")
 
 
 def _migrate_from_v83_to_v84_postgres(ctx, conn: Any) -> None:
@@ -1979,7 +1979,7 @@ def _migrate_from_v83_to_v84_postgres(ctx, conn: Any) -> None:
         connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 84:
-        raise SchemaError("Native reference role migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Native reference role migration failed version verification.")
 
 
 def _migrate_from_v82_to_v83_postgres(ctx, conn: Any) -> None:
@@ -2079,7 +2079,7 @@ def _migrate_from_v78_to_v79_postgres(ctx, conn: Any) -> None:
         (79, ctx.schema_name, 78), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 79:
-        raise SchemaError("Message insertion-order PostgreSQL migration V78->V79 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Message insertion-order PostgreSQL migration V78->V79 failed version verification.")
 
 
 def _migrate_from_v79_to_v80_postgres(ctx, conn: Any) -> None:
@@ -2114,12 +2114,12 @@ def _migrate_from_v79_to_v80_postgres(ctx, conn: Any) -> None:
         connection=conn,
     ).rows
     if len(states) != 1:
-        raise SchemaError("Sync placeholder repair v80 cannot verify the conversations relation.")  # noqa: TRY003
+        raise SchemaError("Sync placeholder repair v80 cannot verify the conversations relation.")
     state = states[0]
     policy_applies = bool(state.get("relrowsecurity")) and not bool(state.get("bypasses_rls"))
     is_table_owner = bool(state.get("is_table_owner"))
     if policy_applies and not is_table_owner:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Sync placeholder repair v80 requires the PostgreSQL schema-owner migration path."
         )
     lift_forced_policy = policy_applies and bool(state.get("relforcerowsecurity"))
@@ -2133,7 +2133,7 @@ def _migrate_from_v79_to_v80_postgres(ctx, conn: Any) -> None:
         (80, ctx.schema_name), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 80:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Sync placeholder repair PostgreSQL migration V79->V80 failed version verification."
         )
 
@@ -2171,7 +2171,7 @@ def _migrate_from_v74_to_v75_postgres(ctx, conn: Any) -> None:
         (75, ctx.schema_name), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 75:
-        raise SchemaError("History projection PostgreSQL migration V74->V75 failed version verification.")  # noqa: TRY003
+        raise SchemaError("History projection PostgreSQL migration V74->V75 failed version verification.")
     postgres_schema._ensure_chacha_rls_postgres(ctx, conn)
 
 
@@ -2180,28 +2180,28 @@ def _migrate_from_v66_to_v67_postgres(ctx, conn: Any) -> None:
     for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V66_TO_V67_POSTGRES):
         ctx.backend.execute(statement, connection=conn)
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 67:
-        raise SchemaError("OSCE PostgreSQL migration V66->V67 failed version verification.")  # noqa: TRY003
+        raise SchemaError("OSCE PostgreSQL migration V66->V67 failed version verification.")
     postgres_schema._sync_postgres_sequences(ctx, conn)
 
 
 def _migrate_from_v76_to_v77_persona_companion_postgres(ctx, conn: Any) -> None:
     """Add Persona companion storage in the PostgreSQL migration transaction."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 76:
-        raise SchemaError("Persona companion migration requires PostgreSQL schema V76.")  # noqa: TRY003
+        raise SchemaError("Persona companion migration requires PostgreSQL schema V76.")
     postgres_schema._apply_postgres_migration_script(ctx,
         schema_sql._MIGRATION_SQL_V76_TO_V77_PERSONA_COMPANION_POSTGRES,
         conn,
         expected_version=77,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 77:
-        raise SchemaError("Persona companion PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Persona companion PostgreSQL migration failed version verification.")
     postgres_schema._ensure_chacha_rls_postgres(ctx, conn)
 
 
 def _migrate_from_v69_to_v70_postgres(ctx, conn: Any) -> None:
     """Add local tombstone metadata in the existing PostgreSQL migration transaction."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 69:
-        raise SchemaError("Keyword survivor migration requires PostgreSQL schema V69.")  # noqa: TRY003
+        raise SchemaError("Keyword survivor migration requires PostgreSQL schema V69.")
     ctx.backend.execute(
         "ALTER TABLE chacha_keywords ADD COLUMN merged_into_sync_id TEXT "
         "CONSTRAINT keyword_merge_tombstone CHECK (merged_into_sync_id IS NULL "
@@ -2213,13 +2213,13 @@ def _migrate_from_v69_to_v70_postgres(ctx, conn: Any) -> None:
         (70, ctx.schema_name, 69), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 70:
-        raise SchemaError("Keyword survivor PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Keyword survivor PostgreSQL migration failed version verification.")
 
 
 def _migrate_from_v67_to_v68_postgres(ctx, conn: Any) -> None:
     """Reserve character names per owner without changing existing rows or IDs."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 67:
-        raise SchemaError("Character name migration requires PostgreSQL schema V67.")  # noqa: TRY003
+        raise SchemaError("Character name migration requires PostgreSQL schema V67.")
     catalog_query = (
         "SELECT c.conname, array_agg(a.attname ORDER BY k.ordinality) AS columns "
         "FROM pg_constraint c "
@@ -2232,7 +2232,7 @@ def _migrate_from_v67_to_v68_postgres(ctx, conn: Any) -> None:
     old_keys = [row for row in constraints if row["columns"] == ["name"]]
     new_key = "character_cards_client_id_name_key"
     if len(old_keys) != 1 or any(row["conname"] == new_key for row in constraints):
-        raise SchemaError("Unexpected character name constraint catalog at PostgreSQL V67.")  # noqa: TRY003
+        raise SchemaError("Unexpected character name constraint catalog at PostgreSQL V67.")
     ctx.backend.execute(
         "ALTER TABLE character_cards ADD CONSTRAINT character_cards_client_id_name_key "
         "UNIQUE (client_id, name)",
@@ -2255,20 +2255,20 @@ def _migrate_from_v67_to_v68_postgres(ctx, conn: Any) -> None:
         row["conname"] == new_key and row["columns"] == ["client_id", "name"]
         for row in final_constraints
     ):
-        raise SchemaError("Character owner/name constraint verification failed.")  # noqa: TRY003
+        raise SchemaError("Character owner/name constraint verification failed.")
     result = ctx.backend.execute(
         "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = %s RETURNING version",
         (68, ctx.schema_name, 67),
         connection=conn,
     )
     if result.rowcount != 1 or postgres_schema._get_schema_version_postgres(ctx, conn) != 68:
-        raise SchemaError("Character name PostgreSQL migration V67->V68 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Character name PostgreSQL migration V67->V68 failed version verification.")
 
 
 def _migrate_from_v68_to_v69_postgres(ctx, conn: Any) -> None:
     """Reserve deck names per owner without changing records or tombstones."""
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 68:
-        raise SchemaError("Deck name migration requires PostgreSQL schema V68.")  # noqa: TRY003
+        raise SchemaError("Deck name migration requires PostgreSQL schema V68.")
     catalog_query = (
         "SELECT c.conname, array_agg(a.attname ORDER BY k.ordinality) AS columns "
         "FROM pg_constraint c "
@@ -2281,7 +2281,7 @@ def _migrate_from_v68_to_v69_postgres(ctx, conn: Any) -> None:
     old_keys = [row for row in constraints if row["columns"] == ["name"]]
     new_key = "decks_client_id_name_key"
     if len(old_keys) != 1 or any(row["conname"] == new_key for row in constraints):
-        raise SchemaError("Unexpected deck name constraint catalog at PostgreSQL V68.")  # noqa: TRY003
+        raise SchemaError("Unexpected deck name constraint catalog at PostgreSQL V68.")
     ctx.backend.execute(
         "ALTER TABLE decks ADD CONSTRAINT decks_client_id_name_key UNIQUE (client_id, name)",
         connection=conn,
@@ -2303,14 +2303,14 @@ def _migrate_from_v68_to_v69_postgres(ctx, conn: Any) -> None:
         row["conname"] == new_key and row["columns"] == ["client_id", "name"]
         for row in final_constraints
     ):
-        raise SchemaError("Deck owner/name constraint verification failed.")  # noqa: TRY003
+        raise SchemaError("Deck owner/name constraint verification failed.")
     result = ctx.backend.execute(
         "UPDATE db_schema_version SET version = %s WHERE schema_name = %s AND version = %s RETURNING version",
         (69, ctx.schema_name, 68),
         connection=conn,
     )
     if result.rowcount != 1 or postgres_schema._get_schema_version_postgres(ctx, conn) != 69:
-        raise SchemaError("Deck name PostgreSQL migration V68->V69 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Deck name PostgreSQL migration V68->V69 failed version verification.")
 
 
 def _migrate_from_v72_to_v73_postgres(ctx, conn: Any) -> None:
@@ -2318,7 +2318,7 @@ def _migrate_from_v72_to_v73_postgres(ctx, conn: Any) -> None:
     for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V72_TO_V73_POSTGRES):
         ctx.backend.execute(statement, connection=conn)
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 73:
-        raise SchemaError("Workspace Persona PostgreSQL migration V72->V73 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Workspace Persona PostgreSQL migration V72->V73 failed version verification.")
 
 
 def _migrate_from_v73_to_v74_postgres(ctx, conn: Any) -> None:
@@ -2326,7 +2326,7 @@ def _migrate_from_v73_to_v74_postgres(ctx, conn: Any) -> None:
     for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V73_TO_V74_POSTGRES):
         ctx.backend.execute(statement, connection=conn)
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 74:
-        raise SchemaError("Conversation startup PostgreSQL migration V73->V74 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Conversation startup PostgreSQL migration V73->V74 failed version verification.")
 
 
 def _migrate_from_v64_to_v65_postgres(ctx, conn: Any) -> None:
@@ -2344,7 +2344,7 @@ def _migrate_from_v64_to_v65_postgres(ctx, conn: Any) -> None:
         connection=conn,
     )
     if result is None or result.rowcount != 1:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             f"[{ctx.schema_name}] Migration V64->V65 did not advance exactly one V64 schema row."
         )
 
@@ -2426,12 +2426,12 @@ def verify_postgres_v93_catalog(ctx, conn: Any) -> None:
         connection=conn,
     ).scalar
     if not shape_ok:
-        raise SchemaError("Document chat links PostgreSQL schema is missing or unsafe.")  # noqa: TRY003
+        raise SchemaError("Document chat links PostgreSQL schema is missing or unsafe.")
     if not _postgres_owner_policy_matches(
         ctx, conn, table="document_chat_links", policy_name="document_chat_links_owner",
         predicate=_DOCUMENT_CHAT_OWNER,
     ):
-        raise SchemaError("Document chat links PostgreSQL ownership policy drifted.")  # noqa: TRY003
+        raise SchemaError("Document chat links PostgreSQL ownership policy drifted.")
     verify_postgres_order_catalog(ctx, conn)
 
 
@@ -2450,12 +2450,12 @@ def verify_postgres_order_catalog(ctx, conn: Any) -> None:
         connection=conn,
     ).scalar
     if not order_ok:
-        raise SchemaError("Message insertion order PostgreSQL catalog is incomplete or unsafe.")  # noqa: TRY003
+        raise SchemaError("Message insertion order PostgreSQL catalog is incomplete or unsafe.")
     if not _postgres_owner_policy_matches(
         ctx, conn, table="message_insertion_order", policy_name="message_insertion_order_tenant_isolation",
         predicate=_MESSAGE_ORDER_OWNER,
     ):
-        raise SchemaError("Message insertion order PostgreSQL ownership policy drifted.")  # noqa: TRY003
+        raise SchemaError("Message insertion order PostgreSQL ownership policy drifted.")
 
 
 def _ensure_postgres_workspace_catalogs(ctx, conn: Any) -> None:
@@ -2496,7 +2496,7 @@ def _migrate_from_v92_to_v93_postgres(ctx, conn: Any) -> None:
         (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 93:
-        raise SchemaError("Chat catalog convergence failed PostgreSQL version verification.")  # noqa: TRY003
+        raise SchemaError("Chat catalog convergence failed PostgreSQL version verification.")
 
 
 def install_persona_video(ctx, conn: Any) -> None:
@@ -2613,7 +2613,7 @@ def _migrate_from_v95_to_v96_postgres(ctx, conn: Any) -> None:
         (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 96:
-        raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Conversation scope epoch PostgreSQL migration failed version verification.")
 
 
 def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
@@ -2624,7 +2624,7 @@ def _migrate_from_v96_to_v97_postgres(ctx, conn: Any) -> None:
         (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 97:
-        raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Workspace tool binding PostgreSQL migration failed version verification.")
 
 
 def install_note_and_conversation_pins(ctx, conn: Any) -> None:
@@ -2656,7 +2656,7 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
         (ctx.schema_name,), connection=conn,
     )
     if postgres_schema._get_schema_version_postgres(ctx, conn) != 98:
-        raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
+        raise SchemaError("Pins PostgreSQL migration failed version verification.")
 
 
 def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:

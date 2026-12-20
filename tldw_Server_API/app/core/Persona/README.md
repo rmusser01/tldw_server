@@ -59,10 +59,10 @@ offline evaluation paths share.
 | `exemplar_eval_harness.py` | Offline fixture/evaluation helpers for exemplar behavior. |
 | `connections.py` | Validates Persona external connection targets, templates headers/payloads, resolves secrets, and redacts headers. |
 | `buddy.py` | Derives and resolves stable Persona Buddy identity summaries from profile data. |
-| `visuals.py` | Validates manifest shape, animation frames, state catalog, fallbacks, and authored triggers. |
+| `visuals.py` | Validates the state catalog and authored triggers, limits each animation to 240 frames and each fallback path to eight states, and preserves authored fallback priority. |
 | `visual_service.py` | Creates, duplicates, activates, deactivates, and reviews visual packs, assets, and generated candidates. |
 | `visual_library_service.py` | Saves and reuses user-owned visual packs through a personal library. |
-| `visual_starter_catalog.py` and `visual_starter_fixtures.py` | Bundled starter pack catalog and fixture assets. |
+| `visual_starter_catalog.py` and `visual_starter_fixtures.py` | The ordered starter sequence loads bundled art one pack at a time. Catalog requests share validated bundled metadata and receive independent copies. Injected fixtures are validated separately. |
 | `visual_renderer_capabilities.py` | Renderer capability registry surfaced by `/persona/visual-renderers`. |
 | `visual_jobs.py` and `visual_jobs_worker.py` | Jobs integration for candidate generation, pack export, import preview, and import commit. |
 | `visual_portability/` | Archive validation, import preview, import commit, export, Codex Pet adapter, provider envelope normalization, and fingerprinting. |

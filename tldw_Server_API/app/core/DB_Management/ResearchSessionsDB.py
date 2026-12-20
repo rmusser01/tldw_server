@@ -1796,9 +1796,12 @@ class ResearchSessionsDB:
                    WHERE id = ? AND status = 'pending'""",
                 (resolution, json.dumps(patch, sort_keys=True), now, checkpoint_id),
             )
-            return self._checkpoint_from_row(
+            resolved = self._checkpoint_from_row(
                 conn.execute("SELECT * FROM research_checkpoints WHERE id = ?", (checkpoint_id,)).fetchone()
             )
+            if resolved is None:
+                raise KeyError(checkpoint_id)
+            return resolved
 
     def record_artifact(
         self,

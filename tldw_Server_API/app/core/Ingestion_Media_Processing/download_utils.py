@@ -379,9 +379,7 @@ async def download_url_async(
         """Validate each response before reading and reserve a fresh file per attempt."""
         nonlocal target_path
         # Normalize content-type early and enforce disallow list regardless of extension.
-        content_type = (
-            response.headers.get("content-type") or ""
-        ).split(";", 1)[0].strip().lower()
+        content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         _enforce_allowed_content_type(url, content_type, allowed_content_types)
         if disallow_content_types and content_type in disallow_content_types:
             allowed_list = ", ".join(sorted(allowed_extensions or [])) or "*"

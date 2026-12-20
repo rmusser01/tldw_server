@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (
@@ -135,6 +135,7 @@ def cleanup_history(
         snapshot = json.loads(row["response_json"])
         metadata = snapshot.pop("_cleanup_audit", {})
         result = VNAssetCleanupResponse.model_validate({**snapshot, "audit_id": audit_id}) if snapshot else None
+        status: Literal["in_progress", "completed", "partial_failure"]
         if row["status"] == "in_progress":
             status = "in_progress"
         else:
