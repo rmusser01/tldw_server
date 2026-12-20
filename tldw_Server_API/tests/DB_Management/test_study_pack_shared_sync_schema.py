@@ -19,6 +19,12 @@ pytestmark = pytest.mark.integration
 EVIDENCE = "The synthetic citrine calibration is twenty-seven."
 
 
+@pytest.fixture(autouse=True)
+def _isolate_implicit_content_storage(monkeypatch):
+    """Only explicit PostgreSQL fixture backends may override the temporary SQLite files."""
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+
+
 @pytest.mark.parametrize("kind", ["postgresql", "sqlite"])
 @pytest.mark.parametrize("media_first", [False, True], ids=["chacha-only", "real-media-first"])
 def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, monkeypatch, kind, media_first):
@@ -34,6 +40,7 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
     )
     db = CharactersRAGDB(tmp_path / "notes.db", client_id="2", backend=backend)
     try:
+        assert db.backend_type.value == kind
         with chacha_operation(independent=True):
             note_id = db.add_note(title="Owned synthetic source", content=EVIDENCE)
 
@@ -41,7 +48,10 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
             assert owner == 2
             return db
 
+        routes = []
+
         async def model(self, *, system_prompt, user_prompt):
+            routes.append((self.provider, self.model))
             assert EVIDENCE in user_prompt
             if system_prompt.startswith("Verify each flashcard"):
                 return '{"supported":[true]}'
@@ -59,9 +69,6 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
 
         monkeypatch.setattr(worker, "get_chacha_db_for_user_id", get_notes)
         monkeypatch.setattr(worker, "get_media_db_for_owner", lambda _: media)
-        monkeypatch.setattr(
-            generation_service, "_resolve_generation_provider_and_model", lambda *_: ("fixture", "fixture", {})
-        )
         monkeypatch.setattr(generation_service.StudyPackGenerationService, "_call_generation_model", model)
 
         if kind == "postgresql":
@@ -83,6 +90,9 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
         )
         with chacha_operation(independent=True):
             pack = db.flashcard_store.get_study_pack(result["pack_id"])
+            options = pack["generation_options_json"]
+            assert options["provider"]
+            assert routes and all(route == (options["provider"], options["model"]) for route in routes)
             assert pack["client_id"] == "2"
             assert pack["workspace_id"] is None
             assert pack["deck_id"] == result["deck_id"]

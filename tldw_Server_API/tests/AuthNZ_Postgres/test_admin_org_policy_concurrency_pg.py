@@ -60,21 +60,21 @@ async def test_disjoint_speech_settings_patches_preserve_each_other(test_db_pool
     }
     monkeypatch.setattr(service, "get_stt_config", lambda: defaults)
 
-    async def patch(conn, **values):
-        return await service.update_org_stt_settings(
-            org_id, OrganizationSTTSettingsUpdate(**values), principal=principal, db=conn
-        )
-
     async with test_db_pool.transaction() as conn:
         if existing:
-            await patch(conn, allow_unredacted_partials=False)
+            await service.update_org_stt_settings(
+                org_id, OrganizationSTTSettingsUpdate(allow_unredacted_partials=False), principal=principal, db=conn
+            )
         initial = await service.get_org_stt_settings(org_id, principal=principal, db=conn)
         assert initial.model_dump() == {**defaults, "org_id": org_id, "allow_unredacted_partials": not existing}
 
+    retention = OrganizationSTTSettingsUpdate(audio_retention_hours=12.0, redact_categories=[])
+    deletion = OrganizationSTTSettingsUpdate(delete_audio_after_success=False)
+    assert retention.model_fields_set.isdisjoint(deletion.model_fields_set)
     result = await interleave(
         test_db_pool,
-        lambda conn: patch(conn, audio_retention_hours=12.0, redact_categories=[]),
-        lambda conn: patch(conn, delete_audio_after_success=False),
+        lambda conn: service.update_org_stt_settings(org_id, retention, principal=principal, db=conn),
+        lambda conn: service.update_org_stt_settings(org_id, deletion, principal=principal, db=conn),
     )
     assert result.model_dump() == {
         **initial.model_dump(),

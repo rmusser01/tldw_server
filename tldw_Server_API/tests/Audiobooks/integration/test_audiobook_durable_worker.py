@@ -25,7 +25,9 @@ def stores(request, monkeypatch, tmp_path):
         db = CollectionsDatabase(1, backend=backend)
         jm = JobManager(backend="postgres", db_url=request.getfixturevalue("pg_temp_db")["dsn"])
     else:
+        monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
         db = CollectionsDatabase(1)
+        assert db.backend_type.value == "sqlite"
         jm = JobManager(db_path=tmp_path / "jobs.db", backend="sqlite")
     monkeypatch.setattr(worker, "CollectionsDatabase", lambda _owner: db)
     monkeypatch.setattr(worker, "JobManager", lambda: jm)
@@ -207,6 +209,21 @@ def test_live_quota_and_atomic_publication(stores, monkeypatch):
     assert db.list_output_artifacts(job_id=23)[1] == 1
 
 
+class _ChapterSpeech:
+    """Keep request construction and chapter spooling real, replacing only speech synthesis."""
+
+    def __init__(self, *, failure: bool = False):
+        self.failure = failure
+        self.requests = []
+
+    async def generate_speech(self, request, *, user_id, **kwargs):
+        self.requests.append((request.input, user_id))
+        if self.failure:
+            raise TTSInvalidInputError("invalid")
+        yield b"aud"
+        yield b"io"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [False, True], ids=["complete", "fail"])
 async def test_cancel_at_ack_wins(stores, monkeypatch, failure):
@@ -223,9 +240,14 @@ async def test_cancel_at_ack_wins(stores, monkeypatch, failure):
         return result
 
     monkeypatch.setattr(jm, name, cancel_then_ack)
-    tts = AsyncMock(side_effect=TTSInvalidInputError("invalid")) if failure else AsyncMock(return_value=(b"audio", None, {}))
-    monkeypatch.setattr(worker, "_generate_tts_audio", tts)
+    speech = _ChapterSpeech(failure=failure)
+
+    async def get_speech():
+        return speech
+
+    monkeypatch.setattr(worker, "get_tts_service_v2", get_speech)
     await worker.process_audiobook_job(acquire(jm), job_manager=jm, worker_id="one")
+    assert speech.requests == [("Hello.", 1)]
     assert results == [False]
     assert jm.get_job(job_id)["status"] == "cancelled"
     assert db.list_audiobook_projects()[0].status != "completed"
@@ -380,10 +402,16 @@ async def test_status_storage_failure_after_ack_cleans_stages(stores, audiobooks
     def unexpected_failure(*args, **kwargs):
         pytest.fail("completed job must never be failed")
 
+    speech = _ChapterSpeech()
+
+    async def get_speech():
+        return speech
+
     monkeypatch.setattr(db, "update_audiobook_project_status", fail_completed)
     monkeypatch.setattr(jm, "fail_job", unexpected_failure)
-    monkeypatch.setattr(worker, "_generate_tts_audio", AsyncMock(return_value=(b"audio", None, {})))
+    monkeypatch.setattr(worker, "get_tts_service_v2", get_speech)
     await worker.process_audiobook_job(lease, job_manager=jm, worker_id="one")
+    assert speech.requests == [("Hello.", 1)]
     assert jm.get_job(job_id)["status"] == "completed"
     [project] = db.list_audiobook_projects()
     assert audiobooks._project_row_to_info(project).status == "completed"
