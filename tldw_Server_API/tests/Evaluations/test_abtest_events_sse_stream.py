@@ -7,12 +7,12 @@ from collections.abc import AsyncIterator
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import (
     get_unified_evaluation_service_for_user,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.main import app
 
 
 def _auth_headers(client: TestClient):
@@ -25,6 +25,7 @@ def _auth_headers(client: TestClient):
 @pytest.mark.unit
 def test_embeddings_abtest_events_sse_smoke_heartbeat_and_done(monkeypatch):
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.core.Evaluations import unified_evaluation_service
     from tldw_Server_API.app.core.Streaming.streams import SSEStream
 
     # Use a per-test DB file for Evaluations to avoid cross-test interference
@@ -44,6 +45,7 @@ def test_embeddings_abtest_events_sse_smoke_heartbeat_and_done(monkeypatch):
         monkeypatch.setenv("STREAM_HEARTBEAT_MODE", "data")
         monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_S", "0.05")
         monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", eval_db_path)
+        monkeypatch.setattr(unified_evaluation_service, "_service_instances_by_user", {})
 
         with TestClient(app) as client:
             # Get CSRF token cookie (some deployments may require it)
