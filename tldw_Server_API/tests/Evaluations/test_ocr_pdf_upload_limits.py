@@ -202,3 +202,65 @@ async def test_invalid_count_setting_keeps_default_cap(mounted, monkeypatch, con
     assert (await post(app, [b"one"])).status_code == 200
     assert (await post(app, [b"one"] * 17)).status_code == 413
     service.evaluate_ocr.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode", ["direct", "fallback"])
+async def test_cancellation_drains_ocr_worker_before_tempdir_cleanup(mounted, monkeypatch, tmp_path, mode):
+    from tldw_Server_API.app.core.Evaluations.ocr_evaluator import OCREvaluator
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR import registry as ocr_registry
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf_lib
+
+    app, service, _ = mounted
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    worker_events: list[str] = []
+
+    if mode == "direct":
+        class _BlockingBackend:
+            name = "blocking"
+
+            def ocr_image(self, image: bytes, lang: str) -> str:
+                loop.call_soon_threadsafe(started.set)
+                if not release.wait(5):
+                    raise TimeoutError("worker not released")
+                worker_events.append("ocr_done")
+                return "ok"
+
+        monkeypatch.setattr(ocr_registry, "get_backend", lambda name=None: _BlockingBackend())
+    else:
+        def _blocking_process_pdf(*, file_input, **kwargs):
+            with Path(file_input).open("rb") as handle:
+                loop.call_soon_threadsafe(started.set)
+                if not release.wait(5):
+                    raise TimeoutError("worker not released")
+                assert handle.read(4) == b"%PDF"
+                assert Path(file_input).exists()
+                worker_events.append("fallback_done")
+            return {"content": "ok"}
+
+        monkeypatch.setattr(ocr_registry, "get_backend", lambda name=None: None)
+        monkeypatch.setattr(pdf_lib, "process_pdf", _blocking_process_pdf)
+
+    staged_paths: list[Path] = []
+    evaluator = OCREvaluator()
+
+    async def _run_real_evaluator(*, items, **kwargs):
+        staged_paths.extend(Path(item["pdf_path"]) for item in items)
+        return await evaluator.evaluate(items=items)
+
+    service.evaluate_ocr.side_effect = _run_real_evaluator
+    request = asyncio.create_task(post(app, [make_pdf("page-1")]))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        request.cancel()
+        await asyncio.sleep(0.05)
+        assert staged_paths and all(p.exists() for p in staged_paths)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    finally:
+        release.set()
+    assert worker_events == [f"{'ocr' if mode == 'direct' else 'fallback'}_done"]
+    assert not any(p.parent.exists() for p in staged_paths)
+    assert not list(tmp_path.glob("eval-ocr-*"))
