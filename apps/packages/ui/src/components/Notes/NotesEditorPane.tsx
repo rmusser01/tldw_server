@@ -36,6 +36,7 @@ import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionLis
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
 import { useComposerCombobox } from '@/hooks/useComposerCombobox'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type {
   NoteTask,
   NoteTaskActivityEvent,
@@ -620,8 +621,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       return null
     }
   })
+  // Below xl the Inspector stacks under the editor, so it never opens on its own there (RN-MOB-01).
+  const inspectorBesideBody = useMediaQuery('(min-width: 1280px)')
   const inspectorOpen =
-    inspectorChoice ?? (noteTasks.length > 0 || noteRelations.manualLinks.length > 0 || noteRelations.backlinks.length > 0)
+    inspectorChoice ??
+    (inspectorBesideBody &&
+      (noteTasks.length > 0 || noteRelations.manualLinks.length > 0 || noteRelations.backlinks.length > 0))
   const setInspectorOpen = (open: boolean) => {
     try {
       localStorage.setItem('notes-inspector-open', String(open))

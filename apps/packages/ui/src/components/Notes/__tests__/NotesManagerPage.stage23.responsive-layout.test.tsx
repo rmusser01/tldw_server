@@ -79,7 +79,8 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
   })
 }))
 
-vi.mock("@/hooks/useMediaQuery", () => ({
+vi.mock("@/hooks/useMediaQuery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useMediaQuery")>()),
   useMobile: () => responsiveState.isMobile
 }))
 

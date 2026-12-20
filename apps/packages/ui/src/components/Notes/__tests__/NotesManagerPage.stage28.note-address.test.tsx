@@ -12,6 +12,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import OptionNotes from "@/routes/option-notes"
 import { createNotesGraphAuthorityScope } from "@/components/Notes/hooks/useNotesGraphAuthorityScope"
 import { NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY, NOTES_OFFLINE_NEW_DRAFT_KEY } from "@/components/Notes/notes-manager-utils"
+import { setTestViewportWidth } from "@/test-utils/viewportWidth"
 import { tldwAuth, type UserInfo } from "@/services/tldw/TldwAuth"
 
 // The web build's Next shim keys each location by router.asPath (pathname +
@@ -595,6 +596,42 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     renderNotesRoute(["/notes?note=12"])
     await waitFor(() => expect(editor()).toHaveValue("Beta body"))
     expect(screen.getByTestId("notes-inspector-rail")).toBeInTheDocument()
+  })
+
+  const seedOpenTask = () => {
+    const base = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      if (/^\/api\/v1\/notes\/11\/tasks/.test(String(request.path || ""))) {
+        return {
+          tasks: [{ id: "t1", note_id: "11", text: "Call back", status: "open", metadata: {}, projection_status: "unprojected", version: 1 }],
+          reconciliation: { status: "clean" }
+        }
+      }
+      return base(request)
+    })
+  }
+
+  describe("Inspector auto-open at 1440 (RN-MOB-01)", () => {
+    setTestViewportWidth(1440)
+    it("opens beside the body for a note with tasks", async () => {
+      seedOpenTask()
+      renderNotesRoute(["/notes?note=11"])
+      expect(await screen.findByTestId("notes-inspector-rail")).toBeInTheDocument()
+    })
+  })
+
+  describe("Inspector auto-open at 1024 (RN-MOB-01)", () => {
+    setTestViewportWidth(1024)
+    it("stays closed for a note with tasks until the user opens it", async () => {
+      seedOpenTask()
+      renderNotesRoute(["/notes?note=11"])
+      await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+      await waitFor(() => expect(mockBgRequest.mock.calls.some(([r]) => /notes\/11\/tasks/.test(String(r.path)))).toBe(true))
+      await act(async () => {})
+      expect(screen.queryByTestId("notes-inspector-rail")).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Toggle note inspector" }))
+      expect(await screen.findByTestId("notes-inspector-rail")).toBeInTheDocument()
+    })
   })
 
   it.each([
