@@ -175,3 +175,68 @@ def test_unused_renderer_api_surface_is_removed():
 
     assert "allow_external_calls" not in option_names
     assert not hasattr(template_renderer, "TemplateRenderError")
+
+
+@pytest.fixture
+def template_calls(monkeypatch: pytest.MonkeyPatch):
+    """Count public validation and compilation calls without retaining render data."""
+    from unittest.mock import Mock
+
+    _clear_template_cache()
+    parse = Mock(wraps=_ENV.parse)
+    compile_template = Mock(wraps=_ENV.from_string)
+    monkeypatch.setattr(_ENV, "parse", parse)
+    monkeypatch.setattr(_ENV, "from_string", compile_template)
+    try:
+        yield parse, compile_template
+    finally:
+        _clear_template_cache()
+
+
+def test_validated_cache_keeps_user_and_random_helpers_local(template_calls) -> None:
+    parse, compile_template = template_calls
+    src = "{{ user().display_name }} {{ randint(1, 1) }}"
+    enabled = TemplateOptions(allow_random=True)
+    assert render(src, TemplateContext(user={"name": "Ada"}), enabled) == "Ada 1"
+    assert render(src, TemplateContext(user={"name": "Lin"}), TemplateOptions()) == src
+    assert render(src, TemplateContext(user={"name": "Sam"}), enabled) == "Sam 1"
+    assert (parse.call_count, compile_template.call_count) == (1, 1)
+
+
+def test_validated_cache_evicts_both_compilation_and_validation(template_calls) -> None:
+    parse, compile_template = template_calls
+    for name in "abacb":
+        assert (
+            render("{{ " + name + " }}", TemplateContext(extra={name: name}), TemplateOptions(cache_max_entries=2))
+            == name
+        )
+    assert (parse.call_count, compile_template.call_count) == (4, 4)
+
+
+@pytest.mark.parametrize("limit, padding", [(0, 0), (2, 8192)])
+def test_bypassed_cache_revalidates_each_render(template_calls, limit: int, padding: int) -> None:
+    parse, compile_template = template_calls
+    src = "{{ value }}" + " " * padding
+    options = TemplateOptions(cache_max_entries=limit, max_output_chars=10000)
+    for value in ("A", "B"):
+        assert render(src, TemplateContext(extra={"value": value}), options) == value + " " * padding
+    assert (parse.call_count, compile_template.call_count) == (2, 2)
+
+
+def test_invalid_sources_never_evict_a_validated_entry(template_calls) -> None:
+    parse, compile_template = template_calls
+    ctx = TemplateContext(extra={"value": "ok"})
+    options = TemplateOptions(cache_max_entries=1)
+    for _ in range(2):
+        assert render("{{ value }}", ctx, options) == "ok"
+        for rejected in ("{% if true %}x{% endif %}", "{{ 2 * 3 }}", "{{ bad"):
+            assert render(rejected, ctx, options) == rejected
+    assert (parse.call_count, compile_template.call_count) == (5, 1)
+
+
+def test_smaller_cache_limit_applies_on_warm_hit(template_calls) -> None:
+    parse, compile_template = template_calls
+    ctx = TemplateContext(extra={"a": "A", "b": "B"})
+    for key, limit in [("a", 2), ("b", 2), ("a", 1), ("b", 1)]:
+        assert render("{{ " + key + " }}", ctx, TemplateOptions(cache_max_entries=limit)) == key.upper()
+    assert (parse.call_count, compile_template.call_count) == (3, 3)

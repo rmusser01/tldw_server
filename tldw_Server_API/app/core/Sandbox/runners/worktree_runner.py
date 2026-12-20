@@ -268,7 +268,7 @@ class WorktreeRunner:
             )
             shutil.rmtree(worktree_path, ignore_errors=True)
             # Prune stale worktree references
-            with contextlib.suppress(_WORKTREE_CLEANUP_EXCEPTIONS):
+            with contextlib.suppress(*_WORKTREE_CLEANUP_EXCEPTIONS):
                 subprocess.check_call(
                     ["git", "worktree", "prune"],
                     cwd=repo_path,
@@ -371,14 +371,14 @@ class WorktreeRunner:
             try:
                 os.killpg(proc.pid, sig)
             except ProcessLookupError:
-                with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
                     proc.wait(timeout=0)
                 return True
             except _WORKTREE_NONCRITICAL_EXCEPTIONS:
                 return False
             deadline = time.monotonic() + grace
             while True:
-                with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
                     proc.wait(timeout=0)
                 if not cls._process_group_exists(proc):
                     return True
@@ -400,11 +400,11 @@ class WorktreeRunner:
             return False
         cls._mark_cancelled(run_id)
         if worktree:
-            with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
                 cls.destroy_worktree(*worktree)
         run_dir = cls._clear_active_run(run_id)
         if run_dir:
-            with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
                 shutil.rmtree(run_dir, ignore_errors=True)
         return True
 
@@ -505,7 +505,7 @@ class WorktreeRunner:
         repo_path_for_cleanup: str | None = None
         worktree_path: str | None = None
 
-        with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
             hub.publish_event(
                 run_id,
                 "start",
@@ -671,13 +671,13 @@ class WorktreeRunner:
                 stopped = self._terminate_process_group(proc)
             if stopped:
                 if worktree_path and repo_path_for_cleanup:
-                    with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
                         self.destroy_worktree(worktree_path, repo_path_for_cleanup)
                 run_dir_to_remove = self._clear_active_run(run_id)
                 if run_dir_to_remove:
                     run_dir = run_dir_to_remove
                 if run_dir:
-                    with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
                         shutil.rmtree(run_dir, ignore_errors=True)
             else:
                 phase = RunPhase.running
@@ -686,7 +686,7 @@ class WorktreeRunner:
                 artifact_counters = {}
                 message = "backend_termination_unconfirmed"
 
-        with contextlib.suppress(_WORKTREE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKTREE_NONCRITICAL_EXCEPTIONS):
             if phase == RunPhase.timed_out:
                 hub.publish_event(
                     run_id, "end",

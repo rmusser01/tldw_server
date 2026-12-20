@@ -116,7 +116,7 @@ export const TutorialPrompt: React.FC<{ excludedRoutes?: readonly string[] }> = 
     const updatePrompt = () => {
       const overlayOpen = Array.from(
         document.querySelectorAll<HTMLElement>(
-          '[aria-modal="true"], [data-tutorial-prompt-blocker][aria-expanded="true"]'
+          '[aria-modal="true"], [data-tutorial-prompt-blocker][aria-expanded="true"], [data-tutorial-prompt-blocker="active"]'
         )
       ).some((element) => !isHiddenBySelfOrAncestor(element))
       if (overlayOpen) {

@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.MCP_unified.tool_observability import (
     build_execution_eval_metadata,
     build_tool_eval_metadata,
 )
-from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
     McpHubWorkspaceRootResolver,
 )
 

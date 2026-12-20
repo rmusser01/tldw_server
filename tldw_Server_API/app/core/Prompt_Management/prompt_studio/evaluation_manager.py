@@ -208,11 +208,13 @@ class EvaluationManager:
                 adapter_kwargs["provider_credentials"] = provider_credentials
             if timeout_seconds is not None:
                 adapter_kwargs["timeout"] = timeout_seconds
+            if budget is not None:
+                adapter_kwargs["budget"] = budget
             return self._call_adapter_text(
                 **adapter_kwargs,
             )
 
-        runner._call_adapter = _runner_adapter_bridge  # type: ignore[method-assign]
+        runner._call_adapter = _runner_adapter_bridge  # type: ignore[method-assign]  # Preserve the manager adapter hook for this runner only.
 
         model_config = {
             "provider": provider,
