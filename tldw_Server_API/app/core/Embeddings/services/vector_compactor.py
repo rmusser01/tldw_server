@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import list_media_vector_tombstones, managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaDatabaseFileNotFound
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import page_size
 
 _PAGE_SIZE = 128
 
@@ -110,7 +111,8 @@ class _CompactionPass:
         where = {"media_id": str(media_id)}
         try:
             collection = self.manager.get_existing_collection_strict(name)
-            while ids := collection.get(where=where, include=[], limit=_PAGE_SIZE)["ids"]:
+            limit = min(_PAGE_SIZE, page_size(collection))
+            while ids := collection.get(where=where, include=[], limit=limit)["ids"]:
                 self.attempted = True
                 publication.delete_media_vector_ids(collection, ids)
                 if collection.get(ids=ids, include=[])["ids"]:
@@ -132,12 +134,16 @@ class _CompactionPass:
         while True:
             # For absent stores existing_media_writer already holds the guard.
             with self.manager.storage_access() if self.manager is not None else nullcontext():
-                ids = list_media_vector_tombstones(db, owner_id=int(user_id), after_id=after_id, limit=_PAGE_SIZE)
-                for mid in ids:
+                tombstones = list_media_vector_tombstones(
+                    db, owner_id=int(user_id), after_id=after_id, limit=_PAGE_SIZE, include_revisions=True
+                )
+                for mid, revision in tombstones:
                     try:
                         if self.manager is None:
-                            publication.fence_absent_media(user_id, config, mid, sweep=True)
-                        elif publication.delete_media_generation(self.manager, mid, sweep=True):
+                            publication.fence_absent_media(user_id, config, mid, sweep=True, deletion_revision=revision)
+                        elif publication.delete_media_generation(
+                            self.manager, mid, sweep=True, deletion_revision=revision
+                        ):
                             self.attempted = True
                             self.touched.add(shared)
                     except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
@@ -146,9 +152,9 @@ class _CompactionPass:
                     legacy = f"user_{user_id}_media_{mid}"
                     if legacy in names:
                         self.remove_legacy(legacy, mid)
-            if len(ids) < _PAGE_SIZE:
+            if len(tombstones) < _PAGE_SIZE:
                 return len(self.touched)
-            after_id = ids[-1]
+            after_id = tombstones[-1][0]
 
 
 def _compact_owner(user_id: str, db_path: str) -> int:

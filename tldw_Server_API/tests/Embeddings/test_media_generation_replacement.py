@@ -1020,3 +1020,94 @@ def test_late_page_failure_preserves_prior_proof_and_rows(durable_owner, monkeyp
         assert pages == [128, 1]
         assert manager.get_collection("user_43_media_embeddings").get()["documents"] == ["fact"]
     assert journal.read_proofs("43", [1], config=durable_owner)[1] == proof
+
+
+@pytest.mark.parametrize("absent", [False, True])
+def test_sweep_fences_each_deletion_revision(durable_owner, absent):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+
+    def sweep(revision):
+        with ChromaDBManager.existing_media_writer("43", durable_owner) as manager:
+            if absent:
+                assert manager is None  # nosec B101
+                journal.fence_absent_media("43", durable_owner, 1, sweep=True, deletion_revision=revision)
+            else:
+                journal.delete_media_generation(manager, 1, sweep=True, deletion_revision=revision)
+
+    if not absent:
+        with ChromaDBManager("43", durable_owner) as manager:
+            _publish(manager, 1, ["before trash"])
+    sweep("stable:2")
+    late = journal.reserve_media_generation("43", durable_owner)  # restored at version 3
+    sweep("stable:2")
+    with journal.media_status_current("43", durable_owner, 1, late) as status:
+        assert status is None  # nosec B101
+    sweep("stable:4")
+    with ChromaDBManager("43", durable_owner) as manager:
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, late, ["late"])
+        explicit = journal.reserve_media_generation("43", durable_owner)
+        journal.delete_media_generation(manager, 1, deletion_revision="stable:4")
+        with pytest.raises(journal.MediaGenerationSuperseded):
+            _publish(manager, explicit, ["after explicit deletion"])
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "boolean", "float"])
+def test_inexact_undo_readback_keeps_pending(durable_owner, monkeypatch, fault):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    pages = journal._target_pages
+
+    def corrupt_readback(collection, media_id):
+        for page in pages(collection, media_id):
+            if fault == "duplicate":
+                for field in ("ids", "documents", "embeddings", "metadatas"):
+                    page[field] = [page[field][0], page[field][0]]
+            else:
+                page["metadatas"][0]["index"] = False if fault == "boolean" else 0.0
+            yield page
+
+    def interrupt(*args, **kwargs):
+        monkeypatch.setattr(journal, "_target_pages", corrupt_readback)
+        raise OSError("interrupt before commit")
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        manager.publish_media_vectors(
+            1,
+            1,
+            texts=["first", "second"],
+            embeddings=[[1.0, 1.0], [1.0, 1.0]],
+            metadatas=[{"media_id": "1", "index": 0}] * 2,
+            model="fixture",
+        )
+        monkeypatch.setattr(journal, "_commit", interrupt)
+        with pytest.raises(ChromaStorageError, match="undo_incomplete"):
+            _publish(manager, 2, ["replacement"])
+    with pytest.raises(ChromaStorageError, match="recovery_required"):
+        journal.read_proofs("43", [1], config=durable_owner)
+    monkeypatch.setattr(journal, "_target_pages", pages)
+    with ChromaDBManager("43", durable_owner) as manager:
+        rows = manager.get_collection(journal.media_embedding_collection("43")).get()
+        assert sorted(rows["documents"]) == ["first", "second"]  # nosec B101
+
+
+def test_oversized_prior_rejected_before_destructive_writes(durable_owner):
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+    from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+
+    with ChromaDBManager("43", durable_owner) as manager:
+        _publish(manager, 1, ["old"] * 1025)
+        _publish(manager, 2, ["large"] * 1025)  # Positive legacy replacements remain supported.
+        collection = manager.get_collection(journal.media_embedding_collection("43"))
+        for sweep in (False, True):
+            with pytest.raises(ChromaStorageError, match="undo_limit"):
+                journal.delete_media_generation(manager, 1, sweep=sweep)
+        with pytest.raises(ChromaStorageError, match="undo_limit"):
+            _publish(manager, journal.reserve_media_generation("43", durable_owner), [])
+        # Positive writes run preflight inside the Chroma writer's wrapped callback.
+        with pytest.raises(RuntimeError, match="media_vector_undo_limit") as failure:
+            _proven(manager, journal.reserve_media_generation("43", durable_owner))
+        assert isinstance(failure.value.__cause__, ChromaStorageError)  # nosec B101
+        assert collection.count() == 1025  # nosec B101
+        assert collection.get(limit=1)["documents"] == ["large"]  # nosec B101

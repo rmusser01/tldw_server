@@ -15,6 +15,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import page_size
 from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
@@ -234,13 +235,20 @@ class ChromaDBAdapter(VectorStoreAdapter):
             with manager.storage_access() if canonical else nullcontext():
                 # Preserve not-found errors without invalidating proofs on a rejected request.
                 collection = manager.client.get_collection(name=collection_name)
-                data = collection.get(ids=ids, include=[])
-                existing_ids = set(data.get("ids") or []) if isinstance(data, dict) else set()
-                missing = [vid for vid in ids if vid not in existing_ids]
+                pages = [ids]
+                if canonical and ids:
+                    size = page_size(collection)
+                    pages = [ids[start:start + size] for start in range(0, len(ids), size)]
+                missing: list[str] = []
+                for page in pages:
+                    data = collection.get(ids=page, include=[])
+                    existing_ids = set(data.get("ids") or []) if isinstance(data, dict) else set()
+                    missing.extend(vid for vid in page if vid not in existing_ids)
                 if missing:
                     _raise_missing_vectors(missing)
                 with manager._unverified_write(collection_name, ids) if canonical else nullcontext():
-                    collection.delete(ids=ids)
+                    for page in pages:
+                        collection.delete(ids=page)
             logger.info(f"Deleted {len(ids)} vectors from collection '{collection_name}'")
         except Exception:
             logger.error("Failed to delete ChromaDB vectors")
@@ -248,20 +256,27 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
     def _delete_media(self, media_id: int) -> None:
         """Fence late publication even when the owner has no Chroma index yet."""
-        if self._initialized:
-            manager = self._require_manager()
-            with manager.storage_access():
-                publication.delete_media_generation(manager, media_id)
-            return
+        from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
 
         owner = validate_user_id(self.config.user_id)
-        config = self._embedding_config()
-        with ChromaDBManager.existing_media_writer(owner, config) as writer:
-            if writer is None:
-                publication.fence_absent_media(owner, config, media_id)
-            else:
-                with writer.storage_access():
-                    publication.delete_media_generation(writer, media_id)
+        try:
+            if self._initialized:
+                manager = self._require_manager()
+                owner = str(manager.user_id)
+                with manager.storage_access():
+                    publication.delete_media_generation(manager, media_id)
+                return
+
+            config = self._embedding_config()
+            with ChromaDBManager.existing_media_writer(owner, config) as writer:
+                if writer is None:
+                    publication.fence_absent_media(owner, config, media_id)
+                else:
+                    with writer.storage_access():
+                        publication.delete_media_generation(writer, media_id)
+        finally:
+            # Trash can refill the cache between its initial eviction and settlement.
+            invalidate_rag_caches(None, namespaces=[owner], media_id=media_id)
 
     async def delete_by_filter(self, collection_name: str, filter: dict[str, Any]) -> int:
         """Delete vectors by metadata filter (best-effort) in ChromaDB.
@@ -279,10 +294,17 @@ class ChromaDBAdapter(VectorStoreAdapter):
                 return 0
             manager = self._require_manager()
             if canonical:
+                if not filter:
+                    return 0
                 with manager.storage_access():
                     collection = manager.client.get_collection(name=collection_name)
+                    size = page_size(collection)
                     with manager._unverified_write(collection_name):
-                        collection.delete(where=filter)
+                        # Each deletion shifts the next matching page to offset zero.
+                        while ids := collection.get(where=filter, limit=size, offset=0, include=[])["ids"]:
+                            publication.delete_media_vector_ids(collection, ids)
+                            if collection.get(ids=ids, include=[])["ids"]:
+                                raise RuntimeError("Vector deletion incomplete")
                 return 0
             collection = manager.get_or_create_collection(collection_name)
             delete = getattr(collection, 'delete', None)

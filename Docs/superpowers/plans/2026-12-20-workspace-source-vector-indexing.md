@@ -140,14 +140,20 @@ adapter too. Query changes remain in Task 3.
   Verify before committing. On exceptions and process restart remove all
   attempted IDs, including incorrect metadata, before restoring old rows.
   Do not certify legacy data without independent provenance.
-- [ ] Route explicit deletion and canonical compaction through ordered empty
+- [x] Route explicit deletion and canonical compaction through ordered empty
   publication. Preserve existing-only cleanup, sibling vectors, legacy keys
   and cache invalidation. Check all alternate canonical writes invalidate
   stale proof. Test deletion while a provider call is suspended, repeated
   cleanup, reset, restored/edited source and interrupted settlement.
 - [x] Run green with T/ChromaDB/unit/test_storage_session.py and native
   PostgreSQL snapshot/ownership tests. Inspect proof after process restart.
-- [ ] Commit: `Verify and fence complete Media vector generations`.
+- [x] Commit: `Verify and fence complete Media vector generations` (c9c3c133281);
+  adapter deletion follow-up in 45c3556482c.
+
+The unversioned writer in A/core/Embeddings/media_embeddings.py already
+uses the guarded manager's store_in_chroma. Keep invalidation there rather
+than duplicating it at the caller. The compactor suite exercises this path
+with replace_media=False, checking both affected and sibling proof.
 
 ### Task 3: Bind query embedding to search (finding 5)
 

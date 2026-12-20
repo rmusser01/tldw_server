@@ -129,6 +129,77 @@ async def test_delete_fences_suspended_publication(monkeypatch, sweep, existing)
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("postgres", [False, pytest.param(True, marks=pytest.mark.postgres)], ids=["sqlite", "pg"])
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "absent"])
+async def test_redelete_fences_work_reserved_after_restore(request, monkeypatch, postgres, existing):
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    config = media_embeddings._user_embedding_config()
+    if postgres:
+        backend = request.getfixturevalue("pg_restricted_backend")
+        monkeypatch.setattr(vc, "managed_media_database", partial(managed_media_database, backend=backend))
+    path = DatabasePaths.get_media_db_path(_OWNER)
+    with scoped_context(user_id=71), vc.managed_media_database(client_id=_OWNER, db_path=str(path)) as db:
+        mid = _add(db, "restored")
+        if existing:
+            with closing(_manager()) as manager:
+                _seed(manager, _SHARED, [mid])
+        assert db.soft_delete_media(mid)
+        assert await vc.compact_once(_OWNER) == int(existing)
+        # Simulate a restore of a soft-deleted row (not the separate trash flag).
+        with scoped_context(user_id=71, is_admin=True):
+            db.execute_query(
+                "UPDATE Media SET deleted = ?, version = version + 1 WHERE id = ? AND owner_user_id = ?",
+                (False, mid, 71), commit=True,
+            )
+        assert db.get_media_by_id(mid)
+        delayed = journal.reserve_media_generation(_OWNER, config)
+        assert db.soft_delete_media(mid)
+        with scoped_context(user_id=71, is_admin=True):
+            deleted = db.get_media_by_id(mid, include_deleted=True)
+        assert vc.list_media_vector_tombstones(
+            db, owner_id=71, after_id=0, limit=1, include_revisions=True
+        ) == [(mid, f"{deleted['uuid']}:{deleted['version']}")]
+        assert await vc.compact_once(_OWNER) == 0
+        later = journal.reserve_media_generation(_OWNER, config)
+        assert await vc.compact_once(_OWNER) == 0
+        with journal.media_status_current(_OWNER, config, mid, later) as superseded:
+            assert superseded is None
+    if not existing:
+        assert not DatabasePaths.resolve_user_chroma_directory(_OWNER).exists()
+    with closing(_manager()) as manager, pytest.raises(journal.MediaGenerationSuperseded):
+        assert manager.is_persistent
+        manager.publish_media_vectors(
+            mid, delayed, texts=["late"], embeddings=[[1.0, 0.0]], model="fixture",
+            metadatas=[{"media_id": str(mid)}],
+        )
+
+
+@pytest.mark.unit
+async def test_legacy_cleanup_respects_lower_native_limit(monkeypatch):
+    with _media() as db:
+        mid = _add(db, "legacy-pages")
+        assert db.soft_delete_media(mid)
+    with closing(_manager()) as manager:
+        legacy = manager.get_or_create_collection(f"user_71_media_{mid}")
+        legacy.upsert(
+            ids=[f"row-{i}" for i in range(5)], documents=["legacy"] * 5,
+            embeddings=[[1.0, 0.0]] * 5, metadatas=[{"media_id": str(mid)}] * 5,
+        )
+        monkeypatch.setattr(legacy, "max_batch_size", 2, raising=False)
+        batches = []
+        delete = legacy.delete
+
+        def bounded_delete(*, ids):
+            batches.append(len(ids))
+            delete(ids=ids)
+
+        monkeypatch.setattr(legacy, "delete", bounded_delete)
+        assert await vc.compact_once(_OWNER) == 1
+        assert batches == [2, 2, 1]
+        assert legacy.count() == 0
+
+
+@pytest.mark.integration
 async def test_alternate_write_retires_only_affected_proof_and_cache_then_reset_clears_all(monkeypatch):
     from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorProvenance
     from tldw_Server_API.app.core.RAG.rag_service import cache_invalidation
@@ -152,9 +223,21 @@ async def test_alternate_write_retires_only_affected_proof_and_cache_then_reset_
     def record(current_user, *, namespaces, media_id=None):
         invalidated.append((namespaces, media_id))
 
+    async def embed(**kwargs):
+        return [[0.0, 1.0]]
+
     monkeypatch.setattr(cache_invalidation, "invalidate_rag_caches", record)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", embed)
+    monkeypatch.setattr(
+        media_embeddings, "chunk_media_content",
+        lambda *_: [{"text": "new", "index": 0, "start": 0, "end": 3}],
+    )
+    result = await media_embeddings.generate_embeddings_for_media(
+        1, {"media_item": {}, "content": "new"}, "fixture", "openai", 10, 0, _OWNER, replace_media=False
+    )
+    assert result["status"] == "success"
     with closing(_manager()) as manager:
-        manager.store_in_chroma(_SHARED, ["new"], [[0.0, 1.0]], ["media_1_chunk_0"], [{"media_id": "1"}])
+        assert manager.get_collection(_SHARED).get(ids=["media_1_chunk_0"])["documents"] == ["new"]
     assert set(journal.read_proofs(_OWNER, [1, 2], config=config)) == {2}
     assert invalidated == [([_OWNER], 1)]
     with closing(_manager()) as manager:
@@ -330,8 +413,8 @@ async def test_managed_pages_bound_work_and_count_shared_collection_once(monkeyp
 
     def tracked_page(*args, **kwargs):
         page = read(*args, **kwargs)
-        if kwargs["limit"] != 1:
-            pages.append(page)
+        if kwargs.get("include_revisions"):
+            pages.append([mid for mid, _ in page])
         return page
 
     @contextmanager

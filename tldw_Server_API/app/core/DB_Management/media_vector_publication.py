@@ -125,6 +125,7 @@ def _upgrade(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE pending ADD COLUMN prior_count INTEGER NOT NULL")
         db.execute("ALTER TABLE published ADD COLUMN fingerprint TEXT")
         db.execute("ALTER TABLE published ADD COLUMN tombstone INTEGER NOT NULL DEFAULT 0")
+        db.execute("ALTER TABLE published ADD COLUMN deletion_revision TEXT")
         db.execute("CREATE TABLE media_vector_proof(media INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         db.execute("CREATE TABLE abandoned(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL)")
         # A newer publication can replace live proof before Jobs observes the commit.
@@ -160,16 +161,22 @@ def _target_pages(collection: Any, media_id: int) -> Iterator[dict[str, Any]]:
         offset += len(page["ids"])
 
 
+def _canonical_row(doc: str, vector: Iterable[float], metadata: dict[str, Any]) -> str:
+    """Normalize legacy numeric vectors, preserving JSON types in filter metadata."""
+    return json.dumps([doc, list(map(float, vector)), metadata], sort_keys=True, allow_nan=False)
+
+
 def _rows(page: dict[str, Any]) -> Iterator[tuple[str, str]]:
     for key, doc, vector, metadata in zip(
         page["ids"], page["documents"], page["embeddings"], page["metadatas"], strict=True
     ):
-        yield key, json.dumps([doc, list(map(float, vector)), metadata], sort_keys=True, allow_nan=False)
+        yield key, _canonical_row(doc, vector, metadata)
 
 
 def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -> None:
     """Capture old rows and reject ID collisions before the first native mutation."""
     media_id = candidate.media_id
+    bounded = candidate.provenance is not None or not candidate.texts
     count = size = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -177,7 +184,7 @@ def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -
             for key, data in _rows(page):
                 count += 1
                 size += len(data.encode("utf-8"))
-                if candidate.provenance and (count > 1024 or size > 128 * 1024 * 1024):
+                if bounded and (count > 1024 or size > 128 * 1024 * 1024):
                     raise ChromaStorageError("media_vector_undo_limit", retryable=False)
                 db.execute("INSERT INTO prior VALUES (?,?)", (key, data))
         for ids in _pages(candidate.ids, page_size(target)):
@@ -191,14 +198,16 @@ def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -
 
 
 def _prior_matches(db: sqlite3.Connection, collection: Any, media_id: int, count: int) -> bool:
-    restored = 0
+    restored: set[str] = set()
     for native_page in _target_pages(collection, media_id):
         for key, data in _rows(native_page):
-            old = db.execute("SELECT data FROM prior WHERE id=?", (key,)).fetchone()
-            if not old or json.loads(old[0]) != json.loads(data):
+            if key in restored:
                 return False
-            restored += 1
-    return restored == count
+            old = db.execute("SELECT data FROM prior WHERE id=?", (key,)).fetchone()
+            if not old or _canonical_row(*json.loads(old[0])) != data:
+                return False
+            restored.add(key)
+    return len(restored) == count
 
 
 def _restore(db: sqlite3.Connection, collection: Any, media_id: int) -> None:
@@ -312,14 +321,16 @@ def _commit(
     *,
     tombstone: bool,
     fingerprint: str,
+    deletion_revision: str | None = None,
 ) -> None:
     """Advance the publication head and retire undo in one journal transaction."""
     media_id, generation = candidate.media_id, candidate.generation
     with db:
         db.execute("UPDATE sequence SET value=MAX(value, ?)", (generation,))
         db.execute(
-            "INSERT OR REPLACE INTO published(media, generation, chunks, fingerprint, tombstone) VALUES (?,?,?,?,?)",
-            (media_id, generation, len(candidate.texts), fingerprint, tombstone),
+            "INSERT OR REPLACE INTO published(media, generation, chunks, fingerprint, tombstone, deletion_revision) "
+            "VALUES (?,?,?,?,?,?)",
+            (media_id, generation, len(candidate.texts), fingerprint, tombstone, deletion_revision),
         )
         db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
         if proof and proof.valid:
@@ -349,6 +360,7 @@ def _publish(
     collection: Any,
     *,
     tombstone: bool = False,
+    deletion_revision: str | None = None,
 ) -> VectorProof:
     media_id, generation = candidate.media_id, candidate.generation
     name = media_embedding_collection(candidate.owner)
@@ -411,7 +423,7 @@ def _publish(
         else:
             prepare(collection)
         proof = verify_generation(candidate, collection)
-        _commit(db, candidate, proof, tombstone=tombstone, fingerprint=fingerprint)
+        _commit(db, candidate, proof, tombstone=tombstone, fingerprint=fingerprint, deletion_revision=deletion_revision)
     except BaseException:
         if not armed:
             raise
@@ -541,6 +553,8 @@ def _delete(
     sweep: bool,
     manager: Any = None,
     collection: Any = None,
+    *,
+    deletion_revision: str | None = None,
 ) -> bool:
     """Fence even a provider that has not yet written its first row."""
     present = bool(
@@ -549,16 +563,20 @@ def _delete(
     if (
         sweep
         and not present
-        and db.execute("SELECT 1 FROM published WHERE media=? AND tombstone=1", (media_id,)).fetchone()
+        and deletion_revision
+        and db.execute(
+            "SELECT 1 FROM published WHERE media=? AND tombstone=1 AND deletion_revision=?",
+            (media_id, deletion_revision),
+        ).fetchone()
     ):
         return False
     with db:
         generation = db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0]
     empty = VectorCandidate(owner, media_id, generation, [], [], [], "")
     if collection is None:
-        _commit(db, empty, None, tombstone=True, fingerprint=_fingerprint(empty))
+        _commit(db, empty, None, tombstone=True, fingerprint=_fingerprint(empty), deletion_revision=deletion_revision)
     else:
-        _publish(manager, db, empty, collection, tombstone=True)
+        _publish(manager, db, empty, collection, tombstone=True, deletion_revision=deletion_revision)
     return present
 
 
@@ -571,13 +589,15 @@ def _existing_collection(manager: Any, owner: str) -> Any:
         return None
 
 
-def delete_media_generation(manager: Any, media_id: int, *, sweep: bool = False) -> bool:
+def delete_media_generation(
+    manager: Any, media_id: int, *, sweep: bool = False, deletion_revision: str | None = None
+) -> bool:
     """Order deletion with publication without creating a missing collection."""
     owner = str(manager.user_id)
     with manager.storage_access():
         collection = _existing_collection(manager, owner)
         with manager.media_publication_database() as db:
-            return _delete(db, owner, media_id, sweep, manager, collection)
+            return _delete(db, owner, media_id, sweep, manager, collection, deletion_revision=deletion_revision)
 
 
 @contextmanager
@@ -590,10 +610,12 @@ def _absent_database(owner: str, config: dict[str, Any]) -> Iterator[sqlite3.Con
         yield db
 
 
-def fence_absent_media(user_id: str, config: dict[str, Any], media_id: int, *, sweep: bool = False) -> None:
+def fence_absent_media(
+    user_id: str, config: dict[str, Any], media_id: int, *, sweep: bool = False, deletion_revision: str | None = None
+) -> None:
     """Persist the tombstone only, under the caller's existing_media_writer guard."""
     with _absent_database(user_id, config) as db:
-        _delete(db, user_id, media_id, sweep)
+        _delete(db, user_id, media_id, sweep, deletion_revision=deletion_revision)
 
 
 def _settle(db: sqlite3.Connection, attempt: PublicationAttempt) -> PublicationOutcome:

@@ -8,6 +8,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.RAG.rag_service import cache_invalidation
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import (
     ChromaDBAdapter,
@@ -44,7 +45,15 @@ async def test_trash_fences_older_generation_without_provisioning(owner_config, 
                 [{"media_id": "42"}, {"media_id": "43"}],
             )
     generation = journal.reserve_media_generation(OWNER, owner_config)
+    invalidations = []
+
+    def record_cache(user, *, namespaces, media_id):
+        with journal.media_status_current(OWNER, owner_config, media_id, generation) as settled:
+            invalidations.append((namespaces, media_id, bool(settled)))
+
+    monkeypatch.setattr(cache_invalidation, "invalidate_rag_caches", record_cache)
     await rag_cache.delete_media_vectors(SimpleNamespace(id=71), media_id=42)
+    assert invalidations == [([OWNER], 42, True)]
 
     if store == "absent":
         assert not path.exists()
@@ -63,7 +72,8 @@ async def test_trash_fences_older_generation_without_provisioning(owner_config, 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_exact_delete_runs_off_event_loop(owner_config, monkeypatch):
+@pytest.mark.parametrize("uncertain", [False, True])
+async def test_exact_delete_runs_off_event_loop(owner_config, monkeypatch, uncertain):
     """A live manager must enter and leave the owner session in a worker."""
     adapter = ChromaDBAdapter(VectorStoreConfig(
         store_type=VectorStoreType.CHROMADB, connection_params={}, embedding_dim=2, user_id=OWNER,
@@ -73,14 +83,23 @@ async def test_exact_delete_runs_off_event_loop(owner_config, monkeypatch):
     delete = journal.delete_media_generation
 
     def record_delete(manager, media_id):
-        workers.append(threading.get_ident())
-        return delete(manager, media_id)
+        result = delete(manager, media_id)
+        workers.append(("settled", threading.get_ident()))
+        if uncertain:
+            raise RuntimeError("lost acknowledgement")
+        return result
+
+    def record_cache(user, *, namespaces, media_id):
+        workers.append(("cache", threading.get_ident(), namespaces, media_id))
 
     monkeypatch.setattr(journal, "delete_media_generation", record_delete)
+    monkeypatch.setattr(cache_invalidation, "invalidate_rag_caches", record_cache)
     await adapter.initialize()
     with adapter.manager as manager:
         assert await adapter.delete_by_filter(SHARED, {"media_id": "42"}) == 0
-        assert len(workers) == 1 and workers[0] != loop_thread
+        worker = workers[0][1]
+        assert worker != loop_thread
+        assert workers == [("settled", worker), ("cache", worker, [OWNER], 42)]
         with pytest.raises(KeyError):
             manager.get_collection(SHARED)
 
@@ -117,6 +136,67 @@ async def test_raw_canonical_delete_requires_invalidation_before_write(owner_con
                     await adapter.delete_collection(SHARED)
         assert seen == [(OWNER, {42} if mutation == "ids" else None)]
         assert manager.get_collection(SHARED).get()["ids"] == [key]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mutation", ["ids", "filter", "missing", "stalled"])
+@pytest.mark.parametrize("native_limit", [256, 32])
+async def test_canonical_delete_pages(owner_config, monkeypatch, mutation, native_limit):
+    """Enforce native bounds, validation before mutation, and offset-zero progress."""
+    adapter = ChromaDBAdapter(VectorStoreConfig(
+        store_type=VectorStoreType.CHROMADB, connection_params={}, embedding_dim=2, user_id=OWNER,
+    ))
+    await adapter.initialize()
+    with adapter.manager as manager:
+        collection = manager.get_or_create_collection(SHARED)
+        ids = [f"media_42_chunk_{i}" for i in range(129)]
+        collection.upsert(
+            ids=ids + ["sibling"], embeddings=[[1.0, 0.0]] * 130,
+            metadatas=[{"kind": "remove"}] * 129 + [{"kind": "keep"}],
+        )
+        monkeypatch.setattr(manager.client, "get_collection", lambda name: collection)
+        monkeypatch.setattr(manager.client, "get_max_batch_size", lambda: native_limit)
+        get, delete = collection.get, collection.delete
+        reads, writes, retired = [], [], []
+        size = min(128, native_limit)
+
+        def read_page(**kwargs):
+            if "ids" in kwargs:
+                reads.append(len(kwargs["ids"]))
+            else:
+                reads.append(kwargs.get("limit"))
+                if kwargs.get("offset", 0) != 0 or len(reads) > 20:
+                    pytest.fail("filter did not drain from offset zero")
+            return get(**kwargs)
+
+        def delete_page(**kwargs):
+            writes.append(len(kwargs.get("ids", [])))
+            if mutation != "stalled":
+                return delete(**kwargs)
+
+        monkeypatch.setattr(collection, "get", read_page)
+        monkeypatch.setattr(collection, "delete", delete_page)
+        monkeypatch.setattr(journal, "invalidate_media_proofs", lambda manager, affected: retired.append(affected))
+        if mutation == "missing":
+            with pytest.raises(ChromaDBVectorsNotFoundError) as exc:
+                await adapter.delete_vectors(SHARED, ["first", *ids, "last"])
+            assert exc.value.missing == ["first", "last"]
+            assert not retired and not writes
+        elif mutation == "ids":
+            await adapter.delete_vectors(SHARED, ids)
+        else:
+            assert await adapter.delete_by_filter(SHARED, {"kind": "remove"}) == 0
+
+        assert reads and all(0 < count <= size for count in reads)
+        if mutation == "stalled":
+            assert writes == [size]
+        if mutation in ("ids", "filter"):
+            assert retired == [{42} if mutation == "ids" else None]
+            assert writes == [size] * (129 // size) + [1]
+            assert get(include=[])["ids"] == ["sibling"]
+        else:
+            assert collection.count() == 130
 
 
 def test_chromadb_delete_by_filter_stub(monkeypatch):

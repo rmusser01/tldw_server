@@ -113,7 +113,7 @@ def _validate_provenance(candidate: VectorCandidate, facts: VectorProvenance) ->
         or candidate.generation < 1
         or type(facts.resource_authority) is not int
         or facts.resource_authority < 1
-        or len(candidate.texts) > 1024
+        or not 1 <= len(candidate.texts) <= 1024
         or len(facts.chunk_ids) != len(candidate.texts)
         or not all(isinstance(key, str) and key.strip() for key in facts.chunk_ids)
         or len(set(facts.chunk_ids)) != len(facts.chunk_ids)

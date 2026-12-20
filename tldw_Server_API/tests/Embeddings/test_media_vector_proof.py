@@ -8,6 +8,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management import media_vector_proof as proof
 from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import read_proofs, reserve_media_generation
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 
 
@@ -84,14 +85,49 @@ def _store(collection, candidate):
 
 
 def test_legacy_and_empty_do_not_certify(collection):
-    for legacy in (True, False):
-        assert not proof.verify_generation(_candidate(0, legacy=legacy), collection).valid
+    assert not proof.verify_generation(_candidate(0, legacy=True), collection).valid
+    with pytest.raises(ValueError, match="media_vector_candidate_invalid"):
+        proof.verify_generation(_candidate(0), collection)
     candidate = _candidate(1025, legacy=True)
     _store(collection, candidate)
     result = proof.verify_generation(candidate, collection)
     assert not result.valid and result.chunks == 1025
     with pytest.raises(ChromaStorageError):
         proof.verify_generation(_candidate(0, legacy=True), collection)
+
+
+def test_empty_proven_publication_preserves_previous_generation(tmp_path, monkeypatch):
+    """An empty workspace result is not authorization to delete a verified generation."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    config = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
+    original = replace(_candidate(1), generation=reserve_media_generation("43", config))
+    with ChromaDBManager("43", config) as manager:
+        receipt = manager.publish_media_vectors(
+            original.media_id,
+            original.generation,
+            texts=original.texts,
+            embeddings=original.embeddings,
+            metadatas=original.metadatas,
+            model=original.model,
+            provenance=original.provenance,
+        )
+        assert receipt.valid
+        newer = reserve_media_generation("43", config)
+        with pytest.raises(ValueError, match="media_vector_candidate_invalid"):
+            manager.publish_media_vectors(
+                original.media_id,
+                newer,
+                texts=[],
+                embeddings=[],
+                metadatas=[],
+                model=original.model,
+                provenance=_candidate(0).provenance,
+            )
+
+    assert read_proofs("43", [original.media_id], config=config) == {original.media_id: receipt}
+    with ChromaDBManager("43", config) as manager, manager.storage_access():
+        collection = manager.get_collection("user_43_media_embeddings")
+        assert proof.verify_generation(original, collection).valid
 
 
 @pytest.mark.parametrize("fault", ["wrong_media", "missing", "extra", "text", "metadata", "zero"])
