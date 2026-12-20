@@ -929,3 +929,35 @@ def test_table_locator_keeps_attached_definition_without_borrowing_the_next_note
     pages = [{"start_char": 0, "end_char": len(content)}]
     assert _named_table("Read Table 5", content, pages, 3200) == (0, len(wanted))
     assert _named_table("Read Table 5", content, pages, len(wanted) - 1) == (0, len(table))
+
+
+@pytest.mark.parametrize("locator", ["caption", "row"])
+def test_table_notes_bridge_local_keys_only_on_complete_matching_lines(locator):
+    """Keep the exact stored span including intervening symbols, even with repeated page markers."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table, _table_neighbors
+
+    table = "# Table 8. Depot loads\n|Dock|Kg|\n|---|---|\n|Port<sup>2,4</sup>|24|"
+    first = table + "\n\n(X) Withheld.\n\n2 Includes packaging."
+    wanted = first + "\n> (Z) Less than half a unit.\n4 Dry weight."
+    content = wanted + "\n\n## Table 9\n\n2 Different definition."
+    pages = [{"start_char": 0, "end_char": len(content)}]
+    if locator == "row":
+        row = table.index("|Port")
+        start, end = _table_neighbors(content, row, len(table), 0, len(content), pages, 800)
+        assert content[start:end] == wanted[wanted.index("|Dock"):]
+    else:
+        assert _named_table("Explain Table 8.", content, pages, 800) == (0, len(wanted))
+        assert _named_table("Explain Table 8.", content, pages, len(wanted) - 1) == (0, len(first))
+        pages[0]["end_char"] = len(first)
+        assert _named_table("Explain Table 8.", content, pages, 800) == (0, len(first))
+
+
+@pytest.mark.parametrize("gap", ["Another measurement.", "# Legend", "|Next|Table|\n|---|---|", "5 Other note.",
+                                 "(b) Another section", "(X) Hidden.\n" * 4, "(N) Unknown.\n\nOther text"])
+def test_table_notes_do_not_cross_unrelated_material(gap):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    table = "# Table 8\n|Dock|Kg|\n|---|---|\n|Port<sup>2</sup>|24|"
+    content = table + "\n" + gap + "\n2 Wrong section."
+    pages = [{"start_char": 0, "end_char": len(content)}]
+    assert _named_table("Explain Table 8.", content, pages, 800) == (0, len(table))

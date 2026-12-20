@@ -7,6 +7,8 @@ from os import PathLike
 import pymupdf
 from loguru import logger
 
+from tldw_Server_API.app.core.Media.table_notes import MAX_TABLE_LEGENDS, is_table_legend
+
 _DEFINITION = re.compile(r"^[ \t]*(?:>[ \t]*)?(\d{1,3})[ \t]*(?=[A-Z])", re.MULTILINE)
 
 
@@ -36,15 +38,24 @@ def _restore_cells(text: str, prefixes: dict[str, str]) -> str:
     lines = text.splitlines(keepends=True)
     counts = Counter(cell.strip() for line in lines if line.startswith("|") for cell in line.split("|")[1:-1])
     notes: set[str] = set()
+    legends = 0
     in_table = False
     for i in reversed(range(len(lines))):
         line = lines[i]
         if not line.startswith("|") or not line.rstrip().endswith("|"):
-            if in_table or (line.strip() and not _DEFINITION.match(line)):
+            if in_table:
                 notes.clear()
+                legends = 0
             in_table = False
             if match := _DEFINITION.match(line):
                 notes.add(match[1])
+                legends = 0
+            elif line.strip():
+                if legends < MAX_TABLE_LEGENDS and is_table_legend(line):
+                    legends += 1
+                else:
+                    notes.clear()
+                    legends = 0
             continue
         in_table = True
         cells = line.split("|")

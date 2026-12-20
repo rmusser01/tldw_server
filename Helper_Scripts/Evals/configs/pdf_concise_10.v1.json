@@ -1,0 +1,258 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "acreage",
+      "url": "https://release.nass.usda.gov/reports/acrg0625.pdf",
+      "source_sha256": "ee1fa65c65d0402475d742ebcc96aa7a91fbdbe8941842a229eb1fdfdf2e1281",
+      "pdf_pages": 47,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the Corn Area Planted for All Purposes and Harvested for Grain table, compare the US totals for 2024 and 2025 for both measures. Give units and explain (NA) and numbered notes 1 and 2. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "8a8677a10492092cc97b5c9f23bf80362c566466b14ec7dc1c0086b25b58dee8"
+            }
+          ],
+          "expected_source_facts": [
+            "In thousand acres, planted 90,594 in 2024 and 95,203 in 2025. Harvested for grain 82,896 and 86,774 respectively.",
+            "NA means not available. Note 1 marks the 2025 harvest as forecast. Note 2 means grain harvest area was not estimated."
+          ],
+          "evidence_anchors": [
+            "90,594",
+            "95,203",
+            "82,896",
+            "86,774",
+            "Forecasted",
+            "not estimated"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the opening US corn, soybean and all wheat planting estimates for a general reader in 110–160 words. Compare 2025 acreage with 2024 for each crop. Include what the report expects across states for corn and soybeans. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "f9d3945a403e0a7820d2caafb311cd8834c0e3f08510e1bd36f990e88f2fb83d"
+            }
+          ],
+          "expected_source_facts": [
+            "Corn 95.2 million acres up 5%, up or unchanged in 41 of 48 estimating states.",
+            "Soybeans 83.4 million down 4%, down or unchanged in 25 of 29 states. All wheat 45.5 million down 1%."
+          ],
+          "evidence_anchors": [
+            "95.2",
+            "83.4",
+            "45.5",
+            "41 of the 48",
+            "25 of the 29"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "brief",
+      "url": "https://www.cdc.gov/nchs/data/databriefs/db557.pdf",
+      "source_sha256": "8f540c925fbf8f7933de95ef31a45b7bf41d860044fc9067d299b11d066429e0",
+      "pdf_pages": 12,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "In the data table for Figure 2, compare the percentage who ever had cancer in large central metropolitan and nonmetropolitan areas among adults age 65 and older. Give both 95% confidence intervals and explain notes 2 and 3. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 9,
+              "extracted_page_sha256": "602c28020aa4e7baba9056a98cd019c880b87b62401c65833a39a19a91a6214c"
+            }
+          ],
+          "expected_source_facts": [
+            "Large central 24.6% (22.7–26.6) and nonmetropolitan 27.4% (25.6–29.3).",
+            "The large central estimate differs significantly from medium and small metropolitan (2) and nonmetropolitan (3) at p < 0.05."
+          ],
+          "evidence_anchors": [
+            "24.6",
+            "27.4",
+            "25.6",
+            "22.7",
+            "medium and small",
+            "Significantly different"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the Key findings on chronic conditions and urbanization for a general reader in 110–160 words. Describe all four conditions and distinguish the age groups covered by the comparisons. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "b19dcb1be6749008ad2cde0d685531e98b1b7bfd6a85bd4a4d62dc22bbbbbd42"
+            }
+          ],
+          "expected_source_facts": [
+            "For adults 45 and older and those 45–64, nonmetropolitan prevalence of heart disease was highest and stroke higher than each metro group. Cancer was lowest in large central metros.",
+            "COPD prevalence was highest in nonmetropolitan areas across all age groups."
+          ],
+          "evidence_anchors": [
+            "Heart disease",
+            "Cancer prevalence",
+            "COPD",
+            "Stroke prevalence",
+            "all age groups"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "science",
+      "url": "https://pubs.usgs.gov/gip/247/gip247.pdf",
+      "source_sha256": "48011deb0a43b4f5583d795bfebfed4ecd997c5899f078ec0f40b5394ffbba96",
+      "pdf_pages": 1,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the numbers of subnetworks and wells for domestic supply depth, shallow agricultural groundwater and shallow urban groundwater in the national network. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "3657302890ac209c69879e6406eead232aef1b3dcc917471476ff0c270c1de05"
+            }
+          ],
+          "expected_source_facts": [
+            "Domestic supply depth 33 subnetworks and 848 wells, agricultural 29 and 733, urban 19 and 533."
+          ],
+          "evidence_anchors": [
+            "33 subnetworks",
+            "29 subnetworks",
+            "19 subnetworks",
+            "848",
+            "733",
+            "533"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the National Water Quality Network for groundwater in 110–160 words for a general reader. Explain its purpose, sampling schedule, network size and the kinds and depths of wells studied. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "3657302890ac209c69879e6406eead232aef1b3dcc917471476ff0c270c1de05"
+            }
+          ],
+          "expected_source_facts": [
+            "Track trends and assess emerging contaminants. 81 subnetworks sampled on a decadal scale, eight sampled each year. 2,114 wells, 20–30 per subnetwork.",
+            "Domestic supply wells or shallow groundwater 20–50 feet deep under urban or agricultural land."
+          ],
+          "evidence_anchors": [
+            "81",
+            "eight",
+            "2,114",
+            "20–30",
+            "20–50",
+            "emerging contaminants"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flight",
+      "url": "https://www.ntsb.gov/Advocacy/safety-alerts/Documents/SA-071.pdf",
+      "source_sha256": "e8ee4fa771807394458ea1004b5473a81a9223534f27e10a24fa893da2bf0cfd",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the Luscombe 8A and Piper PA-32 intersection takeoffs. How much runway did each give up, what happened after partial engine power loss, and what does the alert say about the Piper's straight-ahead option? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "f537a2262c6943004fad8235cf59e0ed7eaf3df225a8863e8b789741667b5338"
+            }
+          ],
+          "expected_source_facts": [
+            "Luscombe gave up nearly 700 ft. With little runway and obstacles ahead the instructor tried to turn toward the ramp, stalled and crashed.",
+            "Piper gave up 3,150 ft and stalled trying to return. The extra runway likely would have allowed a straight-ahead landing."
+          ],
+          "evidence_anchors": [
+            "700",
+            "ramp",
+            "3,150",
+            "straight-ahead",
+            "likely"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize the alert’s intersection takeoff advice in 110–160 words for a general reader. Cover planning, performance, emergency briefing, full runway use, and what to communicate if departing from an intersection. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "5dda57ad9eae236c92c12ebe799cd941920a63d6284443b4dfdf975ba1b906c7"
+            }
+          ],
+          "expected_source_facts": [
+            "Allow preparation and taxi time, check performance under actual conditions and brief emergencies.",
+            "Normally use all runway. A pilot may decline an offer. Tell traffic via local procedures about intent, position and planned departure."
+          ],
+          "evidence_anchors": [
+            "time pressure",
+            "density altitude",
+            "emergency situations",
+            "position",
+            "all available"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storm",
+      "url": "https://www.nhc.noaa.gov/data/tcr/AL092024_Helene.pdf",
+      "source_sha256": "1c26d49eb1c57032c2297c064038a6cb8363660ef044175eb0c72017f417c2cb",
+      "pdf_pages": 107,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare Helene's intensity and location at 1800 UTC on September 26 and six hours later. When and where did it make landfall, and what was its category then? Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "f7d34670ae35e2471aa478f82563a35d5cb4f29a2d6fe7c4108e0af4ae1d3323"
+            }
+          ],
+          "expected_source_facts": [
+            "105 kt about 150 nautical miles west-southwest of Tampa. Six hours later peak 120 kt about 80 nautical miles south-southwest of the Florida Big Bend coast.",
+            "Category 4 around 0310 UTC September 27 about 10 nautical miles southwest of Perry, Florida."
+          ],
+          "evidence_anchors": [
+            "105",
+            "120",
+            "0310",
+            "Perry",
+            "Tampa"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Summarize Helene's changes over the Gulf through Florida landfall for a general reader in 110–160 words. Explain the pause in strengthening, wind field expansion, rapid intensification and speed of movement at landfall. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "f7d34670ae35e2471aa478f82563a35d5cb4f29a2d6fe7c4108e0af4ae1d3323"
+            }
+          ],
+          "expected_source_facts": [
+            "A secondary wind maximum caused the pause as tropical storm winds extended as far as 360 nautical miles to the northeast.",
+            "The outer maximum contracted and inner core became better defined over warm water. Helene accelerated and moved north-northeast at 27 kt at landfall."
+          ],
+          "evidence_anchors": [
+            "secondary wind maximum",
+            "360",
+            "inner core",
+            "warm Gulf",
+            "27 kt"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     managed_media_database,
 )
 from tldw_Server_API.app.core.Media.page_provenance import page_map_for_content, page_spans_for_range
+from tldw_Server_API.app.core.Media.table_notes import MAX_TABLE_LEGENDS, is_table_legend
 
 from .types import DataSource, Document
 
@@ -189,20 +190,34 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
         cursor = boundary + 1
     if len(row_ends) < 3:
         return None
-    end = row_ends[-1]
+    return start, _table_note_end(content, start, row_ends[-1], stop)
+
+
+def _table_note_end(content: str, start: int, end: int, stop: int) -> int:
+    """Commit intervening keys only with a complete referenced definition inside the window."""
     references = {n for ref in _NOTE_REF.finditer(content, start, end) for n in re.findall(r"\d+", ref[1])}
-    # Definitions attached to this table have local numbering. Stop at any intervening text.
-    while references:
-        note = _TABLE_NOTE.match(content, end, min(len(content), stop + 1))
-        if not note or note[2] not in references or note.end() > stop:
+    cursor = end
+    legends = 0
+    while references and cursor < stop:
+        note = _TABLE_NOTE.match(content, cursor, stop + 1)
+        if note:
+            if note[2] not in references or note.end() > stop:
+                break
+            if note.end() < len(content) and content[note.end()] != "\n":
+                break
+            references.remove(note[2])
+            cursor = end = note.end()
+            legends = 0
+            continue
+        key = _TABLE_KEY_LINE.match(content, cursor, stop)
+        if not key or legends >= MAX_TABLE_LEGENDS or not is_table_legend(key[1]):
             break
-        if note.end() < len(content) and content[note.end()] != "\n":
-            break
-        end = note.end()
-        references.remove(note[2])
-    return start, end
+        cursor = key.end()
+        legends += 1
+    return end
 
 
+_TABLE_KEY_LINE = re.compile(r"\n{1,2}([^|\n]{1,100})(?=\n)")
 _TABLE_NOTE = re.compile(
     r"\n{1,2}(?:>[ \t]*)?(<sup>)?(\d{1,3})(?(1)</sup>)[ \t]*[A-Z][^|\n]{1,1399}(?=\n|\Z)"
 )
@@ -462,7 +477,7 @@ def _table_neighbors(content: str, start: int, end: int, lower: int, upper: int,
         if not row(line) or separator(following) or (separator(line) and right != end):
             break
         right = pos
-    return left, right
+    return left, _table_note_end(content, left, right, upper)
 
 
 def _context_terms(query: str) -> set[str]:

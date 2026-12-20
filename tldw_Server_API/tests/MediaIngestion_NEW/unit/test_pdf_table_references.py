@@ -67,3 +67,16 @@ def test_repaired_reference_precedes_page_offsets_and_document_hash(tmp_path, mo
     assert "<sup>1</sup>45" in text[first["start_char"]:first["end_char"]]
     assert text[second["start_char"]:second["end_char"]] == "Other admissions"
     assert metadata["page_map_content_hash"] == hashlib.sha256(text.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(("gap", "expected"), [
+    ("(W) Withheld.", True), ("> (S) Suppressed.\n\n(Z) Negligible.", True),
+    ("(A) Findings for another group", False), ("(N) Unavailable.\n" * 4, False),
+    ("(N) Unavailable.\n\n### Another section", False),
+])
+def test_raised_cell_needs_a_local_definition_across_legend_lines(gap, expected):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.pdf_table_references import _restore_cells
+
+    source = f"|Plant|Units|\n|---|---|\n|East|271|\n\n{gap}\n\n2 Includes spare parts."
+    result = _restore_cells(source, {"271": "2"})
+    assert result == (source.replace("271", "<sup>2</sup>71") if expected else source)

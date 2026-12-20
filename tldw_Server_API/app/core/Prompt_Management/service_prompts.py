@@ -97,7 +97,7 @@ FOCUSED_QA_COVERAGE = (
     "with the full explanation. Keep additional passages needed for context or disagreement. "
     "An organization and its members have distinct powers. Keep the exact actor allowed to act. "
     "Retain verbs such as 'attempts' or 'should' without implying success. "
-    "Plan one row per actor per independent action relevant to the question. An actor can need several rows. "
+    "Privately check one row per actor per independent action needed for the question. An actor can need several rows. "
     "Distinguish the speaker, decision maker and implementer. "
     "Name each responsible actor in the answer itself. Excluding an actor never names a replacement. "
     "Bind one verb and its own object to its actor, population, condition and source ID. "

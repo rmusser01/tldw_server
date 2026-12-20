@@ -198,3 +198,14 @@ def test_coverage_check_uses_only_relevant_structural_ids_and_never_quoted_instr
     assert all(word not in check for word in ("P1", "P6", "stray", "guild", "staff"))
     assert not focused_coverage_check("Give the departure time.", sources)
     assert not focused_coverage_check("Compare plans.", sources[:1])
+
+
+@pytest.mark.parametrize("detail", ["", " in 400–500 words", " in detail", " in six paragraphs"])
+def test_comparison_budget_is_a_default_and_actions_are_checked_privately(detail):
+    question = f"Compare how the two depots manage supplies{detail}."
+    source = "The eastern depot must log all orders and must inspect all deliveries."
+    prompt, _ = build_section_extraction_prompt("Stores", question, source, focused_qa=True)
+    assert ("short paragraph per side" in prompt) == (not detail)
+    assert "same actor" in prompt and "same support" in prompt
+    assert "each independent action its own cited sentence" not in prompt
+    assert "one row per actor per independent action" in prompt

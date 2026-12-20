@@ -164,3 +164,27 @@ def test_pronoun_cannot_be_hidden_by_shortening_the_subject(actor):
     source = {"P1": "Applicants meet a panel. Their proposals require approval."}
     row = dict(ROW, actor=actor, action="require approval", condition="")
     assert evidence_plan(json.dumps({"claims": [row]}), source) == []
+
+
+@given(low=st.integers(60, 200), delta=st.integers(32, 95))
+def test_both_brief_writers_get_a_feasible_prose_budget_independent_of_outline_size(low, delta):
+    """The planned sentence totals must fit the prose field before adding citations."""
+    import re
+
+    high = low + delta
+    question = f"Summarize tenant eligibility in {low} to {high} words."
+    for prompt in (candidate_prompt(question, [ROW] * 8, SOURCE),
+                   correction_prompt(question, "A draft [P1].", SOURCE, [])):
+        assert f"{low}–{high} prose words" in prompt
+        match = re.search(r"Plan (\d+) sentences of (\d+)–(\d+)", prompt)
+        assert match
+        count, minimum, maximum = map(int, match.groups())
+        assert low <= minimum * count <= maximum * count < high
+        assert "citation" in prompt and "count" in prompt
+    assert "optional" in candidate_prompt(question, [ROW] * 8, SOURCE)
+
+
+def test_writer_respects_sentence_count_and_ambiguous_length():
+    for request in ("in two sentences, 70–110 words", "in 50–70 words or 100–120 words"):
+        prompt = candidate_prompt(f"Summarize the rules {request}.", [ROW], SOURCE)
+        assert "Plan " not in prompt
