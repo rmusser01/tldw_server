@@ -404,6 +404,29 @@ def test_invalid_provider_result_is_never_saved_as_roleplay_text(resume_api, mon
     assert db.count_messages_for_conversation(cid) == 3
 
 
+def test_inventory_outage_refuses_resume_without_saving_a_reply(resume_api, monkeypatch) -> None:
+    """A temporary model-list outage is retryable and exposes no upstream details."""
+    from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
+    from tldw_Server_API.app.core.Chat.streaming_utils import PROVIDER_STREAM_ERROR_MESSAGES
+
+    client, db, cid, headers = resume_api
+    body = generation_request(client, db, cid, headers)
+    code = "provider_model_inventory_unavailable"
+
+    def unavailable(**_kwargs: object) -> None:
+        """Simulate discovery failing before dispatch."""
+        raise ChatConfigurationError("private upstream details", error_code=code)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", unavailable)
+    response = client.post(f"/api/v1/chats/{cid}/complete-v2", headers=headers, json=body)
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == {
+        "error": {"code": code, "type": code, "message": PROVIDER_STREAM_ERROR_MESSAGES[code]},
+    }
+    assert db.get_message_by_id("resume-assistant") is None
+    assert db.count_messages_for_conversation(cid) == 3
+
+
 @pytest.mark.parametrize("action", ["block", "warn"])
 def test_frozen_lore_obeys_current_segment_cost_policy(resume_api, monkeypatch, action):
     from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
