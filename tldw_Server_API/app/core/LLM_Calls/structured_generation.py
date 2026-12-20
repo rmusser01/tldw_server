@@ -99,7 +99,7 @@ def _supported_response_formats(
         if isinstance(value, (list, tuple, set)):
             if formats is None:
                 formats = set()
-            formats.update(str(item).strip().lower() for item in value)
+            formats.update(str(item).strip().lower() for item in value if str(item).strip())
     if formats is not None:
         return formats
 
@@ -115,9 +115,15 @@ def _supported_response_formats(
 
     # A single boolean speaks only for its own mode. Generic JSON support
     # never implies native schemas, even on a provider that supports both.
+    # Model-catalog ``json_mode: False`` entries are conservative placeholders
+    # on non-OpenAI providers whose adapters support ``json_object``, so only
+    # adapter capabilities or explicit ``supports_json_object`` deny object mode.
     schema_support = capabilities.get("supports_json_schema", model_caps.get("supports_json_schema"))
+    model_object_support = model_caps.get("supports_json_object")
+    if model_object_support is None and model_caps.get("json_mode") is True:
+        model_object_support = True
     object_support = capabilities.get(
-        "supports_json_object", capabilities.get("json_mode", model_caps.get("json_mode"))
+        "supports_json_object", capabilities.get("json_mode", model_object_support)
     )
     supported = set()
     if schema_support is True:

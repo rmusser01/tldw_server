@@ -180,3 +180,56 @@ def test_partial_adapter_flags_only_constrain_declared_modes(caps: dict[str, boo
         provider_capabilities=caps,
     )
     assert result is not None and result["type"] == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("google", "gemini-2.5-pro"),
+        ("mistral", "mistral-large-latest"),
+        ("groq", "llama-3.3-70b-versatile"),
+        ("ollama", "llama3.2"),
+    ],
+)
+def test_catalog_placeholder_json_mode_false_does_not_block_json_capable_providers(
+    provider: str, model: str
+) -> None:
+    object_decision = negotiate_structured_response_mode(
+        provider=provider,
+        model=model,
+        requested={"type": "json_object"},
+        allowed_fields={"response_format"},
+    )
+    assert object_decision.mode_used == "json_object"
+    assert object_decision.fallback_used is False
+
+    schema_decision = negotiate_structured_response_mode(
+        provider=provider,
+        model=model,
+        requested={"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+        allowed_fields={"response_format"},
+    )
+    assert schema_decision.mode_used == "json_object"
+    assert schema_decision.fallback_used is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6", None])
+@pytest.mark.parametrize(
+    "requested",
+    [
+        {"type": "json_object"},
+        {"type": "json_schema", "json_schema": {"name": "answer", "schema": {"type": "object"}}},
+    ],
+)
+def test_anthropic_rejects_structured_modes_for_all_models(
+    model: str | None, requested: dict
+) -> None:
+    with pytest.raises(StructuredGenerationCapabilityError):
+        negotiate_structured_response_mode(
+            provider="anthropic",
+            model=model,
+            requested=requested,
+            allowed_fields={"response_format"},
+        )

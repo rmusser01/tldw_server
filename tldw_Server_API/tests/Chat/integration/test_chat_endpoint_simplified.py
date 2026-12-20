@@ -1353,6 +1353,7 @@ def test_configured_model_negotiates_schema_at_adapter_transport(
         assert metadata["validated_payload"] == {"answer": "ok"}
 
 
+@pytest.mark.parametrize("model", ["claude-sonnet-4-5", "claude-sonnet-4-6", None])
 @pytest.mark.parametrize(
     "response_format",
     [
@@ -1361,22 +1362,27 @@ def test_configured_model_negotiates_schema_at_adapter_transport(
     ],
 )
 def test_unsupported_structured_mode_is_rejected_before_dispatch(
-    authenticated_client: TestClient, setup_dependencies: None, response_format: dict[str, Any]
+    authenticated_client: TestClient,
+    setup_dependencies: None,
+    model: str | None,
+    response_format: dict[str, Any],
 ) -> None:
-    """A model without JSON mode yields the documented client error."""
+    """A provider/model without JSON mode yields the documented client error."""
+    payload: dict[str, Any] = {
+        "api_provider": "anthropic",
+        "messages": [{"role": "user", "content": "Return JSON"}],
+        "response_format": response_format,
+        "save_to_db": False,
+    }
+    if model is not None:
+        payload["model"] = model
     with (
         patch.object(_gateway, "perform_chat_api_call") as upstream,
         patch.object(chat_endpoint, "ProviderCredentialRuntime", _credential_runtime_double()),
     ):
         response = authenticated_client.post(
             "/api/v1/chat/completions",
-            json={
-                "api_provider": "anthropic",
-                "model": "claude-sonnet-4-5",
-                "messages": [{"role": "user", "content": "Return JSON"}],
-                "response_format": response_format,
-                "save_to_db": False,
-            },
+            json=payload,
         )
 
     assert response.status_code == 400, response.text
