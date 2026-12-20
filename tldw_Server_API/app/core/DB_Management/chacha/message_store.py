@@ -3250,7 +3250,7 @@ class MessageStore:
         except NotFoundError:
             return None
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Failed to read initial system turn state.") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to read initial system turn state.") from exc  # noqa: TRY003 -- Keep driver details out of the public database error.
         return self._row_value(row, "created_at") if row is not None else None
 
     def has_system_message_for_conversation(
