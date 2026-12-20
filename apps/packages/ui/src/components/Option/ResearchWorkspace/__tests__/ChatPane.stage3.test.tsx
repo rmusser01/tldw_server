@@ -1494,8 +1494,8 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     const lengthSelect = screen.getByRole("combobox", { name: "Answer length" })
     expect(settings).toContainElement(styleSelect)
     expect(settings).toContainElement(lengthSelect)
-    expect(styleSelect).toHaveClass("appearance-none", "pr-8")
-    expect(lengthSelect).toHaveClass("appearance-none", "pr-8")
+    expect(styleSelect).toHaveClass("appearance-auto", "bg-none")
+    expect(lengthSelect).toHaveClass("appearance-auto", "bg-none")
   })
 
   it("allows explicit general mode override even when sources are selected", async () => {

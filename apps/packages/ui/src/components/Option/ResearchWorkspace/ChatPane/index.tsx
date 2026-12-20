@@ -4143,7 +4143,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onChange={(event) =>
                 setResponseStyle(event.target.value as ChatResponseStyle)
               }
-              className="appearance-none rounded border border-border bg-surface py-1.5 pl-2.5 pr-8 text-sm text-text"
+              className="appearance-auto bg-none rounded border border-border bg-surface py-1.5 pl-2.5 pr-2 text-sm text-text"
             >
               {CHAT_RESPONSE_STYLE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -4160,7 +4160,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               onChange={(event) =>
                 setResponseLength(event.target.value as ChatResponseLength)
               }
-              className="appearance-none rounded border border-border bg-surface py-1.5 pl-2.5 pr-8 text-sm text-text"
+              className="appearance-auto bg-none rounded border border-border bg-surface py-1.5 pl-2.5 pr-2 text-sm text-text"
             >
               {CHAT_RESPONSE_LENGTH_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
