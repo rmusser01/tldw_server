@@ -12,7 +12,7 @@ import re
 import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Any, Optional, Union, cast
+from typing import Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
@@ -1133,7 +1133,7 @@ def _read_prompt_export(path: str) -> str | None:
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
+    export_format: Literal["csv", "markdown"] = Query("csv"),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),

@@ -6485,13 +6485,11 @@ async def prompt_assembly_preview(
         participant_aliases = turn_context.get("participant_aliases") or set()
         primary_character_name = str(turn_context.get("primary_character_name") or "")
 
-        paginated = messages
-        summary_content = ""
         paginated, summary_content = _apply_auto_summary_to_prompt_messages(
             db=db,
             chat_id=chat_id,
             settings_row=settings_row,
-            prompt_messages=paginated,
+            prompt_messages=messages,
             persist_summary=False,
             offset=body.offset,
             primary_character_name=primary_character_name,
