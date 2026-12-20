@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+import lzma
 import os
 import struct
 import tarfile
@@ -10,6 +12,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import BinaryIO, Self
+
+_MAX_TAR_EXTENSION_CHAIN = 16
 
 
 class ArchiveLimitError(ValueError):
@@ -60,15 +64,19 @@ def check_zip_directory(source: BinaryIO, budget: ArchiveBudget) -> None:
     read_end_record = getattr(zipfile, "_EndRecData", None)
     if read_end_record is None:
         raise zipfile.BadZipFile("ZIP directory inspection unavailable")
-    record = read_end_record(source)
+    try:
+        record = read_end_record(source)
+    except OSError as exc:
+        raise zipfile.BadZipFile("Malformed ZIP end record") from exc
     if not record:
         raise zipfile.BadZipFile("Missing central directory")
-    declared, size, offset = record[4:7]
+    declared, size, _offset = record[4:7]
     if max(record[3], declared) > budget.entries:
         raise ArchiveLimitError("archive_entry_limit_exceeded")
     budget.charge(metadata=size + len(record[8]))
-    # Ordinary ZIPs may have prepended data. ZIP64 stores the full directory offset.
-    start = offset if record[0] == b"PK\x06\x06" else record[9] - size
+    # ZipFile._RealGetContents always uses endrec[_ECD_LOCATION] - size_cd for both classic ZIP
+    # and ZIP64 (since _EndRecData64 already sets _ECD_LOCATION to the ZIP64 EOCD record).
+    start = record[9] - size
     if start < 0:
         raise zipfile.BadZipFile("Invalid directory offset")
     source.seek(start)
@@ -92,10 +100,12 @@ def check_zip_directory(source: BinaryIO, budget: ArchiveBudget) -> None:
 @contextmanager
 def checked_tar(source: BinaryIO, budget: ArchiveBudget, cap_bytes: int) -> Iterator[tarfile.TarFile]:
     """Charge raw headers before tarfile reads extension bodies or caches members."""
+    chained_extensions = 0
 
     class LimitedInfo(tarfile.TarInfo):
         @classmethod
         def frombuf(cls, buf: bytes, encoding: str, errors: str) -> Self:
+            nonlocal chained_extensions
             info = super().frombuf(buf, encoding, errors)
             budget.charge(metadata=tarfile.BLOCKSIZE)
             if info.type in (
@@ -105,17 +115,28 @@ def checked_tar(source: BinaryIO, budget: ArchiveBudget, cap_bytes: int) -> Iter
                 tarfile.XGLTYPE,
                 tarfile.SOLARIS_XHDTYPE,
             ):
+                chained_extensions += 1
+                if chained_extensions > _MAX_TAR_EXTENSION_CHAIN:
+                    raise tarfile.ReadError("Too many consecutive tar extension headers")
                 budget.charge(metadata=info.size)
             elif info.type == tarfile.GNUTYPE_SPARSE:
                 raise tarfile.ReadError("Sparse workspace members are unsupported")
             else:
+                chained_extensions = 0
                 budget.charge(entries=1)
             return info
 
-    with tarfile.open(fileobj=source, mode="r:*", tarinfo=LimitedInfo) as archive:
-        for member in archive:
-            if member.size < 0 or member.sparse is not None:
-                raise tarfile.ReadError("Invalid workspace member")
-            if member.size > cap_bytes:
-                raise ArchiveLimitError("workspace_cap_exceeded")
+    try:
+        archive = tarfile.open(fileobj=source, mode="r:*", tarinfo=LimitedInfo)
+    except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, OSError) as exc:
+        raise tarfile.ReadError("Invalid tar archive") from exc
+    with archive:
+        try:
+            for member in archive:
+                if member.size < 0 or member.sparse is not None:
+                    raise tarfile.ReadError("Invalid workspace member")
+                if member.size > cap_bytes:
+                    raise ArchiveLimitError("workspace_cap_exceeded")
+        except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, OSError) as exc:
+            raise tarfile.ReadError("Invalid tar archive") from exc
         yield archive

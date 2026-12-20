@@ -216,3 +216,67 @@ async def test_cancel_waits_for_workspace_worker(upload, tmp_path, monkeypatch, 
     if stage != "before-write":
         expected["active"] = b"previous"
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == expected
+
+
+async def test_zip64_with_prepended_bytes_checks_real_central_directory(upload, tmp_path, monkeypatch):
+    """ZIP64 with prepended data must inspect the real central directory at record[9] - size."""
+    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 1)
+    monkeypatch.setenv("SANDBOX_ARCHIVE_MAX_ENTRIES", "2")
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr("a", b"1")
+        archive.writestr("b", b"2")
+        archive.writestr("c", b"3")
+    prepended = io.BytesIO(b"PREPEND_HEADER" * 4 + raw.getvalue())
+    with pytest.raises(HTTPException) as error:
+        await upload(UploadFile(filename="prepended64.zip", file=prepended))
+    assert (error.value.status_code, error.value.detail) == (413, "archive_entry_limit_exceeded")
+    assert not list(tmp_path.iterdir())
+
+
+async def test_tar_chained_extension_headers_rejected_as_invalid_archive(upload, tmp_path):
+    """Consecutive TAR extension headers beyond the chain bound return 400 instead of RecursionError."""
+    buf = io.BytesIO()
+    payload = b"x\n"
+    for _ in range(20):
+        info = tarfile.TarInfo("long")
+        info.type = tarfile.GNUTYPE_LONGNAME
+        info.size = len(payload)
+        buf.write(info.tobuf())
+        buf.write(payload.ljust(tarfile.BLOCKSIZE, b"\0"))
+    member = tarfile.TarInfo("final.txt")
+    member.size = 2
+    buf.write(member.tobuf())
+    buf.write(b"ok".ljust(tarfile.BLOCKSIZE, b"\0"))
+    buf.write(b"\0" * (tarfile.BLOCKSIZE * 2))
+    buf.seek(0)
+    with pytest.raises(HTTPException) as error:
+        await upload(UploadFile(filename="chained.tar", file=buf))
+    assert (error.value.status_code, error.value.detail) == (400, "invalid_archive")
+    assert not list(tmp_path.iterdir())
+
+
+async def test_corrupted_bz2_and_encrypted_zip_return_400_invalid_archive(upload, tmp_path):
+    """Corrupted bz2 decompression and encrypted ZIP members return 400 invalid_archive."""
+    # Corrupted bz2 payload: valid header + corrupted stream
+    valid_tbz2 = _archive("tbz2", ["ok.txt"], b"a" * 4096).file.read()
+    broken_tbz2 = valid_tbz2[: len(valid_tbz2) // 2] + b"\xff" * 64
+    with pytest.raises(HTTPException) as bz_err:
+        await upload(UploadFile(filename="corrupt.tbz2", file=io.BytesIO(broken_tbz2)))
+    assert (bz_err.value.status_code, bz_err.value.detail) == (400, "invalid_archive")
+
+    # Encrypted ZIP flag (bit 0 in general purpose bit flag) triggers RuntimeError in ZipFile.open()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("secret.txt", b"hello")
+    data = bytearray(buf.getvalue())
+    # Set encrypted flag bit (0x0001) in local file header (offset 6) and central directory header
+    data[6] |= 0x01
+    cd_pos = data.find(b"PK\x01\x02")
+    assert cd_pos != -1
+    data[cd_pos + 8] |= 0x01
+    with pytest.raises(HTTPException) as zip_err:
+        await upload(UploadFile(filename="encrypted.zip", file=io.BytesIO(bytes(data))))
+    assert (zip_err.value.status_code, zip_err.value.detail) == (400, "invalid_archive")
+    assert not list(tmp_path.iterdir())
+

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import hashlib
 import hmac
 import json
+import lzma
 import mimetypes
 import os
 import tarfile
@@ -13,7 +15,7 @@ import threading
 import time
 import zipfile
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from typing import IO, Any, BinaryIO
 
@@ -487,11 +489,22 @@ def _upload_archive_sync(
     """Inspect a complete archive before publishing its members one file at a time."""
     count = written = 0
 
+    def _safe_reader(reader: IO[bytes]) -> Callable[[int], bytes]:
+        def _read(size: int) -> bytes:
+            try:
+                return reader.read(size)
+            except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, RuntimeError, OSError) as exc:
+                if is_zip:
+                    raise zipfile.BadZipFile("Invalid ZIP member stream") from exc
+                raise tarfile.ReadError("Invalid TAR member stream") from exc
+
+        return _read
+
     def publish(target: str, reader: IO[bytes]) -> None:
         nonlocal count, written, workspace_used
         size, workspace_used = _stream_reader_to_target_sync(
             target,
-            reader.read,
+            _safe_reader(reader),
             cancelled=cancelled,
             chunk_size=chunk_size,
             workspace_used=workspace_used,
@@ -503,7 +516,11 @@ def _upload_archive_sync(
     source.seek(0)
     if is_zip:
         check_zip_directory(source, budget)
-        with zipfile.ZipFile(source) as zf:
+        try:
+            zf = zipfile.ZipFile(source)
+        except (NotImplementedError, RuntimeError, OSError) as exc:
+            raise zipfile.BadZipFile("Invalid ZIP archive") from exc
+        with zf:
             for entry in zf.infolist():
                 if cancelled.is_set():
                     raise asyncio.CancelledError
@@ -511,7 +528,11 @@ def _upload_archive_sync(
                     continue
                 target = safe_join(ws_root, entry.filename)
                 if target is not None:
-                    with zf.open(entry) as reader:
+                    try:
+                        reader = zf.open(entry)
+                    except (NotImplementedError, RuntimeError, OSError) as exc:
+                        raise zipfile.BadZipFile("Unsupported or encrypted ZIP member") from exc
+                    with reader:
                         publish(target, reader)
     else:
         with checked_tar(source, budget, cap_bytes) as tf:
@@ -526,7 +547,10 @@ def _upload_archive_sync(
                 if member.isdir():
                     _make_directory_sync(target)
                     continue
-                extracted = tf.extractfile(member)
+                try:
+                    extracted = tf.extractfile(member)
+                except (gzip.BadGzipFile, lzma.LZMAError, NotImplementedError, OSError) as exc:
+                    raise tarfile.ReadError("Invalid TAR member") from exc
                 if extracted is not None:
                     with contextlib.closing(extracted):
                         publish(target, extracted)
