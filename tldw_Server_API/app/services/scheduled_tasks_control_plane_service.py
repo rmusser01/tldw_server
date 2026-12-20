@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
+from collections.abc import Callable
 from contextlib import suppress
-from typing import Any
+from typing import Any, TypeVar
 
 from loguru import logger
 
@@ -12,6 +15,7 @@ from tldw_Server_API.app.api.v1.schemas.reminders_schemas import (
     ReminderTaskCreateRequest,
     ReminderTaskUpdateRequest,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
 from tldw_Server_API.app.core.DB_Management.Scheduled_Tasks_DB import DefinitionRow, ScheduledTasksDatabase
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
@@ -39,9 +43,11 @@ _NONCRITICAL_SCHEDULER_EXCEPTIONS = (
 )
 _NONCRITICAL_READ_EXCEPTIONS = (
     AttributeError,
+    DatabaseError,
     LookupError,
     OSError,
     RuntimeError,
+    sqlite3.Error,
     TimeoutError,
     TypeError,
     ValueError,
@@ -50,6 +56,40 @@ _NONCRITICAL_READ_EXCEPTIONS = (
 _REMINDER_PREFIX = "reminder_task"
 _WATCHLIST_PREFIX = "watchlist_job"
 _AUTOMATION_DEFINITION_PREFIX = "automation_definition"
+_SOURCE_PAGE_SIZE = 500
+_TaskRow = TypeVar("_TaskRow", JobRow, DefinitionRow)
+
+
+def _append_task_pages(
+    items: list[ScheduledTask],
+    fetch: Callable[[int], tuple[list[_TaskRow], int]],
+    normalize: Callable[[_TaskRow], ScheduledTask],
+) -> bool:
+    """Keep the readable prefix and return whether the initial total was reached.
+
+    Both repositories sort by timestamp and ID. Stop on drift or a repeated
+    ID so a changing source cannot silently omit items or extend the scan.
+    """
+    seen: set[str] = set()
+    offset = 0
+    total = None
+    while True:
+        rows, count = fetch(offset)
+        if total is None:
+            total = count
+        if count != total or offset + len(rows) > total:
+            return False
+        for row in rows:
+            task = normalize(row)
+            if task.id in seen:
+                return False
+            seen.add(task.id)
+            items.append(task)
+        offset += len(rows)
+        if offset == total:
+            return True
+        if not rows:
+            return False
 
 
 def _load_json_object(raw: str | None) -> dict[str, Any]:
@@ -268,6 +308,10 @@ class ScheduledTasksControlPlaneService:
             return
 
     async def list_tasks(self, *, user_id: int) -> ScheduledTaskListResponse:
+        """Keep store construction, schema checks and normalization on the worker."""
+        return await asyncio.to_thread(self._list_tasks, user_id=user_id)
+
+    def _list_tasks(self, *, user_id: int) -> ScheduledTaskListResponse:
         items: list[ScheduledTask] = []
         errors: list[str] = []
 
@@ -276,35 +320,41 @@ class ScheduledTasksControlPlaneService:
             items.extend(self._normalize_reminder(row) for row in reminder_rows)
         except _NONCRITICAL_READ_EXCEPTIONS as exc:
             logger.warning(
-                "scheduled tasks control plane could not list reminder tasks user_id={} error={}",
+                "scheduled tasks control plane could not list reminder tasks user_id={} error_type={}",
                 user_id,
-                exc,
+                type(exc).__name__,
             )
             errors.append("reminder_tasks_unavailable")
 
         try:
-            watchlist_rows, _ = self._watchlists_db(user_id).list_jobs(q=None, limit=500, offset=0)
-            items.extend(self._normalize_watchlist_job(row) for row in watchlist_rows)
+            watchlists = self._watchlists_db(user_id)
+            if not _append_task_pages(
+                items,
+                lambda offset: watchlists.list_jobs(q=None, limit=_SOURCE_PAGE_SIZE, offset=offset),
+                self._normalize_watchlist_job,
+            ):
+                errors.append("watchlist_jobs_truncated")
         except _NONCRITICAL_READ_EXCEPTIONS as exc:
             logger.warning(
-                "scheduled tasks control plane could not list watchlist jobs user_id={} error={}",
+                "scheduled tasks control plane could not list watchlist jobs user_id={} error_type={}",
                 user_id,
-                exc,
+                type(exc).__name__,
             )
             errors.append("watchlist_jobs_unavailable")
 
         try:
-            definition_rows, _ = self._scheduled_tasks_db(user_id).list_definitions(
-                owner_id=user_id,
-                limit=500,
-                offset=0,
-            )
-            items.extend(self._normalize_automation_definition(row) for row in definition_rows)
+            automations = self._scheduled_tasks_db(user_id)
+            if not _append_task_pages(
+                items,
+                lambda offset: automations.list_definitions(owner_id=user_id, limit=_SOURCE_PAGE_SIZE, offset=offset),
+                self._normalize_automation_definition,
+            ):
+                errors.append("automation_definitions_truncated")
         except _NONCRITICAL_READ_EXCEPTIONS as exc:
             logger.warning(
-                "scheduled tasks control plane could not list automation definitions user_id={} error={}",
+                "scheduled tasks control plane could not list automation definitions user_id={} error_type={}",
                 user_id,
-                exc,
+                type(exc).__name__,
             )
             errors.append("automation_definitions_unavailable")
 
@@ -316,6 +366,10 @@ class ScheduledTasksControlPlaneService:
         )
 
     async def get_task(self, *, user_id: int, task_id: str) -> ScheduledTask:
+        """Read only the requested owner's store without blocking the event loop."""
+        return await asyncio.to_thread(self._get_task, user_id=user_id, task_id=task_id)
+
+    def _get_task(self, *, user_id: int, task_id: str) -> ScheduledTask:
         if task_id.startswith(f"{_REMINDER_PREFIX}:"):
             raw_task_id = task_id.removeprefix(f"{_REMINDER_PREFIX}:")
             row = self._collections_db(user_id).get_reminder_task(raw_task_id)

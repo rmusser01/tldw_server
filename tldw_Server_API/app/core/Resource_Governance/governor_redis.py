@@ -29,6 +29,7 @@ from .governor import (
     _DailyCapReservation,
 )
 from .metrics_rg import _labels, ensure_rg_metrics_registered, rg_metrics_entity_label_enabled
+from .operation_replay import callback_key, check_replay, reservation_identity
 from .policy_eval import (
     clamp_token_units,
     effective_policy,
@@ -252,7 +253,7 @@ class RedisResourceGovernor(ResourceGovernor):
       - For requests: uses ZSET per (policy/category/scope/entity) with window=60s.
       - For tokens: uses fixed-window INCRBY + TTL of 60s as initial implementation.
       - Concurrency: per-lease ZSET storing expiry timestamps; purge on access.
-      - Idempotency: stored as 'rg:op:{op_id}' → JSON with {type, handle_id} and TTL.
+      - Idempotency: hashed, scoped operation keys with expiring JSON receipts.
       - Handles: stored as 'rg:handle:{handle_id}' → JSON with policy/entity/categories/exp.
     """
 
@@ -615,10 +616,6 @@ class RedisResourceGovernor(ResourceGovernor):
             s, v = entity.split(":", 1)
             return s.strip() or "entity", v.strip()
         return "entity", entity
-
-    @staticmethod
-    def _op_key(phase: str, op_id: str) -> str:
-        return f"{phase}:{op_id}"
 
     def _scope_pairs(self, policy: dict[str, Any], entity_scope: str, entity_value: str) -> list[tuple[str, str]]:
         return scope_pairs(policy, entity_scope, entity_value)
@@ -1368,23 +1365,30 @@ class RedisResourceGovernor(ResourceGovernor):
         await self._undo_daily_admission(attempt.daily_caps, *self._parse_entity(req.entity))
 
     @staticmethod
-    async def _cached_reservation(client: Any, key: str) -> tuple[RGDecision, str | None] | None:
-        cached = await client.get(key)
+    async def _cached_reservation(client: Any, key: str, fingerprint: str) -> tuple[RGDecision, str | None] | None:
+        read_receipt = getattr(client, "get", None)
+        if read_receipt is None:
+            # A degraded client still needs the configured per-category fallback.
+            return None
+        cached = await read_receipt(key)
         if cached:
             record = json.loads(cached)
+            check_replay(record["fingerprint"], fingerprint)
             return RGDecision(**record["decision"]), record.get("handle_id")
         return None
 
     async def reserve(self, req: RGRequest, op_id: str | None = None) -> tuple[RGDecision, str | None]:
         client = await self._client_get()
         if op_id:
-            receipt_key = self._keys.op(self._op_key("reserve", op_id))
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                cached = await self._cached_reservation(client, receipt_key)
+            scope, fingerprint = reservation_identity(req, op_id)
+            receipt_key = self._keys.op(scope)
+            # A conflicting replay must propagate, even when the receipt is already cached.
+            with contextlib.suppress(*_REDIS_ERRORS, OSError):
+                cached = await self._cached_reservation(client, receipt_key, fingerprint)
                 if cached:
                     return cached
             if await self._is_real_redis():
-                claim = f"{self._keys.ns}:reserve-claim:{op_id}"
+                claim = f"{self._keys.ns}:reserve-claim:{scope}"
                 token = uuid.uuid4().hex
                 while True:
                     try:
@@ -1394,7 +1398,7 @@ class RedisResourceGovernor(ResourceGovernor):
                             await asyncio.sleep(0.05)
                             continue
                         try:
-                            cached = await self._cached_reservation(client, receipt_key)
+                            cached = await self._cached_reservation(client, receipt_key, fingerprint)
                             if cached:
                                 return cached
                             return await self._reserve_as_owner(req, op_id, client, (claim, token, receipt_key))
@@ -1426,12 +1430,16 @@ class RedisResourceGovernor(ResourceGovernor):
     async def _complete_reserve(
         self, req: RGRequest, op_id: str | None, client: Any, claim: tuple[str, str, str] | None,
     ) -> tuple[RGDecision, str | None]:
+        identity = reservation_identity(req, op_id) if op_id else None
         attempt = _PendingAdmission()
         published = False
         try:
             decision, handle = await self._reserve_once(req, op_id, attempt)
-            if op_id and handle not in self._fallback_handles:
-                receipt = json.dumps({"type": "reserve", "decision": decision.__dict__, "handle_id": handle})
+            if identity and handle not in self._fallback_handles:
+                scope, fingerprint = identity
+                receipt = json.dumps({
+                    "type": "reserve", "fingerprint": fingerprint, "decision": decision.__dict__, "handle_id": handle,
+                })
                 if claim:
                     key, token, receipt_key = claim
                     # Once this short fenced transaction starts, finish it before handling
@@ -1449,7 +1457,7 @@ class RedisResourceGovernor(ResourceGovernor):
                         log_redis_failure(self._keys.ns, exc)
                 else:
                     with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                        await client.set(self._keys.op(self._op_key("reserve", op_id)), receipt, ex=86400)
+                        await client.set(self._keys.op(scope), receipt, ex=86400)
             published = True
             return decision, handle
         finally:
@@ -2236,7 +2244,7 @@ class RedisResourceGovernor(ResourceGovernor):
             return
         # Use native logic for both real Redis and in-memory stub.
         client = await self._client_get()
-        commit_op_key = self._op_key("commit", op_id) if op_id else None
+        commit_op_key = callback_key("commit", handle_id, op_id) if op_id else None
         if commit_op_key:
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 prev = await client.get(self._keys.op(commit_op_key))
@@ -2411,7 +2419,7 @@ class RedisResourceGovernor(ResourceGovernor):
             return
         # Use native logic for both real Redis and in-memory stub.
         client = await self._client_get()
-        refund_op_key = self._op_key("refund", op_id) if op_id else None
+        refund_op_key = callback_key("refund", handle_id, op_id) if op_id else None
         if refund_op_key:
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 prev = await client.get(self._keys.op(refund_op_key))

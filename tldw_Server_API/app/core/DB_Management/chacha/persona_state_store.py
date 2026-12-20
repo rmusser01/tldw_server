@@ -4555,6 +4555,61 @@ class PersonaStateStore:
         cursor = self.execute_query(query, tuple(params))
         return [self._persona_session_row_to_dict(row) for row in cursor.fetchall() if row]
 
+    def find_live_session_id(
+        self,
+        *,
+        user_id: str,
+        persona_id: str,
+        activity_surface: str,
+        idempotency_key: str | None = None,
+    ) -> str | None:
+        """Select the newest eligible session ID inside the caller's owner transaction.
+
+        A digest already includes the original surface. Only legacy scalar
+        claims and unkeyed resumes are scoped by the row's current surface.
+        """
+        surface = self._normalize_persona_session_activity_surface(activity_surface)
+        params = [user_id, persona_id]
+        if idempotency_key is None:
+            match = "activity_surface = ?"
+            params.append(surface)
+        else:
+            from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
+
+            params.extend((creation_key_digest(surface, idempotency_key), surface, idempotency_key))
+            # Mirror creation_claims: an array, even an empty one, supersedes
+            # the legacy scalar. Match exact JSON strings on both backends.
+            if self.backend_type == BackendType.POSTGRESQL:
+                match = """
+                    CASE WHEN jsonb_typeof(preferences_json::jsonb #> '{persona_live_control,create_key_digests}') = 'array'
+                    THEN (preferences_json::jsonb #> '{persona_live_control,create_key_digests}')
+                         @> jsonb_build_array(CAST(? AS TEXT))
+                    ELSE activity_surface = ?
+                         AND (preferences_json::jsonb #> '{persona_live_control,create_idempotency_key}')
+                             = to_jsonb(CAST(? AS TEXT))
+                    END
+                """
+            else:
+                match = """
+                    CASE WHEN NOT json_valid(preferences_json) THEN 0
+                    WHEN json_type(preferences_json, '$.persona_live_control.create_key_digests') = 'array'
+                    THEN EXISTS (
+                        SELECT 1 FROM json_each(preferences_json, '$.persona_live_control.create_key_digests')
+                        WHERE type = 'text' AND value = ?
+                    )
+                    ELSE activity_surface = ?
+                         AND json_type(preferences_json, '$.persona_live_control.create_idempotency_key') = 'text'
+                         AND json_extract(preferences_json, '$.persona_live_control.create_idempotency_key') = ?
+                    END
+                """
+        query = (
+            "SELECT id FROM persona_sessions WHERE user_id = ? AND persona_id = ? "  # nosec B608 - static predicates
+            "AND deleted = FALSE AND status IN ('active', 'paused') "
+            f"AND ({match}) ORDER BY last_modified DESC, id ASC LIMIT 1"
+        )
+        row = self.execute_query(query, tuple(params)).fetchone()
+        return str(row["id"]) if row else None
+
     def list_focused_persona_sessions(
         self,
         *,
@@ -4989,10 +5044,10 @@ class PersonaStateStore:
             include_archived=include_archived,
             include_deleted=include_deleted,
         )
-        query = f"SELECT COUNT(*) FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
+        query = f"SELECT COUNT(*) AS cnt FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
         cursor = self.execute_query(query, tuple(params))
         row = cursor.fetchone()
-        return (row["count"] if self.backend_type == BackendType.POSTGRESQL else row[0]) if row else 0
+        return int(row["cnt"]) if row is not None else 0
 
     def set_persona_memory_archived(
         self,

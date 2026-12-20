@@ -64,6 +64,7 @@ from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
 )
 from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
 from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
+from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_media_original_usage
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
@@ -1280,6 +1281,7 @@ class DatabasePool:
                         native_quota_schema_statements,
                     )
                     await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+                    await ensure_media_original_usage(conn, postgres=True)
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
                     await ensure_workspace_integration_schema(conn, postgres=True)
@@ -1340,6 +1342,7 @@ class DatabasePool:
                 await _repair_provider_usage_triggers(conn)
                 await migrate_sqlite_ingestion_sources(conn)
                 await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+                await ensure_media_original_usage(conn, postgres=False)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
                 await ensure_workspace_integration_schema(conn, postgres=False)
