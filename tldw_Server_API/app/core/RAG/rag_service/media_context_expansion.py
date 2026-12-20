@@ -110,10 +110,19 @@ def _caption_matches(query: str, caption: str, figures: list[str]) -> bool:
     if figures:
         ref = _FIGURE_TABLE.search(caption)
         return bool(ref and ref[1].casefold() == figures[0].casefold())
-    title = re.split(r"\s+[–—-]\s+|:", caption, maxsplit=1)[0].strip(" \t#*_\n")
+    inline = caption.startswith("|")
+    if inline:
+        title = re.sub(r"<br>|[*_]", "", caption.strip("|")).strip(" \t:")
+    else:
+        title = re.split(r"\s+[–—-]\s+|:", caption, maxsplit=1)[0].strip(" \t#*_\n")
     if len(_context_terms(title)) < 3:
         return False
-    return bool(re.search(r"\b" + re.escape(title) + r"\s+(?:table|for)\b", query, re.I))
+    pattern = re.escape(title)
+    if inline:
+        # A dash in a first-cell heading can delimit the subject and its scope.
+        pattern = r"(?:[–—]|\s+for\s+(?:the\s+)?)".join(map(re.escape, re.split(r"\s*[–—]\s*", title)))
+    return bool(re.search(r"\b" + pattern + r"\s+(?:table|for)\b", query, re.I)
+                or re.search(r"\b(?:in|from|using)\s+(?:the\s+)?" + pattern + r"\s*[:,]", query, re.I))
 
 
 _ASKED_NOTES = re.compile(
@@ -126,17 +135,104 @@ def _requested_notes(query: str) -> set[str]:
     return {n for group in _ASKED_NOTES.findall(query) for n in re.findall(r"\d+", group)}
 
 
+_STATUS_MARKER = re.compile(r"<sup>\**([a-zA-Z])\**</sup>")
+_STATUS_WORD = re.compile(r"\b(?:(estimat)(?:e[ds]?|ion)|(provisional|preliminary|revised))\b", re.I)
+_GROUP_ROW = re.compile(
+    r"(?m)^\|\*\*([^*|\n]{1,120})\*\*(?:[ \t]*<sup>[\d, ]+</sup>)?(?:<br>)?\|(?:<br>|\|)+$"
+)
+
+
+def _table_context(
+    query: str, content: str, pages: list[dict[str, Any]], target: tuple[int, int], budget: int, slots: int,
+) -> list[tuple[int, int]]:
+    """Keep a table, its page-wide scale and a uniquely marked estimate key as separate slices."""
+    start, end = target
+    spans = [target]
+    room = budget - (end - start)
+    if slots < 2 or room <= 0:
+        return spans
+    page = next(i for i, p in enumerate(pages) if p["start_char"] <= start < p["end_char"])
+    lower = pages[page]["start_char"]
+    if re.search(r"\b(?:units?|scale)\b", query, re.I) and start - lower <= 2400:
+        lead = content[lower:start]
+        scales = list(re.finditer(
+            r"(?im)^\(data in [^|\n()]{2,135}unless otherwise (?:noted|specified|indicated)\)[ \t]*$", lead,
+        ))
+        if len(scales) == 1 and "|" not in lead and scales[0].end() - scales[0].start() <= room:
+            spans.append((lower + scales[0].start(), lower + scales[0].end()))
+            room -= scales[0].end() - scales[0].start()
+    status = _STATUS_WORD.search(query)
+    if len(spans) >= slots or not status:
+        return spans
+    # Match the actual superscript to one unambiguous status key. Never import
+    # numbered definitions just because the next table uses the same digits.
+    columns = next((line for line in content[start:end].splitlines() if line.startswith("|")), "")
+    markers = set(_STATUS_MARKER.findall(columns))
+    if len(markers) != 1:
+        return spans
+    marker = markers.pop()
+    legend = re.compile(r"(?m)^(?:<sup>" + marker + r"</sup>|" + marker + r")[ \t]*([A-Z][^|\n]{1,95})$")
+    keys = []
+    for block in pages[page:page + 2]:
+        lo, hi = max(end, block["start_char"]), block["end_char"]
+        for key in legend.finditer(content, lo, hi):
+            if keys:
+                return spans
+            keys.append(key)
+    if keys and keys[0].end() - keys[0].start() <= room:
+        term = _STATUS_WORD.match(keys[0][1])
+        if term and (term[1] or term[2]).casefold() == (status[1] or status[2]).casefold():
+            spans.append(keys[0].span())
+    return spans
+
+
+_DATA_ROW = re.compile(r"(?m)^\|([^|\n]{1,120})\|[^\n]*\|$")
+
+
+def _requested_table_rows(
+    query: str, content: str, start: int, end: int, budget: int,
+) -> list[tuple[int, int]]:
+    """Preserve a table header and one uniquely named row or group beyond the prefix."""
+    groups = list(_GROUP_ROW.finditer(content, start, end))
+    # A repeated row name under different group labels is not a row identity.
+    # Only use a standalone row when the table has no group headings.
+    candidates = groups or list(_DATA_ROW.finditer(content, start, end))
+    matches = []
+    for i, row in enumerate(candidates):
+        label = row[1].removesuffix("<br>").strip(" *_")
+        if len(label.split()) >= 2 and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", query, re.I):
+            matches.append(i)
+    if len(matches) != 1:
+        return []
+    i = matches[0]
+    left, right = candidates[i].span()
+    if groups:
+        right = groups[i + 1].start() - 1 if i + 1 < len(groups) else end
+        if right <= groups[i].end():
+            return []
+    if right <= start + budget or right - left >= budget:
+        return []
+    head = content.rfind("|\n", start, min(left, start + budget - (right - left) + 1)) + 1
+    if head <= start or content.count("\n|", start, head) < 3:
+        return []
+    return [(start, head), (left, right)]
+
+
 def _table_targets(
     query: str, content: str, pages: list[dict[str, Any]], budget: int, slots: int,
 ) -> list[tuple[int, int]]:
     """Retain a long table's header and endnotes in separate, bounded source spans."""
     requested = _requested_notes(query) if slots >= 2 and len(query) <= 2000 else set()
-    target = _named_table(query, content, pages, budget * 4 if requested else budget)
+    target = _named_table(query, content, pages, budget * 4 if slots >= 2 else budget)
     if not target:
         return []
     start, end = target
     if end - start <= budget:
-        return [target]
+        return _table_context(query, content, pages, target, budget, slots)
+    if not requested:
+        grouped = _requested_table_rows(query, content, start, end, budget)
+        if grouped:
+            return grouped
     # Only reserve a second slot when the tail actually contains a requested note.
     # Otherwise keep the normal whole-row prefix. Never join text across the gap.
     lower = end - budget // 2
@@ -166,12 +262,17 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
             r"(?im)^[ \t#*_]{0,24}table[ \t]+" + re.escape(labels[0]) + r"\b(?![./–—-]\w)[^\n]{0,320}\n"
         )
     else:
-        if not re.search(r"\b(?:table|for)\b", query, re.I):
+        if not re.search(r"\b(?:table|for)\b|\b(?:in|from|using)\b[^?\n]{1,340}[:,]", query, re.I):
             return None
-        caption = re.compile(r"(?m)^[#*_][^|\n]{1,320}\n")
+        caption = re.compile(r"(?m)^(?:[#*_][^|\n]{1,320}\n|\|[*_][^|\n]{1,160}\|)")
     candidate = None
     for match in caption.finditer(content):
         cursor = match.end()
+        if match[0].startswith("|"):
+            newline = content.find("\n", cursor, cursor + 1000)
+            if newline < 0 or not _TABLE_RULE.match(content, newline + 1):
+                continue
+            cursor = match.start()
         if content.startswith("\n", cursor):
             cursor += 1
         hint = _TABLE_HINT.match(content, cursor)
@@ -188,7 +289,7 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
     if candidate is None:
         return None
     start, cursor = candidate
-    page = next((p for p in pages if p["start_char"] <= start < cursor < p["end_char"]), None)
+    page = next((p for p in pages if p["start_char"] <= start <= cursor < p["end_char"]), None)
     if not page:
         return None
     # Reports often put the units in parentheses directly above the caption.

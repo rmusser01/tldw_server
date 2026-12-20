@@ -271,3 +271,19 @@ def test_dense_comparison_preserves_duties_and_respects_explicit_scope(scope):
     if not scope:
         assert "removing optional examples" in closing and "scope of authority" in closing
         assert "full object" in closing and "joint condition" in closing
+
+
+@pytest.mark.parametrize("detail", ["", " in detail", " in 420 words", " including all responsibilities"])
+def test_comparison_shortens_language_only_after_mapping_the_requested_claims(detail):
+    """A prose budget should compress the wording of a complete set of claims."""
+    query = "Compare how an editor and a translator approve corrections" + detail + "."
+    text = ("The editor must review the terminology policy. The translator must resolve queries "
+            "and seek clearance only if the reviewer and client agree.")
+    prompt, _ = build_section_extraction_prompt("Editing", query, text, focused_qa=True)
+    assert ("shorten the wording" in prompt) == (not detail)
+    assert ("one short paragraph per side" in prompt) == (not detail)
+    if not detail:
+        assert "full object" in prompt and "joint condition" in prompt
+        assert "restore the missing fact" in prompt
+        assert "Look for an observed example later" not in prompt
+        assert "two sentences per side" not in prompt

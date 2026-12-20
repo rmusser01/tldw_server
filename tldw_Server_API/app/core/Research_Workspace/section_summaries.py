@@ -485,12 +485,15 @@ def build_section_extraction_prompt(
         concise_comparison = _concise_comparison(instruction)
         if concise_comparison:
             task += (
-                "Before writing, budget the evidence rows for one short paragraph per side. "
-                "Use about 150 prose words total across both sides. Aim for two or three compact "
-                "sentences per side. Start with the decisive contrast. Retain every requested fact "
-                "and qualification. Select only actions that explain the contrast. State shared "
-                "context once. Compress long lists of examples into the specific mechanism they "
-                "illustrate. Drop background and restatements before copying rows into the summary. "
+                "First map every requested point to a supporting passage on each side. "
+                "Then budget the evidence rows for one short paragraph per side, about 150 words total. "
+                "Keep that map and shorten the wording. Prefer direct verbs and short subjects. "
+                "Give the actor, scope of authority, mechanism and essential limits once. "
+                "Replace long quotations with precise paraphrases. Skip optional examples, repeated "
+                "introductions and inventories of supporting tasks. A position and its basis can share "
+                "one cited sentence when their actor, conditions and support agree. "
+                "Compare the draft with the map. If any requested point was lost, restore the missing fact "
+                "before returning the rows. Completeness takes priority over the default length. "
             )
         if re.search(r"\b(?:compare|contrast|agree|disagree|agreement|difference|differ|alternative)\b"
                      r"|(?:^|:\s*|\band\s+)(?:do|does|did|is|are|can|has|have)\b", instruction, re.I):
@@ -498,7 +501,7 @@ def build_section_extraction_prompt(
                 "In the answer itself, state the conclusion and its basis together in a cited sentence. "
                 "For a comparison, explain the overlap or difference on the question's terms. For each "
                 "side give its reasoning. When relevant give the decisive example, with its period and measure. "
-                "Look for an observed example later in the source. A list of alternatives alone does "
+                "Use an observed example only if needed to answer the question. A list of alternatives alone does "
                 "not show which actually occurred. Keep each side's diagnosis and remedy distinct. "
             )
         if re.search(r"\b(?:how|reorgani[sz]\w*|roles?|responsibilities)\b", instruction, re.I):

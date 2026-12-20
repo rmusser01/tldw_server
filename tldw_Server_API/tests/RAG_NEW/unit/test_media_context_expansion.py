@@ -1148,3 +1148,112 @@ def test_summary_follows_relevant_sentence_to_next_named_total_within_one_budget
                                      "Summarize chair counts and all repairs.", terms, budget)
     expected = {"recover": end, "unrelated": len(lead)}.get(mode, text.index(rest))
     assert (start, stop) == (0, expected)
+
+
+@pytest.mark.parametrize("case", ["matched", "short", "prefix", "duplicate", "different"])
+def test_table_caption_can_introduce_a_question_without_the_word_table(case):
+    """Require the complete multiword name and a real phrase boundary."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    title = "Bus Costs" if case == "short" else "Annual Passenger Counts by Route"
+    query_title = {"prefix": "Annual Passenger Counts", "different": title + " Variation"}.get(case, title)
+    table = f"### **{title} – Coastal routes**\n\n#### <u>[Trips]</u>\n\n|City|April|\n|---|---|\n|Hill|47|"
+    text = table + "\n\n" + (table if case == "duplicate" else "Notes.")
+    found = _named_table(f"In {query_title}, compare totals.", text, [{"start_char": 0, "end_char": len(text)}], 3200)
+    assert found == ((0, len(table)) if case == "matched" else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["matched", "wrong", "duplicate", "partial", "columns", "slots", "no_marker"])
+async def test_embedded_table_title_keeps_rows_units_and_verified_legend_separate(mode):
+    """A first-cell caption must carry both identically named rows and cite its scale and key."""
+    units = "(Data in tonnes unless otherwise specified)"
+    marker = "" if mode == "no_marker" else "<sup>**e**</sup>"
+    title = "Monthly Dispatches—West Coast"
+    table = (f"|**{title}:**<br>|2021|2022{marker}|\n|---|---|---|\n|Rail:|||\n|Bulk|33|47|\n"
+             "|Sea:|||\n|Bulk|54|29|")
+    key = "eEstimated. — None."
+    if mode == "columns":
+        table = table.replace("|---|---|---|", "|Bad|Header|Shape|")
+    intro = "# **Shipping**\n\n" + units + "\n\n" + "Cargo movement. " * 28 + "\n\n"
+    one = intro + table + "\n\n## Overview\n\n"
+    text = one + "Notes.\n\n" + key + ("\n\neEstimated independently." if mode == "duplicate" else "") + "\n"
+    db = OwnedParentReader(text)
+    db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = len(one)
+    start = text.index("|**")
+    count = 1 if mode == "slots" else 3
+    docs = [seed(text, start, text.index("\n|Sea")) for _ in range(count)]
+    name = {"wrong": "Monthly Dispatches for the East Coast", "partial": "Monthly Dispatches"}.get(
+        mode, "Monthly Dispatches for the West Coast")
+    hits, _ = await expand(docs, db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=f"In {name}, compare bulk, units and estimate status.")
+    assert len(hits) == count
+    assert all(hit.content == text[hit.start_char:hit.end_char] for hit in hits)
+    if mode in {"wrong", "partial", "columns"}:
+        assert all("|Bulk|54|29|" not in hit.content for hit in hits)
+    else:
+        assert hits[0].content == table
+        if count > 1:
+            assert units in [hit.content for hit in hits]
+            assert (key in [hit.content for hit in hits]) == (mode == "matched")
+            if mode == "matched":
+                assert hits[-1].page_number == 2
+
+
+@pytest.mark.parametrize("mode", ["matched", "ambiguous", "short", "wrong", "clipped"])
+def test_long_table_retrieves_requested_group_without_jumping_across_a_gap(mode):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_targets
+
+    header = "## Table 13. Depot volumes\n|Item|June|July|\n|---|---|---|\n"
+    group = "|**Parcel service**|||\n|Local|81|92|\n|Regional|53|65|"
+    rows = "|Other region|124|997|\n" * 40
+    text = header + rows + group + "\n|**Express service**|||\n" + rows + (group if mode == "ambiguous" else "")
+    name = "cargo service" if mode == "wrong" else "parcel service"
+    limit = text.index("|Regional|") if mode == "clipped" else len(text)
+    targets = _table_targets(f"In Table 13 compare local and regional {name}.", text,
+                             [{"start_char": 0, "end_char": limit}], 600, 1 if mode == "short" else 2)
+    slices = [text[a:b] for a, b in targets]
+    assert sum(map(len, slices)) <= 600
+    assert slices[0].startswith(header)
+    assert (group in slices) == (mode == "matched")
+
+
+@pytest.mark.parametrize("mode", ["matched", "foreign_key", "duplicate", "too_far", "budget", "not_requested"])
+def test_table_legend_requires_the_header_marker_and_unique_requested_meaning(mode):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_targets
+
+    table = "# Table 6. Sales\n|Area|Feb<sup>x</sup>|\n|---|---|\n|Port|81|"
+    middle = "\n\nNext page.\n\n"
+    key = "x Provisional."
+    if mode == "foreign_key":
+        key = "p Provisional."
+    text = table + middle + key + ("\n\nx Excluded." if mode == "duplicate" else "")
+    last = len(table) + len(middle)
+    pages = [{"start_char": 0, "end_char": len(table)}]
+    if mode == "too_far":
+        pages.append({"start_char": len(table), "end_char": last})
+    pages.append({"start_char": last, "end_char": len(text)})
+    budget = len(table) + len(key) - int(mode == "budget")
+    query = "Read Table 6." if mode == "not_requested" else "Is the February value in Table 6 provisional?"
+    targets = _table_targets(query, text, pages, budget, 3)
+    expected = [table, key] if mode == "matched" else [table]
+    assert [text[a:b] for a, b in targets] == expected
+
+
+@given(budget=st.integers(min_value=75, max_value=1400), slots=st.integers(min_value=1, max_value=3))
+def test_named_row_preserves_its_header_and_whole_cells_under_shared_budget(budget, slots):
+    """A long flat table can supply an exact multiword row beyond the prefix."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_targets
+
+    head = "# Table 3. Districts\n|District|Sales|\n|---|---|\n"
+    table = head + "|Other district|56|\n" * 24 + "|Northern islands|35|\n|Southern islands|70|"
+    query = "From Table 3, give sales for Northern islands."
+    pages = [{"start_char": 0, "end_char": len(table)}]
+    spans = _table_targets(query, table, pages, budget, slots)
+    assert 0 < len(spans) <= slots
+    assert sum(hi - lo for lo, hi in spans) <= budget
+    assert all(table[lo:hi].endswith("|") for lo, hi in spans)
+    assert all(lo >= spans[i - 1][1] for i, (lo, _) in enumerate(spans) if i)
+    if slots > 1 and 200 <= budget < len(table):
+        assert any("|Northern islands|35|" in table[lo:hi] for lo, hi in spans)
+    assert table[slice(*spans[0])].startswith(head)
