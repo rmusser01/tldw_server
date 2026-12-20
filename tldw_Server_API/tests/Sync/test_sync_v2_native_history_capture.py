@@ -1607,7 +1607,7 @@ def test_first_link_chat_snapshot_and_native_replies_on_postgres(pg_database_con
     from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 
     db = CharactersRAGDB(":memory:", client_id=USER, backend=DatabaseBackendFactory.create_backend(pg_database_config))
-    sync_db = SyncDatabase(backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    sync_db = SyncDatabase(user_id=USER, backend=DatabaseBackendFactory.create_backend(pg_database_config))
     try:
         service = _active_profile(sync_db, db)
         test_explicit_chat_first_link_preserves_native_web_turn_and_keyset_replay(db, service, monkeypatch)

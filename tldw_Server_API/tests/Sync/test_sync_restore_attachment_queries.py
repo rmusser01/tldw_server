@@ -27,7 +27,7 @@ def db(request: pytest.FixtureRequest, tmp_path: Path) -> SyncDatabase:
     if request.param.startswith("postgres"):
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
-        native = SyncDatabase(backend=backend)
+        native = SyncDatabase(user_id="owner", backend=backend)
         if request.param == "postgres_legacy":
             # Exercise the PG13–15 parser on the same fixtures when CI runs a newer release.
             with backend.transaction() as conn:

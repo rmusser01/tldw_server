@@ -54,7 +54,7 @@ def stores(request, tmp_path, monkeypatch):
         return db
 
     def ready(db):
-        sync_db = SyncDatabase(backend=backend()) if config else None
+        sync_db = SyncDatabase(user_id="1", backend=backend()) if config else None
         _, store, service = build_ready_notes_sync_stack(tmp_path, user_id="1", notes_db=db, sync_db=sync_db)
         monkeypatch.setattr(server_origin, "get_active_server_origin_sync_service_for_user", lambda _: service)
         return store

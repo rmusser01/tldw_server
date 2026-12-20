@@ -21,7 +21,8 @@ def record_registration(db: SyncDatabase, device: SyncDeviceUpsert, *, fresh: bo
     if pin is None:
         raise PurgeError("notes_purge_invalid_request", 422)
     if fresh:
-        result = db.execute(
+        result = db.execute_notes(
+            device.user_id,
             """INSERT INTO sync_notes_purge_replicas (owner_id,device_id,incarnation)
                             VALUES (?,?,?) ON CONFLICT DO NOTHING""",
             (device.user_id, device.device_id, pin),
@@ -30,7 +31,8 @@ def record_registration(db: SyncDatabase, device: SyncDeviceUpsert, *, fresh: bo
         if result.rowcount != 1:
             raise PurgeError("notes_purge_replica_mismatch")
     else:
-        rows = db.execute(
+        rows = db.execute_notes(
+            device.user_id,
             "SELECT incarnation FROM sync_notes_purge_replicas WHERE owner_id=? AND device_id=?",
             (device.user_id, device.device_id),
             connection=connection,

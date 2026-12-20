@@ -118,7 +118,7 @@ def stack(
     else:
         chacha_db = CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id=USER)
         projection_db = CharactersRAGDB(db_path=chacha_db.db_path_str, client_id=USER)
-        sync_database = SyncDatabase(backend=postgres_backend())
+        sync_database = SyncDatabase(user_id=USER, backend=postgres_backend())
     try:
         sync_service = _active_profile(sync_database, projection_db)
         yield _client(monkeypatch, chacha_db, sync_service), chacha_db, sync_service
@@ -652,7 +652,7 @@ def object_stack(
     else:
         chacha_db = CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id=USER)
         projection_db = CharactersRAGDB(db_path=chacha_db.db_path_str, client_id=USER)
-        sync_database = SyncDatabase(backend=postgres_backend())
+        sync_database = SyncDatabase(user_id=USER, backend=postgres_backend())
     try:
         yield chacha_db, _service(sync_database, projection_db)
     finally:

@@ -78,7 +78,7 @@ def test_legacy_devices_survive_concurrent_upgrade_and_reopen(backends: Backends
 
     def initialize(target: DatabaseBackend) -> SyncDatabase:
         start.wait()
-        return SyncDatabase(backend=target)
+        return SyncDatabase(user_id="owner", backend=target)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first, second = pool.map(initialize, backends, timeout=20)
@@ -102,7 +102,7 @@ def test_legacy_devices_survive_concurrent_upgrade_and_reopen(backends: Backends
         )
         assert "(user_id, status, last_seen_at)" in index.rows[0]["ddl"]  # nosec B101
 
-    reopened = SyncDatabase(backend=other)
+    reopened = SyncDatabase(user_id="owner", backend=other)
     assert reopened.list_devices_for_user("owner", include_revoked=True) == devices  # nosec B101
 
 
@@ -121,7 +121,7 @@ def _request(authorization_id: str) -> SyncDeviceAuthorizationCreate:
 @pytest.fixture
 def store(backends: Backends) -> SyncV2Store:
     """Enroll a pending device with one undecided request."""
-    sync = SyncV2Store(SyncDatabase(backend=backends[0]))
+    sync = SyncV2Store(SyncDatabase(user_id="owner", backend=backends[0]))
     sync.enroll_dataset(SyncDatasetCreate(dataset_id="personal", owner_user_id="owner"))
     sync.upsert_device(
         SyncDeviceUpsert(
@@ -167,7 +167,7 @@ def test_approval_replay_preserves_revocation_until_fresh_authorization(store: S
 
 def test_concurrent_approvals_activate_only_once(store: SyncV2Store, backends: Backends) -> None:
     """Both callers see the winner, and only its transition touches the device."""
-    other = SyncV2Store(SyncDatabase(backend=backends[1]))
+    other = SyncV2Store(SyncDatabase(user_id="owner", backend=backends[1]))
     start = Barrier(2, timeout=10)
 
     def decide(sync: SyncV2Store, approver: str) -> SyncDeviceAuthorization:
@@ -192,7 +192,7 @@ def test_revocation_rejects_preexisting_pending_request(store: SyncV2Store) -> N
 
 def test_revocation_wins_race_with_pending_approval(store: SyncV2Store, backends: Backends) -> None:
     """Either commit order leaves a revoked device and an immutable decision."""
-    other = SyncV2Store(SyncDatabase(backend=backends[1]))
+    other = SyncV2Store(SyncDatabase(user_id="owner", backend=backends[1]))
     start = Barrier(2, timeout=10)
 
     def decide() -> SyncDeviceAuthorization:

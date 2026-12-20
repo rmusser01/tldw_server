@@ -387,7 +387,14 @@ def test_retired_cursor_requires_physical_history_and_a_safe_allocator(home, fau
     assert submit(home, plan.json()).status_code == 202
     deletion_home = journal.service.notes_deletion_home
     assert deletion_home.retired_notes_cursor(OWNER, dataset) == cursor
-    assert deletion_home.retired_notes_cursor("another-owner", dataset) is None
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+
+    if db.backend_type.value == "postgresql":
+        with pytest.raises(DatabaseError, match="conflicting Sync ledger owner"):
+            deletion_home.retired_notes_cursor("another-owner", dataset)
+    other_home = NotesDeletionHome(SyncDatabase(backend=db.backend, user_id="another-owner", initialize=False))
+    assert other_home.retired_notes_cursor("another-owner", dataset) is None
     assert deletion_home.retired_notes_cursor(OWNER, "another-dataset") is None
 
     if fault == "legacy_receipt":

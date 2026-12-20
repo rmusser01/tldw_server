@@ -2509,6 +2509,7 @@ class SyncDatabase:
             if user_id is not None and target.configured:
                 _reject_shared_sync_store_in_multi_user_mode()
             self.backend = target.open_backend()
+        self._ledger_owner = str(user_id) if user_id is not None else None
         if initialize:
             self.ensure_schema()
 
@@ -2555,6 +2556,11 @@ class SyncDatabase:
             from .notes_purge_registration import ensure_schema as ensure_notes_purge_schema
 
             ensure_notes_purge_schema(self, conn)
+            if self.backend_type == BackendType.POSTGRESQL:
+                from .backends.pg_rls_policies import build_sync_notes_rls_sql
+
+                for policy in build_sync_notes_rls_sql():
+                    self.backend.execute(policy, connection=conn)
             self._ensure_background_sync_tables(connection=conn)
             self._ensure_envelope_m1_columns(connection=conn)
             self._ensure_sync_object_state_table(connection=conn)
@@ -2597,6 +2603,34 @@ class SyncDatabase:
         """Execute a parameterized SQL statement through the configured backend."""
 
         return self.backend.execute(query, params, connection=connection)
+
+    def execute_notes(
+        self,
+        owner: str,
+        query: str,
+        params: tuple[Any, ...] | dict[str, Any] | None = None,
+        *,
+        connection: Any | None = None,
+    ) -> QueryResult:
+        """Use the trusted handle or ambient principal, never infer authority from ledger data."""
+        if self.backend_type != BackendType.POSTGRESQL:
+            return self.execute(query, params, connection=connection)
+
+        from .backends.ledger_owner import bind_ledger_owner
+        from .scope_context import get_scope
+
+        scope = get_scope()
+        principal = self._ledger_owner
+        if principal is None and scope is not None and scope.user_id is not None:
+            principal = str(scope.user_id)
+        if not principal or not owner or str(owner) != principal:
+            raise BackendDatabaseError("Missing or conflicting Sync ledger owner")
+        if connection is not None:
+            bind_ledger_owner(self.backend, connection, principal)
+            return self.execute(query, params, connection=connection)
+        with self.backend.transaction() as conn:
+            bind_ledger_owner(self.backend, conn, principal)
+            return self.execute(query, params, connection=conn)
 
     @contextmanager
     def materialization_transaction(
@@ -11009,8 +11043,9 @@ class SyncDatabase:
     ) -> SyncConflict:
         now = utcnow_iso()
         with self.backend.transaction(connection) as conn:
-            self._require_dataset_domain_for_update(conflict.dataset_id, conflict.domain, connection=conn)
-            if conflict.domain == "notes.note" and self.execute(
+            dataset = self._require_dataset_domain_for_update(conflict.dataset_id, conflict.domain, connection=conn)
+            if conflict.domain == "notes.note" and self.execute_notes(
+                dataset["owner_user_id"],
                 "SELECT 1 FROM sync_notes_deletion_barriers WHERE dataset_id=? AND note_id=? LIMIT 1",
                 (conflict.dataset_id, conflict.entity_id), connection=conn,
             ).rows:
@@ -13498,8 +13533,8 @@ class SyncDatabase:
             else ""
         )
         with self.backend.transaction(connection) as conn:
-            self._require_dataset(dataset_id, connection=conn)
-            if attachment_id and is_reserved(self, conn, dataset_id, attachment_id):
+            dataset = self._require_dataset(dataset_id, connection=conn)
+            if attachment_id and is_reserved(self, conn, dataset_id, attachment_id, dataset["owner_user_id"]):
                 return None
             logical = None
             if attachment_id:

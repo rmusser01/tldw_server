@@ -312,7 +312,7 @@ def test_postgres_canonical_content_supports_all_single_byte_range_forms(
     note_backend = DatabaseBackendFactory.create_backend(pg_database_config)
     sync_backend = DatabaseBackendFactory.create_backend(pg_database_config)
     note_db = CharactersRAGDB(":memory:", client_id=owner, backend=note_backend)
-    sync_db = SyncDatabase(backend=sync_backend)
+    sync_db = SyncDatabase(user_id=owner, backend=sync_backend)
     store = SyncV2Store(sync_db)
     store.enroll_dataset(
         SyncDatasetCreate(
@@ -459,7 +459,7 @@ def test_postgres_blob_upload_idempotency_supports_nullable_device(
     payload = b"postgres idempotency"
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     try:
-        store = SyncV2Store(SyncDatabase(backend=backend))
+        store = SyncV2Store(SyncDatabase(user_id=owner, backend=backend))
         store.enroll_dataset(
             SyncDatasetCreate(dataset_id=dataset_id, owner_user_id=owner, domains=["attachment.ref"])
         )
@@ -516,7 +516,7 @@ def test_postgres_blob_lookup_supports_nullable_filters_and_owner_scope(
     payload = b"postgres blob filters"
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     try:
-        store = SyncV2Store(SyncDatabase(backend=backend))
+        store = SyncV2Store(SyncDatabase(user_id=owner, backend=backend))
         for scoped_dataset_id in (dataset_id, other_dataset_id):
             store.enroll_dataset(
                 SyncDatasetCreate(

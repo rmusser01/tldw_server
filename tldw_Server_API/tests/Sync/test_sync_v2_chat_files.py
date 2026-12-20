@@ -347,7 +347,7 @@ def test_postgres_binary_capture_and_peer_apply(pg_database_config, monkeypatch,
     product = CharactersRAGDB(
         ":memory:", client_id=USER, backend=DatabaseBackendFactory.create_backend(pg_database_config)
     )
-    journal = SyncDatabase(backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    journal = SyncDatabase(user_id=USER, backend=DatabaseBackendFactory.create_backend(pg_database_config))
     try:
         svc = _binary_service(journal, product, tmp_path)
         client = _client(monkeypatch, product, svc)

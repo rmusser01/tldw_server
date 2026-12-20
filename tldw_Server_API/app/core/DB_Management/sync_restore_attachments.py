@@ -244,12 +244,13 @@ def restore_attachment_statuses(
     """  # nosec B608 - fixed native JSON table expression, all application values are bound.
     with db.backend.transaction(connection) as conn:
         if any(revision is not None for _, _, revision in keys):
-            db._require_attachment_binding_dataset_owner(dataset_id, dataset_owner, connection=conn)
+            dataset = db._require_attachment_binding_dataset_owner(dataset_id, dataset_owner, connection=conn)
         else:
-            db._require_dataset(dataset_id, connection=conn)
+            dataset = db._require_dataset(dataset_id, connection=conn)
         if db.backend_type == BackendType.POSTGRESQL:
             keys = [key for key in keys if not any(_INVALID_PG_TEXT.search(value) for value in key[:2])]
-        rows = db.execute(
+        rows = db.execute_notes(
+            dataset["owner_user_id"],
             sql,
             (json.dumps(keys), dataset_id, blob_owner),
             connection=conn,

@@ -35,7 +35,7 @@ def env(tmp_path, request, monkeypatch):
 
         config = request.getfixturevalue("pg_database_config")
         db = CharactersRAGDB(":memory:", client_id="alice", backend=DatabaseBackendFactory.create_backend(config))
-        store = SyncV2Store(SyncDatabase(backend=DatabaseBackendFactory.create_backend(config)))
+        store = SyncV2Store(SyncDatabase(user_id="alice", backend=DatabaseBackendFactory.create_backend(config)))
         pool = store.db.backend.get_pool()
         get_connection = pool.get_connection
 
@@ -611,7 +611,7 @@ def test_postgres_pair_rollback_replay_and_parent_lifecycle(pg_database_config, 
     db = CharactersRAGDB(
         ":memory:", client_id="alice", backend=DatabaseBackendFactory.create_backend(pg_database_config)
     )
-    store = SyncV2Store(SyncDatabase(backend=DatabaseBackendFactory.create_backend(pg_database_config)))
+    store = SyncV2Store(SyncDatabase(user_id="alice", backend=DatabaseBackendFactory.create_backend(pg_database_config)))
     store.enroll_dataset(
         SyncDatasetCreate(
             dataset_id="personal",

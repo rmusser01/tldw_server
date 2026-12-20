@@ -199,7 +199,8 @@ def _proof(key, owner, dataset, note, incarnation, witness):
 def _physical_owner(sync, sc, product, pc, owner, dataset, note, incarnation, witness, key):
     if not witness:
         return False
-    previous = sync.execute(
+    previous = sync.execute_notes(
+        owner,
         "SELECT proof FROM sync_notes_purge_product_proofs WHERE owner_id=? AND dataset_id=? AND note_id=? AND incarnation=?",
         (owner, dataset, note, incarnation),
         connection=sc,
@@ -368,7 +369,8 @@ def fence_selection(service, scope, items, *, connection) -> Iterator[dict]:
     if product is None or str(product.owner_user_id) != owner:
         raise SyncStoreError("notes_purge_scope_unverified")
     key = _ledger(_bindings(owner)[dataset], sync.backend.config.sqlite_path).key
-    sync.execute(
+    sync.execute_notes(
+        owner,
         "UPDATE sync_notes_deletion_home SET sequence=sequence WHERE owner_id=?", (owner,), connection=connection
     )
     with product.transaction() as pc:
@@ -417,7 +419,8 @@ def fence_selection(service, scope, items, *, connection) -> Iterator[dict]:
             counts["_attachment_witness"] = hashlib.sha256("".join(witnesses).encode()).hexdigest()
         yield counts
         for item in items:
-            rows = sync.execute(
+            rows = sync.execute_notes(
+                owner,
                 "SELECT * FROM sync_notes_deletion_barriers WHERE owner_id=? AND dataset_id=? AND note_id=?",
                 (owner, dataset, item["note_id"]),
                 connection=connection,
@@ -437,7 +440,8 @@ def _erase(sync, sc, product, pc, b, key):
     row = product.note_store._locked_source_row(pc, note)
     selected_notes = {
         r["note_id"]
-        for r in sync.execute(
+        for r in sync.execute_notes(
+            owner,
             "SELECT note_id FROM sync_notes_deletion_barriers WHERE owner_id=? AND dataset_id=? AND purge_id=?",
             (owner, dataset, b["purge_id"]),
             connection=sc,
@@ -449,7 +453,8 @@ def _erase(sync, sc, product, pc, b, key):
         witness = _row_witness(pc, owner, note)
         if not _physical_owner(sync, sc, product, pc, owner, dataset, note, b["incarnation"], witness, key):
             raise LedgerUnavailable("A restored Notes row requires owner reconciliation")
-        sync.execute(
+        sync.execute_notes(
+            owner,
             "INSERT INTO sync_notes_purge_product_proofs(owner_id,dataset_id,note_id,incarnation,proof) "
             "VALUES(?,?,?,?,?) ON CONFLICT(owner_id,dataset_id,note_id,incarnation) DO NOTHING",
             (owner, dataset, note, b["incarnation"], _proof(key, owner, dataset, note, b["incarnation"], witness)),
@@ -537,7 +542,8 @@ def _erase(sync, sc, product, pc, b, key):
     ).rows[0]
     retired = row["retired"]
     if retired is not None:
-        sync.execute(
+        sync.execute_notes(
+            owner,
             """UPDATE sync_notes_deletion_barriers SET retired_notes_cursor=?
                WHERE owner_id=? AND dataset_id=? AND generation=? AND note_id=? AND incarnation=? AND purge_id=?
                  AND (retired_notes_cursor IS NULL OR retired_notes_cursor<?)""",
@@ -566,7 +572,8 @@ def _erase(sync, sc, product, pc, b, key):
 
 
 def verify_projection(sync, sc, owner, dataset, generation, page):
-    rows = sync.execute(
+    rows = sync.execute_notes(
+        owner,
         "SELECT * FROM sync_notes_deletion_barriers WHERE owner_id=? AND dataset_id=? ORDER BY sequence,note_id",
         (owner, dataset),
         connection=sc,
@@ -635,7 +642,8 @@ def require_writable_envelope(sync, connection, envelope):
         return
     owner = owners[0]["owner_user_id"]
     # An externally accepted decision can outlive the enclosing home transaction.
-    homes = sync.execute(
+    homes = sync.execute_notes(
+        owner,
         "SELECT dataset_id FROM sync_notes_deletion_home WHERE owner_id=?", (owner,), connection=connection
     ).rows
     scopes = set(_bindings(owner)) | {row["dataset_id"] for row in homes}
@@ -643,20 +651,22 @@ def require_writable_envelope(sync, connection, envelope):
         # Each dataset already holds its own writer lock. Take the shared product
         # owner's fence as well so another dataset cannot publish this identity while
         # the selected home is between its dependency check and external append.
-        sync.execute(
+        sync.execute_notes(
+            owner,
             "UPDATE sync_notes_deletion_home SET sequence=sequence WHERE owner_id=?", (owner,), connection=connection
         )
         for scope in sorted(scopes):
             NotesDeletionHome(sync).require_ready(owner, scope, connection=connection)
     else:
         return
-    identities = sync.execute(
+    identities = sync.execute_notes(
+        owner,
         "SELECT note_id FROM sync_notes_deletion_barriers WHERE owner_id=?", (owner,), connection=connection
     ).rows
     if not identities:
         return
     if envelope.domain == "attachment.ref" and attachments.is_reserved(
-        sync, connection, envelope.dataset_id, envelope.object_id
+        sync, connection, envelope.dataset_id, envelope.object_id, owner
     ):
         raise SyncNotePurgedError()
     if references_note(
@@ -681,7 +691,7 @@ def require_writable_envelope(sync, connection, envelope):
 
 def replica_hold(sync, dataset, device):
     """Only an ACK for this registered installation covers its local owner and exact purge."""
-    barriers = sync.execute("SELECT 1 FROM sync_notes_deletion_barriers WHERE dataset_id=? LIMIT 1", (dataset,)).rows
+    barriers = sync.execute_notes(device.user_id, "SELECT 1 FROM sync_notes_deletion_barriers WHERE dataset_id=? LIMIT 1", (dataset,)).rows
     if not barriers:
         return None
     features = device.capabilities.get("features")
@@ -689,12 +699,14 @@ def replica_hold(sync, dataset, device):
     pin = purge.get("proof_sha256") if isinstance(purge, dict) and purge.get("version") == 1 else None
     if not isinstance(purge, dict) or not isinstance(pin, str) or not purge.get("available"):
         return "notes_purge_peer_unsupported"
-    if not sync.execute(
+    if not sync.execute_notes(
+        device.user_id,
         "SELECT 1 FROM sync_notes_purge_replicas WHERE owner_id=? AND device_id=? AND incarnation=?",
         (device.user_id, device.device_id, pin),
     ).rows:
         return "notes_purge_peer_unsupported"
-    missing = sync.execute(
+    missing = sync.execute_notes(
+        device.user_id,
         "SELECT 1 FROM sync_notes_deletion_barriers b WHERE b.dataset_id=? AND NOT EXISTS "
         "(SELECT 1 FROM sync_notes_purge_ack a WHERE a.owner_id=b.owner_id AND a.dataset_id=b.dataset_id "
         "AND a.generation=b.generation AND a.purge_id=b.purge_id AND a.sequence=b.sequence "

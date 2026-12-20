@@ -316,7 +316,7 @@ def diagnostic_db(tmp_path: Path, request: pytest.FixtureRequest) -> SyncDatabas
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
-        return SyncDatabase(backend=backend)
+        return SyncDatabase(user_id="user-1", backend=backend)
     return SyncDatabase(sqlite_path=tmp_path / "native.db")
 
 

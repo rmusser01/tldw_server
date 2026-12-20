@@ -229,7 +229,8 @@ class NotesPurgeAuthority:
         # SQLite's enclosing dataset write transaction already locks registry writes.
         if self.db.backend_type == BackendType.POSTGRESQL:
             self.db.execute("LOCK TABLE sync_devices IN SHARE MODE", connection=connection)
-        rows = self.db.execute(
+        rows = self.db.execute_notes(
+            self.owner,
             """SELECT d.device_id,d.capabilities_json,d.status,d.revoked_at,r.incarnation
                FROM sync_devices d LEFT JOIN sync_notes_purge_replicas r
                ON r.owner_id=d.user_id AND r.device_id=d.device_id
@@ -348,10 +349,12 @@ class NotesPurgeAuthority:
                 now = datetime.now(timezone.utc)
                 expires = now + timedelta(minutes=15)
                 grant = str(uuid4())
-                self.db.execute(
+                self.db.execute_notes(
+                    self.owner,
                     "DELETE FROM sync_notes_purge_plans WHERE expires <= ?", (int(now.timestamp()),), connection=conn
                 )
-                self.db.execute(
+                self.db.execute_notes(
+                    self.owner,
                     """INSERT INTO sync_notes_purge_plans
                     (plan_id,owner_id,dataset_id,device_id,consent_id,expires,plan) VALUES (?,?,?,?,?,?,?)""",
                     (grant, self.owner, self.dataset_id, device_id, consent, int(expires.timestamp()), _json(public)),
@@ -395,7 +398,8 @@ class NotesPurgeAuthority:
                 return _receipt(_barrier(self.scope, previous))
             self._require_notes_selection(device_id, conn)
             self.home.require_ready(self.owner, self.dataset_id, connection=conn)
-            plans = self.db.execute(
+            plans = self.db.execute_notes(
+                self.owner,
                 """SELECT plan,expires,consent_id FROM sync_notes_purge_plans
                 WHERE plan_id=? AND owner_id=? AND dataset_id=? AND device_id=?""",
                 (request["plan_id"], self.owner, self.dataset_id, device_id),
@@ -416,7 +420,8 @@ class NotesPurgeAuthority:
                     *self.scope_key, purge_id, tuple((i["note_id"], i["incarnation_id"]) for i in items)
                 )
                 accepted = self.ledger.append(stamp, evidence, selected)
-                installed = self.db.execute(
+                installed = self.db.execute_notes(
+                    self.owner,
                     """UPDATE sync_notes_deletion_home
                     SET sequence=?, stamp_mac=?, quarantined=1 WHERE owner_id=? AND dataset_id=?
                     AND generation=? AND ledger_id=? AND sequence=? AND stamp_mac=?""",
@@ -426,7 +431,8 @@ class NotesPurgeAuthority:
                 if installed.rowcount != 1:
                     raise PurgeError("notes_purge_plan_changed")
                 for note_id, incarnation in selected.items:
-                    self.db.execute(
+                    self.db.execute_notes(
+                        self.owner,
                         """INSERT INTO sync_notes_deletion_barriers
                         (owner_id,dataset_id,generation,note_id,incarnation,purge_id,sequence)
                         VALUES (?,?,?,?,?,?,?)""",
@@ -434,7 +440,8 @@ class NotesPurgeAuthority:
                         connection=conn,
                     )
                 barrier = _barrier(self.scope, (accepted, selected))
-                self.db.execute(
+                self.db.execute_notes(
+                    self.owner,
                     """INSERT INTO sync_notes_purge_progress
                     (owner_id,dataset_id,generation,purge_id,roster,backups) VALUES (?,?,?,?,?,?)""",
                     (*self.scope_key, purge_id, _json(roster), _json(BACKUPS)),
@@ -442,7 +449,8 @@ class NotesPurgeAuthority:
                 )
                 # No obsolete grants, canonical hashes or reusable consent remain on successful admission.
                 chosen = {item["note_id"] for item in items}
-                local_plans = self.db.execute(
+                local_plans = self.db.execute_notes(
+                    self.owner,
                     """SELECT plan_id,plan FROM sync_notes_purge_plans
                     WHERE owner_id=? AND dataset_id=?""",
                     (self.owner, self.dataset_id),
@@ -450,7 +458,8 @@ class NotesPurgeAuthority:
                 ).rows
                 for plan in local_plans:
                     if any(item["note_id"] in chosen for item in json.loads(plan["plan"])["items"]):
-                        self.db.execute(
+                        self.db.execute_notes(
+                            self.owner,
                             "DELETE FROM sync_notes_purge_plans WHERE plan_id=?", (plan["plan_id"],), connection=conn
                         )
         self._finish_home()
@@ -460,7 +469,8 @@ class NotesPurgeAuthority:
         """Stream a single replica's surviving receipts in ordered, bounded batches."""
         after = 0
         while True:
-            rows = self.db.execute(
+            rows = self.db.execute_notes(
+                self.owner,
                 """SELECT sequence,purge_id FROM sync_notes_purge_ack
                    WHERE owner_id=? AND dataset_id=? AND generation=? AND device_id=? AND incarnation=? AND sequence>?
                    ORDER BY sequence LIMIT 100""",
@@ -507,7 +517,8 @@ class NotesPurgeAuthority:
                 or not hmac.compare_digest(request["device_incarnation"], pin)
             ):
                 raise PurgeError("notes_purge_replica_mismatch")
-            self.db.execute(
+            self.db.execute_notes(
+                self.owner,
                 """INSERT INTO sync_notes_purge_ack
                 (owner_id,dataset_id,generation,purge_id,device_id,incarnation,sequence) VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT (owner_id,dataset_id,generation,purge_id,device_id,incarnation) DO NOTHING""",
@@ -528,7 +539,8 @@ class NotesPurgeAuthority:
             accepted = self.ledger.accepted_decision(self.stamp, self.scope_key, purge_id)
             if not accepted:
                 raise _not_found()
-            progress = self.db.execute(
+            progress = self.db.execute_notes(
+                self.owner,
                 """SELECT roster,backups FROM sync_notes_purge_progress
                    WHERE owner_id=? AND dataset_id=? AND generation=? AND purge_id=?""",
                 (*self.scope_key, purge_id),
@@ -536,7 +548,8 @@ class NotesPurgeAuthority:
             ).rows
             byte_state = managed_status(self.service, self.db, conn, self.owner, self.dataset_id, purge_id) if ready else "pending"
             frozen = json.loads(progress[0]["roster"]) if progress else []
-            receipts = self.db.execute(
+            receipts = self.db.execute_notes(
+                self.owner,
                 """SELECT device_id,incarnation FROM sync_notes_purge_ack
                    WHERE owner_id=? AND dataset_id=? AND generation=? AND purge_id=? AND sequence=?""",
                 (*self.scope_key, purge_id, accepted[0].sequence),

@@ -70,7 +70,7 @@ def sync_service(tmp_path: Path, request: pytest.FixtureRequest) -> SyncV2Servic
 
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
-        db = SyncDatabase(backend=backend)
+        db = SyncDatabase(user_id="user-1", backend=backend)
     else:
         db = SyncDatabase(sqlite_path=tmp_path / "sync_v2_restore_preview.db")
     default_sync_v2_registry.cache_clear()
@@ -3008,12 +3008,20 @@ def test_restore_preview_endpoint_blocks_requested_cross_user_dataset(
     client: TestClient,
     sync_service: SyncV2Service,
 ) -> None:
-    sync_service.enroll_dataset(
+    # Seed the other account through its own handle on the same database.
+    other = SyncV2Service(
+        store=SyncV2Store(SyncDatabase(backend=sync_service.store.db.backend, user_id="user-2", initialize=False)),
+        adapters=sync_service.adapters,
+        clock=sync_service.clock,
+        id_factory=sync_service.id_factory,
+        settings=sync_service.settings,
+    )
+    other.enroll_dataset(
         user_id="user-2",
         dataset_id="dataset-other",
         domains=list(M1_SYNC_DOMAINS),
     )
-    result = sync_service.push(
+    result = other.push(
         user_id="user-2",
         dataset_id="dataset-other",
         device_id="other-device",

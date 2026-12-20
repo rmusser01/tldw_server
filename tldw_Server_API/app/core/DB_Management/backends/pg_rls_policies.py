@@ -80,6 +80,50 @@ def build_collections_owner_rls_sql() -> list[str]:
     return statements
 
 
+def _ledger_policy(table: str, column: str, *, optional: bool = False) -> str:
+    """Reject other policies that could hide a recovery fence or reveal another account."""
+    if not table.isidentifier() or column not in {"owner_id", "user_id"}:
+        raise ValueError("Invalid ledger policy identifier")
+    check_policies = """
+          IF EXISTS (SELECT 1 FROM pg_catalog.pg_policy WHERE polrelid = ledger_id) THEN
+            RAISE EXCEPTION 'Unexpected policy on ledger %', ledger_id;
+          END IF;
+    """
+    predicate = f"{column} = NULLIF(current_setting('app.current_user_id', true), '')"
+    guard = "IF ledger_id IS NULL THEN RETURN; END IF;" if optional else ""
+    return f"""
+        DO $ledger_rls$
+        DECLARE ledger_id regclass := to_regclass('{table}');
+        BEGIN
+          {guard}
+          ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS ledger_owner ON {table};
+          {check_policies}
+          CREATE POLICY ledger_owner ON {table} FOR ALL
+            USING ({predicate}) WITH CHECK ({predicate});
+        END
+        $ledger_rls$;
+    """
+
+
+def build_sync_notes_rls_sql() -> list[str]:
+    """Install the recovery fences under the Sync schema migration lock."""
+    policies = []
+    for table in (
+        "sync_notes_deletion_home", "sync_notes_deletion_barriers", "sync_notes_purge_ack",
+        "sync_notes_purge_attachment_ids", "sync_notes_purge_blob_receipts", "sync_notes_purge_plans",
+        "sync_notes_purge_product_proofs", "sync_notes_purge_progress", "sync_notes_purge_replicas",
+    ):
+        policies.append(_ledger_policy(table, "owner_id"))
+    return policies
+
+
+def build_watchlist_defaults_rls_sql() -> str:
+    """Watchlist import destinations are private, including during administrative discovery."""
+    return _ledger_policy("watchlist_defaults", "user_id")
+
+
 def build_prompt_studio_rls_sql() -> list[str]:
     stmts: list[str] = []
 
@@ -242,6 +286,10 @@ def build_prompt_studio_rls_sql() -> list[str]:
           );
         """
     )
+    # The native artifact store is SQLite-only. Protect any migrated copies
+    # without provisioning an empty parallel exchange on PostgreSQL.
+    for table in ("prompt_artifact_devices", "prompt_artifact_receipts"):
+        add(_ledger_policy(table, "user_id", optional=True))
     return stmts
 
 

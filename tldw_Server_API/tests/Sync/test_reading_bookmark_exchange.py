@@ -531,7 +531,7 @@ def test_concurrent_metadata_only_and_regular_bootstrap_keep_regular_domains(tmp
 
     service = _build_service(tmp_path)
     if dialect == "postgres":
-        service.store = SyncV2Store(SyncDatabase(backend=request.getfixturevalue("pg_restricted_backend")))
+        service.store = SyncV2Store(SyncDatabase(user_id="101", backend=request.getfixturevalue("pg_restricted_backend")))
     for device in ("bookmarks", "ordinary"):
         service.register_device(user_id="101", device_id=device, display_name=device, client_type="chatbook")
     barrier = Barrier(2)

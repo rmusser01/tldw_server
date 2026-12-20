@@ -50,7 +50,7 @@ def test_postgres_a_fence_behind_a_held_dataset_row_gives_up_as_busy(
     store_backend, other_session = backends
     monkeypatch.setattr(Sync_DB, "_FENCE_LOCK_TIMEOUT", "200ms", raising=False)
     projection_db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id=USER)
-    sync_database = SyncDatabase(backend=store_backend)
+    sync_database = SyncDatabase(user_id=USER, backend=store_backend)
     dataset_id = _dataset_id(_active_profile(sync_database, projection_db))
     outcome: list[object] = []
 

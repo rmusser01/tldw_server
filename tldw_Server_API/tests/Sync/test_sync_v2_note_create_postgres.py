@@ -53,7 +53,7 @@ def open_writer(pg_database_config: DatabaseConfig) -> Iterator[Callable[[], tup
             ]
             adapters.extend(NotesOrganizationDomainAdapter(domain) for domain in NOTES_ORGANIZATION_DOMAINS)
             service = SyncV2Service(
-                store=SyncV2Store(SyncDatabase(backend=backend())),
+                store=SyncV2Store(SyncDatabase(user_id=OWNER, backend=backend())),
                 adapters=SyncAdapterRegistry(adapters),
                 materializers={
                     "chat.conversation": ChatConversationMaterializer(db),

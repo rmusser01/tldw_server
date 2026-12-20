@@ -7112,7 +7112,7 @@ class SyncV2Service:
 
             for chunk in chunks:
                 home.require_ready(user_id, dataset_id)
-                if is_reserved(self.store.db, None, dataset_id, attachment_id):
+                if is_reserved(self.store.db, None, dataset_id, attachment_id, user_id):
                     raise SyncNotePurgedError()
                 yield chunk
 

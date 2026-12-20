@@ -17,7 +17,7 @@ pytestmark = pytest.mark.integration
 def store(request, tmp_path):
     if request.param == "postgres":
         config = request.getfixturevalue("pg_database_config")
-        db = SyncDatabase(backend=DatabaseBackendFactory.create_backend(config))
+        db = SyncDatabase(user_id="user-1", backend=DatabaseBackendFactory.create_backend(config))
     else:
         db = SyncDatabase(sqlite_path=tmp_path / "sync.db")
     sync = SyncV2Store(db)

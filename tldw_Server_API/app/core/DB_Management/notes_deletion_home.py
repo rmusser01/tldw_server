@@ -165,7 +165,8 @@ class NotesDeletionHome:
         self.db = db
 
     def _row(self, owner_id: str, dataset_id: str, connection: Any = None) -> dict | None:
-        rows = self.db.execute(
+        rows = self.db.execute_notes(
+            owner_id,
             "SELECT * FROM sync_notes_deletion_home WHERE owner_id=? AND dataset_id=?",
             (owner_id, dataset_id),
             connection=connection,
@@ -175,7 +176,8 @@ class NotesDeletionHome:
     def retired_notes_cursor(self, owner_id: str, dataset_id: str, *, connection: Any = None) -> int | None:
         """Return the verified retired Notes cursor, pausing a journal that could reuse it."""
         with self.db.backend.transaction(connection) as conn:
-            row = self.db.execute(
+            row = self.db.execute_notes(
+                owner_id,
                 """SELECT MAX(b.retired_notes_cursor) AS retired FROM sync_notes_deletion_barriers b
                    JOIN sync_notes_deletion_home h ON h.owner_id=b.owner_id
                      AND h.dataset_id=b.dataset_id AND h.generation=b.generation
@@ -234,7 +236,8 @@ class NotesDeletionHome:
             existing = self._row(owner_id, dataset_id, conn)
             if existing:
                 raise LedgerUnavailable("Notes home already enrolled")
-            self.db.execute(
+            self.db.execute_notes(
+                owner_id,
                 """INSERT INTO sync_notes_deletion_home
                 (owner_id,dataset_id,generation,authority_id,ledger_id,sequence,stamp_mac,default_personal,genesis_mac)
                 VALUES (?,?,?,?,?,?,?,?,?)""",
@@ -253,7 +256,8 @@ class NotesDeletionHome:
             )
 
     def _marked(self, owner_id: str) -> list[dict]:
-        return self.db.execute(
+        return self.db.execute_notes(
+            owner_id,
             "SELECT dataset_id, default_personal FROM sync_notes_deletion_home WHERE owner_id=?", (owner_id,)
         ).rows
 
@@ -306,7 +310,8 @@ class NotesDeletionHome:
                 quarantine = bool(row["quarantined"]) or any(
                     (item.owner_id, item.dataset_id) == (owner_id, dataset_id) for _, item in page.entries
                 )
-                changed = self.db.execute(
+                changed = self.db.execute_notes(
+                    owner_id,
                     """UPDATE sync_notes_deletion_home SET sequence=?,stamp_mac=?,quarantined=?
                     WHERE owner_id=? AND dataset_id=? AND ledger_id=? AND sequence=? AND stamp_mac=?""",
                     (
@@ -326,7 +331,8 @@ class NotesDeletionHome:
                 for stamp, selection in page.entries:
                     if (selection.owner_id, selection.dataset_id) == (owner_id, dataset_id):
                         for note_id, incarnation in selection.items:
-                            self.db.execute(
+                            self.db.execute_notes(
+                                owner_id,
                                 """INSERT INTO sync_notes_deletion_barriers
                                 (owner_id,dataset_id,generation,note_id,incarnation,purge_id,sequence)
                                 VALUES (?,?,?,?,?,?,?)""",
@@ -364,12 +370,16 @@ def _existing_owner_rows(owner_id: str, config: DatabaseConfig) -> list[dict]:
 
     select = "SELECT * FROM sync_notes_deletion_home WHERE owner_id=?"
     if config.backend_type == BackendType.POSTGRESQL:
+        from .backends.ledger_owner import bind_ledger_owner
+
         backend = DatabaseBackendFactory.create_backend(config)
         conn = backend.connect()
         try:
-            if not backend.table_exists("sync_notes_deletion_home", connection=conn):
-                return []
-            return backend.execute(select, (owner_id,), connection=conn).rows
+            with backend.transaction(conn):
+                bind_ledger_owner(backend, conn, owner_id)
+                if not backend.table_exists("sync_notes_deletion_home", connection=conn):
+                    return []
+                return backend.execute(select, (owner_id,), connection=conn).rows
         finally:
             backend.disconnect(conn)
     if not config.sqlite_path or config.sqlite_path == ":memory:":

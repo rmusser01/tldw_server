@@ -107,6 +107,10 @@ def ensure_watchlist_identities(backend: DatabaseBackend) -> None:
             "CREATE TABLE IF NOT EXISTS watchlist_defaults (user_id TEXT PRIMARY KEY, watchlist_id BIGINT)",
             connection=conn,
         )
+        if backend.backend_type == BackendType.POSTGRESQL:
+            from .backends.pg_rls_policies import build_watchlist_defaults_rls_sql
+
+            backend.execute(build_watchlist_defaults_rls_sql(), connection=conn)
         backend.execute(
             "CREATE TABLE IF NOT EXISTS watchlist_undo_conflicts "
             "(resource TEXT NOT NULL, resource_id BIGINT NOT NULL, PRIMARY KEY(resource, resource_id))",

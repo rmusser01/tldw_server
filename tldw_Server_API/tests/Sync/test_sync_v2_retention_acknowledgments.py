@@ -37,7 +37,7 @@ VERIFIED = "2026-05-23T13:00:00+00:00"
 def native_service(request, tmp_path):
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-        db = SyncDatabase(backend=backend)
+        db = SyncDatabase(user_id="user-1", backend=backend)
     else:
         db = SyncDatabase(sqlite_path=tmp_path / "acks.db")
     try:
@@ -573,7 +573,7 @@ def test_admission_already_in_flight_is_visible_to_advancing_checkpoint(native_s
 
 
 def test_distinct_postgres_datasets_can_compact_in_parallel_for_one_owner(pg_database_config, tmp_path):
-    db = SyncDatabase(backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    db = SyncDatabase(user_id="user-1", backend=DatabaseBackendFactory.create_backend(pg_database_config))
     try:
         service = _v2_retention_service(tmp_path, db)
         second = service.enroll_dataset(user_id="user-1", dataset_id="second", domains=["attachment.ref"])

@@ -28,7 +28,7 @@ from tldw_Server_API.tests.Sync.test_sync_v2_workspace_blobs import _ready_encry
 def service(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SyncV2Service]:
     if request.param == "postgres":
         config = request.getfixturevalue("pg_database_config")
-        db = SyncDatabase(backend=DatabaseBackendFactory.create_backend(config))
+        db = SyncDatabase(user_id="one", backend=DatabaseBackendFactory.create_backend(config))
     else:
         db = SyncDatabase(sqlite_path=tmp_path / "sync.db")
     try:

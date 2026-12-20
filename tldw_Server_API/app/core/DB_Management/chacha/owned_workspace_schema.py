@@ -59,7 +59,7 @@ def statements(postgres: bool) -> tuple[str, ...]:
                 WHEN {when.replace("IS DISTINCT FROM", "IS NOT")} BEGIN {capture}; END""",
         )
     owner = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
-    policies = []
+    policies: list[str] = []
     for table in tables:
         policies.extend((
             f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",

@@ -73,7 +73,7 @@ def journal(harness, request):
 
     backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
     try:
-        harness.service.store = SyncV2Store(SyncDatabase(backend))
+        harness.service.store = SyncV2Store(SyncDatabase(backend, user_id=companion._test_user().id))
         yield harness
     finally:
         backend.get_pool().close_all()

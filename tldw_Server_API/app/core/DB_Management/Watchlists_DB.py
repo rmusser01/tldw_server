@@ -2296,12 +2296,21 @@ class WatchlistsDatabase:
             "SELECT w.id FROM watchlist_defaults d JOIN watchlists w ON w.id=d.watchlist_id AND w.user_id=d.user_id "
             "WHERE d.user_id=? AND w.deleted_at IS NULL"
         )
-        current = self.backend.execute(current_sql, (self.user_id,)).scalar
+        from .backends.ledger_owner import bind_ledger_owner
+
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            with self.transaction() as conn:
+                bind_ledger_owner(self.backend, conn, self.user_id)
+                current = self.backend.execute(current_sql, (self.user_id,), connection=conn).scalar
+        else:
+            current = self.backend.execute(current_sql, (self.user_id,)).scalar
         if current is not None:
             return self.get_watchlist(int(current))
         description = "Migrated unscoped Watchlists content."
         objective = "Hold sources and monitors created before first-class Watchlists."
         with self.transaction() as conn:
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                bind_ledger_owner(self.backend, conn, self.user_id)
             self.backend.execute(
                 "INSERT INTO watchlist_defaults(user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING",
                 (self.user_id,), connection=conn,

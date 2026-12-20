@@ -119,7 +119,7 @@ def qualify(db, conn, owner, dataset, note, ref, blob, strong_reference):
         != (owner, note, ref, row["payload_hash"], row["size_bytes"], row["storage_key"])
     ):
         refuse()
-    if old and not is_reserved(db, conn, dataset, ref) and not strong_reference:
+    if old and not is_reserved(db, conn, dataset, ref, owner) and not strong_reference:
         refuse()
     return RetiredBlob(row["blob_id"], row["payload_hash"], row["size_bytes"], row["storage_key"], disposition)
 
@@ -196,7 +196,8 @@ def install(db, conn, barrier, ref):
         seal = _seal(db, record)
         if previous and not hmac.compare_digest(previous["seal"], seal):
             refuse()
-        db.execute(
+        db.execute_notes(
+            barrier["owner_id"],
             "INSERT INTO sync_notes_purge_blob_receipts(dataset_id,blob_id,owner_id,note_id,attachment_id,purge_id,"
             "digest,size_bytes,storage_key,disposition,retired_at,seal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(dataset_id,blob_id) DO NOTHING",
@@ -243,11 +244,14 @@ def install(db, conn, barrier, ref):
 
 
 def receipt(db, conn, dataset, blob_id):
-    rows = db.execute(
-        "SELECT * FROM sync_notes_purge_blob_receipts WHERE dataset_id=? AND blob_id=?",
-        (dataset, blob_id),
-        connection=conn,
-    ).rows
+    from .backends.base import BackendType
+
+    query = "SELECT * FROM sync_notes_purge_blob_receipts WHERE dataset_id=? AND blob_id=?"
+    if db.backend_type == BackendType.POSTGRESQL:
+        owner = db._require_dataset(dataset, connection=conn)["owner_user_id"]
+        rows = db.execute_notes(owner, query, (dataset, blob_id), connection=conn).rows
+    else:
+        rows = db.execute(query, (dataset, blob_id), connection=conn).rows
     return rows[0] if rows else None
 
 
@@ -273,7 +277,8 @@ def still_staged(service, db, conn, dataset, blob_id):
 
 
 def byte_states(service, db, conn, owner, dataset, purge):
-    rows = db.execute(
+    rows = db.execute_notes(
+        owner,
         "SELECT r.*,b.status,b.storage_key AS live_key,b.size_bytes AS live_size,b.payload_hash AS live_digest FROM sync_notes_purge_blob_receipts r "
         "LEFT JOIN sync_blob_objects b ON b.dataset_id=r.dataset_id AND b.blob_id=r.blob_id "
         "WHERE r.owner_id=? AND r.dataset_id=? AND r.purge_id=?",
@@ -300,7 +305,8 @@ def byte_states(service, db, conn, owner, dataset, purge):
 
 def retention_blobs(service, store, dataset, limit):
     """Feed sealed quarantines through the same GC engine, including a physically restored deleted object."""
-    rows = store.db.execute(
+    rows = store.db.execute_notes(
+        dataset.owner_user_id,
         "SELECT r.blob_id,r.storage_key,b.status FROM sync_notes_purge_blob_receipts r "
         "JOIN sync_blob_objects b ON b.dataset_id=r.dataset_id AND b.blob_id=r.blob_id "
         "WHERE r.dataset_id=? AND r.owner_id=? AND r.disposition='pending' AND b.status IN ('quarantined','deleted') "
@@ -337,7 +343,8 @@ def gc_blockers(service, store, dataset, blob, record, window_active, min_age):
             return ["retention_blob_binding_invalid"]
     except (LedgerUnavailable, KeyError, ValueError):
         return ["retention_notes_deletion_authority_unavailable"]
-    if not db.execute(
+    if not db.execute_notes(
+        dataset.owner_user_id,
         "SELECT 1 FROM sync_notes_deletion_barriers b JOIN sync_notes_purge_attachment_ids a "
         "ON a.dataset_id=b.dataset_id AND a.owner_id=b.owner_id AND a.purge_id=b.purge_id AND a.note_id=b.note_id "
         "WHERE a.dataset_id=? AND a.owner_id=? AND a.attachment_id=? AND a.note_id=? AND a.purge_id=?",

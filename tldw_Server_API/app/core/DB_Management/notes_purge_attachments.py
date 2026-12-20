@@ -106,7 +106,8 @@ def require_attachment_writable(
     owner = str(scope["owner_user_id"])
     if (
         dataset not in _bindings(owner)
-        and not sync.execute(
+        and not sync.execute_notes(
+            owner,
             "SELECT 1 FROM sync_notes_deletion_home WHERE owner_id=? AND dataset_id=?",
             (owner, dataset),
             connection=connection,
@@ -116,7 +117,8 @@ def require_attachment_writable(
     NotesDeletionHome(sync).require_ready(owner, dataset, connection=connection)
     if (
         payload_hash
-        and sync.execute(
+        and sync.execute_notes(
+            owner,
             "SELECT 1 FROM sync_notes_purge_blob_receipts WHERE dataset_id=? AND digest=?",
             (dataset, payload_hash),
             connection=connection,
@@ -126,18 +128,20 @@ def require_attachment_writable(
     note = _session_parent(domain, entity, metadata)
     if (
         note
-        and sync.execute(
+        and sync.execute_notes(
+            owner,
             "SELECT 1 FROM sync_notes_deletion_barriers WHERE owner_id=? AND dataset_id=? AND note_id=?",
             (owner, dataset, note),
             connection=connection,
         ).rows
-    ) or is_reserved(sync, connection, dataset, attachment_id):
+    ) or is_reserved(sync, connection, dataset, attachment_id, owner):
         raise SyncNotePurgedError()
 
 
-def is_reserved(sync, sc, dataset, attachment):
+def is_reserved(sync, sc, dataset, attachment, owner):
     return bool(
-        sync.execute(
+        sync.execute_notes(
+            owner,
             "SELECT 1 FROM sync_notes_purge_attachment_ids WHERE dataset_id=? AND attachment_id=?",
             (dataset, attachment),
             connection=sc,
@@ -213,7 +217,7 @@ def inspect_attachments(sync, sc, pc, owner, dataset, note, selected_notes):
         "SELECT DISTINCT entity_id AS attachment_id FROM sync_envelopes WHERE dataset_id=? AND domain='attachment.ref' AND parent_id=?",
         "SELECT attachment_id FROM sync_notes_purge_attachment_ids WHERE dataset_id=? AND note_id=?",
     ):
-        ids.update(r["attachment_id"] for r in sync.execute(query, (dataset, note), connection=sc).rows)
+        ids.update(r["attachment_id"] for r in sync.execute_notes(owner, query, (dataset, note), connection=sc).rows)
     result = []
     for ref in sorted(ids):
         inline = sync.execute(
@@ -277,7 +281,8 @@ def inspect_attachments(sync, sc, pc, owner, dataset, note, selected_notes):
                 _refuse()
             hashes.add(i["payload_hash"])
             proof.append([i["payload_hash"], i["metadata_json"]])
-        reserved = sync.execute(
+        reserved = sync.execute_notes(
+            owner,
             "SELECT note_id,owner_id,managed_bytes FROM sync_notes_purge_attachment_ids WHERE dataset_id=? AND attachment_id=?",
             (dataset, ref),
             connection=sc,
@@ -350,7 +355,8 @@ def inspect_attachments(sync, sc, pc, owner, dataset, note, selected_notes):
 def erase_attachments(sync, sc, pc, barrier, attachments):
     dataset, note, owner = barrier["dataset_id"], barrier["note_id"], barrier["owner_id"]
     for ref in attachments:
-        previous = sync.execute(
+        previous = sync.execute_notes(
+            owner,
             "SELECT owner_id,note_id,incarnation,purge_id FROM sync_notes_purge_attachment_ids "
             "WHERE dataset_id=? AND attachment_id=?",
             (dataset, ref.identity),
@@ -363,7 +369,8 @@ def erase_attachments(sync, sc, pc, barrier, attachments):
             barrier["purge_id"],
         ):
             _refuse()
-        sync.execute(
+        sync.execute_notes(
+            owner,
             "INSERT INTO sync_notes_purge_attachment_ids(dataset_id,attachment_id,owner_id,note_id,incarnation,purge_id,managed_bytes) "
             "VALUES(?,?,?,?,?,?,?) ON CONFLICT(dataset_id,attachment_id) DO UPDATE SET managed_bytes=excluded.managed_bytes",
             (dataset, ref.identity, owner, note, barrier["incarnation"], barrier["purge_id"], ref.state),
@@ -421,7 +428,7 @@ def needs_repair(sync, sc, pc, owner, dataset, note):
         "SELECT 1 FROM sync_notes_purge_attachment_ids r JOIN sync_attachments a "
         "ON r.dataset_id=a.dataset_id AND r.attachment_id=a.attachment_id WHERE r.dataset_id=? AND r.note_id=?",
     ):
-        if sync.execute(query + " LIMIT 1", (dataset, note), connection=sc).rows:
+        if sync.execute_notes(owner, query + " LIMIT 1", (dataset, note), connection=sc).rows:
             return True
     for table, field in (
         ("sync_current_heads", "object_id"),
@@ -429,14 +436,16 @@ def needs_repair(sync, sc, pc, owner, dataset, note):
         ("sync_conflicts", "entity_id"),
         ("sync_envelopes", "entity_id"),
     ):
-        if sync.execute(
+        if sync.execute_notes(
+            owner,
             f"SELECT 1 FROM sync_notes_purge_attachment_ids r JOIN {table} a ON r.dataset_id=a.dataset_id "  # nosec B608
             f"AND r.attachment_id=a.{field} WHERE r.dataset_id=? AND r.note_id=? AND a.domain='attachment.ref' LIMIT 1",
             (dataset, note),
             connection=sc,
         ).rows:
             return True
-    if sync.execute(
+    if sync.execute_notes(
+        owner,
         "SELECT 1 FROM sync_notes_purge_attachment_ids r JOIN sync_blob_objects b ON r.dataset_id=b.dataset_id "
         "AND r.attachment_id=b.attachment_id LEFT JOIN sync_notes_purge_blob_receipts p ON p.dataset_id=b.dataset_id AND p.blob_id=b.blob_id "
         "WHERE r.dataset_id=? AND r.note_id=? AND (p.blob_id IS NULL OR b.status='available' OR b.metadata_json<>'{}' OR "
@@ -446,7 +455,8 @@ def needs_repair(sync, sc, pc, owner, dataset, note):
     ).rows:
         return True
     return bool(
-        sync.execute(
+        sync.execute_notes(
+            owner,
             "SELECT 1 FROM sync_notes_purge_attachment_ids r JOIN sync_blob_upload_sessions a ON r.dataset_id=a.dataset_id "
             "AND r.attachment_id=a.attachment_id WHERE r.dataset_id=? AND r.note_id=? LIMIT 1",
             (dataset, note),
@@ -456,7 +466,8 @@ def needs_repair(sync, sc, pc, owner, dataset, note):
 
 
 def managed_status(service, sync, conn, owner, dataset, purge_id):
-    rows = sync.execute(
+    rows = sync.execute_notes(
+        owner,
         "SELECT DISTINCT managed_bytes FROM sync_notes_purge_attachment_ids WHERE owner_id=? "
         "AND dataset_id=? AND purge_id=?",
         (owner, dataset, purge_id),

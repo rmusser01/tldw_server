@@ -318,7 +318,7 @@ def postgres_conflict_service(
 
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     request.addfinalizer(backend.get_pool().close_all)
-    store = SyncV2Store(SyncDatabase(backend=backend))
+    store = SyncV2Store(SyncDatabase(user_id=_USER_ID, backend=backend))
     service = _service_from_store(_USER_ID, store)
     service._recovery_clock_ns = production_factories[1]._recovery_clock_ns
     assert service.notes_deletion_home is not None
