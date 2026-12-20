@@ -109,22 +109,41 @@ async def test_overview_reaches_every_owner_task_with_bounded_reads(stores, clie
     assert missing.status_code == 404 and missing.json()["detail"] == "scheduled_task_not_found"  # nosec B101
 
 
-@pytest.mark.parametrize("last_page", ["empty", "repeated", "changed_total"])
+@pytest.mark.parametrize("last_page", ["empty", "repeated", "changed_total", "increased_total"])
 async def test_incomplete_provider_is_distinct_from_failed_provider(stores, client, monkeypatch, last_page):
-    _populate(stores)
-    job = stores[1].list_jobs(None, 1, 0)[0][0]
-    definition = stores[2].list_definitions(OWNER)[0][0]
-    second = {"empty": ([], 2), "repeated": ([job], 2), "changed_total": ([], 1)}[last_page]
-    jobs = Mock(side_effect=[([job], 2), second])
-    definitions = Mock(side_effect=[([definition], 2), sqlite3.OperationalError("private database path")])
-    monkeypatch.setattr(WatchlistsDatabase, "list_jobs", jobs)
-    monkeypatch.setattr(ScheduledTasksDatabase, "list_definitions", definitions)
+    _, definitions = _populate(stores, 2)
+    newest = max(definitions, key=lambda row: (row.updated_at, row.id))
+    read_jobs = WatchlistsDatabase.list_jobs
+    read_definitions = ScheduledTasksDatabase.list_definitions
+    job_offsets = []
+    definition_offsets = []
+
+    # Return one real row per page, then inject only the second-page faults.
+    def interrupted_jobs(self, *, q, limit, offset):
+        job_offsets.append(offset)
+        if offset and last_page == "increased_total":
+            rows, total = read_jobs(self, q=q, limit=limit, offset=offset)
+            assert len(rows) == 1
+            return rows, total + 1
+        if offset and last_page != "repeated":
+            return [], 1 if last_page == "changed_total" else 2
+        return read_jobs(self, q=q, limit=min(limit, 1), offset=0)
+
+    def interrupted_definitions(self, *, owner_id, limit, offset):
+        definition_offsets.append(offset)
+        if offset:
+            raise sqlite3.OperationalError("private database path")
+        return read_definitions(self, owner_id=owner_id, limit=min(limit, 1), offset=offset)
+
+    monkeypatch.setattr(WatchlistsDatabase, "list_jobs", interrupted_jobs)
+    monkeypatch.setattr(ScheduledTasksDatabase, "list_definitions", interrupted_definitions)
     response = await client.get(ROOT)
     body = response.json()
     assert body["partial"] and body["errors"] == ["watchlist_jobs_truncated", "automation_definitions_unavailable"]  # nosec B101
     assert body["total"] == 3  # nosec B101
-    assert [task["title"] for task in body["items"]] == ["Review", "job-0", "automation-0"]  # nosec B101
-    assert jobs.call_count == definitions.call_count == 2  # nosec B101
+    assert [task["title"] for task in body["items"]] == ["Review", "job-1", newest.name]
+    assert body["items"][2]["id"] == f"automation_definition:{newest.id}"
+    assert job_offsets == definition_offsets == [0, 1]
 
 
 async def test_backend_read_failure_preserves_other_sources(stores, client, monkeypatch):
@@ -206,9 +225,19 @@ async def test_short_pages_progress_and_incomplete_automation_is_reported(stores
     _populate(stores, 3)
     jobs = stores[1].list_jobs(None, 3, 0)[0]
     definitions = stores[2].list_definitions(OWNER)[0]
-    monkeypatch.setattr(WatchlistsDatabase, "list_jobs", Mock(side_effect=[(jobs[:1], 3), (jobs[1:], 3)]))
+    read_jobs = WatchlistsDatabase.list_jobs
+    job_pages = []
+
+    def short_jobs(self, *, q, limit, offset):
+        rows, total = read_jobs(self, q=q, limit=1 if offset == 0 else limit, offset=offset)
+        job_pages.append((offset, len(rows)))
+        return rows, total
+
+    monkeypatch.setattr(WatchlistsDatabase, "list_jobs", short_jobs)
     monkeypatch.setattr(ScheduledTasksDatabase, "list_definitions", Mock(side_effect=[(definitions[:1], 3), ([], 3)]))
     body = (await client.get(ROOT)).json()
     assert body["partial"] and body["errors"] == ["automation_definitions_truncated"]  # nosec B101
     assert body["total"] == 5  # nosec B101
+    assert job_pages == [(0, 1), (1, 2)]
+    assert body["items"][-1]["id"] == f"automation_definition:{definitions[0].id}"
     assert [row["title"] for row in body["items"][1:4]] == [job.name for job in jobs]  # nosec B101

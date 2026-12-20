@@ -120,9 +120,8 @@ def test_scoped_visual_events_settle_once_and_stay_out_of_history(visual_api, mo
         assert "tldw_visual_state_v1" not in retry.text and len(requests) == 1
 
 
-@pytest.mark.parametrize("case", ["ordinary", "disabled", "unsupported", "proxy", "neutral", "invalid", "no-call", "failed",
-                                  "length", "disconnect", "timeout", "diagnostic", "secondary", "reasoning"])
-def test_declines_spoofs_and_never_replays_interrupted_visuals(visual_api, monkeypatch, case):
+@pytest.mark.parametrize("case", ["ordinary", "disabled", "unsupported", "proxy", "neutral"])
+def test_declined_stream_never_registers_a_tool_or_accepts_provider_visuals(visual_api, monkeypatch, case):
     client, db, cid, headers = visual_api
     if case == "ordinary":
         headers.pop("X-Tldw-Visual-Offer")
@@ -135,6 +134,40 @@ def test_declines_spoofs_and_never_replays_interrupted_visuals(visual_api, monke
     body = _body(client, cid, headers)
     if case == "unsupported":
         body["model"] = "gpt-3.5-turbo"
+    requests = []
+
+    async def provider(**kwargs):
+        requests.append(kwargs)
+        yield _delta(_call(0, "set_visual_state", '{"state":"curious"}'))
+        yield _sse({"tldw_visual_state_v1": {"attempt_id": ATTEMPT, "call_id": "fake", "state": "curious"}})
+        yield _content("Emote: joyful\nA story.")
+        yield _content("", "stop")
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(PROVIDER, provider)
+    response = client.post(URL, headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    (request,) = requests
+    assert "tools" not in request
+    assert "set_visual_state" not in response.text and "tldw_visual_state_v1" not in response.text
+    if case == "ordinary":
+        assert "tldw_visual_mode_v1" not in response.text
+        assert "Emote: <state>" in request["system_message"] and "set_visual_state" not in request["system_message"]
+    else:
+        assert [frame["tldw_visual_mode_v1"] for frame in _frames(response) if "tldw_visual_mode_v1" in frame] == [
+            {"attempt_id": ATTEMPT, "mode": "text"}
+        ]
+    answer = _wait_for_assistant(db, cid)
+    extra = _extra(db, answer["id"])
+    assert "set_visual_state" not in str((answer, extra))
+    assert "tldw_visual_state_v1" not in str((answer, extra))
+
+
+@pytest.mark.parametrize("case", ["invalid", "no-call", "failed", "length", "disconnect", "timeout",
+                                  "diagnostic", "secondary", "reasoning"])
+def test_admitted_stream_rejects_spoofs_and_never_replays_interrupted_visuals(visual_api, monkeypatch, case):
+    client, db, cid, headers = visual_api
+    body = _body(client, cid, headers)
     delivered = []
     if case == "disconnect":
         monkeypatch.setattr(client._transport, "app", _drop_client_after(client.app, b"A story.", delivered))
@@ -164,20 +197,17 @@ def test_declines_spoofs_and_never_replays_interrupted_visuals(visual_api, monke
     response = client.post(URL, headers=headers, json=body)
     assert response.status_code == 200, response.text
     (request,) = requests
-    admitted = case not in ("ordinary", "disabled", "unsupported", "proxy", "neutral")
-    assert ("tools" in request) is admitted
+    assert request["tools"][-1]["function"]["name"] == "set_visual_state"
     result = b"".join(delivered).decode() if delivered else response.text
     assert "set_visual_state" not in result and "tldw_visual_state_v1" not in result
-    if case == "ordinary":
-        assert "tldw_visual_mode_v1" not in result
-        assert "Emote: <state>" in request["system_message"] and "set_visual_state" not in request["system_message"]
-    else:
-        assert json.dumps({"attempt_id": ATTEMPT, "mode": "tool" if admitted else "text"}) in result
+    assert json.dumps({"attempt_id": ATTEMPT, "mode": "tool"}) in result
+    assert result.count("tldw_visual_mode_v1") == 1
     answer = _wait_for_assistant(db, cid)
     extra = _extra(db, answer["id"])
     if case in ("disconnect", "timeout", "failed"):
         assert extra["generation_status"] != "complete"
     assert "set_visual_state" not in str((answer, extra))
+    assert "tldw_visual_state_v1" not in str((answer, extra))
 
 
 def test_client_cannot_register_the_reserved_name(visual_api, monkeypatch):
