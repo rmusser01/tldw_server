@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from fastapi import status as http_status
 from loguru import logger
 
-from tldw_Server_API.app.core.Chunking.base import ChunkerConfig
+from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -52,17 +52,20 @@ _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS = (
 
 def _policy_refusal_result(exc: HTTPException, chunks_processed: int) -> dict[str, Any]:
     """The error result for an admin denial: its code and message, as POST /embeddings answers (ADR-086)."""
+    detail: object = exc.detail
+    if not isinstance(detail, dict):
+        raise exc
     return {
         "status": "error",
-        "message": exc.detail["message"],
-        "error": exc.detail["error_code"],
+        "message": detail["message"],
+        "error": detail["error_code"],
         "embedding_count": 0,
         "chunks_processed": chunks_processed,
     }
 
 
 def _user_embedding_config() -> dict[str, Any]:
-    cfg = settings.get("EMBEDDING_CONFIG", {}).copy()
+    cfg: dict[str, Any] = settings.get("EMBEDDING_CONFIG", {}).copy()
     try:
         user_db_base_dir = str(DatabasePaths.get_user_db_base_dir())
     except Exception:
@@ -205,12 +208,15 @@ def chunk_media_content(text: str, chunk_size: int = 1000, overlap: int = 200, m
     Returns:
         List of chunk dictionaries with text and metadata
     """
-    # Initialize chunker with configuration
+    try:
+        default_method = ChunkingMethod(method)
+    except ValueError:
+        default_method = ChunkingMethod.WORDS
     config = ChunkerConfig(
-        default_method=method,
+        default_method=default_method,
         default_max_size=chunk_size,
         default_overlap=overlap,
-        language="en"  # TODO: Detect language from content
+        language="en"
     )
 
     chunker = Chunker(config=config)
@@ -362,13 +368,14 @@ async def generate_embeddings_for_media(
         raise ValueError("Collection items cannot publish a Media generation")
     if replace_media and media_generation is None:
         media_generation = reserve_media_generation(user_id, config)
-    result = await _generate_media_vectors(
+    result: dict[str, Any] = await _generate_media_vectors(
         media_id, media_content, embedding_model, embedding_provider, chunk_size, chunk_overlap,
         user_id, config, media_generation, collection_item)
     if media_generation is not None and result.get("status") == "error":
         with media_status_current(user_id, config, media_id, media_generation) as superseded:
             if superseded is not None:
-                return superseded
+                replacement: dict[str, Any] = superseded
+                return replacement
     return result
 
 
@@ -445,7 +452,9 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
         chunk_texts = [chunk["text"] for chunk in chunks]
 
         def _chunk_type_for_metadata(chunk: dict[str, Any]) -> str:
-            chunk_metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+            chunk_metadata = chunk.get("metadata")
+            if not isinstance(chunk_metadata, dict):
+                chunk_metadata = {}
             raw_chunk_type = (
                 chunk.get("chunk_type")
                 or chunk_metadata.get("chunk_type")
@@ -471,7 +480,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
             }
 
         def _store_embeddings(*, batch: MediaEmbeddingBatch) -> None:
-            extra_metadata = {}
+            extra_metadata: dict[str, object] = {}
             try:
                 media_item_meta = media_content.get("media_item", {})
                 if isinstance(media_item_meta, dict):
