@@ -300,11 +300,10 @@ class PipelineState:
         if current is None:
             return True
         if self.vector_selection is not None and candidate.source == current.source == up.DataSource.MEDIA_DB:
-            modes = (candidate.metadata.get("retrieval_mode"), current.metadata.get("retrieval_mode"))
-            if modes == ("fts", "vector"):
-                return True
-            if modes == ("vector", "fts"):
-                return False
+            candidate_vector = candidate.metadata.get("retrieval_mode") == "vector"
+            current_vector = current.metadata.get("retrieval_mode") == "vector"
+            if candidate_vector != current_vector:
+                return not candidate_vector
         return float(getattr(candidate, "score", 0.0)) > float(getattr(current, "score", 0.0))
 
     def retrieval_plan_for(self, query_text: str) -> Optional[up.RetrievalPlan]:

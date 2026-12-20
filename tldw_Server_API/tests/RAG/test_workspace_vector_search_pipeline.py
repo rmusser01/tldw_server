@@ -96,11 +96,21 @@ async def test_mixed_selection_projects_diagnostic_even_without_hits(pipeline):
     assert result.metadata["media_vector_search"] == diagnostic
 
 
-@pytest.mark.parametrize("stage", ["hyde", "expansion", "decomposition", "gap", "accumulation"])
-async def test_invalidated_generation_keeps_only_independent_text(pipeline, monkeypatch, stage):
+@pytest.mark.parametrize(
+    ("stage", "text_mode"),
+    [
+        ("hyde", "fts"),
+        ("expansion", "fts"),
+        ("expansion", "late_chunk"),
+        ("decomposition", "fts"),
+        ("gap", "fts"),
+        ("accumulation", "fts"),
+    ],
+)
+async def test_invalidated_generation_keeps_only_independent_text(pipeline, monkeypatch, stage, text_mode):
     _, retriever = pipeline
     vector = Document(id="v", content="stale", metadata={"media_id": 7, "retrieval_mode": "vector"}, score=0.9)
-    text = Document(id="t", content="text", metadata={"media_id": 7, "retrieval_mode": "fts"}, score=0.2)
+    text = Document(id="t", content="text", metadata={"media_id": 7, "retrieval_mode": text_mode}, score=0.2)
     diagnostic = {"code": "media_vector_selection_changed", "media_ids": [7]}
     selections = []
 
@@ -131,11 +141,11 @@ async def test_invalidated_generation_keeps_only_independent_text(pipeline, monk
         options["enable_gap_analysis"] = True
     else:
 
-        async def accumulate(*, initial_results, retrieval_fn, should_stop, **kwargs):
+        async def accumulate(*, initial_results, retrieval_fn, filter_documents, **kwargs):
             docs = [replace(doc) for doc in initial_results]
-            assert not should_stop()
+            assert filter_documents(docs) is None
             await retrieval_fn("follow up", {doc.id for doc in docs})
-            assert should_stop()
+            assert [doc.id for doc in filter_documents(docs)] == ["t"]
             return SimpleNamespace(
                 documents=docs, total_rounds=2, is_sufficient=False, sufficiency_reason="", metadata={}
             )
@@ -147,26 +157,37 @@ async def test_invalidated_generation_keeps_only_independent_text(pipeline, monk
     assert len(selections) >= 2, result.errors
     assert all(selection is selections[0] for selection in selections)
     assert [doc["id"] for doc in result.documents] == ["t"], result.errors
+    assert result.documents[0]["metadata"]["retrieval_mode"] == text_mode
     assert result.metadata["media_vector_search"] == diagnostic
 
 
-async def test_accumulator_does_not_reassess_revoked_evidence(pipeline, monkeypatch):
+@pytest.mark.parametrize(("old_id", "old_content"), [("v", "stale"), ("0", "stale"), ("0", "text 0")])
+async def test_accumulator_does_not_reassess_revoked_evidence(pipeline, monkeypatch, old_id, old_content):
     _, retriever = pipeline
     assess = AsyncMock(return_value=(False, "missing evidence", ["follow up", "must not run"]))
     monkeypatch.setattr(up.EvidenceAccumulator, "_assess_evidence", assess)
+    kept = Document(id="kept", content="original", metadata={"media_id": 7, "retrieval_mode": "fts"})
 
     async def retrieve(**kwargs):
         if kwargs["query"] == "follow up":
             kwargs["config"].vector_selection.invalidated = True
-            return [
-                Document(id=str(i), content=f"text {i}", metadata={"media_id": 7, "retrieval_mode": "fts"})
-                for i in range(3)
-            ]
-        return [Document(id="v", content="stale", metadata={"media_id": 7, "retrieval_mode": "vector"})]
+            replacements = [replace(kept, id=str(i), content=f"text {i}") for i in range(3)]
+            return [*replacements, replace(kept, content="duplicate")]
+        return [
+            Document(id=old_id, content=old_content, metadata={"media_id": 7, "retrieval_mode": "vector"}),
+            kept,
+        ]
 
     retriever.retrieve.side_effect = retrieve
     result = await _run([7], search_mode="hybrid", top_k=4, enable_evidence_accumulation=True)
-    assert {doc["id"] for doc in result.documents} == {"0", "1", "2"}, result.errors
+    assert {doc["id"]: doc["content"] for doc in result.documents} == {
+        "0": "text 0",
+        "1": "text 1",
+        "2": "text 2",
+        "kept": "original",
+    }, result.errors
+    assert all(doc["metadata"]["retrieval_mode"] == "fts" for doc in result.documents)
+    assert result.metadata["evidence_accumulation"]["docs_added"] == 3
     assert retriever.retrieve.await_count == 2
     assess.assert_awaited_once()
     assert result.metadata["evidence_accumulation"]["stop_reason"] == "media_vector_selection_changed"
@@ -188,7 +209,7 @@ async def test_unselected_accumulation_keeps_original_call_signature(pipeline, m
 
     result = await _run(None, search_mode="hybrid", enable_evidence_accumulation=True)
     assert accumulate.await_count == 1, result.errors
-    assert "should_stop" not in accumulate.await_args.kwargs
+    assert "filter_documents" not in accumulate.await_args.kwargs
 
 
 @pytest.mark.parametrize("mode", ["fts", "hybrid"])

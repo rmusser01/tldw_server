@@ -214,6 +214,12 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
             )
             selection = state.vector_selection
 
+            def _filter_invalidated(documents: list[up.Document]) -> list[up.Document] | None:
+                """Withdraw stale evidence only when the selected generation changes."""
+                if selection is None or not selection.invalidated:
+                    return None
+                return selection.filter_documents(documents)
+
             # Create retrieval function for additional rounds
             async def _additional_retrieval(gap_query: str, exclude_ids: set):
                 if state.latched_optional_provider_failure("evidence_accumulation") is not None:
@@ -254,8 +260,11 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                         allowed_media_ids=rcfg.scope.include_media_ids,
                         allowed_note_ids=rcfg.scope.include_note_ids,
                     )
-                    # Filter out already-seen documents
-                    return [d for d in state.filter_vector_selection(new_docs) if d.id not in exclude_ids]
+                    new_docs = state.filter_vector_selection(new_docs)
+                    if selection is not None and selection.invalidated:
+                        # The accumulator must rebuild exclusions before matching replacement text.
+                        return new_docs
+                    return [d for d in new_docs if d.id not in exclude_ids]
                 except up._RAG_PROVIDER_FAILURES as exc:
                     if rcfg.runtime.credential_runtime is None:
                         raise
@@ -278,7 +287,7 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                 initial_results=state.result.documents,
                 retrieval_fn=_additional_retrieval,
                 time_budget_sec=rcfg.retrieval.accumulation_time_budget_sec,
-                **({"should_stop": lambda: selection.invalidated} if selection is not None else {}),
+                **({"filter_documents": _filter_invalidated} if selection is not None else {}),
             )
 
             # Update documents with accumulated results

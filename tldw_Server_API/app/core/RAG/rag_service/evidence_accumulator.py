@@ -131,7 +131,7 @@ class EvidenceAccumulator:
         initial_results: list[Document],
         retrieval_fn,
         time_budget_sec: Optional[float] = None,
-        should_stop: Optional[Callable[[], bool]] = None,
+        filter_documents: Optional[Callable[[list[Document]], list[Document] | None]] = None,
     ) -> AccumulationResult:
         """
         Accumulate evidence through iterative retrieval.
@@ -143,8 +143,9 @@ class EvidenceAccumulator:
                          Signature: async (query: str, exclude_ids: Set[str]) -> List[Document]
             time_budget_sec: Shared budget in seconds, including the first assessment.
                 None means unlimited. A nonpositive value admits no evidence.
-            should_stop: Check for vector selection invalidation after each retrieval,
-                before another follow-up or assessment consumes buffered evidence.
+            filter_documents: After retrieval, return None for an unchanged selection
+                or the surviving evidence on invalidation. Admit replacement text
+                before stopping without another assessment.
 
         Returns:
             Unique documents in retrieval order. When a limit stops accumulation,
@@ -201,11 +202,30 @@ class EvidenceAccumulator:
                             if limit_reached():
                                 break
                             try:
-                                admit(await retrieval_fn(gap_query, {doc.id for doc in documents}))
+                                candidates = await retrieval_fn(gap_query, {doc.id for doc in documents})
+                                if filter_documents is None:
+                                    admit(candidates)
+                                    continue
                             except Exception:
                                 logger.warning("Retrieval error during evidence accumulation round")
-                            if should_stop is not None and should_stop():
+                                if filter_documents is None:
+                                    continue
+                                candidates = []
+                            retained = filter_documents(documents)
+                            if retained is not None:
+                                # Release both the ID and hash of revoked evidence before
+                                # admitting independent text, even with identical content.
+                                documents = retained
+                                seen = {_compute_document_hash(doc) for doc in documents}
+                                for prior in rounds:
+                                    prior.documents = [
+                                        doc for doc in prior.documents if _compute_document_hash(doc) in seen
+                                    ]
+                                retained_ids = {doc.id for doc in documents}
+                                candidates = [doc for doc in candidates if doc.id not in retained_ids]
                                 stop_reason = "media_vector_selection_changed"
+                            admit(candidates)
+                            if stop_reason:
                                 break
                     finally:
                         current.duration_sec = clock() - started
