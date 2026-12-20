@@ -579,7 +579,7 @@ class RunCommandModule(BaseModule):
             return None
         resolver = self.config.settings.get("workspace_root_resolver")
         if resolver is None:
-            from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
+            from tldw_Server_API.app.core.Sandbox.workspace_root_resolver import (
                 McpHubWorkspaceRootResolver,
             )
 

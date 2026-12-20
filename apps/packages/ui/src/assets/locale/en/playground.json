@@ -1,18 +1,18 @@
 {
   "chatToolsReadFailed": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
   "buddyReactions": {
-    "title": "Buddy reactions",
+    "title": "Avatar reactions",
     "lifetime": "Only for this chat until you leave or reload.",
-    "attached": "Your attached Buddy takes priority over a Persona link.",
-    "unlink": "Unlink Persona",
-    "artwork": "Persona artwork",
-    "empty": "No Persona with Buddy artwork",
-    "choose": "Choose Persona artwork",
-    "link": "Link Persona",
+    "attached": "Your attached avatar takes priority over linked artwork.",
+    "unlink": "Unlink artwork",
+    "artwork": "Character artwork",
+    "empty": "No characters have avatar artwork",
+    "choose": "Choose character artwork",
+    "link": "Link artwork",
     "notice": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider.",
     "active": "Native streaming active. Stop sharing to return to saved Roleplay.",
     "share": "Use native streaming and share expressions",
-    "error": "Could not verify this chat or artwork. Reopen Buddy reactions to try again."
+    "error": "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
   },
   "requestedWorkspace": {
     "localWork": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry.",

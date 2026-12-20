@@ -422,6 +422,12 @@ When the environment flag `PROMPT_STUDIO_ENABLE_CODE_EVAL=true` is set, the Test
 - `POST /optimizations/cancel/{id}` - Cancel
 - `GET /optimizations/strategies` - List strategies
 
+Cancellation is cooperative. A provider request already in flight may finish. MIPRO and
+standard Bootstrap stop before the next request and retain the observed baseline or best
+completed comparison in `final_metrics.score`. A partially evaluated candidate cannot
+replace the baseline. Held-out Bootstrap keeps its checkpoint report. Cancelled MCTS
+runs do not publish an `optimization_completed` event.
+
 ### Authentication
 
 Include API key in headers:
