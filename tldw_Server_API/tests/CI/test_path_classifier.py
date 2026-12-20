@@ -97,6 +97,18 @@ def test_openapi_fingerprint_does_not_hide_admin_ui_changes() -> None:
             False,
         ),
         (
+            "apps/scripts/vitest-shared.mjs",
+            False,
+            True,
+            False,
+        ),
+        (
+            "apps/scripts/vitest-shared.d.mts",
+            False,
+            True,
+            False,
+        ),
+        (
             "Helper_Scripts/ci/vitest_execution_order_reporter.mjs",
             False,
             True,
