@@ -6458,6 +6458,12 @@
   "notesSearch_graphFocusCurrent": {
     "message": "Focus current note"
   },
+  "notesSearch_graphExpanding": {
+    "message": "Loading more graph items…"
+  },
+  "notesSearch_graphExpandFailed": {
+    "message": "Could not load more graph items. Select Expand graph to try again."
+  },
   "notesSearch_graphExpand": {
     "message": "Expand graph"
   },
