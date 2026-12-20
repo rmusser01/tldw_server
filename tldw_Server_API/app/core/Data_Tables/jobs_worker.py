@@ -1222,6 +1222,7 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
             generation_job=reservation,
             expected_generation_job=existing_reservation,
             expected_version=claim_version,
+            disallowed_statuses=("ready",) if payload.get("regenerate") else None,
             last_error=None,
             generation_model=model or table_row.get("generation_model"),
             prompt=prompt,

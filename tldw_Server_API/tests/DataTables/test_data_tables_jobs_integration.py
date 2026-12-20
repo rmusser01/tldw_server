@@ -1186,3 +1186,50 @@ async def test_regeneration_enforces_real_provider_policy_before_dispatch(
             assert calls == [("allowed-model", None)]  # nosec B101 -- exact allowed default/explicit keyless dispatch.
             assert db.get_data_table(table_id)["status"] == "ready"  # nosec B101 -- actual callback publication.
             assert list(json.loads(db.list_data_table_rows(table_id)[0]["row_json"]).values()) == ["Replacement"]  # nosec B101 -- real saved replacement.
+
+
+@pytest.mark.asyncio
+async def test_replacement_lease_does_not_overwrite_concurrent_content_edit(
+    monkeypatch, tmp_path, data_tables_app_factory
+):
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    with _s03_publication_case(monkeypatch, tmp_path, data_tables_app_factory) as case:
+        db, jm, old, app, _original = case
+        table_id = old["payload"]["table_id"]
+        table_uuid = old["payload"]["table_uuid"]
+        # Bind first attempt to the reservation so a replacement lease sees "uuid" in current
+        # and therefore leaves claim_version=None on its transition to status="running".
+        first_reservation = jobs_worker.reservation_for_job(old, old["payload"], bind_attempt=True)
+        db.update_data_table(table_id, status="queued", generation_job=first_reservation)
+        assert jm.release_job(old["id"], worker_id=old["worker_id"], lease_id=old["lease_id"], enforce=True)  # nosec B101
+        replacement = jm.acquire_next_job(
+            domain="data_tables", queue="default", worker_id="replacement-lease", lease_seconds=60
+        )
+        assert replacement["uuid"] == old["uuid"] and replacement["lease_id"] != old["lease_id"]  # nosec B101
+
+        real_update = MediaDatabase.update_data_table
+        edited_snapshot: list[tuple[dict[str, object], dict[str, object]]] = []
+
+        def race_put_content(media, tid, **kwargs):
+            if kwargs.get("status") == "running" and not edited_snapshot:
+                with TestClient(app) as client:
+                    resp = client.put(
+                        f"/api/v1/data-tables/{table_uuid}/content",
+                        json={
+                            "columns": [{"name": "User", "column_id": "user", "type": "text"}],
+                            "rows": [{"user": "Edited concurrently"}],
+                        },
+                    )
+                assert resp.status_code == 200, resp.text  # nosec B101
+                edited_snapshot.append((db.get_data_table(table_id), _s03_content(db, table_id)))
+            return real_update(media, tid, **kwargs)
+
+        monkeypatch.setattr(MediaDatabase, "update_data_table", race_put_content)
+        with pytest.raises(DataTablesJobError, match="generation_state_changed"):
+            await jobs_worker._handle_job(replacement, jm)
+        assert len(edited_snapshot) == 1  # nosec B101
+        saved_table, saved_content = edited_snapshot[0]
+        assert saved_table["status"] == "ready"  # nosec B101
+        assert db.get_data_table(table_id) == saved_table  # nosec B101
+        assert _s03_content(db, table_id) == saved_content  # nosec B101
