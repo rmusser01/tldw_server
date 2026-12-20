@@ -151,6 +151,27 @@ describe("linked RPG actions", () => {
     )
   }
 
+  it("offers only the latest confirmed choices and submits nothing on selection", async () => {
+    api.getChat.mockResolvedValue({ id: "chat", message_count: 2 })
+    api.listChatMessages.mockResolvedValue(
+      ["Past", "Ask the ferryman"].map((choice, i) => ({
+        id: String(i),
+        role: "assistant",
+        content: JSON.stringify({ ...final, events: [], choices: [choice] })
+      }))
+    )
+    render(soloChat())
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ask the ferryman" })
+    )
+    expect(screen.queryByText("Past")).toBeNull()
+    const input = screen.getByLabelText("Player action") as HTMLTextAreaElement
+    expect(input.value).toEqual("Ask the ferryman")
+    fireEvent.change(input, { target: { value: "Ask the captain" } })
+    expect(input.value).toBe("Ask the captain")
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+    expect(api.propose).not.toHaveBeenCalled()
+  })
   it("restores recent actions, checks and narration without replaying GM instructions or events", async () => {
     api.getChat.mockResolvedValue({ id: "chat", message_count: 75 })
     api.listChatMessages.mockResolvedValue([

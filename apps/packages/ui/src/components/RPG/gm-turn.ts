@@ -27,9 +27,11 @@ const event = z.discriminatedUnion("event_type", [
   })
 ])
 const narration = text(4000)
+export const actionChoices = z.array(text(240)).max(4)
 const conclusion = z.strictObject({
   narration,
-  events: z.array(event).max(5)
+  events: z.array(event).max(5),
+  choices: actionChoices.optional()
 })
 const check_label = text(160)
 const ladder_target = z.number().int().min(-4).max(12)
@@ -134,7 +136,13 @@ export function savedMessage({ role, sender, content }: ServerChatMessage) {
   }
   if (/"(?:narration|events|check)"\s*:/.test(content)) {
     const reply = savedReply.safeParse(readJson(content)).data
-    if (reply) return { reply: reply.narration }
+    if (reply) {
+      const outcome =
+        content.length <= 12000
+          ? conclusion.safeParse(readJson(content)).data
+          : undefined
+      return { reply: reply.narration, choices: outcome?.choices }
+    }
     return { reply: "Could not read this GM reply. Open chat to inspect it." }
   }
   return { reply: content }
@@ -159,6 +167,7 @@ export function gmInput(
       : 'If uncertain, stop before the outcome and return {"narration":"reason","check":{"check_label":"skill",' +
         example +
         '}}. For a sheet check replace the bonus field with "actor_id" and "attribute" from the sheet.',
+    'For outcomes optionally add "choices", an array of up to four short action or dialogue strings (240 characters each).',
     "For an outcome include an events array of up to five suggested changes using these shapes and stable IDs (1–120 characters).",
     '{"event_type":"note.added","event_payload":{"note_id":"id","text":"up to 1000 characters"}}',
     '{"event_type":"scene.updated","event_payload":{"scene_id":"id","title":"up to 160 characters","summary":"up to 1000 characters"}}',

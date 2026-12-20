@@ -139,7 +139,8 @@ export function starterEvents({
         scene_id: "opening",
         title: a.scene,
         summary: a.hook + " " + a.complication,
-        opening_choices: a.choices
+        opening_choices: a.choices,
+        opening_at: a.gear.length + 4
       }
     }
   ]

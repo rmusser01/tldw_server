@@ -1,3 +1,4 @@
+import { actionChoices } from "./gm-turn"
 import { QuickPlay } from "./QuickPlay"
 import { TabletopScene } from "./TabletopScene"
 import { PartyManager, SharedCampaign } from "./SharedCampaign"
@@ -444,6 +445,15 @@ function OwnerTable({
       : session.title
   const hosting = mode === "host"
   const stale = snapshot.isPlaceholderData || snapshot.isError
+  const opening =
+    !hosting &&
+    !stale &&
+    !session.pending_proposal_count &&
+    record(scene) &&
+    scene.scene_id === "opening" &&
+    scene.opening_at === session.last_event_sequence
+      ? actionChoices.safeParse(scene.opening_choices).data
+      : undefined
   return (
     <PlayColumns
       navigation={
@@ -482,7 +492,12 @@ function OwnerTable({
           />
         )
       ) : (
-        <CharacterChat session={session} readOnly={readOnly} />
+        <CharacterChat
+          opening={opening}
+          suppressChoices={stale || !!session.pending_proposal_count}
+          session={session}
+          readOnly={readOnly}
+        />
       )}
       {state && (
         <fieldset className={panel} disabled={stale}>
@@ -495,7 +510,12 @@ function OwnerTable({
           />
         </fieldset>
       )}
-      <SessionJournal session={session} readOnly={readOnly} hosting={hosting} />
+      <SessionJournal
+        opening={session.linked_chat_id ? undefined : opening}
+        session={session}
+        readOnly={readOnly}
+        hosting={hosting}
+      />
     </PlayColumns>
   )
 }

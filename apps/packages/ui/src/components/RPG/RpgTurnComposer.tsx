@@ -1,4 +1,5 @@
 import { rpg, type RpgEvent, type RpgSession } from "@/services/tldw/rpg"
+import { ActionChoices } from "./ActionChoices"
 import { newUuid } from "@/utils/uuid"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Send } from "lucide-react"
@@ -34,6 +35,7 @@ import {
 } from "./gm-turn"
 
 type Turn = {
+  choices?: string[]
   messageIds?: string[]
   action?: string
   reply: string
@@ -42,6 +44,8 @@ type Turn = {
   roll?: Record<string, unknown>
 }
 type Props = {
+  opening?: string[]
+  suppressChoices?: boolean
   defaultGm?: boolean
   history?: ServerChatMessage[]
   readOnly?: boolean
@@ -131,8 +135,11 @@ export function RpgTurnComposer({
   onRefresh,
   history,
   readOnly,
+  opening,
+  suppressChoices,
   defaultGm = false
 }: Props) {
+  const selectedFrom = useRef<string | null>()
   const [draft, setDraft] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
   const [busy, setBusy] = useState(false)
@@ -166,6 +173,7 @@ export function RpgTurnComposer({
   function resetAction() {
     pending.current = null
     setStep(undefined)
+    selectedFrom.current = undefined
     setDraft("")
     setError("")
   }
@@ -206,6 +214,12 @@ export function RpgTurnComposer({
       continuation?.fence ?? readChatFence(chatId, scope)
     ])
     signal.throwIfAborted()
+    if (
+      !continuation &&
+      selectedFrom.current !== undefined &&
+      selectedFrom.current !== expected.tail.message_id
+    )
+      throw new SessionChanged()
     return {
       owner,
       gm: evidence ? { session, evidence } : undefined,
@@ -262,6 +276,7 @@ export function RpgTurnComposer({
         messageIds: result.assistant_message_id
           ? [result.user_message_id, result.assistant_message_id]
           : [result.user_message_id],
+        choices: reply && "events" in reply ? reply.choices : undefined,
         reply: reply?.narration ?? result.assistant_content,
         evidence: current ? undefined : gm?.evidence,
         saved: result.saved
@@ -491,6 +506,18 @@ export function RpgTurnComposer({
     }
   }
 
+  const last = visible.at(-1)
+  const tail = history?.at(-1)
+  const messageId = last?.messageIds?.at(-1)
+  const newerHistory =
+    tail && tail.id !== messageId && history?.some((m) => m.id === messageId)
+  const suggestions = last
+    ? last.saved && !newerHistory
+      ? last.choices
+      : undefined
+    : history?.length === 0
+      ? opening
+      : undefined
   const conversation = (
     <div
       ref={transcript}
@@ -549,6 +576,20 @@ export function RpgTurnComposer({
       }}
     >
       {conversation}
+      {gmMode &&
+        !suppressChoices &&
+        !step &&
+        !busy &&
+        !error &&
+        !pending.current && (
+          <ActionChoices
+            choices={suggestions}
+            pick={(value) => {
+              selectedFrom.current = messageId ?? null
+              setDraft(value)
+            }}
+          />
+        )}
       {step?.kind === "check" && (
         <div className="space-y-1 rounded-lg bg-surface2 p-3 text-sm">
           <strong>{checkSummary(step.check)}</strong>
@@ -586,7 +627,10 @@ export function RpgTurnComposer({
               placeholder="What do you do next?"
               value={draft}
               readOnly={busy || !!pending.current}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                if (!event.target.value) selectedFrom.current = undefined
+                setDraft(event.target.value)
+              }}
             />
           </label>
           <p className="text-xs text-muted-foreground">

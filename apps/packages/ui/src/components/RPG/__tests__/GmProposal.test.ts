@@ -75,3 +75,16 @@ it.each([
 ])("rejects an ambiguous or invalid fenced GM response %#", (raw) => {
   expect(parseGmReply(raw, "fate", false)).toBeNull()
 })
+it("accepts optional text choices on outcomes only", () => {
+  const final = { narration: "Now?", events: [] }
+  const read = (choices: unknown) =>
+    parseGmReply(JSON.stringify({ ...final, choices }), "fate", false)
+  expect(read(["Go", "Speak"])).toMatchObject({ choices: ["Go", "Speak"] })
+  for (const bad of [
+    [" "],
+    ["x".repeat(241)],
+    Array(5).fill("x"),
+    [{ event_type: "attack" }]
+  ])
+    expect(read(bad)).toBeNull()
+})

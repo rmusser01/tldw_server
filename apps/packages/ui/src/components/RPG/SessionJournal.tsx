@@ -18,7 +18,13 @@ import {
 } from "./workspace-data"
 import { EventContent } from "./SessionTools"
 
-type Props = { session: RpgSession; readOnly: boolean }
+import { ActionChoices } from "./ActionChoices"
+type Props = {
+  session: RpgSession
+  readOnly: boolean
+  opening?: string[]
+  suppressChoices?: boolean
+}
 const historyLimit = 50
 
 export function SessionJournal(props: Props & { hosting: boolean }) {
@@ -37,7 +43,7 @@ export function SessionJournal(props: Props & { hosting: boolean }) {
             to share narration.
           </p>
         )}
-        {!readOnly && <NoteForm session={session} />}
+        {!readOnly && <NoteForm opening={props.opening} session={session} />}
         {session.last_event_sequence > 0 ? (
           <JournalEntries key={session.last_event_sequence} session={session} />
         ) : (
@@ -50,7 +56,12 @@ export function SessionJournal(props: Props & { hosting: boolean }) {
   )
 }
 
-export function CharacterChat({ session, readOnly }: Props) {
+export function CharacterChat({
+  session,
+  readOnly,
+  opening,
+  suppressChoices
+}: Props) {
   const [choosing, setChoosing] = useState(false)
   const write = useRpgWrite()
   const refresh = useRpgRefresh()
@@ -127,6 +138,8 @@ export function CharacterChat({ session, readOnly }: Props) {
           <RpgTurnComposer
             key={`${session.id}-${id}`}
             defaultGm
+            opening={opening}
+            suppressChoices={suppressChoices || !!history.error}
             readOnly={readOnly}
             history={linked ? history.data : undefined}
             sessionId={session.id}
@@ -291,7 +304,13 @@ function PendingChanges({ session, readOnly }: Props) {
   )
 }
 
-function NoteForm({ session }: { session: RpgSession }) {
+function NoteForm({
+  session,
+  opening
+}: {
+  session: RpgSession
+  opening?: string[]
+}) {
   const [text, setText] = useState("")
   const [scene, setScene] = useState(false)
   const write = useRpgWrite()
@@ -323,6 +342,9 @@ function NoteForm({ session }: { session: RpgSession }) {
         )
       }}
     >
+      {!write.busy && !scene && (
+        <ActionChoices choices={opening} pick={setText} />
+      )}
       <label className="block font-medium">
         {scene ? "Scene title" : "Session note"}
         <textarea
