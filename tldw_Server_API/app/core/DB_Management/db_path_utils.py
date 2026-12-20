@@ -614,6 +614,12 @@ class DatabasePaths:
         return prompts_dir / DatabasePaths.PROMPTS_DB_NAME
 
     @staticmethod
+    def resolve_audit_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the path to the user's audit database without creating directories."""
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return user_dir / DatabasePaths.AUDIT_SUBDIR / DatabasePaths.AUDIT_DB_NAME
+
+    @staticmethod
     def get_audit_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's audit database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
@@ -625,8 +631,8 @@ class DatabasePaths:
         return audit_dir / DatabasePaths.AUDIT_DB_NAME
 
     @staticmethod
-    def get_shared_audit_db_path() -> Path:
-        """Get the path to the shared audit database."""
+    def resolve_shared_audit_db_path() -> Path:
+        """Resolve the path to the shared audit database without creating directories."""
         raw = os.getenv("AUDIT_SHARED_DB_PATH") or settings.get("AUDIT_SHARED_DB_PATH")
         if raw:
             try:
@@ -641,6 +647,12 @@ class DatabasePaths:
         else:
             project_root = Path(get_project_root())
             candidate = (project_root / "Databases" / "audit_shared.db").resolve()
+        return candidate
+
+    @staticmethod
+    def get_shared_audit_db_path() -> Path:
+        """Get the path to the shared audit database."""
+        candidate = DatabasePaths.resolve_shared_audit_db_path()
         _ensure_dir(candidate.parent, label="shared audit")
         return candidate
 

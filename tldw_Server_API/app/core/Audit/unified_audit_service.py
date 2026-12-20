@@ -3814,20 +3814,23 @@ class UnifiedAuditService:
         from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
         from tldw_Server_API.app.core.config import settings
         from tldw_Server_API.app.core.DB_Management.audit_health import audit_snapshot
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+        from tldw_Server_API.app.core.DB_Management.db_path_utils import (
+            DatabasePaths,
+            StoragePathValidationError,
+        )
 
         if user_id <= 0:
             raise AuditReadError("Missing audit scope")
         shared = resolve_audit_storage_mode(settings) == "shared"
-        if shared:
-            path = await asyncio.to_thread(DatabasePaths.get_shared_audit_db_path)
-        else:
-            path = await asyncio.to_thread(DatabasePaths.get_audit_db_path, user_id)
         try:
+            if shared:
+                path = await asyncio.to_thread(DatabasePaths.resolve_shared_audit_db_path)
+            else:
+                path = await asyncio.to_thread(DatabasePaths.resolve_audit_db_path, user_id)
             return await cls._summarize_security(
                 audit_snapshot(path), hours=24, shared=shared, user_id=str(user_id), allow_cross_tenant=False
             )
-        except aiosqlite.Error as exc:
+        except (aiosqlite.Error, StoragePathValidationError, OSError, ValueError) as exc:
             raise AuditReadError("Security health unavailable") from exc
 
     @staticmethod
