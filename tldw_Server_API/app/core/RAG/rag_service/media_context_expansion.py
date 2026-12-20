@@ -574,6 +574,16 @@ def _paragraph_neighbors(
     return start, end
 
 
+def _requested_summary_paragraph(text: str, query: str) -> bool:
+    """Match a complete prose paragraph by an explicitly requested multiword label."""
+    title = re.match(r"\*\*([^*|\n]{1,120})\*\*\s", text)
+    if not title or len(title[1].split()) < 2 or "|" in text or _SECTION_HEADING.search(text):
+        return False
+    return text.endswith((".", "!", "?")) and bool(
+        re.search(r"(?<!\w)" + re.escape(title[1]) + r"(?!\w)", query, re.I)
+    )
+
+
 def _summary_label_start(
     content: str, start: int, end: int, floor: int, pages: list[dict[str, Any]], query: str, budget: int,
 ) -> int:
@@ -598,10 +608,7 @@ def _summary_label_start(
     if prior < 0 and window != lower:
         return label_start
     begin = prior + 2 if prior >= 0 else lower
-    text = content[begin:boundary]
-    title = re.match(r"\*\*([^*|\n]{1,120})\*\*\s", text)
-    if (title and len(title[1].split()) >= 2 and "|" not in text and text.endswith((".", "!", "?"))
-            and re.search(r"(?<!\w)" + re.escape(title[1]) + r"(?!\w)", query, re.I)):
+    if _requested_summary_paragraph(content[begin:boundary], query):
         return begin
     return label_start
 
@@ -631,6 +638,17 @@ def _summary_neighbors(
         if "|" in section or not section.endswith((".", "!", "?")):
             return start, end
         return lower, max(end, lower + len(section))
+
+    # A sentence-level hit can stop inside the paragraph before a named total.
+    # Only extend to a complete, adjacent paragraph on this page and in this section.
+    limit = min(page["end_char"], upper, end + budget, end + 1000)
+    boundary = content.find("\n\n", end, limit)
+    if boundary >= 0 and "|" not in content[end:boundary] and not _SECTION_HEADING.search(content, end, boundary):
+        stop = content.find("\n\n", boundary + 2, limit + 2)
+        if stop < 0 and limit == len(content):
+            stop = limit
+        if stop > boundary + 2 and _requested_summary_paragraph(content[boundary + 2:stop], query):
+            return start, stop
 
     # A long paragraph can begin with the requested measurement. Require a real
     # sentence boundary in the source, never one created by the character cap.

@@ -1099,3 +1099,31 @@ async def test_summary_preserves_clipped_subgroup_and_requested_previous_label(m
     assert hits[0].content == text[expected:end]
     assert (hits[0].start_char, hits[0].end_char) == (expected, end)
     assert hits[0].page_number == (2 if mode == "page" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["page_tail", "mid_page", "other", "cut", "long", "heading", "table", "section"])
+async def test_summary_recovers_a_requested_label_after_an_incomplete_paragraph(mode):
+    """A named total can follow a hit ending midway through its previous paragraph."""
+    lead = "The workshop repaired 31 chairs."
+    rest = " Timings will be revised."
+    if mode == "long":
+        rest += " More detail." * 100
+    if mode == "heading":
+        rest += "\n## Other"
+    if mode == "table":
+        rest += "\n|group|cost|"
+    total = "**All repairs** reached 210 items. That includes replacements."
+    text = lead + rest + "\n\n" + total + "\n\n**Furniture repairs** reached 40 items."
+    end = text.index(total) + len(total)
+    db = OwnedParentReader(text)
+    page_end = {"mid_page": end + 12, "cut": end - 4}.get(mode, end)
+    db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = page_end
+    query = "Summarize all parts." if mode == "other" else "Summarize all repairs."
+    doc = seed(text, 0, len(lead), chunk_type="text", section_start=0,
+               section_end=end - 4 if mode == "section" else len(text))
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=query)
+    expected = end if mode in ("page_tail", "mid_page") else len(lead)
+    assert hits[0].content == text[:expected]
+    assert (hits[0].start_char, hits[0].end_char) == (0, expected)
