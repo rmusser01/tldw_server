@@ -27,12 +27,14 @@ ADR required: no. This uses the existing cursor commands and graph limits withou
 Four regression cases failed initially for missing pending status, scope feedback, error handling and retry guidance. In apps/packages/ui, node_modules/.bin/vitest run --maxWorkers=1 useNotesGraphWorkspace.test NotesGraphWorkspace.nl11.list-pick-filters passed all 48 tests. Playwright Chromium using a local graph fixture confirmed a disabled Expand button and loading notice during a delayed page, two retained items after failure, then three items after retry with exactly two cursor requests. Extension compile, task ID and four task format checks passed. No Python changes for Bandit. Existing server limits remain in effect.
 Shared UI lint, strict TypeScript and ratchet, full WebUI typecheck and end-of-file-fixer passed.
 Renumbered #5907 to avoid the existing Watchlists parent and its subtasks in #5906. Rechecked the current expansion query key, retry cursor and stale authority guard.
+Merge validation of PR #5907 found that a 503 response resolved to null in the existing permissions suite. Keep the new feedback state and restore rejected promises for transient errors. Verify the retry, permission, cancellation and cross-scope paths and the combined graph UI. ADR-142 still applies to the Notes workspace. No new ADR is needed for this existing command contract.
+The existing 503 check and a new error identity assertion both failed before the fix because the promise resolved to null. Expansion now records the failed page and rethrows the original transient error. Permission and cancellation handling are unchanged. All 85 focused tests and 102 tests with #5897, #5899, #5901 and #5903 passed. Chromium verified disabled loading, retained graph and selection, retry with the same cursor, and suppression of stale feedback after navigation in both configurations. Shared lint, locale parity and whitespace checks passed. Bandit found no Python in the affected scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Track pending cursor requests on the active graph, announce loading, and offer retry through Expand graph after a failed page without losing the current graph.
+Announce progress, prevent duplicate expansion requests and retain the graph for retry. Transient errors stay visible to callers as well as readers. Switching graphs clears stale feedback.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
