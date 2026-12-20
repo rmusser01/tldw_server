@@ -27,6 +27,8 @@ The requester chose an explicit **Index for vector search** action and one durab
 
 Show whether a remote service may receive text; do not promise local processing from a provider name alone. No request on cancel. Disable repeat submission during admission. Show queued, processing, verifying and ready inline; show "Text search still works. Vector indexing failed." with Retry when appropriate. For connectivity loss, refresh authoritative state before retrying. Explain disabled configuration or unavailable text without offering an ineffective action. Use translated accessible names, keyboard focus return and polite status changes. Avoid per-poll announcements. Switches of user, server or workspace discard confirmations and late responses. Shared With Me describes vector readiness **at copy time**; live status belongs to the opened target.
 
+Do not infer active indexing from missing vectors. In the [live copy check](../../Development/shared-workspace-clone-live-acceptance-2026-09-13.md), a source with no job showed 75% and "Processing 1 source" despite vector search being unconfigured. Test the API, source row and footer together: unavailable, idle and unknown states have no invented progress or indexing spinner. Only evidence of active work warrants processing counts and continued job polling.
+
 ## Admission and recovery
 
 Extend the canonical owned Workspace source status envelope with optional vector details: state, safe provider/model labels, opaque revision of the offered source and processing configuration, and permitted action. Never include endpoints, credentials or raw provider errors. An older server without the field does not offer the command.
