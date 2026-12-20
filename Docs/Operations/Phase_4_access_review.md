@@ -1,0 +1,37 @@
+# Phase 4 storage isolation review
+
+TASK-16935 follows the [Phase 3 register](phase3_table_review.csv) at `db4e16e5816`. The [Phase 4 register](phase4_table_review.csv) covers the 217 open names and 58 names declared in SQLite modules. These are logical table names. Several share a file and some occur in more than one schema.
+
+| Starting group | Forced PostgreSQL policies | Application owner checks | Further verification |
+| --- | ---: | ---: | ---: |
+| 217 open names | 15 | 7 | 195 |
+| 58 SQLite declarations | 0 | 1 | 57 |
+| Total | 15 | 8 | 252 |
+
+The [inventory test](../../tldw_Server_API/tests/CI/test_phase4_access_review.py) checks membership against the historical register. Paths in the CSV start under `tldw_Server_API/app`. Declaration references come from Phase 3. Read, insert and mutation columns sample SQL literals in the referenced modules, with the enclosing function and fields found in a WHERE clause or insert list. Of 275 names, 273 had a sample. The personalization purge constructs SQL dynamically for `episodic_memories`. The sampled modules yielded only a declaration for `media_collection_runs`. Blank cells indicate no matching sample for that operation. A matching field may belong to a join or a subquery. Neither a match nor its absence proves authorization.
+
+## Changed boundaries
+
+* [Provider credentials](../../tldw_Server_API/app/core/DB_Management/provider_credential_policies.py) require a transaction-local scope on the same connection as each PostgreSQL operation. The user and organization stores and OAuth state are in the register. Provider overrides and validation runs are two additional service tables outside it. Owner bootstrap checks policy names and enforcement flags on all five. Restricted runtime admission for user secrets also checks the exact PostgreSQL rendering of both policy clauses. Revalidate this rendering when changing PostgreSQL versions. Review same-name policy changes on the other four during migration. OAuth callbacks use the provider and a digest of the state. Expiry cleanup may read and remove expired or consumed records. Shared credential inventory has a separate read-only scope for the existing administrative listing. Organization deletion binds the organization and each locked child team. These scopes depend on a trusted backend selecting the authorized identity. Membership checks and inventory caller authorization remain essential.
+* [Media](../../tldw_Server_API/app/core/DB_Management/media_db/schema/features/postgres_rls.py) applies existing parent visibility to eight derivative tables, including transcripts and chunks. Document annotations, progress and parsed references also require the active user. Audio presets remain personal. A shared parent does not expose a reader's progress. Application permission checks still control which members may modify shared content.
+* [Sandbox persistence](../../tldw_Server_API/app/core/Sandbox/store.py) rejects owner changes on run, session, control session, volume and queue retries. Volumes retain their workspace. Queue insertion checks an existing run, while the service still permits a queue entry before a run exists. PostgreSQL dequeue accepts mapping rows.
+* [Connector writes](../../tldw_Server_API/app/core/DB_Management/Connectors_DB.py) check owner on token update and owner plus provider on authenticated source creation. The legacy account-only service path remains available to internal callers. Never use it with request-supplied account IDs.
+* [Permission revocation](../../tldw_Server_API/app/core/DB_Management/ACP_Sessions_DB.py) requires the owner in the SQLite delete. The service and database methods now require a keyword-only `user_id`. A stale lookup cannot remove another account's decision.
+
+## Remaining review
+
+The RLS guard went from 293 to 278 baseline names. They include the 252 follow-ups, eight application checks, and 18 prior dispositions (15 migration names, one service lease and two existing policies). The guard separately reports 28 dynamically constructed declarations. No new exemption was added. A baseline entry is a review prompt, not proof that a deployed table is exposed.
+
+1. Exercise managed secret references, MCP credential bindings and slots, and external OAuth state with distinct account and workspace identities. Verify inventory callers and revocation after membership changes.
+2. Test worker resume, deletion and scheduled dispatch with separate tenants, including schedules selected by ID and jobs queued before a run exists. Reconcile historical owner mismatches before replay.
+3. Verify user database selection in SQLite paths, especially background jobs. Confirm the intended audience of shared feedback, monitoring alerts and audit exports before narrowing service-wide access.
+4. Exercise shared email, data tables, claims review, evaluation, collection and sync paths using real deployment roles. Map dynamic declarations and duplicate table names to the live schema before applying new policies.
+
+## Rollout and verification
+
+1. Back up both database families. Drain old workers and pause traffic before migration. Old code does not set the new credential scope.
+2. Run `python -m tldw_Server_API.app.core.AuthNZ.initialize` with the configured PostgreSQL schema owner. Run the normal owner migration for each shared media database. Verify enabled and forced policies on the five provider and twelve content tables before resuming traffic. Review existing policy expressions and stop on unexpected policy definitions.
+3. Start the updated API and workers with a restricted serving role without superuser or RLS bypass privileges. Verify private and shared media with two accounts, OAuth refresh, organization removal and a sandbox retry on staging. Do not put administrative connection strings in the application environment.
+4. Run `python Helper_Scripts/ci/rls_coverage_ratchet.py` and the focused tests recorded in TASK-16935. The focused checks cover provider repositories, restricted PostgreSQL startup, shared media, connector writes, sandbox retries, permission revocation and both review registers. The repository tests use temporary databases. They do not inspect deployment privileges or repair old rows.
+
+No new ADR is required. These changes enforce existing ownership rules, including [ADR-047](../ADR/047-per-user-audio-preset-ownership.md).

@@ -1,7 +1,7 @@
 ---
 id: TASK-16935
 title: Phase 4 owner isolation review for 275 remaining table names
-status: In Progress
+status: Done
 labels:
 - security
 - authnz
@@ -17,7 +17,7 @@ Review TASK-16933 residual stores with emphasis on credentials, shared media and
 <!-- AC:BEGIN -->
 - [x] #1 Reconcile all 217 open and 58 SQLite entries with scope evidence
 - [x] #2 Regression test and correct confirmed ownership failures
-- [ ] #3 Run focused tests and security validation and record remaining risks
+- [x] #3 Run focused tests and security validation and record remaining risks
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -29,19 +29,21 @@ Connector endpoint now supplies the account owner through insert. Token update c
 SQLite ACP deletion now requires user_id at the persistence layer. The stale lookup, service ownership, and inventory tests passed with the ACP suites (28 passed). Follow-up count 195 plus 57 SQLite. RLS ratchet passed with 278 baseline names and 28 computed declarations.
 PostgreSQL owner bootstrap now requires five credential migrations. Fresh PostgreSQL credential, bootstrap and media checks passed 9 tests. OAuth refresh capacity and cleanup passed 4 tests after the fake connection learned to verify the owner grant. Membership deletion checks passed 7.
 Additional checks passed: provider scoped repositories 66, provider override/organization repository tests 33, provider scope including catalog checks 5, restricted AuthNZ serving and policy drift 3, access registers and RLS CI suite 25. Bandit on all touched Python showed 82 non-assert findings before and after with no additions. Ruff 65 to 49 with no additions. Compilation succeeded. No full suite or deployment. Old configurations and legacy records need operator verification.
+A separate clean restricted serving-role rerun passed after the policy validator landed. Final verification covers 276 distinct focused cases across the recorded suites with overlaps counted once. Docs/Operations/Phase_4_access_review.md records rollout and limitations. Historical plan completed and removed per AGENTS.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Reconciled 217 open and 58 SQLite table names. Applied 15 forced PostgreSQL policies in the register, two additional provider service policies and eight owner checks. Left 195 open names and 57 SQLite declarations for more verification. No deployment or modifications to live records.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
