@@ -232,7 +232,7 @@ class PolicyEvaluator:
         output_budget: OutputBudget,
     ) -> tuple[str, int]:
         """Preserve subn's zero-length behavior while checking before allocation."""
-        parts = []
+        parts: list[str] = []
         written = last = replaced = 0
         for match in pattern.finditer(text):
             start, end = match.span()

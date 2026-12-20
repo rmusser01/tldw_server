@@ -16,7 +16,7 @@ from weakref import WeakValueDictionary
 
 #
 # Third-party Libraries
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import Path as FastAPIPath
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
@@ -240,8 +240,6 @@ _CHARACTERS_NONCRITICAL_EXCEPTIONS = (
 # --- Router ---
 router = APIRouter()
 
-_EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP = 200
-_EXEMPLAR_SEARCH_HYBRID_MIN_POOL = 40
 _EXEMPLAR_SEARCH_HYBRID_VECTOR_WEIGHT = 0.55
 _EXEMPLAR_SEARCH_HYBRID_LEXICAL_WEIGHT = 0.45
 _EXEMPLAR_MUTATION_LOCKS: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str | None, int], asyncio.Lock] = (
@@ -561,14 +559,9 @@ def _convert_db_exemplar_to_response_model(exemplar_dict_from_db: dict[str, Any]
     return CharacterExemplarResponse.model_validate(response_data)
 
 
-def _resolve_exemplar_embedding_user_id(db: CharactersRAGDB) -> str | None:
-    user_id = str(getattr(db, "client_id", "") or "").strip()
-    return user_id or None
-
-
 def _exemplar_mutation_lock(db: CharactersRAGDB, character_id: int) -> asyncio.Lock:
     """Keep row mutations and vector writes ordered for one collection on this server loop."""
-    key = (asyncio.get_running_loop(), _resolve_exemplar_embedding_user_id(db), character_id)
+    key = (asyncio.get_running_loop(), _persona_exemplar_embeddings.resolve_exemplar_embedding_user_id(db), character_id)
     return _EXEMPLAR_MUTATION_LOCKS.setdefault(key, asyncio.Lock())
 
 
@@ -578,7 +571,7 @@ def _sync_exemplar_embeddings_best_effort(
     character_id: int,
     exemplars: list[dict[str, Any]],
 ) -> None:
-    user_id = _resolve_exemplar_embedding_user_id(db)
+    user_id = _persona_exemplar_embeddings.resolve_exemplar_embedding_user_id(db)
     if not user_id or not exemplars:
         return
     try:
@@ -611,7 +604,7 @@ def _delete_exemplar_embeddings_best_effort(
     character_id: int,
     exemplar_ids: list[str],
 ) -> None:
-    user_id = _resolve_exemplar_embedding_user_id(db)
+    user_id = _persona_exemplar_embeddings.resolve_exemplar_embedding_user_id(db)
     if not user_id or not exemplar_ids:
         return
     try:
@@ -684,15 +677,11 @@ def _search_character_exemplars_hybrid_best_effort(
     normalized_query = str(search_request.query or "").strip()
     if not (normalized_query and search_request.use_embedding_scores):
         return search_page(search_request.query, limit, offset)
-    user_id = _resolve_exemplar_embedding_user_id(db)
+    user_id = _persona_exemplar_embeddings.resolve_exemplar_embedding_user_id(db)
     if not user_id:
         return search_page(search_request.query, limit, offset)
 
-    base_window = max(1, limit + offset)
-    candidate_pool_size = min(
-        _EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP,
-        max(_EXEMPLAR_SEARCH_HYBRID_MIN_POOL, base_window * 4),
-    )
+    candidate_pool_size = _persona_exemplar_embeddings.hybrid_candidate_pool_size(limit, offset)
 
     lexical_candidates, lexical_total = search_page(search_request.query, candidate_pool_size, 0)
     lexical_scores = _build_lexical_rank_scores(lexical_candidates)
@@ -1203,7 +1192,7 @@ async def manage_character_tags_endpoint(
 )
 async def create_character_exemplars_endpoint(
     character_id: int = FastAPIPath(..., description="Character ID", gt=0),
-    exemplar_payload: CharacterExemplarIn | list[CharacterExemplarIn] = ...,
+    exemplar_payload: CharacterExemplarIn | list[CharacterExemplarIn] = Body(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
     """Create one or multiple exemplars for a character."""
@@ -1476,7 +1465,7 @@ async def select_character_exemplars_debug_endpoint(
         embedding_callback = None
         if selection_config.use_embedding_scores:
             embedding_model_id = selection_config.embedding_model_id
-            embedding_user_id = _resolve_exemplar_embedding_user_id(db)
+            embedding_user_id = _persona_exemplar_embeddings.resolve_exemplar_embedding_user_id(db)
 
             def _embedding_callback(user_turn: str, candidates: list[dict[str, Any]]) -> dict[str, float]:
                 return _persona_exemplar_embeddings.score_exemplars_with_embeddings(
@@ -3126,7 +3115,7 @@ def _export_character(
         v2 = format in {"v2", "png"}
         if v2 or format == "v3":
             version = "2" if v2 else "3"
-            export_data = {
+            export_data: dict[str, Any] = {
                 "spec": f"chara_card_v{version}",
                 "spec_version": f"{version}.0",
                 "data": _export_card_fields(character),

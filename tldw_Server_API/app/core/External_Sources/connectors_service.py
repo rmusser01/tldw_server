@@ -1303,6 +1303,7 @@ async def release_source_sync_reservation(
     db, *, source_id: int, job_id: str, previous: dict[str, Any] | None = None,
 ) -> None:
     """Release only this source owner, optionally undoing its provisional acknowledgement."""
+    params: tuple[object, ...]
     if previous is None:
         sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL
                  WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
@@ -2079,12 +2080,12 @@ async def should_ingest_item(
             r = dict(r)
     # The strongest marker present on both sides decides whether to ingest.
     if content_hash and r.get("hash"):
-        return content_hash != r["hash"]
+        return bool(content_hash != r["hash"])
     if version and r.get("version"):
-        return version != r["version"]
+        return bool(version != r["version"])
     if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
         try:
-            return _naive_utc_timestamp(modified_at) != r["modified_at"]
+            return bool(_naive_utc_timestamp(modified_at) != r["modified_at"])
         except ValueError:
             return True
     return not (modified_at and r.get("modified_at") and str(modified_at) == str(r.get("modified_at")))
@@ -2477,7 +2478,7 @@ async def create_import_job(
                     outcome="cleared",
                 )
 
-        payload = {
+        payload: dict[str, int | str] = {
             "source_id": source_id,
             "user_id": user_id,
         }

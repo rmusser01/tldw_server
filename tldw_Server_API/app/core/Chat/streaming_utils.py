@@ -33,7 +33,6 @@ from tldw_Server_API.app.core.Chat.retained_thinking import (
     PROVIDER_CONTINUATION_KEY,
     RETAINED_THINKING_KEY,
     compute_thinking_blocks_digest,
-    sanitize_provider_continuation,
     sanitize_retained_thinking,
 )
 from tldw_Server_API.app.core.Chat.visual_state_tool import MODE_FIELD, STATE_FIELD, VisualCalls, stream_tool_index
@@ -1131,6 +1130,8 @@ async def _flush_text_transform(transform: object) -> str:
     result = flush()
     if inspect.isawaitable(result):
         result = await result
+    if not isinstance(result, str):
+        raise TypeError("Text transform flush must return a string")
     return result
 
 
@@ -1258,9 +1259,9 @@ class StreamingResponseHandler:
             if self.saved_message_id:
                 payload["tldw_message_id"] = self.saved_message_id
                 payload["tldw_conversation_id"] = self.conversation_id
-        elif self.user_message_id:
-            payload["tldw_user_message_id"] = self.user_message_id
         if not CHAT_STREAM_INCLUDE_METADATA:
+            if self.user_message_id:
+                payload["tldw_user_message_id"] = self.user_message_id
             return payload
         if self.conversation_id:
             payload.setdefault("conversation_id", self.conversation_id)
@@ -1268,7 +1269,7 @@ class StreamingResponseHandler:
         if self.system_message_id:
             payload.setdefault("tldw_system_message_id", self.system_message_id)
         if self.user_message_id:
-            payload.setdefault("tldw_user_message_id", self.user_message_id)
+            payload["tldw_user_message_id"] = self.user_message_id
         if self.saved_message_id:
             payload.setdefault("tldw_message_id", self.saved_message_id)
         if self.continuation_metadata:
@@ -1618,7 +1619,7 @@ class StreamingResponseHandler:
             [choice for choice in choices if choice.get("finish_reason") is not None]
             if isinstance(choices, list) else []
         )
-        if finished:
+        if finished and isinstance(choices, list):
             live = [
                 choice if choice.get("finish_reason") is None else {**choice, "finish_reason": None}
                 for choice in choices

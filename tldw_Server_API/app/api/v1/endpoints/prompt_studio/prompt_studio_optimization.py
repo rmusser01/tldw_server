@@ -20,7 +20,6 @@ Security
 
 import contextlib
 import json
-import os
 import sqlite3
 from datetime import datetime
 from typing import Any, Optional, cast
@@ -64,6 +63,7 @@ from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
     authoritative_prompt_project,
     require_test_cases_in_project,
 )
+from tldw_Server_API.app.core.config_sections.evaluations import prompt_studio_ablation_enabled
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
     AdmissionConflict,
@@ -647,7 +647,7 @@ async def _bootstrap_submission(
                 )
             except IncompleteTrainingProvenance as exc:
                 raise HTTPException(422, {"code": "incomplete_training_provenance"}) from exc
-            preview = snapshot["preview"]
+            preview: dict[str, Any] = snapshot["preview"]
             if preview_only:
                 return preview
             if preview_digest is not None and preview_digest != preview["digest"]:
@@ -739,7 +739,7 @@ def _admit_ablation(
     existing = repo.receipt(project_id, actor, key, digest)
     if existing:
         return existing
-    if not is_truthy(os.getenv("TLDW_PS_ABLATION_ENABLED", "false")):
+    if not prompt_studio_ablation_enabled():
         raise HTTPException(503, {"code": "ablation_disabled"})
     config = {
         "optimizer_type": "bootstrap",

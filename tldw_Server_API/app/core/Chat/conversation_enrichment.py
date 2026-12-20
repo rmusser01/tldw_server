@@ -165,7 +165,7 @@ def _auto_tag_snapshot(
 
     # The watermark belongs to this ordered window. Reading IDs and text together
     # keeps the cutoff and the derived label on the same message snapshot.
-    messages = db.get_recent_tagging_messages(conversation_id, max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW))
+    messages = db.message_store.get_recent_tagging_messages(conversation_id, max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW))
     watermark = conversation.get("topic_last_tagged_message_id")
     new_messages = next((i for i, row in enumerate(messages) if row["id"] == watermark), len(messages))
     if not force and new_messages < min_new_messages:

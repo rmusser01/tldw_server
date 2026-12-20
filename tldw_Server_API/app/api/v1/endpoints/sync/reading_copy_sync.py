@@ -12,9 +12,10 @@ from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.reading_bookmark_sync import _checked
 from tldw_Server_API.app.core.Collections import reading_copy_custody as custody
 from tldw_Server_API.app.core.Sync.v2.blob_store import STREAM_CHUNK_SIZE
+
+from .reading_bookmark_sync import _checked
 
 _ScopeId = Annotated[str, Query(min_length=1, max_length=255)]
 _Head = Annotated[str, Query(min_length=1, max_length=256)]

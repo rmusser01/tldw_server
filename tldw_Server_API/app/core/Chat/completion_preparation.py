@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import Any, Callable
 from weakref import WeakKeyDictionary
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 
 import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings as _persona_exemplar_embeddings
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 import tldw_Server_API.app.core.Skills.context_integration as _context_integration
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Character_Chat.emote_directives import append_character_emote_prompt_instruction
@@ -24,7 +26,6 @@ from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector i
     PersonaExemplarSelectorConfig,
     select_character_exemplars,
 )
-import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 from tldw_Server_API.app.core.Chat import completion_settings
 from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError, ChatConfigurationError
@@ -108,8 +109,7 @@ def _derive_endpoint_provenance(
 def _request_has_endpoint_override(request_data: Any) -> bool:
     """Return whether parsed request data contains an explicit endpoint override."""
     return any(
-        isinstance(getattr(request_data, field, None), str)
-        and bool(getattr(request_data, field, None).strip())
+        isinstance(value := getattr(request_data, field, None), str) and bool(value.strip())
         for field in ("base_url", "api_base_url")
     )
 
@@ -283,7 +283,7 @@ async def _persist_system_message_if_needed(
     db: CharactersRAGDB,
     conversation_id: str,
     system_message: str | None,
-    save_message_fn: Callable[..., Any],
+    save_message_fn: Callable[..., Awaitable[str | None]],
     loop: asyncio.AbstractEventLoop,
 ) -> str | None:
     if not system_message or not system_message.strip():
@@ -354,8 +354,8 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
     # auto-switching from 'local-llm' to 'openai' if an OpenAI key
     # is present. This is primarily to satisfy integration tests that
     # expect config-driven defaults.
-    state._test_mode_flag = _testing.is_test_mode()
-    _autoswitch_enabled = deps.ALLOW_AUTOSWITCH_TO_OPENAI or state._test_mode_flag
+    test_mode = _testing.is_test_mode()
+    _autoswitch_enabled = deps.ALLOW_AUTOSWITCH_TO_OPENAI or test_mode
     if (
         _autoswitch_enabled
         and state.media_analysis_id is None
@@ -390,7 +390,7 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
         if handle is None:
             handle = await state.credential_runtime.resolve(name, model=state.model)
             state.credential_handles[normalized_name] = handle
-        state.active_credential.update(provider=normalized_name, handle=handle)
+        state.active_credential.update({"provider": normalized_name, "handle": handle})
         return await mark_provider_credential_used(
             state.credential_runtime,
             handle,
@@ -483,7 +483,7 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
                 detail=availability_error,
             )
     # Avoid external calls for deterministic invalid-key sentinels in tests.
-    if state._test_mode_flag and state.provider_api_key and state.provider_requires_api_key(state.target_api_provider):
+    if test_mode and state.provider_api_key and state.provider_requires_api_key(state.target_api_provider):
         invalid_patterns = ("invalid-", "test-invalid-", "bad-key-", "dummy-invalid-")
         if any(str(state.provider_api_key).lower().startswith(p) for p in invalid_patterns):
             raise _provider_credential_http_exception_for_code("provider_authentication_failed")
@@ -493,6 +493,8 @@ async def _resolve_chat_credentials(state: ChatCompletionCall, deps: Any) -> Non
 
 
 async def _persist_explicit_chat_model_selection(state: ChatCompletionCall) -> None:
+    if state.model is None:
+        return
     await asyncio.to_thread(
         save_workspace_chat_model_selection,
         chat_db=state.chat_db,
@@ -582,7 +584,7 @@ async def _build_chat_history_context(
 ) -> None:
     """Build the character and history context, the saver for this turn and the templated prompt."""
     # --- Character/Conversation Context, History, and Current Turn ---
-    state.continuation_runtime: dict[str, Any] = {
+    state.continuation_runtime = {
         "resolved_target_provider": state.target_api_provider,
         "resolved_target_model": state.model,
     }
@@ -591,6 +593,8 @@ async def _build_chat_history_context(
             native_history_owner_key,
             prepare_native_history_message,
         )
+        if state.final_conversation_id is None:
+            raise HTTPException(409, detail={"code": "missing_authenticated_history_binding"})
         history_scope = state.conversation_scope
         _verify_conversation_ownership(state.chat_db, state.final_conversation_id, state.current_user, history_scope)
         # A server-settled turn stays refused for a Sync v2 owner. This request saves the
@@ -606,7 +610,7 @@ async def _build_chat_history_context(
             history_binding = (
                 durable_history.selection if durable_history.kind == "selection" else durable_history.admission
             )
-        if history_binding.owner_key != history_owner:
+        if history_binding is None or history_binding.owner_key != history_owner:
             raise HTTPException(409, detail={"code": "owner_conversation_mismatch"})
         from tldw_Server_API.app.core.Chat.history_context import require_history_skill_absence
         if state.user_base_dir is None:
@@ -700,10 +704,12 @@ async def _build_chat_history_context(
             )
             prepared["extra_metadata"].update(assistant_generation_extra(payload))
             prepared["id"] = str(uuid.uuid4())
-            prepared["parent_message_id"] = (reference["input_message_id"] if reference is not None
-                else state.existing_input_selection["messages"][-1]["id"])
-            settle = db.settle_history_admission if reference is not None else db.settle_selected_existing_input
             proof = reference if reference is not None else state.existing_input_selection
+            if proof is None:
+                raise HTTPException(409, detail={"code": "unverified_history_result"})
+            prepared["parent_message_id"] = (proof["input_message_id"] if reference is not None
+                else proof["messages"][-1]["id"])
+            settle = db.settle_history_admission if reference is not None else db.settle_selected_existing_input
             try:
                 options = {"require_unanswered": True} if reference is None else {}
                 return await asyncio.to_thread(settle, cid, proof, prepared,
@@ -814,7 +820,7 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
             offset=0,
         )
         runtime_guidance = _assemble_persona_runtime_guidance(
-            system_message=state.final_system_message,
+            system_message=state.final_system_message or "",
             assistant_context=state.assistant_context,
             exemplars=persona_exemplars,
             current_turn_text=_extract_latest_user_turn_text(state.templated_llm_payload),
@@ -954,7 +960,7 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
             db=state.chat_db,
         )
 
-    state.system_message_id: str | None = None
+    state.system_message_id = None
     if state.should_persist and state.final_conversation_id and state.request_data.tldw_turn is None:
         state.system_message_id = await _persist_system_message_if_needed(
             db=state.chat_db,
@@ -1054,7 +1060,7 @@ def _build_chat_call_params(state: ChatCompletionCall) -> None:
                 model=actual_model,
             )
         state.credential_handles[normalized_provider] = refreshed_handle
-        state.active_credential.update(provider=normalized_provider, handle=refreshed_handle)
+        state.active_credential.update({"provider": normalized_provider, "handle": refreshed_handle})
         provider_api_key_new = refreshed_handle.api_key
         if state.provider_requires_api_key(target_provider) and not state.provider_auth_is_resolved(
             target_provider,
