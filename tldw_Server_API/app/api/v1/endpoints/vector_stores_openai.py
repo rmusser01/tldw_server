@@ -20,6 +20,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_request_user,
@@ -53,15 +54,7 @@ from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
 )
 from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
-from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
-    VectorStoreAdapter,
-    VectorStoreConfig,
-    VectorStoreType,
-)
-from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import (
-    VectorStoreFactory,
-    create_from_settings_for_user,
-)
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreAdapter
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
@@ -119,7 +112,7 @@ def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:
 # Embeddings batch generator hook. Tests may monkeypatch this attribute directly or
 # replace the resolver via _get_embeddings_fn(). We intentionally avoid importing the
 # heavy embeddings stack at module import time.
-create_embeddings_batch_async = None  # type: ignore[assignment]
+create_embeddings_batch_async = None
 
 
 def _get_embeddings_fn():
@@ -138,7 +131,8 @@ async def _embed_texts(texts: list[str], provider: str, model_id: str, user: Any
 
     model, resolved_provider = _resolve_model_and_provider(model_id, provider)
     uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
-    return await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    vectors: list[list[float]] = await _get_embeddings_fn()(texts, resolved_provider, model, metadata={"user_id": uid})
+    return vectors
 
 
 router = APIRouter(
@@ -287,49 +281,12 @@ class QueryRequest(BaseModel):
     filter: dict[str, Any] | None = Field(None, description="Metadata filter expression.")
 
 
-def _adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAdapter:
-    """Create a vector store adapter for the user via the factory.
-
-    Defaults to ChromaDB if no vector store type is configured. Embedding
-    dimension is taken from the endpoint input to ensure consistency per store.
-    """
-    uid = str(getattr(user, 'id', settings.get("SINGLE_USER_FIXED_ID", "1")))
-    # Use factory to resolve store type and connection params from settings
-    base = create_from_settings_for_user(settings, uid)
-    # Derive config using resolved store type/params, but with the requested dim
-    if base is not None and getattr(base, 'config', None) is not None:
-        cfg = VectorStoreConfig(
-            store_type=base.config.store_type,  # type: ignore[attr-defined]
-            connection_params=base.config.connection_params,  # type: ignore[attr-defined]
-            embedding_dim=int(embedding_dim),
-            distance_metric=getattr(base.config, 'distance_metric', 'cosine'),  # type: ignore[attr-defined]
-            collection_prefix=getattr(base.config, 'collection_prefix', 'unified'),  # type: ignore[attr-defined]
-            user_id=uid,
-        )
-        return VectorStoreFactory.create_adapter(cfg, initialize=False)
-    # Fallback to local Chroma configuration
-    chroma_cfg = VectorStoreConfig(
-        store_type=VectorStoreType.CHROMADB,
-        connection_params={"use_default": True},
-        embedding_dim=int(embedding_dim),
-        user_id=uid,
-    )
-    return VectorStoreFactory.create_adapter(chroma_cfg, initialize=False)
-
-
 def _vs_id() -> str:
     return f"vs_{uuid.uuid4().hex[:24]}"
 
 
 def _now_ts() -> int:
     return int(time.time())
-
-async def _get_adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAdapter:
-    """Obtain adapter; supports both sync and async monkeypatched factories in tests."""
-    maybe = _adapter_for_user(user, embedding_dim)
-    if asyncio.iscoroutine(maybe):
-        return await maybe
-    return maybe
 
 
 @router.post("/vector_stores", response_model=VectorStoreObject)
@@ -344,7 +301,7 @@ async def create_vector_store(
     created = _now_ts()
     name = payload.name or store_id
 
-    adapter = await _get_adapter_for_user(current_user, payload.dimensions)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions)
     await adapter.initialize()
 
     # Enforce unique names per-user using meta DB, but ignore stale entries (no backing collection)
@@ -451,7 +408,8 @@ async def list_vector_stores(
     async def _stats_for(target_adapter, collection_id: str) -> dict | None:
         async with stats_semaphore:
             try:
-                return await target_adapter.get_collection_stats(collection_id)
+                stats: dict | None = await target_adapter.get_collection_stats(collection_id)
+                return stats
             except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
                 return None
 
@@ -459,7 +417,7 @@ async def list_vector_stores(
         _vector_store_meta_db.init_meta_db(uid)
         meta_rows = _vector_store_meta_db.list_stores(uid)
         if meta_rows:
-            adapter = await _get_adapter_for_user(current_user, 1536)
+            adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
             await adapter.initialize()
             stats_results = await asyncio.gather(
                 *[_stats_for(adapter, row['id']) for row in meta_rows]
@@ -482,7 +440,7 @@ async def list_vector_stores(
         logger.warning("Meta DB list failed; falling back to Chroma-only")
     # Include any collections not in meta DB
     try:
-        adapter2 = await _get_adapter_for_user(current_user, 1536)
+        adapter2 = await vector_store_deps.get_adapter_for_user(current_user, 1536)
         await adapter2.initialize()
         fallback_names = [
             col_name for col_name in await adapter2.list_collections()
@@ -571,7 +529,7 @@ async def update_vector_store(
     payload: VectorStoreUpdate = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     try:
         stats = await adapter.get_collection_stats(store_id)
@@ -652,7 +610,7 @@ async def delete_vector_store(
     store_id: str = Path(...),
     current_user: User = Depends(get_request_user)
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     await adapter.delete_collection(store_id)
     try:
@@ -688,7 +646,7 @@ async def upsert_vectors(
     registry_dim = _as_int(_STORE_DIMENSIONS.get(store_id))
 
     # Initialize adapter preferring the known/store dimension when available
-    adapter = await _get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, (registry_dim or first_values_len or 1536))
     await adapter.initialize()
 
     # Fetch stats (may be from real or fake adapter). Be tolerant if collection isn't created yet.
@@ -751,7 +709,7 @@ async def upsert_vectors(
 
     # Ensure adapter config matches the resolved dimension
     if getattr(adapter, 'config', None) and getattr(adapter.config, 'embedding_dim', None) != dim:
-        adapter = await _get_adapter_for_user(current_user, dim)
+        adapter = await vector_store_deps.get_adapter_for_user(current_user, dim)
         await adapter.initialize()
 
     # Prepare buffers
@@ -877,7 +835,7 @@ async def duplicate_vector_store(
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         pass
 
-    adapter = await _get_adapter_for_user(current_user, (payload.dimensions or 1536))
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, (payload.dimensions or 1536))
     await adapter.initialize()
     try:
         src_stats = await adapter.get_collection_stats(store_id)
@@ -919,7 +877,10 @@ async def _copy_vector_pages(
                 total = int(page.get("total", total))
                 items = page["items"]
             else:
-                collection = adapter.manager.get_or_create_collection(store_id)  # type: ignore[attr-defined]
+                manager = getattr(adapter, "manager", None)
+                if manager is None:
+                    raise AttributeError("Adapter does not expose a collection manager")
+                collection = manager.get_or_create_collection(store_id)
                 with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
                     total = int(collection.count())
                 result = collection.get(limit=step, offset=offset, include=["embeddings", "documents", "metadatas"])
@@ -939,7 +900,7 @@ async def _copy_vector_pages(
         # Adjust adapter dimension if needed for this batch
         emb_dim = len(emb_list[0]) if emb_list and emb_list[0] else dim
         if emb_dim != adapter.config.embedding_dim:
-            adapter = await _get_adapter_for_user(current_user, emb_dim)
+            adapter = await vector_store_deps.get_adapter_for_user(current_user, emb_dim)
             await adapter.initialize()
         await adapter.upsert_vectors(dest_id, ids=ids_list, vectors=emb_list, documents=doc_list, metadatas=meta_list_existing)
         upserted += len(emb_list)
@@ -967,7 +928,7 @@ async def get_index_info(
     store_id: str = Path(...),
     current_user: User = Depends(get_request_user),
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     get_fn = getattr(adapter, 'get_index_info', None)
     if callable(get_fn):
@@ -994,7 +955,7 @@ async def set_hnsw_ef_search(
     payload: HNSWEfSearchRequest = Body(...),
     current_user: User = Depends(get_request_user),
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     set_fn = getattr(adapter, 'set_ef_search', None)
     if callable(set_fn):
@@ -1024,7 +985,7 @@ async def rebuild_index(
     payload: RebuildIndexRequest = Body(...),
     current_user: User = Depends(get_request_user),
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     rebuild_fn = getattr(adapter, 'rebuild_index', None)
     if not callable(rebuild_fn):
@@ -1093,7 +1054,7 @@ async def delete_by_filter(
     if not _is_safe_filter(payload.filter):
         # Match test expectation exactly
         raise HTTPException(status_code=400, detail="Filter cannot be empty")
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     fn = getattr(adapter, 'delete_by_filter', None)
     if not callable(fn):
@@ -1114,7 +1075,7 @@ async def delete_by_filter(
     ],
 )
 async def vector_stores_health(current_user: User = Depends(get_request_user)):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     fn = getattr(adapter, 'health', None)
     if callable(fn):
@@ -1151,7 +1112,7 @@ async def list_vectors(
     current_user: User = Depends(get_request_user)
 ):
     """List vectors in a store with pagination and optional filters/ordering."""
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     items: list[VectorItem] = []
     total: int = 0
@@ -1278,7 +1239,7 @@ async def delete_vector(
     except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
         raise HTTPException(status_code=404, detail="Vector store not found") from None
 
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     # Verify existence using adapter if possible; otherwise best-effort fallback
     get_fn = getattr(adapter, 'get_vector', None)
@@ -1308,7 +1269,7 @@ async def query_vectors(
     payload: QueryRequest = Body(...),
     current_user: User = Depends(get_request_user)
 ):
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
 
     # Determine the query vector
@@ -1397,7 +1358,7 @@ async def query_vectors(
 
     dim = len(qvec)
     # Recreate adapter with correct dimension for search
-    adapter = await _get_adapter_for_user(current_user, dim)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, dim)
     await adapter.initialize()
 
     results = await adapter.search(
@@ -1596,6 +1557,8 @@ async def _copy_media_embedding_page(
     if any((len(column) if column is not None else 0) != count for column in (embeddings, documents, metadatas)):
         raise ValueError("Incomplete existing media embedding page")
     if count:
+        if embeddings is None:
+            raise ValueError("Incomplete existing media embedding page")
         vectors = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
         # This import owns the adapter; validate against the stored vectors even
         # when the request supplied a model default for a different dimension.
@@ -1636,7 +1599,7 @@ async def _import_existing_media_embeddings(
             batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
         )
         async with contextlib.AsyncExitStack() as resources:
-            adapter = await _get_adapter_for_user(current_user, dimension)
+            adapter = await vector_store_deps.get_adapter_for_user(current_user, dimension)
             resources.push_async_callback(adapter.close)
             await adapter.initialize()
             source = resources.enter_context(_media_embedding_source(adapter, uid))
@@ -1802,7 +1765,7 @@ async def _write_media_selection(
     batches = _media_chunk_batches(selection, payload)
     provider = embedding_settings.get("embedding_provider", "openai")
     try:
-        adapter = await _get_adapter_for_user(current_user, payload.dimensions or 1536)
+        adapter = await vector_store_deps.get_adapter_for_user(current_user, payload.dimensions or 1536)
         await adapter.initialize()
         while True:
             # Never hold a worker token while the provider or destination awaits I/O.
@@ -1822,7 +1785,7 @@ async def _write_media_selection(
             if not adapter._initialized or adapter.config.embedding_dim != len(vectors[0]):
                 await _close_media_import_adapter(adapter)
                 adapter = None
-                adapter = await _get_adapter_for_user(current_user, len(vectors[0]))
+                adapter = await vector_store_deps.get_adapter_for_user(current_user, len(vectors[0]))
                 await adapter.initialize()
             await adapter.upsert_vectors(created_store_id, ids=slice_ids, vectors=vectors,
                                          documents=subtexts, metadatas=metadata)
@@ -1891,7 +1854,7 @@ async def get_vector_store(
     Placed after batch/admin routes to avoid path shadowing of '/vector_stores/batches'.
     """
     # Get stats directly from adapter; fall back to meta DB only for friendly name override
-    adapter = await _get_adapter_for_user(current_user, 1536)
+    adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
     try:
         stats = await adapter.get_collection_stats(store_id)

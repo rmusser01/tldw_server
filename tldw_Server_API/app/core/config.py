@@ -11,7 +11,7 @@ import json
 import os
 import platform
 import threading
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from contextvars import ContextVar
 from dataclasses import asdict
 from functools import lru_cache
@@ -228,8 +228,8 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
 # app call site found no caller mutates the returned dict. Cleared by
 # refresh_config_cache(); an error build (None) is never cached so broken
 # configs keep retrying as before.
-_LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
-_LOAD_AND_LOG_SIGNATURE: Optional[tuple[Any, Any, tuple[tuple[str, str], ...]]] = None
+_LOAD_AND_LOG_SNAPSHOT: dict[str, Any] | None = None
+_LOAD_AND_LOG_SIGNATURE: tuple[Any, Any, tuple[tuple[str, str], ...]] | None = None
 _LOAD_AND_LOG_GENERATION: int = 0
 _LOAD_AND_LOG_LOCK = threading.RLock()
 _THREAD_CONFIG_INVALIDATIONS = threading.local()
@@ -1143,7 +1143,7 @@ def load_settings():
         redis_url = resolved_redis.value
         try:
             parsed = urlparse(redis_url)
-            if parsed.hostname and not os.getenv("REDIS_HOST"):
+            if isinstance(parsed.hostname, str) and parsed.hostname and not os.getenv("REDIS_HOST"):
                 redis_host = parsed.hostname
             if parsed.port and not os.getenv("REDIS_PORT"):
                 redis_port = parsed.port
@@ -5781,8 +5781,10 @@ class _LazyMapping(MutableMapping[str, Any]):
     """MutableMapping proxy that materializes its data on first access."""
 
     __slots__ = ("_loader", "_data")
+    _loader: Callable[[], MutableMapping[str, Any] | None]
+    _data: MutableMapping[str, Any] | None
 
-    def __init__(self, loader):
+    def __init__(self, loader: Callable[[], MutableMapping[str, Any] | None]) -> None:
         object.__setattr__(self, "_loader", loader)
         object.__setattr__(self, "_data", None)
 

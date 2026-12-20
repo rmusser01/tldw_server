@@ -6,6 +6,10 @@ from typing import NoReturn
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo as _org_provider_secrets_repo
+import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     _authnz_busy_http_exception,
     get_auth_principal,
@@ -51,10 +55,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     build_secret_payload,
     key_hint_for_api_key,
 )
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo as _org_provider_secrets_repo
-import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 
 router = APIRouter(prefix="", tags=["org-team-keys"])
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py

@@ -295,7 +295,8 @@ class VNScriptService:
 
     def get_draft(self, script_id: int) -> dict[str, Any]:
         """Return the mutable script draft."""
-        return self.get_script_with_draft(script_id)["draft"]
+        draft: dict[str, Any] = self.get_script_with_draft(script_id)["draft"]
+        return draft
 
     def get_script_with_draft(self, script_id: int) -> dict[str, Any]:
         """Load the owned script and require its draft in the same SQLite snapshot."""

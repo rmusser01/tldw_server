@@ -179,6 +179,8 @@ class AuthNZScheduler:
 
     def _register_token_blacklist_cleanup(self):
         """Register job to delete token_blacklist rows that are past their expiry (same interval as sessions)."""
+        if self.scheduler is None:
+            raise RuntimeError("Scheduler must be started before registering token cleanup")
         self.scheduler.add_job(
             self._cleanup_expired_blacklist_tokens,
             trigger=IntervalTrigger(

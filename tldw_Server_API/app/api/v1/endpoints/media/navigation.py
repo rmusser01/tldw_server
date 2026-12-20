@@ -7,6 +7,7 @@ import html as html_lib
 import json
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any, BinaryIO, Protocol
@@ -23,6 +24,7 @@ from tldw_Server_API.app.api.v1.endpoints.media.document_outline import _extract
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationContentQueryParams,
     MediaNavigationContentResponse,
+    MediaNavigationFormat,
     MediaNavigationNode,
     MediaNavigationQueryParams,
     MediaNavigationResponse,
@@ -537,7 +539,7 @@ def _preorder_with_path_labels(nodes: list[dict[str, Any]]) -> list[dict[str, An
     return ordered
 
 
-def _materialize_navigation_nodes(raw_nodes: list[dict[str, Any] | MediaNavigationNode]) -> list[MediaNavigationNode]:
+def _materialize_navigation_nodes(raw_nodes: Sequence[dict[str, Any] | MediaNavigationNode]) -> list[MediaNavigationNode]:
     nodes: list[MediaNavigationNode] = []
     for raw in raw_nodes:
         try:
@@ -594,6 +596,7 @@ class _NavigationCache:
 
 def _navigation_cache(
     db: MediaNavigationDb, user: User, media_id: int, media: dict[str, Any], include_generated: bool,
+    *, cache_provider: Callable[[], _cache.CacheClient | None],
 ) -> _NavigationCache:
     """A cache is usable only when this request can identify both authority and source state."""
     disabled = _NavigationCache(media_id)
@@ -610,7 +613,7 @@ def _navigation_cache(
     revision = _digest([media.get(key) for key in (
         "uuid", "version", "last_modified", "type", "content_hash", "source_hash", "duration", "latest_transcription_run_id",
     )] + [children])
-    if _cache.get_cache_client() is None:
+    if cache_provider() is None:
         return _NavigationCache(media_id, revision=revision)
     prefix = (
         f"cache:/api/v1/media/{media_id}:scope:{scope}:navigation:"
@@ -1426,7 +1429,7 @@ class _NavigationSnapshot:
 
     version: str
     source_order: list[str]
-    nodes: list[dict[str, Any] | MediaNavigationNode]
+    nodes: Sequence[dict[str, Any] | MediaNavigationNode]
     positions: dict[str, int]
     pages: list[int]
     page_count: int | None
@@ -1467,7 +1470,7 @@ async def _navigation_snapshot(
     nodes = _materialize_navigation_nodes(raw)
     pages = sorted({page for node in nodes if node.target_type == "page"
                     and (page := _to_int(node.target_start)) is not None and page >= 1})
-    positions = {}
+    positions: dict[str, int] = {}
     for index, node in enumerate(nodes):
         positions.setdefault(node.id, index)
     snapshot = _NavigationSnapshot(
@@ -1646,10 +1649,10 @@ def _markdown_to_html(markdown_text: str) -> str:
     return rendered or "<p></p>"
 
 
-def _build_content_variants(selected_text: str) -> tuple[dict[str, str], list[str]]:
+def _build_content_variants(selected_text: str) -> tuple[dict[str, str], list[MediaNavigationFormat]]:
     source_format = _detect_intrinsic_format(selected_text)
     variants: dict[str, str] = {}
-    intrinsic: list[str] = ["plain"]
+    intrinsic: list[MediaNavigationFormat] = ["plain"]
 
     if source_format == "html":
         variants["html"] = selected_text
@@ -1669,12 +1672,13 @@ def _build_content_variants(selected_text: str) -> tuple[dict[str, str], list[st
 
 
 def _resolve_requested_content(
-    requested_format: str,
+    requested_format: MediaNavigationFormat,
     variants: dict[str, str],
-    intrinsic_formats: list[str],
-) -> tuple[str, str]:
+    intrinsic_formats: list[MediaNavigationFormat],
+) -> tuple[MediaNavigationFormat, str]:
     if requested_format == "auto":
-        for candidate in ("html", "markdown", "plain"):
+        candidates: tuple[MediaNavigationFormat, ...] = ("html", "markdown", "plain")
+        for candidate in candidates:
             if candidate in intrinsic_formats:
                 return candidate, variants.get(candidate, variants.get("plain", ""))
         return "plain", variants.get("plain", "")
@@ -1745,7 +1749,7 @@ async def get_media_navigation(
         )
 
     generated = bool(params.include_generated_fallback)
-    cache = _navigation_cache(db, current_user, media_id, media, generated)
+    cache = _navigation_cache(db, current_user, media_id, media, generated, cache_provider=_cache.get_cache_client)
     key = f"tree:{_digest(params.model_dump(mode='json'))}"
     payload = cache.read(key)
     if payload is not None:
@@ -1823,7 +1827,7 @@ async def get_media_navigation_content(
 
     # A generated locator opts in only to the current fallback tree, never ahead of native sources.
     generated = re.fullmatch(r"generated:(?:heading|chunk):[0-9]+", node_id) is not None
-    cache = _navigation_cache(db, current_user, media_id, media, generated)
+    cache = _navigation_cache(db, current_user, media_id, media, generated, cache_provider=_cache.get_cache_client)
     key = f"content:{_digest([node_id, params.format, params.include_alternates])}"
     payload = cache.read(key)
     if payload is not None:
