@@ -249,7 +249,12 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
     return ids[0]
   }, [focusedRowId, notes, selectedId])
   const startItem = hasNotes ? (page - 1) * pageSize + 1 : 0
-  const endItem = hasNotes ? Math.min(page * pageSize, total) : 0
+  const endItem = hasNotes ? Math.min(startItem + notes.length - 1, total) : 0
+  // Keep every keyboard target mounted. Larger pages can skip offscreen
+  // layout and paint, reusing measured heights once a row has been seen.
+  const rowRendering = hasNotes && notes.length > 20
+    ? '[content-visibility:auto] [contain-intrinsic-block-size:auto_6rem]'
+    : ''
   const isExporting = exportProgress != null
   const exportDisabled = !isOnline || !hasNotes || isTrashView || isExporting
   const importDisabled = !isOnline || isTrashView || importInProgress
@@ -634,7 +639,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               defaultValue: 'Notes'
             })}
           >
-            {notes.map((item) => (
+            {notes.map((item, index) => (
               (() => {
                 const itemIdText = String(item.id)
                 const noteTitle = item.title || `Note ${item.id}`
@@ -663,7 +668,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 return (
                   <div
                     key={itemIdText}
-                    className={`w-full py-2 text-left transition-colors ${
+                    className={`w-full py-2 text-left transition-colors ${rowRendering} ${
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
@@ -674,6 +679,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                     }`}
                     data-testid={isTrashView ? `notes-trash-row-${itemIdText}` : undefined}
                     role="listitem"
+                    aria-posinset={startItem + index}
+                    aria-setsize={total >= startItem + notes.length - 1 ? total : -1}
                   >
                 {!isTrashView && (
                   <div className="flex items-start gap-2">
