@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.database import (
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import is_missing_table, load_json, row_dict
+from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 _VALID_CREATION_SOURCES = {"prompt", "template", "existing_workspace"}
 _VALID_ACTOR_TYPES = {"owner", "internal_collaborator", "external_collaborator"}
@@ -28,6 +29,14 @@ _VALID_PREVIEW_SCOPES = {"canonical", "session"}
 
 class InactivePrototypeSharedActorError(ValueError):
     """Raised when a shared actor is missing, revoked, or outside its allowed scope."""
+
+
+class _PrototypeDomainRollback(TransactionPassthroughError):
+    """Roll back the AuthNZ transaction while preserving domain exceptions."""
+
+    def __init__(self, domain_exc: BaseException) -> None:
+        super().__init__(str(domain_exc))
+        self.domain_exc = domain_exc
 
 
 class _TransactionBoundPool:
@@ -140,12 +149,17 @@ class PrototypeWorkspacesRepo:
             raise RuntimeError("Prototype workspace repository requires transaction-capable db_pool")
         try:
             async with transaction_factory() as conn:
-                yield PrototypeWorkspacesRepo(
-                    db_pool=_TransactionBoundPool(
-                        conn,
-                        is_postgres_backend=self._is_postgres_backend(),
+                try:
+                    yield PrototypeWorkspacesRepo(
+                        db_pool=_TransactionBoundPool(
+                            conn,
+                            is_postgres_backend=self._is_postgres_backend(),
+                        )
                     )
-                )
+                except (RuntimeError, ValueError, PermissionError) as exc:
+                    raise _PrototypeDomainRollback(exc) from None
+        except _PrototypeDomainRollback as signal:
+            raise signal.domain_exc from None
         except TransactionError as exc:
             cause = exc.__cause__
             if isinstance(cause, (RuntimeError, ValueError, PermissionError)):
