@@ -49,6 +49,38 @@ The run event stream opens with an authorized snapshot and resumes strictly afte
 
 `default_source_catalog()`: openalex (priority 10), semantic_scholar, crossref, arxiv (ingestable), pubmed, zenodo, figshare, osf — each with adapter, site hosts, full-text resolvability, ingestability, and trust notes. Selection enforces the max-sources cap; the discovery service fans out via the provider router, merges OpenAccess resolver candidates, sanitizes warnings, and persists request/response snapshots.
 
+### Research Radar pages (internal)
+
+[Phase 1](../superpowers/plans/2026-12-20-research-radar.md) adds a read-only operation on the active Discovery router. It uses the existing Third_Party clients and leaves interactive result caps, snapshot persistence and the separate V2 gateway policy unchanged. There is no public Radar endpoint or daily task in this phase.
+
+```python
+from datetime import date
+
+from tldw_Server_API.app.core.Research.discovery.monitoring import MonitoringQuery
+from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+
+# Inside the trusted async caller. Supply the authenticated owner and a dedicated
+# Fernet key shared by authorized workers. Keep this key out of request payloads.
+reader = ResearchDiscoveryService().monitoring(continuation_key)
+criteria = MonitoringQuery(
+    provider="openalex",
+    text="deficit irrigation",
+    start=date(2026, 10, 1),
+    end=date(2026, 10, 7),
+    page_size=50,
+)
+page = await reader.page(str(owner_user_id), criteria, continuation=None)
+```
+
+Start with `continuation=None`. One call attempts at most one provider page (1–100 items, up to 31 inclusive UTC days). OpenAlex uses publication date, with optional checksum-validated ORCID and ISSN filters. arXiv uses submission date with an optional category. Use `criteria.capabilities` before dispatch and `page.identities` for confirmation. The OpenAlex client takes an optional `OPENALEX_API_KEY` from the server environment. Provider authentication and quotas still apply.
+
+- On `more`, save results and the new continuation together. A dense window may split into smaller date slices with zero results on the splitting call. Treat results as provisional until the window completes. Bound the number of pages in any single run.
+- Only `complete` can close that provider window. Use overlapping windows for late indexing. Ordered provider pages can change between calls. Duplicate provider IDs within the page or shared with its immediate predecessor return `stalled`. Stage 2 must check for duplicates across all pages and persist identities before advancing progress.
+- Retry transient failures with the original token and respect `retry_after`. On changed counts, stalled paging or expired tokens, replay the fixed window from its beginning under a bounded retry budget. Tokens expire after 24 hours and bind owner, query, filters, size and window. Invalid or mismatched tokens raise `ValueError` before dispatch.
+- The reader uses whole pages within a 10,000-result budget per slice. A single day above that limit returns `overflow`. Narrow the query. An exact author or venue filter requires matching provider IDs for preview confirmation, so a zero-hit preview returns `unresolved_identity`. Resolve ambiguous or missing target identities before enabling monitoring. Never turn an incomplete check into a zero-result notification.
+
+OpenAlex reconstruction accepts primary-location license values `cc0`, `cc-by`, `cc-by-sa` and `public-domain`. Missing, restricted or invalid indexes keep the work visible with a metadata-only reason. Use the contributing record's `merged_provenance` to associate the version, locator and abstract with the correct provider. A license hint alone does not authorize downstream distribution.
+
 ## Config keys (exact)
 
 `RESEARCH_JOBS_WORKER_ID`, `RESEARCH_JOBS_LEASE_SECONDS` (fallback `JOBS_LEASE_SECONDS`, default 60), `RESEARCH_JOBS_RENEW_JITTER_SECONDS` (5), `RESEARCH_JOBS_RENEW_THRESHOLD_SECONDS` (10), `RESEARCH_SESSIONS_DB_PATH` / `RESEARCH_OUTPUTS_DIR` (single-user overrides); Jobs keys in [jobs-background.md](./jobs-background.md).

@@ -40,6 +40,7 @@ from .router import ResearchSourceRouter
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 
+    from .monitoring import DiscoveryMonitor
     from .oa import ResearchOAResolver
 
 
@@ -139,6 +140,14 @@ class ResearchDiscoveryService:
     def adapter_names(self) -> tuple[str, ...]:
         """Return configured provider adapter names for diagnostics."""
         return tuple(getattr(self._router, "adapter_names", ()))
+
+    def monitoring(self, continuation_key: bytes) -> DiscoveryMonitor:
+        """Create a read-only page reader using the configured Discovery router."""
+        from .monitoring import DiscoveryMonitor
+
+        if not isinstance(self._router, ResearchSourceRouter):
+            raise ValueError("monitoring_requires_discovery_router")
+        return DiscoveryMonitor(self._router, continuation_key)
 
     async def search(
         self,

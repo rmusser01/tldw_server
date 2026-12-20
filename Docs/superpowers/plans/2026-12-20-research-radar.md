@@ -65,7 +65,7 @@ Paths use **API** = `tldw_Server_API/app`, **T** = `tldw_Server_API/tests`, **UI
 
 ### Stage 1 · Discovery foundations
 
-**Status:** Not Started
+**Status:** Complete · TASK-16929 · [implementation base](https://github.com/rmusser01/tldw_server/tree/2d889eb3534)
 
 **Goal:** Prove that the supported providers can return traceable, bounded, resumable results before enabling a schedule.
 
@@ -80,18 +80,22 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 **1.1 · Recover OpenAlex evidence**
 
-- [ ] Create `T/Research/test_radar_openalex.py`. Start with a failing fixture for `{"water":[0,2],"saves":[1]}` → “water saves water”. Add out-of-order, repeated, conflicting, negative, sparse, excessive and missing positions. Property-test round trips for bounded valid inputs.
-- [ ] Modify `API/core/Third_Party/OpenAlex.py` and test through `API/core/Research/discovery/adapters.py`. Validate counts and positions before allocation. Return no abstract for malformed or over-budget input and record a safe reason. Preserve the provider, source revision and evidence location. Verify the interactive response and merged provenance remain compatible.
-- [ ] Run the Stage 1 command below, confirm the original failure turns green and commit this fix independently.
+- [x] Create `T/Research/test_radar_openalex.py`. Start with a failing fixture for `{"water":[0,2],"saves":[1]}` → “water saves water”. Add out-of-order, repeated, conflicting, negative, sparse, excessive and missing positions. Property-test round trips for bounded valid inputs.
+- [x] Modify `API/core/Third_Party/OpenAlex.py` and test through `API/core/Research/discovery/adapters.py`. Validate counts and positions before allocation. Return no abstract for malformed or over-budget input and record a safe reason. Preserve the provider, source revision and evidence location. Verify the interactive response and merged provenance remain compatible.
+- [x] Run the Stage 1 command below, confirm the original failure turns green and commit this fix independently.
 
 **1.2 · Introduce a paged academic query**
 
-- [ ] Create `T/Research/test_radar_pages.py` for a two-page search, capped response, repeated cursor, expiry, upstream timeout, rate limit, unsupported filter, ambiguous author and late-indexed paper. Assert a preview cannot schedule or ingest.
-- [ ] Add `API/core/Research/discovery/monitoring.py` with typed criteria, provider capabilities and page results. Extend `catalog.py`, `adapters.py`, `router.py` and `service.py` in the same package through approved provider routes. Preserve existing interactive limits. Bind continuation tokens to the query, owner and window. Reject raw continuation URLs. Normalize DOI, ORCID, ISSN and category inputs and surface provider-specific capability differences.
-- [ ] Support OpenAlex topic and resolved ID filters plus arXiv topic/category searches. For each provider document the actual date field and stable sort available. Where stable pagination is unavailable, bound time slices, overlap and deduplicate. Report unresolved overflow as incomplete. Never claim exhaustive coverage from a provider returning only top results.
-- [ ] Replay the fixtures with reversed arrival order. Commit only when pages converge to the same work set and unchanged interactive discovery tests pass.
+- [x] Create `T/Research/test_radar_pages.py` for a two-page search, capped response, repeated cursor, expiry, upstream timeout, rate limit, unsupported filter, ambiguous author and late-indexed paper. Assert a preview cannot schedule or ingest.
+- [x] Add `API/core/Research/discovery/monitoring.py` with typed criteria, provider capabilities and page results. Use the existing catalog and extend `adapters.py`, `router.py` and `service.py` in the same package through approved provider routes. Preserve existing interactive limits. Bind continuation tokens to the query, owner and window. Reject raw continuation URLs. Normalize record DOIs and validate ORCID, ISSN and category inputs and surface provider-specific capability differences.
+- [x] Support OpenAlex topic and resolved ID filters plus arXiv topic/category searches. For each provider document the actual date field and stable sort available. Where stable pagination is unavailable, bound time slices, overlap and deduplicate. Report unresolved overflow as incomplete. Never claim exhaustive coverage from a provider returning only top results.
+- [x] Replay the fixtures with reversed arrival order. Commit only when pages converge to the same work set and unchanged interactive discovery tests pass.
 
-**Success criteria and tests:** A1 preview and A2 paging fixtures pass. For a provider that cannot honor the requested constraints, require an explicit edit before confirmation.
+**Implementation notes.** [Internal page contract](../../Architecture/research.md#research-radar-pages-internal). The existing catalog controls source availability. Keep the filter matrix with the monitoring criteria and load the new module on demand so interactive and Deep Research entrypoints retain their import contracts. Each call reads at most 100 items over at most 31 UTC days. The token carries an authenticated offset, observed total, previous page IDs as bounded fingerprints and confirmed provider IDs. It expires after 24 hours. Repeated provider IDs within or across adjacent pages require replay. Separate records with a shared DOI can still contribute distinct evidence.
+
+**Stage 2 dependencies.** Provision a shared continuation key outside user input. Replay the same frozen window after key rotation or expiry. Persist cross-page and cross-run deduplication and compare distinct observation counts with reported totals before closing a window. A preview with zero matches cannot confirm an author or venue. Store the confirmed provider IDs with the approved revision so subsequent empty days can be distinguished from unresolved previews. Fixture coverage is offline. Verify live provider limits and filters before enabling schedules.
+
+**Success criteria and tests:** The preview and page portions of A1 and A2 pass in isolation. The two-provider replay yields four observations and three distinct DOI fingerprints. Schedule confirmation, crash recovery, durable identity and notification counts remain Stage 2 and later gates. For a provider that cannot honor the requested constraints, require an explicit edit before confirmation.
 
 ### Stage 2 · Durable monitoring and recovery
 
@@ -209,7 +213,8 @@ source .venv/bin/activate
 
 # Stage 1
 python -m pytest -q tldw_Server_API/tests/Research/test_radar_*.py \
-  tldw_Server_API/tests/Research/test_research_discovery_*.py
+  tldw_Server_API/tests/Research/test_research_discovery_*.py \
+  tldw_Server_API/tests/Research/test_arxiv*.py
 
 # Stages 2–3
 python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_*.py \

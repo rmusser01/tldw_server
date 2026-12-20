@@ -1,0 +1,334 @@
+"""Offline integration tests for the single-page Research Radar contract."""
+
+from datetime import date
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from pydantic import ValidationError
+
+from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.Research.discovery.monitoring import DiscoveryMonitor, MonitoringQuery
+from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+from tldw_Server_API.app.core.Third_Party import Arxiv, OpenAlex
+
+pytestmark = pytest.mark.unit
+KEY = Fernet.generate_key()
+
+
+def query(**kwargs: Any) -> MonitoringQuery:
+    """Build an inclusive three-day window."""
+    return MonitoringQuery(
+        **{
+            "text": "water saving",
+            "provider": "openalex",
+            "page_size": 2,
+            "start": date(2026, 10, 1),
+            "end": date(2026, 10, 3),
+            **kwargs,
+        }
+    )
+
+
+def response(*ids: int, total: int = 3) -> dict[str, Any]:
+    """Build a counted provider page with stable publication identifiers."""
+    return {
+        "meta": {"count": total},
+        "results": [
+            {
+                "id": f"https://openalex.org/W{i}",
+                "doi": f"10.1234/work{i}",
+                "title": f"Work {i}",
+                "publication_date": "2026-10-02",
+                "primary_location": {"license": "cc-by"},
+                "abstract_inverted_index": {"water": [0]},
+            }
+            for i in ids
+        ],
+    }
+
+
+@pytest.fixture
+def monitor() -> DiscoveryMonitor:
+    """A preview must never reach the interactive snapshot store."""
+    return ResearchDiscoveryService(db_factory=lambda owner: pytest.fail("snapshot write")).monitoring(KEY)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"provider": "crossref"},
+        {"provider": "arxiv", "issn": "0028-0836"},
+        {"category": "cs.AI"},
+        {"provider": "arxiv", "category": "cs.AI OR all:*"},
+        {"author": "A. Lee"},
+        {"orcid": "0000-0002-1825-0098"},
+        {"issn": "0028-0837"},
+        {"page_size": 101},
+        {"page_size": True},
+        {"text": " "},
+        {"text": 'a" OR cat:cs.AI'},
+        {"start": "2026-11-01"},
+        {"end": "2030-01-01"},
+    ],
+)
+def test_invalid_filters_are_never_dropped(changes: dict[str, Any]) -> None:
+    """Reject unsupported combinations before provider access."""
+    with pytest.raises(ValidationError):
+        query(**changes)
+
+
+async def test_pages_are_bound_and_replayable(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """A continuation cannot change owner, page size, date, provider or terms."""
+    calls = []
+
+    def fetch(**kwargs: Any) -> dict[str, Any]:
+        params = kwargs["params"]
+        calls.append(params)
+        return response(1, 2) if params["page"] == 1 else response(3)
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", fetch)
+    first = await monitor.page("owner", query())
+    assert first.status == "more" and len(first.results) == 2
+    assert first.results[0].abstract == "water"
+    assert calls[0]["sort"] == "publication_date:desc"
+    assert "from_publication_date:2026-10-01" in calls[0]["filter"]
+    assert "to_publication_date:2026-10-03" in calls[0]["filter"]
+    token = first.continuation
+    assert token is not None
+    for owner, criteria, cursor in [
+        ("other", query(), token),
+        ("owner", query(text="other"), token),
+        ("owner", query(start="2026-10-02"), token),
+        ("owner", query(provider="arxiv"), token),
+        ("owner", query(page_size=4), token),
+        ("owner", query(), "https://example.org"),
+        ("owner", query(), token + "!"),
+    ]:
+        with pytest.raises(ValueError, match="continuation"):
+            await monitor.page(owner, criteria, cursor)
+    assert len(calls) == 1
+    second = await monitor.page("owner", query(), token)
+    assert second.status == "complete" and second.continuation is None
+    assert second.results[0].doi == "10.1234/work3"
+    assert second.results == (await monitor.page("owner", query(), token)).results
+    assert [call["page"] for call in calls] == [1, 2, 2]
+    monkeypatch.setattr("cryptography.fernet.time.time", lambda: 3_000_000_000)
+    with pytest.raises(ValueError, match="continuation"):
+        await monitor.page("owner", query(), token)
+
+
+async def test_exact_identifiers(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Show provider identities to the user for confirmation."""
+    data = response(1, total=1)
+    paper = data["results"][0]
+    paper["authorships"] = [
+        {
+            "author": {
+                "display_name": "Ada",
+                "orcid": "https://orcid.org/0000-0002-1825-0097",
+                "id": "https://openalex.org/A1",
+            }
+        }
+    ]
+    paper["primary_location"]["source"] = {
+        "display_name": "Nature",
+        "issn": ["0028-0836"],
+        "id": "https://openalex.org/S1",
+    }
+
+    def fetch(**kwargs: Any) -> dict[str, Any]:
+        filters = kwargs["params"]["filter"]
+        assert "authorships.author.orcid:0000-0002-1825-0097" in filters
+        assert "primary_location.source.issn:0028-0836" in filters
+        return data
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", fetch)
+    criteria = query(orcid="https://orcid.org/0000-0002-1825-0097", issn="00280836")
+    page = await monitor.page("owner", criteria)
+    assert page.identities == {"A1": "Ada", "S1": "Nature"}
+    paper["authorships"].append({"author": {**paper["authorships"][0]["author"], "id": "https://openalex.org/A2"}})
+    assert (await monitor.page("owner", criteria)).status == "ambiguous_identity"
+    paper["authorships"] = []
+    assert (await monitor.page("owner", criteria)).status == "unresolved_identity"
+
+
+async def test_failures_do_not_advance(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Do not report failed, stale or truncated pages as an empty day."""
+
+    def fetch(**kwargs: Any) -> Any:
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", fetch)
+    item = response(1, 2, total=4)
+    first = await monitor.page("owner", query())
+    for outcome, status in [
+        (response(1, 2, total=4), "stalled"),
+        (response(3, total=4), "incomplete"),
+        (response(3, 4, total=5), "incomplete"),
+        ({"results": []}, "invalid_response"),
+        (TimeoutError("private"), "timeout"),
+        (ThirdPartyHTTPStatusError(429, retry_after="30"), "rate_limited"),
+    ]:
+        item = outcome
+        page = await monitor.page("owner", query(), first.continuation)
+        assert page.status == status
+        assert page.continuation == first.continuation
+        if status == "rate_limited":
+            assert page.retry_after == "30"
+    item = response(total=0)
+    assert (await monitor.page("owner", query())).status == "complete"
+
+
+async def test_overlapping_page_cannot_close_window(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """A partial repeat at the provider page boundary can hide a missing work."""
+    data = response(*range(100), total=101)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    criteria = query(page_size=100)
+    first = await monitor.page("owner", criteria)
+    assert first.status == "more"
+    data = response(99, total=101)
+    second = await monitor.page("owner", criteria, first.continuation)
+    assert second.status == "stalled"
+    assert second.continuation == first.continuation
+    data = response(100, total=101)
+    assert (await monitor.page("owner", criteria, first.continuation)).status == "complete"
+    data = response(1, 1, total=2)
+    assert (await monitor.page("owner", criteria)).status == "stalled"
+
+
+async def test_overflow_and_empty_slice(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Narrow an overloaded date interval and report an unsplittable day."""
+    data = response(1, 2, total=10001)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    page = await monitor.page("owner", query())
+    assert page.status == "more" and not page.results
+    assert (await monitor.page("owner", query(start="2026-10-02", end="2026-10-02"))).status == "overflow"
+    data = response(total=0)
+    next_page = await monitor.page("owner", query(), page.continuation)
+    assert next_page.status == "more"
+    assert (await monitor.page("owner", query(), next_page.continuation)).status == "complete"
+
+
+async def test_arxiv_uses_submission_clock(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Send literal terms through the shared throttle and validate Atom counts."""
+
+    def fetch(**kwargs: Any) -> httpx.Response:
+        assert kwargs["request_slot"] is Arxiv._arxiv_request_slot
+        params = kwargs["params"]
+        assert params["sortBy"] == "submittedDate" and params["start"] == 0
+        assert 'all:"water saving"' in params["search_query"]
+        assert "cat:cs.AI" in params["search_query"]
+        assert "submittedDate:[202610010000 TO 202610032359]" in params["search_query"]
+        return httpx.Response(200, content=body)
+
+    monkeypatch.setattr(Arxiv, "fetch", fetch)
+    body = b"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+    <opensearch:totalResults>1</opensearch:totalResults><opensearch:startIndex>0</opensearch:startIndex>
+    <entry><id>https://arxiv.org/abs/2610.11111v2</id><title>Trial</title>
+    <published>2026-10-01T18:23:00Z</published><summary>Study</summary>
+    <author><name>Lee</name></author></entry></feed>"""
+    criteria = query(provider="arxiv", category="cs.AI")
+    page = await monitor.page("owner", criteria)
+    assert page.status == "complete"
+    assert page.results[0].arxiv_id == "2610.11111"
+    assert page.results[0].merged_provenance[0].provider_ids["arxiv_id"] == "2610.11111v2"
+    assert page.results[0].abstract == "Study"
+    body = b"<feed/>"
+    assert (await monitor.page("owner", criteria)).status == "invalid_response"
+
+
+async def test_monitor_obeys_router_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provider denial stops before dispatch."""
+    from tldw_Server_API.app.core.Research.discovery.adapters import default_discovery_adapters
+    from tldw_Server_API.app.core.Research.discovery.catalog import default_source_catalog
+    from tldw_Server_API.app.core.Research.discovery.router import ResearchSourceRouter
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: pytest.fail("unexpected dispatch"))
+    router = ResearchSourceRouter(
+        catalog=default_source_catalog(), adapters=default_discovery_adapters(), rate_limiter=lambda provider: False
+    )
+    reader = ResearchDiscoveryService(router=router).monitoring(KEY)
+    assert (await reader.page("owner", query())).status == "rate_limited"
+
+
+async def test_late_indexing_and_repeat_order(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """A later overlapping query sees a previously missing work with stable DOI identity."""
+    data = response(1, total=1)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    first = await monitor.page("owner", query())
+    data = response(2, 1, total=2)
+    later = await monitor.page("owner", query(start="2026-10-02", end="2026-10-05"))
+    data = response(1, 2, total=2)
+    replay = await monitor.page("owner", query(start="2026-10-02", end="2026-10-05"))
+    assert later.results == replay.results
+    assert {r.fingerprint for r in later.results} - {r.fingerprint for r in first.results} == {"doi:10.1234/work2"}
+
+
+async def test_shared_doi_survives_provider_replay(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """A2 discovery inputs converge even if an interrupted reader replays the last page."""
+    monkeypatch.setattr(
+        OpenAlex, "fetch_json_checked", lambda **kwargs: response(kwargs["params"]["page"], total=2)
+    )
+    entries = "".join(
+        f"""<entry><id>https://arxiv.org/abs/2610.1111{i}v1</id><title>Paper {i}</title>
+        <published>2026-10-01T18:23:00Z</published><arxiv:doi>10.1234/Work{i}</arxiv:doi></entry>"""
+        for i in (2, 3)
+    )
+    body = f"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/"
+        xmlns:arxiv="http://arxiv.org/schemas/atom"><opensearch:totalResults>2</opensearch:totalResults>
+        <opensearch:startIndex>0</opensearch:startIndex>{entries}</feed>"""
+
+    def fetch(**kwargs: Any) -> httpx.Response:
+        return httpx.Response(200, text=body)
+
+    monkeypatch.setattr(Arxiv, "fetch", fetch)
+    criteria = query(page_size=1)
+    first = await monitor.page("owner", criteria)
+    last = await monitor.page("owner", criteria, first.continuation)
+    replayed = await monitor.page("owner", criteria, first.continuation)
+    arxiv = await monitor.page("owner", query(provider="arxiv"))
+    assert last.status == arxiv.status == "complete"
+    ordered = first.results + last.results + arxiv.results
+    reversed_replay = arxiv.results + replayed.results + first.results
+    assert len(ordered) == 4
+    assert sorted(r.fingerprint for r in ordered) == sorted(r.fingerprint for r in reversed_replay)
+    assert {r.fingerprint for r in ordered} == {"doi:10.1234/work1", "doi:10.1234/work2", "doi:10.1234/work3"}
+
+
+async def test_out_of_window_and_missing_ids(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Bad dates and works without a stable provider ID must not advance progress."""
+    data = response(1, total=1)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    assert (await monitor.page("owner", query(end="2026-10-01"))).status == "invalid_response"
+    data["results"][0]["publication_date"] = "2026-10-02bad"
+    assert (await monitor.page("owner", query())).status == "invalid_response"
+    data = response(1, total=1)
+    del data["results"][0]["id"]
+    assert (await monitor.page("owner", query())).status == "invalid_response"
+
+
+def test_capabilities_describe_supported_criteria() -> None:
+    """Preview clients can distinguish provider clocks and selectable filters."""
+    assert query().capabilities.date_field == "publication_date"
+    assert query().capabilities.filters == ("orcid", "issn")
+    assert query(provider="arxiv").capabilities.date_field == "submittedDate"
+    assert query(provider="arxiv").capabilities.filters == ("category",)
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        {"orcid": "00000000--0000-0002-1825-0097"},
+        {"issn": "0028--0836"},
+        {"orcid": "0000--0002-1825-0097"},
+        {"start": 0, "end": 0},
+    ],
+)
+def test_malformed_scope(bad_filter: dict[str, Any]) -> None:
+    """Reject malformed separators and epoch coercion in a calendar window."""
+    with pytest.raises(ValidationError):
+        query(**bad_filter)

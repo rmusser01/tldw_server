@@ -5,11 +5,16 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Iterable, Mapping
-from typing import Any, Protocol
+from datetime import date
+from typing import TYPE_CHECKING, Any, Protocol
+
+from tldw_Server_API.app.core.exceptions import JSONDecodeError, NetworkError, ThirdPartyHTTPStatusError
 
 from .catalog import ResearchSourceCatalog
 from .models import ResearchSourceCatalogEntry, SourceStatus
 
+if TYPE_CHECKING:
+    from .monitoring import MonitoringPage, MonitoringQuery, ProviderPage
 
 DEFAULT_ADAPTER_VERSION = "research-discovery-router-v1"
 PROVIDER_REQUEST_FAILED_MESSAGE = "Provider request failed."
@@ -73,6 +78,55 @@ class ResearchSourceRouter:
     def adapter_names(self) -> tuple[str, ...]:
         """Return configured adapter names in deterministic order."""
         return self._adapter_names
+
+    @property
+    def catalog_version(self) -> str:
+        """Identify the catalog used for page provenance."""
+        return str(self._catalog.catalog_version)
+
+    async def monitor_page(self, query: MonitoringQuery, offset: int) -> ProviderPage | MonitoringPage:
+        """Apply Discovery policy and normalize failures before returning a counted page."""
+        from defusedxml.ElementTree import ParseError
+
+        from .monitoring import MonitoringPage, ProviderPage
+
+        try:
+            source = self._catalog.get_source(query.provider)
+        except KeyError:
+            return MonitoringPage("provider_not_configured")
+        blocked = self._preflight_status(source)
+        if blocked:
+            return MonitoringPage(blocked.status)
+        if source.provider_adapter != query.provider:
+            return MonitoringPage("provider_not_configured")
+        reader = getattr(self._adapters[query.provider], "monitor_page", None)
+        if reader is None:
+            return MonitoringPage("provider_not_configured")
+        try:
+            async with asyncio.timeout(self._per_source_timeout_seconds):
+                if not await self._rate_limit_allows(source.source_id):
+                    return MonitoringPage("rate_limited")
+                page: ProviderPage = await asyncio.to_thread(reader, query, offset)
+            rows = _validate_adapter_records(page.records)
+            for row in rows:
+                published = date.fromisoformat(row.get("published_at") or "")
+                if not row.get("title") or not query.start <= published <= query.end:
+                    return MonitoringPage("invalid_response")
+            enriched = [self._enrich_record(record=row, source=source, provider=query.provider) for row in rows]
+            return ProviderPage(enriched, page.total, page.identities)
+        except TimeoutError:
+            return MonitoringPage("timeout")
+        except ThirdPartyHTTPStatusError as exc:
+            status = "rate_limited" if exc.status_code == 429 else "provider_error"
+            return MonitoringPage(status, retry_after=exc.retry_after)
+        except NetworkError:
+            return MonitoringPage("provider_error")
+        except DiscoveryProviderError as exc:
+            return MonitoringPage(
+                "unresolved_identity" if exc.safe_message == "unresolved_identity" else "invalid_response"
+            )
+        except (JSONDecodeError, ParseError, KeyError, AttributeError, TypeError, ValueError):
+            return MonitoringPage("invalid_response")
 
     async def search_sources(
         self,

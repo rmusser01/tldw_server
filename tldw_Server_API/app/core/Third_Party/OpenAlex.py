@@ -187,3 +187,36 @@ def get_openalex_by_doi(doi: str) -> tuple[dict | None, str | None]:
 
 
 # Remove duplicate stubs (implementation above)
+
+
+def fetch_monitoring_works(text: str, filters: list[str], page: int, size: int) -> tuple[list[dict[str, Any]], int]:
+    """Fetch one counted page for the discovery router, preserving HTTP failures."""
+    from tldw_Server_API.app.core.http_client import RetryPolicy
+
+    params: dict[str, Any] = {
+        "search": text,
+        "filter": ",".join(filters),
+        "sort": "publication_date:desc",
+        "page": page,
+        "per_page": size,
+    }
+    if api_key := os.getenv("OPENALEX_API_KEY"):
+        params["api_key"] = api_key
+    data = fetch_json_checked(
+        method="GET",
+        url=f"{BASE_URL}/works",
+        params=params,
+        headers={"Accept-Encoding": "identity"},
+        timeout=10,
+        allow_redirects=False,
+        max_response_bytes=2_097_152,
+        retry=RetryPolicy(attempts=1),
+        sensitive_observability=True,
+    )
+    total = data["meta"]["count"]
+    works = data["results"]
+    if type(total) is not int or total < 0 or not isinstance(works, list) or len(works) > size:
+        raise ValueError("invalid_openalex_page")
+    if data["meta"].get("page", page) != page:
+        raise ValueError("unexpected_openalex_page")
+    return works, total

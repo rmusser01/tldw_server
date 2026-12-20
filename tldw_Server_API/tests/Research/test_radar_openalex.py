@@ -26,9 +26,11 @@ def work(index: Any, license_name: str | None = "cc-by") -> dict[str, Any]:
     }
 
 
-@given(st.lists(st.sampled_from(["water", "saves", "土", "12%"]), min_size=1, max_size=200))
-def test_round_trip(tokens: list[str]) -> None:
+@given(st.binary(min_size=1, max_size=200))
+def test_round_trip(choices: bytes) -> None:
     """Repeated words and reverse positions reconstruct in source order."""
+    vocabulary = ("water", "saves", "土", "12%")
+    tokens = [vocabulary[choice % len(vocabulary)] for choice in choices]
     index: dict[str, list[int]] = {}
     for pos in reversed(range(len(tokens))):
         index.setdefault(tokens[pos], []).append(pos)
@@ -50,6 +52,7 @@ def test_round_trip(tokens: list[str]) -> None:
         {"a": "0"},
         ["a"],
         {"a": list(range(10001))},
+        {"a" * 64001: [0]},
         {"x" * 2048: list(range(1024))},
     ],
 )
