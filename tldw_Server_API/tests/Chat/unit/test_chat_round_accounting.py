@@ -106,6 +106,7 @@ def rounds(monkeypatch):
         _active_provider_uses_openai_oauth=None,
         _is_auth_401_error=None,
         _rg_handle_id="hold",
+        rg_finalized=False,
         _billing_enforcer=billing,
         should_record_persona_telemetry=False,
         persona_debug_requested=False,
@@ -276,3 +277,12 @@ async def test_stream_with_partial_breakdown_preserves_reported_total(monkeypatc
     assert row["prompt_tokens"] + row["completion_tokens"] == row["total_tokens"] == 23
     assert bool(row["estimated"]) == estimated
     assert committed == [23]
+
+
+async def test_settle_non_stream_usage_marks_rg_finalized_before_commit_error(rounds):
+    rounds.governor.commit.side_effect = RuntimeError("governor unavailable")
+    await completion_execution._settle_non_stream_usage(rounds.state, 28)
+    assert rounds.state.rg_finalized is True
+    rounds.governor.commit.assert_awaited_once_with("hold", actuals={"tokens": 28})
+    await completion_execution._settle_non_stream_usage(rounds.state, 28)
+    assert rounds.governor.commit.await_count == 1
