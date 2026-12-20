@@ -298,21 +298,25 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Rollout pending.** Complete the [ranking pilot](../../Design/Research_Radar_Ranking_Pilot.md) before expanding beyond opt-in evaluation. Keep the server switch off by default. Review model policy, costs, sampling bias and both date and relevance precision.
 
-**5E · RR-08 · Journal coverage** · TASK-16940 · In progress
+**5E · RR-08 · Journal coverage** · TASK-16940 · Offline measurement complete, DOAJ gated
 
 **ADR check.** ADR required: no. Reuse [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) for identities and [ADR-347](../../ADR/347-research-radar-ranking.md) for access checks. [Local measurement](../../Design/Research_Radar_Journal_Coverage.md) adds no runtime provider, persistence or outbound policy.
 
 1. [x] Review 5D. Reproduce revocation during an embedding outage and require the same final checks on success and failure.
-2. [ ] Compare known journal works against matching OpenAlex and arXiv searches. Separate collection losses and provider misses. Measure DOAJ overlap and gain where captures exist.
-3. [ ] Verify identifiers, page completeness, rate limits, budget and pilot requirements in `T/Research/test_radar_doaj.py`. Record the evidence and release decision.
+2. [x] Compare known journal works against matching OpenAlex and arXiv searches. Separate collection losses and provider misses. Measure DOAJ overlap and gain where captures exist.
+3. [x] Verify identifiers, page completeness, rate limits, budget and pilot requirements in `T/Research/test_radar_doaj.py`. Record the evidence and release decision.
 4. [ ] Conditional on representative incremental coverage within budget, review provider terms and egress, implement the Discovery catalog entry, registry and adapters behind a disabled switch, then test rollback before enabling.
+
+**Local verification · TASK-16940.** The [journal comparison](../../Runbooks/research_radar_coverage.md#journal-coverage-and-doaj) separates upstream misses from failed collection. The simulated November example has one captured day per source, two baseline hits, one collection loss, one overlapping and one additional DOAJ work among four references. It correctly blocks review. The 246 focused tests include complete synthetic daily captures, omitted days, failed pages, 429s, conflicting identifiers, cost boundaries and access revocation during ranking failure. No live provider request was made by the evaluator.
+
+**Decision.** The repository contains no matched journal pilot with an agreed budget. Leave DOAJ unregistered. Collect representative evidence under the PRD measurement protocol before revisiting step 4. The [design](../../Design/Research_Radar_Journal_Coverage.md) records the decision and rollback.
 
 **Subsequent work · RR-08 through RR-10**
 
 Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.
 
 - [x] **5D · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
-- [ ] **5E · RR-08.** Measure known journal misses. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
+- [x] **5E · RR-08 · Offline evaluation implemented.** Measure known journal misses using matched captures. Real pilot and provider decision remain gated as described above. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
 - [ ] **5F · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
 - [ ] **5G · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
 
@@ -363,6 +367,9 @@ python -m Helper_Scripts.research_radar_coverage tldw_Server_API/tests/Research/
 # Stage 5D
 python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_{ranking,ranking_api,api,citations,store,runs,briefing}.py
 (cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadar)
+# Stage 5E
+python -m pytest -q tldw_Server_API/tests/Research/test_radar_*.py tldw_Server_API/tests/Watchlists/test_radar_{ranking,ranking_api,api}.py
+python -m Helper_Scripts.research_radar_journal_coverage tldw_Server_API/tests/Research/fixtures/radar_journals_simulated.json.example
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```

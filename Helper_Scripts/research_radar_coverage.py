@@ -65,7 +65,7 @@ class Bundle(_Input):
     captures: dict[str, Capture]
 
 
-def _aliases(ids: dict[str, str]) -> set[str]:
+def paper_aliases(ids: dict[str, str]) -> set[str]:
     """Apply Radar's stable identifier rules to each supplied alias."""
     keys = set()
     for kind, value in ids.items():
@@ -101,7 +101,7 @@ def _score(capture: Capture, works: dict[str, Work], index: dict[str, str]) -> t
     conflicts = mismatches = missing = 0
     for hit in rows:
         missing += hit.publication is None
-        aliases = _aliases(hit.ids)
+        aliases = paper_aliases(hit.ids)
         matches = {index[key] for key in aliases if key in index}
         if not matches:
             continue
@@ -139,7 +139,7 @@ def compare(data: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Firecrawl requires a rank limit")
     index = {}
     for name, work in bundle.works.items():
-        for alias in _aliases(work.ids):
+        for alias in paper_aliases(work.ids):
             if alias in index:
                 raise ValueError("shared identifier in frozen corpus")
             index[alias] = name

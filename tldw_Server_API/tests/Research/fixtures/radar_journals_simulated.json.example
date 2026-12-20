@@ -1,0 +1,42 @@
+{
+  "provenance": "simulated",
+  "corpus": "demo-november",
+  "start": "2026-11-01",
+  "end": "2026-11-30",
+  "works": {
+    "a": {"ids": {"doi": "10.1234/A", "arxiv": "2611.00001"}, "issns": ["0378-5955"], "discipline": "physics", "publication": "2026-11-01"},
+    "b": {"ids": {"doi": "10.1234/b", "arxiv": "2611.00002"}, "issns": ["0378-5955"], "discipline": "physics", "publication": "2026-11-05"},
+    "c": {"ids": {"doi": "10.1234/C"}, "issns": ["2434-561X", "2045-2322"], "discipline": "biology", "publication": "2026-11-10"},
+    "d": {"ids": {"doi": "10.1234/D"}, "issns": ["2434-561X", "2045-2322"], "discipline": "biology", "publication": "2026-11-17"}
+  },
+  "committed": ["a"],
+  "doaj_budget": {"requests": 2, "cost_micros": 150},
+  "captures": {
+    "openalex": {
+      "corpus": "demo-november", "page_size": 2, "truncated": false,
+      "cost_micros": 80, "max_age_hours": 5,
+      "searches": [{"day": "2026-11-30", "total": 1, "pages": [{"number": 1, "status": 200, "rows": [{"ids": {"doi": "doi:10.1234/a"}}]}]}]
+    },
+    "arxiv": {
+      "corpus": "demo-november", "page_size": 2, "truncated": false,
+      "cost_micros": 0, "max_age_hours": 9,
+      "searches": [{"day": "2026-11-30", "total": 2, "pages": [{"number": 1, "status": 200, "rows": [
+        {"ids": {"arxiv": "2611.00001v2"}},
+        {"ids": {"arxiv": "2611.00002"}}
+      ]}]}]
+    },
+    "doaj": {
+      "corpus": "demo-november", "page_size": 2, "truncated": false,
+      "cost_micros": 100, "max_age_hours": 6,
+      "searches": [{"day": "2026-11-30", "total": 3, "pages": [
+        {"number": 1, "status": 200, "rows": [
+          {"ids": {"doi": "https://doi.org/10.1234/a"}, "issns": ["03785955"]},
+          {"ids": {"doi": "10.1234/c"}, "issns": ["2045-2322"]}
+        ]},
+        {"number": 2, "status": 200, "rows": [
+          {"ids": {"doi": "DOI:10.1234/C"}, "issns": ["2434561x"]}
+        ]}
+      ]}]
+    }
+  }
+}
