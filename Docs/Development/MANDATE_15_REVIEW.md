@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [concise answers review](PDF_CONCISE_ANSWERS_REVIEW.md) measures length, coverage and consistency across three passes per writer. It separates the first attempts from the later table retrieval replay. Use the evaluated commit for an exact code comparison.
+
 The [structure and completeness review](PDF_STRUCTURE_AND_COMPLETENESS_REVIEW.md) compares six Mandate passes with the previous trial using identical initial passages. It also checks table labels and footnotes on two earlier PDFs and five new ones.
 
 The [scope and budget review](PDF_SCOPE_AND_BUDGET_REVIEW.md) records the preceding Mandate regression, shared outlines, DeepSeek allowance and a separate trial on five new PDFs. Its scorecard keeps all 150 first attempts.
