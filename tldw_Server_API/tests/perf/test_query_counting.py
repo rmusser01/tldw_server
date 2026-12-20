@@ -105,7 +105,7 @@ def test_counter_filters_by_prefix() -> None:
 
 # The parameter is the fixture registered by the import above: pytest resolves
 # it by name, so it must keep that name.
-def test_query_counter_fixture_yields_working_counter(query_counter) -> None:  # noqa: F811
+def test_query_counter_fixture_yields_working_counter(query_counter) -> None:  # noqa: F811 -- pytest injects the fixture by its imported name
     """The documented import path registers a usable query_counter fixture."""
     conn = sqlite3.connect(":memory:")
     try:

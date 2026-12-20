@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
@@ -98,7 +99,13 @@ def _service_connection(db: Any) -> _IngestionSourcesConnection:
     return db if isinstance(db, _IngestionSourcesConnection) else _IngestionSourcesConnection(db)
 
 
-def _with_service_connection(function):
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+def _with_service_connection(
+    function: Callable[Concatenate[_IngestionSourcesConnection, _Params], Awaitable[_Result]],
+) -> Callable[Concatenate[Any, _Params], Awaitable[_Result]]:
     """Keep raw connection adaptation at each public service entry point."""
 
     @wraps(function)
@@ -704,7 +711,7 @@ async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, An
         "AND snapshot_kind = 'archive_snapshot' AND status = 'staged'"
     )
     query = first_page_query
-    params = (source_id,)
+    params: tuple[int, ...] = (source_id,)
     while True:
         cursor = await db.execute(query + " ORDER BY id DESC LIMIT 32", params)
         rows = await cursor.fetchall()
@@ -757,7 +764,7 @@ async def archive_uploads_for_reconciliation(db, *, before_id: int | None, limit
         FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
         WHERE snap.status IN ('staged', 'pending_enqueue') AND snap.snapshot_kind = 'archive_snapshot'
         """
-    params = (limit,)
+    params: tuple[int, ...] = (limit,)
     if before_id is not None:
         query += " AND snap.id < ?"
         params = (before_id, limit)

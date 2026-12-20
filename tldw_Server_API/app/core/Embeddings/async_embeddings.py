@@ -5,7 +5,6 @@ import asyncio
 import atexit
 import contextlib
 import hashlib
-import json
 import re
 import threading
 import time
@@ -247,10 +246,10 @@ class AsyncEmbeddingProvider:
         # per <=100 texts instead of n concurrent single-item requests (was n
         # rate-limiter charges + n round trips per document).
         results: list[list[float]] = []
-        supports_array = hasattr(self, "_create_embeddings_array_request")
+        array_request = getattr(self, "_create_embeddings_array_request", None)
         for chunk_start in range(0, len(texts), 100):
             chunk = texts[chunk_start:chunk_start + 100]
-            if not supports_array:
+            if array_request is None:
                 tasks = [
                     self.create_embedding(
                         text,
@@ -267,7 +266,7 @@ class AsyncEmbeddingProvider:
                 continue
             try:
                 results.extend(
-                    await self._create_embeddings_array_request(
+                    await array_request(
                         chunk,
                         model,
                         user_id,
@@ -1258,8 +1257,8 @@ class AsyncEmbeddingService:
                 if cache is not None:
                     try:
                         hit = await cache.get_async(cache_key)
-                    except Exception:  # nosec B110 -- cache is advisory; degrade to miss
-                        hit = None  # noqa: BLE001
+                    except _ASYNC_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+                        hit = None
                 if hit is not None:
                     cached[idx] = hit
                 else:
@@ -1308,8 +1307,8 @@ class AsyncEmbeddingService:
                 for (_idx, _text, cache_key), vector in zip(misses, vectors):
                     try:
                         await cache.set_async(cache_key, vector)
-                    except Exception:  # nosec B110 -- cache fill is best-effort
-                        pass  # noqa: BLE001
+                    except _ASYNC_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+                        logger.debug("Could not cache the embedding batch result")
             combined = dict(cached)
             combined.update(dict(zip((idx for idx, _, _ in misses), vectors)))
             return [combined[i] for i in range(len(texts))]

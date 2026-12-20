@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -80,7 +80,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
     """Query classification and reformulation, with the routed external-docs prefetch."""
     state._classification = None
     state._skip_retrieval_stack = False
-    state._skip_retrieval_reason: Optional[str] = None
+    state._skip_retrieval_reason = None
     state._skip_local_retrieval = False
 
     async def _prefetch_routed_external_docs(
@@ -89,7 +89,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
         use_web: bool,
         use_academic: bool,
         use_discussions: bool,
-    ) -> list["Document"]:  # noqa: F821 - string annotation never evaluated; Document is up.Document
+    ) -> list[up.Document]:
         """Best-effort external prefetch when classification disables local DB search."""
         prefetched_docs: list[up.Document] = []
         max_results = max(1, min(int(state.retrieval_top_k or 10), 25))
@@ -333,6 +333,10 @@ def answer_requirements(strict_extractive: bool, require_hard_citations: bool) -
     return strict_extractive, hard
 
 
+def _is_numeric_fidelity_behavior(value: str) -> TypeGuard[Literal["continue", "ask", "decline", "retry"]]:
+    return value in {"continue", "ask", "decline", "retry"}
+
+
 async def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Env-based production defaults and generation guardrails."""
     try:
@@ -343,8 +347,8 @@ async def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -
             # Behavior default can be tuned via env when it's left as "continue"
             if state.numeric_fidelity_behavior == "continue":
                 _beh = _os.getenv("RAG_NUMERIC_FIDELITY_BEHAVIOR", "ask").strip().lower()
-                if _beh in {"continue", "ask", "decline", "retry"}:
-                    state.numeric_fidelity_behavior = _beh  # type: ignore
+                if _is_numeric_fidelity_behavior(_beh):
+                    state.numeric_fidelity_behavior = _beh
     except (TypeError, ValueError):
         pass
 

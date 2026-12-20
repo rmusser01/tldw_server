@@ -96,5 +96,6 @@ When conversion fails or returns no saved item, the job records a failure. A tem
 
 ## Staging
 
-- Uploads are staged into a per-file temp directory.
+- The API stages each file separately and removes the temporary directory for any rejected upload. If a later file hits the per-user job limit, the API returns HTTP 429 and workers can still process the files already accepted.
+- If admission ends without an acknowledgement, the API checks the server-issued job UUID for that owner. A matching job keeps the file. If Jobs confirms there is no row, the API removes the directory. If Jobs cannot confirm ownership, the API retains the directory, logs the job UUID and reports an unconfirmed upload. An operator may need to remove the directory after verifying that no job uses it.
 - The worker retains the staged upload across automatic retries and releases it after acknowledged completion, terminal failure, or cancellation.
