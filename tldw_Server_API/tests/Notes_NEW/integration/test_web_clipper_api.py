@@ -22,8 +22,8 @@ from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
 
 pytestmark = pytest.mark.integration
@@ -682,7 +682,7 @@ def test_attachment_limit_across_clipper_slots_and_notes_uploads(
 ):
     client = client_with_web_clipper_db
     client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
-    monkeypatch.setattr(notes_endpoint.DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
     monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", "4")
     payload = _save_payload(clip_id="bounded-slots", destination_mode="note")
     slots = [

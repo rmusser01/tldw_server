@@ -69,7 +69,7 @@ def reserve_media_generation(user_id, config) -> int:
     path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=config["USER_DB_BASE_DIR"])
     path.parent.mkdir(parents=True, exist_ok=True)
     with _database(journal_path(path)) as db, db:
-        return db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0]
+        return int(db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0])
 
 
 @contextmanager
