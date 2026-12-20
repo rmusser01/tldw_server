@@ -1118,7 +1118,7 @@ async def _vector_page(
             logger.warning("Adapter list_vectors_paginated failed; falling back to Chroma path")
 
     def legacy_page() -> dict[str, Any]:
-        manager = adapter.manager  # type: ignore[attr-defined]
+        manager = adapter.manager  # type: ignore[attr-defined]  # Only the legacy Chroma adapter exposes a collection manager.
         lookup = getattr(manager, "get_collection", None) or manager.get_or_create_collection
         return list_chroma_page(lookup(store_id), limit, offset, where, order_by, order_dir, legacy=True)
 
