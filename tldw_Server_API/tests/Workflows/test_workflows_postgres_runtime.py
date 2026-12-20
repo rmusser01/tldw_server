@@ -160,5 +160,10 @@ def test_nonowner_workflows_research_wait_upsert_uses_canonical_arbiter(migrated
             active_poll_seconds=1.0,
         )
     row = db.get_research_wait_link(workflow_run_id="x01-wait-run", step_id="research")
+    scope = {"research_run_id": "research-1", "checkpoint_id": "second"}
+    assert not db.claim_research_waits_for_resume(**scope, tenant_id="other", user_id="341")
+    assert not db.claim_research_waits_for_resume(**scope, tenant_id="x01-tenant", user_id="342")
+    claimed = db.claim_research_waits_for_resume(**scope, tenant_id="x01-tenant", user_id="341")
+    assert [wait["workflow_run_id"] for wait in claimed] == ["x01-wait-run"]
     assert row["checkpoint_id"] == "second"  # nosec B101 -- real ON CONFLICT update must work under runtime privileges.
     assert snapshot(owner) == before  # nosec B101 -- serving must not change schema/version metadata.

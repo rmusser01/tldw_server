@@ -25,6 +25,7 @@ Trace managed references, MCP bindings and worker tenant ownership from TASK-169
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Preserve existing owner and tenant rules. Docs/ADR/086-authoritative-provider-credential-scope.md is related proposed guidance only. Plan IMPLEMENTATION_PLAN_phase5_storage.md.
 MCP and managed references now verify owner ancestry, backend and grant state. Binding, status and scope runs passed 26 tests including legitimate team inheritance and mismatched organization denial. Two earlier runs saw a stale module import during teardown while scheduler code was being edited. Clean-process rerun passed. Bandit and Ruff comparison against 163650f7fbf found no added issues.
+Research resume uses approving user and tenant during claim and recheck. 10 research checks passed, plus 31 scheduled execution and restricted PostgreSQL checks. Recurring question jobs now require persisted owner agreement and the matching run parent. 27 recurring job, owner and credential tests passed. 19 additional overlapping scheduled-task and backend cases passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

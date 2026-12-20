@@ -3402,19 +3402,30 @@ class WorkflowsDatabase:
         *,
         research_run_id: str,
         checkpoint_id: str,
+        tenant_id: str,
+        user_id: str,
     ) -> list[dict[str, Any]]:
+        """Only claim links owned by the principal who approved the checkpoint."""
         now = _utcnow_iso()
         select_query = """
-            SELECT * FROM workflow_research_waits
-            WHERE research_run_id = ? AND checkpoint_id = ? AND wait_status = 'waiting'
-            ORDER BY created_at ASC
+            SELECT w.* FROM workflow_research_waits w
+            JOIN workflow_runs r ON r.run_id = w.workflow_run_id AND r.tenant_id = w.tenant_id
+            WHERE w.research_run_id = ? AND w.checkpoint_id = ? AND w.wait_status = 'waiting'
+              AND w.tenant_id = ? AND r.user_id = ?
+            ORDER BY w.created_at ASC
         """
         update_query = """
             UPDATE workflow_research_waits
             SET wait_status = 'resuming', updated_at = ?
-            WHERE wait_id = ? AND wait_status = 'waiting'
+            WHERE wait_id = ? AND workflow_run_id = ? AND step_id = ? AND wait_status = 'waiting'
+              AND research_run_id = ? AND checkpoint_id = ? AND tenant_id = ?
+              AND EXISTS (
+                  SELECT 1 FROM workflow_runs r
+                  WHERE r.run_id = workflow_research_waits.workflow_run_id
+                    AND r.tenant_id = workflow_research_waits.tenant_id AND r.user_id = ?
+              )
         """
-        params = (str(research_run_id), str(checkpoint_id))
+        params = (str(research_run_id), str(checkpoint_id), str(tenant_id), str(user_id))
 
         if self._using_backend():
             claimed: list[dict[str, Any]] = []
@@ -3425,7 +3436,7 @@ class WorkflowsDatabase:
                     wait_row = row.to_dict()
                     update_result = self._execute_backend(
                         update_query,
-                        (now, wait_row["wait_id"]),
+                        (now, wait_row["wait_id"], wait_row["workflow_run_id"], wait_row["step_id"], *params),
                         connection=conn,
                     )
                     if update_result.rowcount:
@@ -3440,7 +3451,7 @@ class WorkflowsDatabase:
             rows = [dict(row) for row in cur.execute(select_query, params).fetchall()]
             claimed: list[dict[str, Any]] = []
             for row in rows:
-                cur.execute(update_query, (now, row["wait_id"]))
+                cur.execute(update_query, (now, row["wait_id"], row["workflow_run_id"], row["step_id"], *params))
                 if cur.rowcount:
                     row["wait_status"] = "resuming"
                     row["updated_at"] = now

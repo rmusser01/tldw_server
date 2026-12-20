@@ -397,6 +397,8 @@ async def patch_and_approve_research_checkpoint(
             _research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
                 research_run_id=session_id,
                 checkpoint_id=checkpoint_id,
+                tenant_id=str(getattr(current_user, "tenant_id", None) or "").strip() or "default",
+                user_id=str(current_user.id),
             )
         )
         await asyncio.sleep(0)

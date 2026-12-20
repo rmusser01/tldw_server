@@ -35,9 +35,13 @@ def _coerce_wait_payload(raw_payload: Any) -> dict[str, Any]:
     return {}
 
 
-def _is_wait_link_still_eligible(db: WorkflowsDatabase, link: dict[str, Any]) -> bool:
+def _is_wait_link_still_eligible(
+    db: WorkflowsDatabase, link: dict[str, Any], *, tenant_id: str, user_id: str
+) -> bool:
     run = db.get_run(str(link.get("workflow_run_id") or ""))
     if run is None or str(run.status) != "waiting_human":
+        return False
+    if run.tenant_id != tenant_id or run.user_id != user_id:
         return False
     step_id = str(link.get("step_id") or "")
     if not step_id:
@@ -69,6 +73,8 @@ async def resume_workflows_waiting_on_research_checkpoint(
     *,
     research_run_id: str,
     checkpoint_id: str,
+    tenant_id: str,
+    user_id: str,
 ) -> int:
     """Resume workflows linked to a resolved research checkpoint."""
     if not str(research_run_id).strip() or not str(checkpoint_id).strip():
@@ -79,6 +85,8 @@ async def resume_workflows_waiting_on_research_checkpoint(
         claimed = db.claim_research_waits_for_resume(
             research_run_id=research_run_id,
             checkpoint_id=checkpoint_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
         )
         if not claimed:
             return 0
@@ -102,7 +110,7 @@ async def resume_workflows_waiting_on_research_checkpoint(
                         wait_id,
                     )
                     continue
-                if not _is_wait_link_still_eligible(db, item):
+                if not _is_wait_link_still_eligible(db, item, tenant_id=tenant_id, user_id=user_id):
                     logger.debug(
                         "Skipping stale research-wait resume "
                         "research_run_id={} checkpoint_id={} workflow_run_id={} step_id={}",
