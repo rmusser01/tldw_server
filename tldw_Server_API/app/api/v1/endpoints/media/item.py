@@ -4,10 +4,19 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response, status
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    RequirePermission, User, get_request_user, rbac_rate_limit, require_expected_user_if_present,
-)
 
+import tldw_Server_API.app.api.v1.schemas.media_response_models as _media_response_models
+import tldw_Server_API.app.api.v1.utils.http_errors as _http_errors
+import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
+import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    User,
+    get_request_user,
+    rbac_rate_limit,
+    require_expected_user_if_present,
+)
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.media_request_models import (
     MediaKeywordsUpdateRequest,
@@ -20,7 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE, MEDIA_UPDATE
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
-    fetch_keywords_for_media,
+    fetch_keywords_for_media as fetch_keywords_for_media,
     get_media_by_id,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -32,11 +41,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from .....core.DB_Management.media_db.legacy_maintenance import (
     permanently_delete_item,
 )
-import tldw_Server_API.app.api.v1.schemas.media_response_models as _media_response_models
-import tldw_Server_API.app.api.v1.utils.http_errors as _http_errors
-import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
-import tldw_Server_API.app.core.testing as _testing
 
 router = APIRouter(tags=["Media Management"])
 

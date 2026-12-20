@@ -871,7 +871,7 @@ async def test_billing_distinguishes_periodic_and_final_flushes_across_sockets(m
     monkeypatch.setattr(audio_streaming, "resolve_org_id_for_principal", AsyncMock(return_value=27))
     monkeypatch.setattr(audio_streaming, "get_billing_enforcer", lambda: enforcer)
     record = AsyncMock(return_value=1)
-    monkeypatch.setattr(audio_streaming.cost_units, "record_cost_units_for_entity", record)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.cost_units.record_cost_units_for_entity", record)
 
     async def deliver(_ws, _config, **kwargs):
         for seconds in (60, 60, 35):

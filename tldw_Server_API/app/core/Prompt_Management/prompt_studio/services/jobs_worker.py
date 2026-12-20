@@ -28,6 +28,7 @@ import json
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, NoReturn
 
@@ -168,7 +169,7 @@ async def _ensure_job_owner_active(user_id: str, *, auth_mode: str) -> dict | No
     """Revalidate a queued owner before any membership or credential lookup."""
 
     if auth_mode == "single_user":
-        return
+        return None
     owner_id = 0
     invalid_owner = False
     try:
@@ -1481,11 +1482,9 @@ def _strip_internal_provider_result_keys(result: dict[str, Any]) -> None:
         result.pop(key, None)
 
 
-async def _handle_job(
-    job: dict[str, Any],
-    *,
-    job_manager: JobManager | None = None,
-) -> dict[str, Any]:
+def _prepare_prompt_job(
+    job: dict[str, Any], job_manager: JobManager | None,
+) -> tuple[str, dict[str, Any], int, str, str]:
     job_type = str(job.get("job_type") or "").strip().lower()
     if job_type not in {"optimization", "evaluation", "generation"}:
         raise PromptStudioJobError(f"Unsupported prompt studio job type: {job_type}", retryable=False)
@@ -1521,46 +1520,99 @@ async def _handle_job(
         owner_user_id,
         allow_default=auth_mode == "single_user",
     )
+    return job_type, payload, entity_id, auth_mode, user_id
+
+
+def _load_optimization_identity(
+    processor: JobProcessor, job: dict[str, Any], payload: dict[str, Any],
+    job_manager: JobManager | None, entity_id: int,
+) -> tuple[dict[str, Any], str | None, bool]:
+    identity_row = processor.db.get_optimization(
+        entity_id,
+        include_deleted=True,
+    ) or {}
+    if not _optimization_identity_matches(
+        identity_row,
+        job,
+        require_identity=job_manager is not None,
+    ):
+        raise PromptStudioJobError(
+            "Prompt Studio job identity is invalid",
+            retryable=False,
+            failure_code="job_identity_invalid",
+        )
+    expected_optimization_uuid = (
+        _required_optimization_uuid(job)
+        if job_manager is not None
+        else str(payload.get("optimization_uuid") or "").strip() or None
+    )
+    metrics = identity_row.get("final_metrics")
+    measured = (
+        job_manager is not None
+        and isinstance(metrics, dict)
+        and isinstance(metrics.get("held_out"), dict)
+        and metrics["held_out"].get("protocol") in ("bootstrap_holdout_v1", "studio_ablation_v1")
+    )
+    return identity_row, expected_optimization_uuid, measured
+
+
+def _build_holdout_lease(job: dict[str, Any], job_manager: JobManager | None) -> BootstrapLease:
+    def holdout_manager() -> JobManager:
+        if job_manager is None:
+            raise RuntimeError("Holdout lease requires a job manager")
+        return job_manager
+
+    @contextlib.contextmanager
+    def lock_holdout_lease():
+        manager = holdout_manager()
+        with manager.lock_live_lease(int(job["id"]), str(job.get("lease_id") or "")) as owned:
+            if not owned:
+                _raise_holdout_lease_lost(job, manager)
+            yield
+
+    return BootstrapLease(lambda: _require_holdout_lease(job, holdout_manager()), lock_holdout_lease)
+
+
+def _completed_optimization_result(
+    latest_status: str, latest: dict[str, Any], result: dict[str, Any],
+    require_provider_success: Callable[[dict[str, Any]], None],
+) -> dict[str, Any]:
+    if latest_status != "completed":
+        if latest_status == "failed":
+            raise PromptStudioJobError(
+                "Optimization failed",
+                retryable=False,
+                failure_code="prompt_studio_job_failed",
+            )
+        raise PromptStudioJobError(
+            "Optimization state is temporarily unavailable",
+            retryable=True,
+            failure_code="job_state_unavailable",
+        )
+    result_status = str(
+        result.get("status") or latest.get("status") or ""
+    ).strip().lower()
+    if result_status == "completed":
+        require_provider_success(result)
+    _strip_internal_provider_result_keys(result)
+    return result
+
+
+async def _handle_job(
+    job: dict[str, Any],
+    *,
+    job_manager: JobManager | None = None,
+) -> dict[str, Any]:
+    job_type, payload, entity_id, auth_mode, user_id = _prepare_prompt_job(job, job_manager)
     with _active_user_cache_scope(user_id):
         processor = _get_processor(user_id)
 
         if job_type == "optimization":
             runtime: ProviderCredentialRuntime | None = None
-            identity_row = processor.db.get_optimization(
-                entity_id,
-                include_deleted=True,
-            ) or {}
-            if not _optimization_identity_matches(
-                identity_row,
-                job,
-                require_identity=job_manager is not None,
-            ):
-                raise PromptStudioJobError(
-                    "Prompt Studio job identity is invalid",
-                    retryable=False,
-                    failure_code="job_identity_invalid",
-                )
-            expected_optimization_uuid = (
-                _required_optimization_uuid(job)
-                if job_manager is not None
-                else str(payload.get("optimization_uuid") or "").strip() or None
+            identity_row, expected_optimization_uuid, measured = _load_optimization_identity(
+                processor, job, payload, job_manager, entity_id,
             )
-            metrics = identity_row.get("final_metrics")
-            measured = (
-                job_manager is not None
-                and isinstance(metrics, dict)
-                and isinstance(metrics.get("held_out"), dict)
-                and metrics["held_out"].get("protocol") in ("bootstrap_holdout_v1", "studio_ablation_v1")
-            )
-
-            @contextlib.contextmanager
-            def lock_holdout_lease():
-                with job_manager.lock_live_lease(int(job["id"]), str(job.get("lease_id") or "")) as owned:
-                    if not owned:
-                        _raise_holdout_lease_lost(job, job_manager)
-                    yield
-
-            validate_holdout_lease = BootstrapLease(lambda: _require_holdout_lease(job, job_manager), lock_holdout_lease)
+            validate_holdout_lease = _build_holdout_lease(job, job_manager)
 
             async def validate_holdout_access(actor: str) -> None:
                 await _ensure_job_owner_active(user_id, auth_mode=auth_mode)
@@ -1570,9 +1622,12 @@ async def _handle_job(
                     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import _enrich_user_with_rbac
 
                     user = await _ensure_job_owner_active(actor, auth_mode=auth_mode)
-                    _, _, allowed = await asyncio.to_thread(
-                        _enrich_user_with_rbac, int(actor), user, pii_redact_logs=True
-                    )
+                    if user is None:
+                        allowed = False
+                    else:
+                        _, _, allowed = await asyncio.to_thread(
+                            _enrich_user_with_rbac, int(actor), user, pii_redact_logs=True
+                        )
                 if not allowed:
                     raise PromptStudioJobError(
                         "Prompt Studio project access is unavailable",
@@ -1917,30 +1972,12 @@ async def _handle_job(
                     published_completion=bool(job.get("_prompt_completion_applied")),
                 ):
                     raise _cancelled_job_error()
-                if latest_status != "completed":
-                    if latest_status == "failed":
-                        raise PromptStudioJobError(
-                            "Optimization failed",
-                            retryable=False,
-                            failure_code="prompt_studio_job_failed",
-                        )
-                    raise PromptStudioJobError(
-                        "Optimization state is temporarily unavailable",
-                        retryable=True,
-                        failure_code="job_state_unavailable",
-                    )
-                result_status = str(
-                    result.get("status") or latest.get("status") or ""
-                ).strip().lower()
-                if result_status == "completed":
-                    _require_provider_success(result)
-                _strip_internal_provider_result_keys(result)
-                return result
+                return _completed_optimization_result(latest_status, latest, result, _require_provider_success)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - mapped to bounded Jobs metadata
                 bounded = _bounded_optimization_error(exc)
-                if measured and bounded.failure_code == "job_cancelled":
+                if measured and job_manager is not None and bounded.failure_code == "job_cancelled":
                     _sync_live_job_cancellation(
                         processor=processor, optimization_id=entity_id, job=job, job_manager=job_manager
                     )

@@ -1,55 +1,23 @@
 """Bounded, complete saved-image reads shared by chat API endpoints."""
 
 import io
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import HTTPException
 from PIL import Image
 
+from tldw_Server_API.app.core.Chat.saved_images import (
+    InvalidSavedImage,
+    SavedImageTooLarge,
+    validate_saved_image,
+)
+from tldw_Server_API.app.core.Chat.saved_images import (
+    _detect_image_mime_type as _detect_image_mime_type,
+)
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.chacha.message_store import MAX_CHAT_ATTACHMENT_READ_BYTES
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
-from tldw_Server_API.app.core.Utils.image_validation import MAX_IMAGE_PIXELS, validate_image_pixel_limit
-
-
-def _detect_image_mime_type(data: bytes) -> Optional[str]:
-    """
-    Detect image MIME type from magic bytes.
-
-    Args:
-        data: Raw image bytes
-
-    Returns:
-        MIME type string if recognized image format, None otherwise
-    """
-    if not data or len(data) < 12:
-        return None
-
-    # Check PNG
-    if data[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-
-    # Check JPEG (multiple signatures)
-    if data[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-
-    # Check GIF
-    if data[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif"
-
-    # Check WebP (RIFF....WEBP)
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-
-    # Check BMP
-    if data[:2] == b"BM":
-        return "image/bmp"
-
-    # Check ICO
-    if data[:4] == b"\x00\x00\x01\x00":
-        return "image/x-icon"
-
-    return None
+from tldw_Server_API.app.core.Utils.image_validation import validate_image_pixel_limit
 
 
 def message_image_pixel_count(data: bytes) -> int:
@@ -85,30 +53,15 @@ def _complete_message_images(message: dict[str, Any]) -> list[str]:
         images = [message]
     result = []
     for image in images:
-        data = image.get("image_data")
-        if isinstance(data, memoryview):
-            data = data.tobytes()
         mime = image.get("image_mime_type")
-        detected_mime = _detect_image_mime_type(data) if isinstance(data, bytes) and data else None
-        if not detected_mime or not isinstance(mime, str) or detected_mime != mime:
-            raise HTTPException(
-                status_code=409,
-                detail="A saved chat attachment is incomplete or invalid. Reload after repairing the source message.",
-            )
-        if len(data) > int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024)):
-            raise HTTPException(status_code=413, detail="A saved chat attachment exceeds the image read limit.")
         try:
-            validate_image_pixel_limit(data)
-            with Image.open(io.BytesIO(data)) as decoded:
-                if decoded.width * decoded.height > MAX_IMAGE_PIXELS:
-                    raise HTTPException(status_code=413, detail="A saved chat attachment exceeds the image pixel limit.")
-                decoded.verify()
-            with Image.open(io.BytesIO(data)) as decoded:
-                decoded.load()
-        except Image.DecompressionBombError as exc:
-            raise HTTPException(status_code=413, detail="A saved chat attachment exceeds the image pixel limit.") from exc
-        except (OSError, ValueError, SyntaxError) as exc:
-            raise HTTPException(status_code=409, detail="A saved chat attachment is incomplete or invalid.") from exc
+            data = validate_saved_image(
+                image.get("image_data"), mime, max_bytes=int(settings.get("MAX_MESSAGE_IMAGE_BYTES", 5 * 1024 * 1024))
+            )
+        except SavedImageTooLarge as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except InvalidSavedImage as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         result.append(f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}")
     return result
 
