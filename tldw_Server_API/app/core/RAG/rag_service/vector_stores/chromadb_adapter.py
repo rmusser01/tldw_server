@@ -6,16 +6,19 @@ the existing ChromaDBManager functionality.
 """
 
 import asyncio
+import re
 from collections.abc import Sequence, Sized
+from contextlib import nullcontext
 from typing import Any, Literal, Optional, cast
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
 
 # Import existing ChromaDB implementation
-from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager, validate_user_id
 from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
 
 from .base import VectorSearchResult, VectorStoreAdapter, VectorStoreConfig
@@ -60,20 +63,30 @@ class ChromaDBAdapter(VectorStoreAdapter):
             raise ChromaDBNotInitializedError()
         return self.manager
 
+    def _embedding_config(self) -> dict[str, Any]:
+        """Resolve the same storage location for regular and existing-only writers."""
+        from tldw_Server_API.app.core.config import settings
+
+        config: dict[str, Any] = self.config.connection_params.get("embedding_config", {}).copy()
+        try:
+            config["USER_DB_BASE_DIR"] = str(DatabasePaths.get_user_db_base_dir())
+        except Exception:  # noqa: BLE001 - preserve adapter initialization fallback
+            config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
+        return config
+
+    def _is_media_collection(self, name: str) -> bool:
+        """Only the owner's generated Media collection has publication proofs."""
+        owner = getattr(self.manager, "user_id", self.config.user_id) if self._initialized else self.config.user_id
+        canonical: str = publication.media_embedding_collection(str(owner).strip())
+        return name == canonical
+
     async def initialize(self) -> None:
         """Initialize ChromaDB connection."""
         try:
             # Always use a fresh manager bound to current settings (avoids cross-test leakage)
-            from tldw_Server_API.app.core.config import settings
-            user_id = self.config.user_id
-            embedding_config = self.config.connection_params.get("embedding_config", {}).copy()
-            try:
-                embedding_config["USER_DB_BASE_DIR"] = str(DatabasePaths.get_user_db_base_dir())
-            except Exception:  # noqa: BLE001 - preserve adapter initialization fallback
-                embedding_config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
             self.manager = ChromaDBManager(
-                user_id=user_id,
-                user_embedding_config=embedding_config
+                user_id=self.config.user_id,
+                user_embedding_config=self._embedding_config(),
             )
 
             self._initialized = True
@@ -132,7 +145,11 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            manager.client.delete_collection(name=collection_name)
+            canonical = self._is_media_collection(collection_name)
+            lock = manager.storage_access() if canonical else nullcontext()
+            guard = manager._unverified_write(collection_name) if canonical else nullcontext()
+            with lock, guard:
+                manager.client.delete_collection(name=collection_name)
             logger.info(f"Deleted collection '{collection_name}'")
         except Exception:
             logger.error("Failed to delete ChromaDB collection")
@@ -213,41 +230,66 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            # Use get-only to avoid creating missing collections implicitly
-            collection = manager.client.get_collection(name=collection_name)
-            # Verify the vectors exist before attempting deletion
-            try:
+            canonical = self._is_media_collection(collection_name)
+            with manager.storage_access() if canonical else nullcontext():
+                # Preserve not-found errors without invalidating proofs on a rejected request.
+                collection = manager.client.get_collection(name=collection_name)
                 data = collection.get(ids=ids, include=[])
                 existing_ids = set(data.get("ids") or []) if isinstance(data, dict) else set()
                 missing = [vid for vid in ids if vid not in existing_ids]
                 if missing:
                     _raise_missing_vectors(missing)
-            except Exception:
-                # Bubble up as not-found for endpoint to translate to 404/400
-                raise
-            collection.delete(ids=ids)
+                with manager._unverified_write(collection_name, ids) if canonical else nullcontext():
+                    collection.delete(ids=ids)
             logger.info(f"Deleted {len(ids)} vectors from collection '{collection_name}'")
         except Exception:
             logger.error("Failed to delete ChromaDB vectors")
             raise
+
+    def _delete_media(self, media_id: int) -> None:
+        """Fence late publication even when the owner has no Chroma index yet."""
+        if self._initialized:
+            manager = self._require_manager()
+            with manager.storage_access():
+                publication.delete_media_generation(manager, media_id)
+            return
+
+        owner = validate_user_id(self.config.user_id)
+        config = self._embedding_config()
+        with ChromaDBManager.existing_media_writer(owner, config) as writer:
+            if writer is None:
+                publication.fence_absent_media(owner, config, media_id)
+            else:
+                with writer.storage_access():
+                    publication.delete_media_generation(writer, media_id)
 
     async def delete_by_filter(self, collection_name: str, filter: dict[str, Any]) -> int:
         """Delete vectors by metadata filter (best-effort) in ChromaDB.
 
         Returns 0 when count is not available.
         """
-        if not self._initialized:
+        canonical = self._is_media_collection(collection_name)
+        media_id = filter.get("media_id") if canonical and len(filter) == 1 else None
+        exact = re.fullmatch(r"[1-9][0-9]*", media_id) if isinstance(media_id, str) else None
+        if not self._initialized and exact is None:
             await self.initialize()
         try:
+            if exact is not None:
+                await asyncio.to_thread(self._delete_media, int(exact.group()))
+                return 0
             manager = self._require_manager()
+            if canonical:
+                with manager.storage_access():
+                    collection = manager.client.get_collection(name=collection_name)
+                    with manager._unverified_write(collection_name):
+                        collection.delete(where=filter)
+                return 0
             collection = manager.get_or_create_collection(collection_name)
             delete = getattr(collection, 'delete', None)
             if callable(delete):
                 delete(where=filter)
         except Exception:  # noqa: BLE001 - best-effort delete
             logger.error("Failed to delete ChromaDB vectors by filter")
-        else:
-            return 0
         return 0
 
     # Adapter-specific helper: list vectors with pagination
