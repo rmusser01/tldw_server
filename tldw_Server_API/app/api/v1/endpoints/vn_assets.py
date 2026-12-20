@@ -52,6 +52,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNAssetSlotUpdate,
     VNAssetStarterMatricesResponse,
     VNAssetStorageOrphanReport,
+    VNOperationsResponse,
     VNPackExportRequest,
     VNPackExportResponse,
     VNPackImportCommitRequest,
@@ -87,7 +88,11 @@ from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
 from tldw_Server_API.app.core.VN_Assets.portability.archive import DEFAULT_MAX_ARCHIVE_SIZE_BYTES
 from tldw_Server_API.app.core.VN_Assets.portability.constants import VNPACK_EXTENSION
 from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanupConflict, discard_import_checkpoint
-from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight, populate_preflight_storage
+from tldw_Server_API.app.core.VN_Assets.preflight import (
+    generation_preflight,
+    local_generation_workers_enabled,
+    populate_preflight_storage,
+)
 from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     VNAssetRuntimeIssue,
     VNAssetRuntimeReference,
@@ -100,7 +105,9 @@ from tldw_Server_API.app.core.VN_Assets.storage import (
     image_format_from_mime_type,
     resolve_registered_vn_asset_content,
 )
+from tldw_Server_API.app.core.VN_Assets.storage_diagnostics import storage_diagnostics
 from tldw_Server_API.app.core.VN_Assets.storage_inventory import inspect_storage_orphans
+from tldw_Server_API.app.core.VN_Assets.worker_diagnostics import worker_diagnostics
 from tldw_Server_API.app.core.VN_Platform.errors import (
     ERROR_IDEMPOTENCY_KEY_CONFLICT,
     ERROR_POLICY_BLOCKED,
@@ -967,6 +974,25 @@ async def _item_file_response(
     filename = Path(str(raw_filename)).name
     # lgtm[py/path-injection] full_path is resolved by resolve_registered_vn_asset_content.
     return FileResponse(path=str(full_path), filename=filename, media_type=media_type)
+
+
+async def _require_vn_operator(current_user: User = Depends(get_request_user)) -> None:
+    """Protect global queue counts before opening storage or resolving pack data."""
+    if not current_user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="vn_operator_required")
+
+
+@router.get("/operations", dependencies=[Depends(_require_vn_operator)])
+async def get_operations(
+    service: VNAssetPackService = Depends(_service),
+    files_repo: AuthnzGeneratedFilesRepo = Depends(_generated_files_repo),
+) -> VNOperationsResponse:
+    """Inspect shared queues and the signed-in operator's VN storage."""
+    queues = await worker_diagnostics()
+    storage = await storage_diagnostics(service, files_repo)
+    return VNOperationsResponse(
+        local_workers_enabled=local_generation_workers_enabled(), **queues, **storage,
+    )
 
 
 @router.post(

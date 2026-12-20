@@ -26,6 +26,17 @@ from tldw_Server_API.app.services import storage_quota_service
 from tldw_Server_API.app.services.worker_startup_policy import worker_route_default
 
 
+def local_generation_workers_enabled() -> bool:
+    """Report configuration separately from observed worker activity."""
+    # Match the active VN lifecycle predicates: explicit flags plus route gates.
+    return (
+        env_flag_enabled("VN_ASSET_JOBS_WORKER_ENABLED")
+        and worker_route_default("vn-assets", default_stable=True, route_enabled=route_enabled)
+        and env_flag_enabled("VN_ASSET_GENERATION_JOBS_WORKER_ENABLED")
+        and worker_route_default("vn-assets-generation", default_stable=True, route_enabled=route_enabled)
+    )
+
+
 def generation_preflight(
     pack: VNAssetPackResponse,
     slots: Sequence[VNAssetSlotResponse],
@@ -34,13 +45,7 @@ def generation_preflight(
     registry = get_registry()
     config = get_image_generation_config()
     catalog = {entry["name"]: entry for entry in list_image_models_for_catalog()}
-    # Match the active VN lifecycle predicates: explicit flags plus route gates.
-    local_workers_enabled = (
-        env_flag_enabled("VN_ASSET_JOBS_WORKER_ENABLED")
-        and worker_route_default("vn-assets", default_stable=True, route_enabled=route_enabled)
-        and env_flag_enabled("VN_ASSET_GENERATION_JOBS_WORKER_ENABLED")
-        and worker_route_default("vn-assets-generation", default_stable=True, route_enabled=route_enabled)
-    )
+    local_workers_enabled = local_generation_workers_enabled()
     warnings = ["Worker health has not been checked. Separately deployed workers may use different configuration."]
     if not local_workers_enabled:
         warnings.append(

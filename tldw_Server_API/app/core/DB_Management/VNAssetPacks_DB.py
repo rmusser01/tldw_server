@@ -758,6 +758,25 @@ class VNAssetPacksRepository:
             if cursor.rowcount != 1:
                 raise ValueError("idempotency_key_in_progress")
 
+    def recent_owner_cleanup_receipts(self, *, owner_user_id: int, limit: int) -> list[dict[str, Any]]:
+        """Return the latest receipts across the owner's live and retained packs."""
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            SELECT receipt.id, pack.id AS pack_id, receipt.status, receipt.updated_at, receipt.response_json
+            FROM vn_asset_idempotency_records AS receipt
+            JOIN vn_asset_packs AS pack
+              ON pack.id = CAST(substr(receipt.resource_id, 6) AS INTEGER)
+             AND receipt.resource_id = 'pack:' || pack.id
+             AND pack.owner_user_id = receipt.owner_user_id
+            WHERE receipt.owner_user_id = ? AND receipt.scope = 'vn_asset_cleanup'
+            ORDER BY receipt.id DESC
+            LIMIT ?
+            """,
+            (owner_user_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_cleanup_receipts(
         self,
         *,
@@ -2303,7 +2322,8 @@ class VNAssetPacksRepository:
         self._ensure_schema_initialized()
         rows = self.db.execute_query(
             """
-            SELECT item.id, item.pack_id, item.generated_file_id, item.storage_ref, item.created_at, item.updated_at
+            SELECT item.id, item.pack_id, item.generated_file_id, item.review_status,
+                   item.storage_ref, item.created_at, item.updated_at
             FROM vn_asset_items AS item
             JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
             WHERE pack.owner_user_id = ? AND item.generated_file_id IS NOT NULL

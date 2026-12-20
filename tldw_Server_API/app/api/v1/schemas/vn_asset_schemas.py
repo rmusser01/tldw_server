@@ -187,3 +187,42 @@ class VNAssetStarterMatricesResponse(BaseModel):
     """Available VN asset starter matrices."""
 
     matrices: list[VNAssetStarterMatrixSummary] = Field(default_factory=list)
+
+
+class VNQueueObservation(BaseModel):
+    """Aggregate Jobs observations without job or worker identities."""
+
+    queue: str
+    health: Literal["unknown", "recent", "stale", "paused", "draining"]
+    queued: int = Field(ge=0)
+    active: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    diagnostic: str | None = None
+
+
+class VNStorageTotals(BaseModel):
+    """Owner-scoped registered files."""
+
+    file_count: int = Field(ge=0)
+    registered_bytes: int = Field(ge=0)
+
+
+class VNCleanupOutcome(BaseModel):
+    """Bounded cleanup receipt projection."""
+
+    audit_id: int
+    pack_id: int
+    updated_at: str
+    status: Literal["in_progress", "partial_failure", "completed"]
+    files_deleted: int
+    reclaimed_bytes: int
+    blocked_count: int
+
+
+class VNOperationsResponse(VNStorageTotals):
+    """Global queue health and the authenticated operator's own storage."""
+
+    local_workers_enabled: bool
+    queues: list[VNQueueObservation]
+    by_review_status: dict[ReviewStatus, VNStorageTotals]
+    cleanup_history: list[VNCleanupOutcome]

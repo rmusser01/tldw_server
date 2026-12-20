@@ -1532,3 +1532,40 @@ def test_cast_pack_manifest_reports_each_missing_actor(
     assert {row["slot_key"] for row in manifest.json()["missing_required"]} == {
         "sprite.lead.neutral", "sprite.guest.neutral",
     }
+
+
+def test_operations_denies_non_admin_before_loading_files(client, monkeypatch):
+    """An ordinary pack owner must not see system-wide queue state."""
+    def forbidden():
+        pytest.fail("file lookup before administrator authorization")
+
+    client.app.dependency_overrides[vn_assets_endpoint._generated_files_repo] = forbidden
+    assert client.get("/api/v1/vn/vn-assets/operations").status_code == 403
+
+
+def test_operations_scopes_storage_and_filters_internal_fields(client, monkeypatch):
+    """Only operator-safe projections leave the API."""
+    client.app.dependency_overrides[get_request_user] = lambda: User(id=42, username="operator", is_admin=True)
+    client.app.dependency_overrides[vn_assets_endpoint._generated_files_repo] = lambda: "registry"
+
+    async def storage(service, files_repo):
+        assert service.owner_user_id == 42 and files_repo == "registry"
+        return {
+            "file_count": 1, "registered_bytes": 12,
+            "by_review_status": {"approved": {"registered_bytes": 12, "file_count": 1}},
+            "cleanup_history": [{"audit_id": 1, "pack_id": 7, "updated_at": "2026-12-19T00:00:00Z",
+                                 "status": "completed", "files_deleted": 2, "reclaimed_bytes": 4,
+                                 "blocked_count": 0, "path": "PRIVATE"}],
+        }
+
+    workers = AsyncMock(return_value={"queues": [
+        {"queue": "vn-assets", "queued": 3, "active": 1, "failed": 0,
+         "health": "recent", "diagnostic": None, "prompt": "PRIVATE"},
+    ]})
+    monkeypatch.setattr(vn_assets_endpoint, "worker_diagnostics", workers)
+    monkeypatch.setattr(vn_assets_endpoint, "storage_diagnostics", storage)
+    response = client.get("/api/v1/vn/vn-assets/operations")
+    assert response.status_code == 200
+    assert response.json()["queues"][0]["queued"] == 3
+    assert response.json()["cleanup_history"][0]["files_deleted"] == 2
+    assert "PRIVATE" not in response.text

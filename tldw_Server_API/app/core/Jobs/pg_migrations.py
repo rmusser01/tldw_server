@@ -1672,6 +1672,7 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                     );
                     """
             )
+            cur.execute("ALTER TABLE job_queue_controls ADD COLUMN IF NOT EXISTS worker_seen_at TIMESTAMPTZ")
             _ensure_pg_job_attachments_schema(cur)
             cur.execute(
                 """

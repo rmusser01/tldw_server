@@ -666,6 +666,16 @@ Enable workers with environment flags:
 
 Image generation uses the shared image-generation adapter registry. `default_backend` and `default_model` on the pack can be overridden per slot.
 
+### Operator diagnostics
+
+Open **Operations** in the VN asset workbench or call `GET /api/v1/vn/vn-assets/operations` as an administrator. Other users receive HTTP 403. Refresh to read the current snapshot.
+
+- The local switch reflects both worker flags and route gates in the API process. Workers on another host must use the same Jobs database, domain and queue names. Workers record queue activity every 30 seconds, even while idle. A queue is recent for 90 seconds, stale afterward and unknown before its first observation. Paused and draining controls take precedence. An observation cannot prove every replica or provider is healthy.
+- Queued includes scheduled jobs. Active counts live, uncancelled processing leases. Failed includes quarantined jobs in the live Jobs table. For a growing queue, check pause and drain controls, worker observations and the latest failure hint before retrying. No raw provider errors or prompts are returned.
+- Storage covers the signed-in administrator's own retained packs. File counts and bytes come from matching live registrations grouped by review state. They can differ from disk usage. The latest 20 cleanup receipts show blocked, deleted and reclaimed totals. Use the pack cleanup view to investigate partial failures.
+
+### Worker concurrency
+
 Backend concurrency is process-local and defaults to:
 
 - Local/GPU image backends: `VN_ASSETS_LOCAL_BACKEND_CONCURRENCY=1`
