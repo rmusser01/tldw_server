@@ -38,8 +38,8 @@ REPORT = Path("/outbound-report/result.json")
 HOST = "127.0.0.1"
 PORT = 18081
 ORIGIN = f"http://{HOST}:{PORT}"
-# Shipped local endpoints for Oobabooga/TabbyAPI, KoboldCpp, vLLM, and llama.cpp/Aphrodite.
-LOCAL_PROVIDER_FIXTURE_PORTS = (5000, 5001, 8000, 8080)
+# Shipped local endpoints for Oobabooga/TabbyAPI, KoboldCpp, vLLM, llama.cpp/Aphrodite and Ollama.
+LOCAL_PROVIDER_FIXTURE_PORTS = (5000, 5001, 8000, 8080, 11434)
 COVERAGE = ["production-asgi-lifespan", "local-setup", "local-notes", "python-dns-and-connect"]
 SOURCE_TREES = (
     "Helper_Scripts/ci",

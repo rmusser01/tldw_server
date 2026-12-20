@@ -225,6 +225,29 @@ def test_unresolvable_asset_on_another_host_is_portable(pack_case, tmp_path, lay
     assert result["compatible"] and "not present" in result["warnings"][0]
 
 
+@pytest.mark.parametrize("winerror", [1921, 5])
+def test_windows_asset_lookup_distinguishes_link_loops_from_access_denied(pack_case, monkeypatch, winerror):
+    model, store = pack_case
+    original_stat = Path.stat
+
+    def stat_with_windows_error(path, *args, **kwargs):
+        if path == model:
+            error = OSError("synthetic Windows lookup failure")
+            error.winerror = winerror
+            raise error
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_with_windows_error)
+    if winerror == 1921:
+        result = packs.register_imported_audio_pack("sample.json", readiness_store=store)
+        assert result["compatible"] and "not present" in result["warnings"][0]
+    else:
+        before = store.path.read_bytes()
+        with pytest.raises(ValueError, match="Could not verify local audio asset"):
+            packs.register_imported_audio_pack("sample.json", readiness_store=store)
+        assert store.path.read_bytes() == before
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission modes")
 def test_pack_permissions_follow_creation_and_preserve_replacement_mode(pack_case):
     path = packs.resolve_audio_pack_path("sample.json")

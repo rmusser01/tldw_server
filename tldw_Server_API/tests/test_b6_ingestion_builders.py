@@ -77,11 +77,13 @@ def test_pdf_extract_byte_identical(tmp_path: Path):
     assert "lorem ipsum" in result
 
 
-def test_safe_read_file_fast_path_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_safe_read_file_fast_path_utf8(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: str):
     import tldw_Server_API.app.core.Utils.Utils as utils
 
     f = tmp_path / "doc.txt"
-    f.write_text("plain utf-8 text\n" * 100, encoding="utf-8")
+    expected = ("plain utf-8 text" + newline) * 100
+    f.write_bytes(expected.encode("utf-8"))
     calls = {"detect": 0}
     real_detect = utils.chardet.detect
 
@@ -91,7 +93,7 @@ def test_safe_read_file_fast_path_utf8(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(utils.chardet, "detect", counting_detect)
     content = utils.safe_read_file(str(f))
-    assert content == "plain utf-8 text\n" * 100
+    assert content == expected
     assert calls["detect"] == 0, "utf-8 fast path must skip detection entirely"
 
 

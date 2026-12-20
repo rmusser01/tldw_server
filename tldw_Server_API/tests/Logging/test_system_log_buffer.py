@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import configparser
+import errno
 import importlib
 import importlib.util
+import json
 import os
 import threading
 import time
@@ -12,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from queue import Queue
 from types import ModuleType, SimpleNamespace
+from unittest.mock import DEFAULT, Mock
 
 import pytest
 
@@ -746,6 +749,61 @@ def fallback_log_lock(
     spec.loader.exec_module(log_buffer)
     monkeypatch.setattr(log_buffer, "_HAS_FCNTL", False)
     return log_buffer, log_path.with_suffix(log_path.suffix + ".lock")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("configured", ["nan", "inf", "-inf", "1e309"])
+def test_nonfinite_lock_timeout_uses_finite_default(fallback_log_lock, monkeypatch, configured) -> None:
+    buffer, _ = fallback_log_lock
+    monkeypatch.setenv("SYSTEM_LOG_FILE_LOCK_TIMEOUT", configured)
+    buffer._init_log_file_settings()
+    assert buffer._LOG_FILE_LOCK_TIMEOUT == 5.0
+
+
+@pytest.mark.unit
+def test_windows_lock_delete_pending_retries_before_appending(fallback_log_lock, monkeypatch) -> None:
+    log_buffer, lock_path = fallback_log_lock
+    monkeypatch.setenv("SYSTEM_LOG_FILE_ENABLED", "true")
+    monkeypatch.setenv("SYSTEM_LOG_FILE_LOCK_TIMEOUT", "1")
+    local_os = SimpleNamespace(**vars(os))
+    local_os.name = "nt"
+    local_os.open = Mock(wraps=os.open, side_effect=[PermissionError(errno.EACCES, "delete pending"), DEFAULT])
+    monkeypatch.setattr(log_buffer, "os", local_os)
+
+    row = {"message": "first record"}
+    log_buffer._append_log_file(row)
+
+    assert local_os.open.call_count == 2
+    assert [json.loads(line) for line in log_buffer._LOG_FILE_PATH.read_text().splitlines()] == [row]
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("platform", "error_code", "waits"),
+    [("nt", errno.EACCES, [0.05, 0.025]), ("posix", errno.EACCES, []), ("nt", errno.EPERM, [])],
+)
+def test_denied_lock_open_preserves_sidecar_and_deadline(
+    fallback_log_lock, monkeypatch, platform, error_code, waits
+) -> None:
+    log_buffer, lock_path = fallback_log_lock
+    lock_path.write_text("other writer", encoding="utf-8")
+    aged = time.time() - 60
+    os.utime(lock_path, (aged, aged))
+    local_os = SimpleNamespace(**vars(os))
+    local_os.name = platform
+    local_os.open = Mock(side_effect=PermissionError(error_code, "denied"))
+    monkeypatch.setattr(log_buffer, "os", local_os)
+    sleeps: list[float] = []
+    clock = SimpleNamespace(monotonic=Mock(side_effect=[0.0, 0.0, 0.05, 0.075]), sleep=sleeps.append, time=time.time)
+    monkeypatch.setattr(log_buffer, "time", clock)
+
+    with pytest.raises(PermissionError, match="denied"), log_buffer._log_file_lock(timeout=0.075):
+        pytest.fail("A denied contender acquired the lock")
+
+    assert sleeps == pytest.approx(waits)
+    assert local_os.open.call_count == len(waits) + 1
+    assert lock_path.read_text(encoding="utf-8") == "other writer"
 
 
 @pytest.mark.unit

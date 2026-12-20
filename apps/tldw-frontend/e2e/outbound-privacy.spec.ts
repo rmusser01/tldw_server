@@ -86,11 +86,15 @@ test("production WebUI renders search results without external assets", async ({
     await page.locator("#workspace-sources-panel")
       .getByRole("button", { name: /^add( sources)?$/i }).click()
     const addSources = page.getByRole("dialog", { name: "Add Sources" })
-    await addSources.getByRole("tab", { name: "Search Server" }).click()
+    await addSources.getByRole("tab", { name: "Web Search" }).click()
     await addSources.getByRole("textbox", { name: "Search the web" }).fill("fixture")
     await addSources.getByRole("button", { name: "Search", exact: true }).click()
-    await expect(addSources.getByText(snippet)).toBeVisible()
-    await expect(addSources.getByTestId("search-result-icon")).toHaveAttribute("aria-hidden", "true")
+    const results = addSources.getByRole("listbox", { name: "Web search results" })
+    await expect(results.getByText(snippet)).toBeVisible()
+    const monogram = results.getByTestId("search-result-monogram-0")
+    await expect(monogram).toHaveText("R")
+    await expect(monogram).toHaveAttribute("aria-hidden", "true")
+    await expect(results.locator("img")).toHaveCount(0)
   } finally {
     await recorder.finish()
   }

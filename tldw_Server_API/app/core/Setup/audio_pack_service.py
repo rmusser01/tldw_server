@@ -432,7 +432,8 @@ def validate_audio_pack_manifest(
             ):
                 _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_CHECKSUM, "Audio asset checksum mismatch.")
         except OSError as exc:
-            if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
+            # Windows reports link loops as ERROR_CANT_RESOLVE_FILENAME instead of ELOOP.
+            if exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP} or getattr(exc, "winerror", None) == 1921:
                 warnings.append(f"Referenced asset is not present locally: {asset_path}")
             else:
                 _append_issue(issues, issue_codes, PACK_ISSUE_ASSET_UNVERIFIABLE, "Could not verify local audio asset.")

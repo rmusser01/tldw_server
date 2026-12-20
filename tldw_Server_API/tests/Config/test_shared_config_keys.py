@@ -75,20 +75,12 @@ CASES = {
 }
 
 
-def _parser(auth_mode: str | None, *, full: bool = False) -> configparser.ConfigParser:
+def _parser(auth_mode: str | None) -> configparser.ConfigParser:
     parser = configparser.ConfigParser(interpolation=None)
-    if full:
-        real = _REAL_CONFIG()
-        parser.read_dict({s: dict(real.items(s, raw=True)) for s in real.sections()})
-    if not parser.has_section("AuthNZ"):
-        parser.add_section("AuthNZ")
-    parser.remove_option("AuthNZ", "auth_mode")
+    parser.add_section("AuthNZ")
     if auth_mode is not None:
         parser.set("AuthNZ", "auth_mode", auth_mode)
     return parser
-
-
-_REAL_CONFIG = config.load_comprehensive_config
 
 
 @pytest.fixture
@@ -104,10 +96,10 @@ def apply_case(monkeypatch, tmp_path):
         for key in ("CONNECTORS_REQUIRE_TOKEN_ENCRYPTION", "API_BEARER", "SINGLE_USER_API_KEY"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(config, "_load_env_files_early", lambda: None)
-        full = _parser(cfg_mode, full=True)
-        monkeypatch.setattr(config, "load_comprehensive_config", lambda: full)
-        monkeypatch.setattr(browser_transport, "load_comprehensive_config", lambda: full)
+        # Use one parser so cached INI credentials or dotenv cannot mask the missing-key check.
         minimal = _parser(cfg_mode)
+        monkeypatch.setattr(config, "load_comprehensive_config", lambda: minimal)
+        monkeypatch.setattr(browser_transport, "load_comprehensive_config", lambda: minimal)
         monkeypatch.setattr(authnz_settings, "load_comprehensive_config", lambda: minimal)
         # the setup wizard reads its own copy of config.txt
         setup_file = Path(tmp_path) / "config.txt"

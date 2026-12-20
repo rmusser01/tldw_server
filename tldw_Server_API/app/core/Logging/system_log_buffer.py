@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import atexit
+import errno
 import heapq
 import json
+import math
 import os
 import re
 import shutil
@@ -303,7 +305,8 @@ def _init_log_file_settings() -> None:
 
             if env_lock_timeout:
                 try:
-                    _LOG_FILE_LOCK_TIMEOUT = float(env_lock_timeout)
+                    seconds = float(env_lock_timeout)
+                    _LOG_FILE_LOCK_TIMEOUT = seconds if math.isfinite(seconds) else 5.0
                 except (TypeError, ValueError):
                     _LOG_FILE_LOCK_TIMEOUT = 5.0
 
@@ -341,16 +344,22 @@ def _log_file_lock(timeout: float | None = None) -> Iterator[None]:
                 try:
                     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
                     break
-                except FileExistsError:
-                    try:
-                        lock_stat = os.stat(lock_path)
-                        if time.time() - lock_stat.st_mtime > stale_after:
-                            os.unlink(lock_path)
-                            continue
-                    except (OSError, FileNotFoundError):
-                        pass
+                except (FileExistsError, PermissionError) as exc:
+                    if isinstance(exc, FileExistsError):
+                        try:
+                            lock_stat = os.stat(lock_path)
+                            if time.time() - lock_stat.st_mtime > stale_after:
+                                os.unlink(lock_path)
+                                continue
+                        except OSError:
+                            pass
+                    elif os.name != "nt" or exc.errno != errno.EACCES:
+                        raise
+                    # Windows can report EACCES while the previous lock is pending deletion.
                     remaining = timeout_seconds - (time.monotonic() - start_time)
                     if remaining <= 0:
+                        if isinstance(exc, PermissionError):
+                            raise
                         raise RuntimeError(
                             f"Failed to acquire system log lock within {timeout_seconds}s"
                         ) from None

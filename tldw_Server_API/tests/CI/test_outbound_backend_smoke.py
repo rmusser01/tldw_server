@@ -136,7 +136,7 @@ def test_internal_backend_entry_points_require_container_preflight(monkeypatch, 
     assert smoke.main(args) == 1
 
 
-@pytest.mark.parametrize("case", ["normal", "local-providers", "caught", "shutdown", "atexit", "missing"])
+@pytest.mark.parametrize("case", ["normal", "local-providers", "provider-neighbor", "provider-disabled", "caught", "shutdown", "atexit", "missing"])
 def test_child_terminal_evidence_survives_swallowed_attempts_and_requires_shutdown(tmp_path, case):
     from Helper_Scripts.ci.outbound_backend_smoke import SmokeError, check_child_result
 
@@ -151,8 +151,13 @@ from Helper_Scripts.ci import outbound_backend_smoke as smoke
 case = sys.argv[1]
 async def serve(stop):
     if case == 'local-providers':
-        for port in (5000, 5001, 8000, 8080):
+        for port in (5000, 5001, 8000, 8080, 11434):
             assert socket.getaddrinfo('127.0.0.1', port)[0][4] == ('127.0.0.1', port)
+    if case in ('provider-neighbor', 'provider-disabled'):
+        try:
+            socket.getaddrinfo('127.0.0.1', 11435 if case == 'provider-neighbor' else 11434)
+        except OSError:
+            pass
     if case == 'atexit':
         @atexit.register
         def probe():
@@ -177,7 +182,7 @@ async def serve(stop):
                 pass
 
 smoke.serve_until_stop = serve
-args = {'local_provider_fixtures': True} if case == 'local-providers' else {}
+args = {'local_provider_fixtures': True} if case in ('local-providers', 'provider-neighbor') else {}
 smoke.run_child(Path(sys.argv[2]), Path(sys.argv[3]), **args)
 """
     report, stop = tmp_path / "result.json", tmp_path / "stop"
