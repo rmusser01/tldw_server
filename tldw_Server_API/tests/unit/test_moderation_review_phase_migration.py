@@ -192,6 +192,102 @@ def test_incident_initial_connect_and_wal_setup_obey_budget_and_close(tmp_path, 
             conn.execute("SELECT 1")
 
 
+@pytest.mark.parametrize("phase", ["wal", "write"])
+def test_incident_lock_wait_uses_deadline_even_with_slow_native_busy_handler(tmp_path, monkeypatch, phase):
+    path = tmp_path / "contention.db"
+    db.ModerationReviewStore(path)
+    store = db.ModerationReviewStore(path, busy_timeout_ms=250)
+    connect = sqlite3.connect
+    waits = []
+
+    class SlowBusyConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            try:
+                return super().execute(sql, *args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY:
+                    timeout = super().execute("PRAGMA busy_timeout").fetchone()[0]
+                    waits.append(timeout)
+                    if timeout:
+                        # Model a scheduler that resumes SQLite's busy sleeps late.
+                        time.sleep(0.85)
+                raise
+
+    def slow_connect(*args, **kwargs):
+        return connect(*args, **kwargs, factory=SlowBusyConnection)
+
+    with closing(connect(path)) as blocker:
+        if phase == "wal":
+            blocker.execute("PRAGMA journal_mode=DELETE")
+            blocker.execute("BEGIN EXCLUSIVE")
+        else:
+            blocker.execute("BEGIN IMMEDIATE")
+        monkeypatch.setattr(db.sqlite3, "connect", slow_connect)
+        started = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            if phase == "wal":
+                db.ModerationReviewStore(path, busy_timeout_ms=250)
+            else:
+                store.upsert_item(_item_payload())
+        assert time.monotonic() - started < 0.8
+        assert waits and not any(waits)
+
+
+def test_incident_writer_retries_a_transient_lock_before_writing_once(tmp_path, monkeypatch):
+    path = tmp_path / "transient.db"
+    db.ModerationReviewStore(path)
+    store = db.ModerationReviewStore(path, busy_timeout_ms=250)
+    connect = sqlite3.connect
+    with closing(connect(path)) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+
+        inserts = []
+
+        class ReleaseAfterConflict(sqlite3.Connection):
+            def execute(self, sql, *args, **kwargs):
+                if sql.lstrip().startswith("INSERT OR IGNORE INTO moderation_review_items"):
+                    inserts.append(sql)
+                try:
+                    return super().execute(sql, *args, **kwargs)
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY:
+                        blocker.rollback()
+                    raise
+
+        def contended_connect(*args, **kwargs):
+            return connect(*args, **kwargs, factory=ReleaseAfterConflict)
+
+        monkeypatch.setattr(db.sqlite3, "connect", contended_connect)
+        item = store.upsert_item(_item_payload())
+        assert not blocker.in_transaction
+        assert len(inserts) == 1
+        assert blocker.execute("SELECT id FROM moderation_review_items").fetchall() == [(item["id"],)]
+        assert blocker.execute("SELECT count(*) FROM moderation_review_audit_events").fetchone()[0] == 1
+
+
+def test_incident_lock_wait_never_retries_a_non_lock_failure(tmp_path, monkeypatch):
+    path = tmp_path / "denied.db"
+    db.ModerationReviewStore(path)
+    store = db.ModerationReviewStore(path, busy_timeout_ms=250)
+    connect = sqlite3.connect
+    statements = []
+
+    def readonly_connect(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.execute("PRAGMA query_only=ON")
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(db.sqlite3, "connect", readonly_connect)
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        store.upsert_item(_item_payload())
+    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_READONLY
+    assert statements.count("BEGIN IMMEDIATE") == 1
+    with closing(connect(path)) as reader:
+        assert reader.execute("SELECT count(*) FROM moderation_review_items").fetchone()[0] == 0
+        assert reader.execute("SELECT count(*) FROM moderation_review_audit_events").fetchone()[0] == 0
+
+
 def test_incident_connection_policy_has_bounded_wal_and_foreign_keys(tmp_path, monkeypatch):
     path = tmp_path / "review.db"
     db.ModerationReviewStore(path)

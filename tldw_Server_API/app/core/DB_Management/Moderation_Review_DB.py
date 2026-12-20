@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,7 +15,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed, configure_sqlite_connection
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
+    begin_immediate_if_needed,
+    begin_immediate_with_deadline,
+    configure_sqlite_connection,
+)
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 
 _ACTION_STATUS = {
@@ -120,6 +125,10 @@ class ModerationReviewStore:
         conn = sqlite3.connect(str(self.db_path), timeout=timeout_ms / 1000)
         try:
             conn.row_factory = sqlite3.Row
+            if self.busy_timeout_ms is not None:
+                # Let the WAL retry loop own the wait instead of stacking native
+                # busy sleeps on each attempt. Configuration restores the timeout.
+                conn.execute("PRAGMA busy_timeout=0")
             configure_sqlite_connection(conn, busy_timeout_ms=timeout_ms, foreign_keys=foreign_keys)
             with conn:
                 yield conn
@@ -365,7 +374,10 @@ class ModerationReviewStore:
         now = _utc_now()
         item_id = str(payload.get("id") or uuid.uuid4())
         idempotency_key = str(payload["idempotency_key"])
+        deadline = None if self.busy_timeout_ms is None else time.monotonic() + self.busy_timeout_ms / 1000
         with self._connect() as conn:
+            if deadline is not None:
+                begin_immediate_with_deadline(conn, deadline)
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO moderation_review_items (

@@ -30,8 +30,8 @@ def _is_in_memory_connection(conn: Any) -> bool:
     return any(len(row) >= 3 and not row[2] for row in rows)
 
 
-def _wal_retry_delay(exc: sqlite3.OperationalError, deadline: float) -> float | None:
-    """Retry only SQLite lock contention while the WAL setup budget remains."""
+def _lock_retry_delay(exc: sqlite3.OperationalError, deadline: float) -> float | None:
+    """Retry only SQLite lock contention while the caller has time remaining."""
     code = getattr(exc, "sqlite_errorcode", None)
     remaining = deadline - time.monotonic()
     if (
@@ -62,7 +62,7 @@ def configure_sqlite_connection(
             try:
                 conn.execute("PRAGMA journal_mode=WAL")
             except sqlite3.OperationalError as exc:
-                delay = _wal_retry_delay(exc, deadline)
+                delay = _lock_retry_delay(exc, deadline)
                 if delay is None:
                     raise
                 time.sleep(delay)
@@ -160,6 +160,27 @@ def run_sqlite_quick_check(
     return [str(row[0]).strip() for row in rows if row and str(row[0]).strip()]
 
 
+def begin_immediate_with_deadline(conn: sqlite3.Connection, deadline: float) -> None:
+    """Acquire a fresh writer lock without replaying any transactional work.
+
+    The caller owns this connection through close. Native busy sleeps can
+    overrun short deadlines, so wait in bounded steps using monotonic time.
+    """
+    conn.execute("PRAGMA busy_timeout=0")
+    while True:
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            delay = _lock_retry_delay(exc, deadline)
+            if delay is None:
+                raise
+            time.sleep(delay)
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            return
+
+
 def begin_immediate_if_needed(conn: Any) -> bool:
     if getattr(conn, "in_transaction", False):
         return False
@@ -212,7 +233,7 @@ async def configure_sqlite_connection_async(
             try:
                 await conn.execute("PRAGMA journal_mode=WAL")
             except sqlite3.OperationalError as exc:
-                delay = _wal_retry_delay(exc, deadline)
+                delay = _lock_retry_delay(exc, deadline)
                 if delay is None:
                     raise
                 await asyncio.sleep(delay)
