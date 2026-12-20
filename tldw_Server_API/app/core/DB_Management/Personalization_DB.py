@@ -960,6 +960,21 @@ class PersonalizationDB:
                     (uuid.uuid4().hex, str(user_id), label, float(score), last),
                 )
 
+    def profile_counts(self, user_id: str) -> dict[str, int]:
+        """Count an owner's topics, all semantic memories and distinct resources in one snapshot."""
+        with self._lock, closing(self._connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM topic_profiles WHERE user_id = :owner) AS topic_count,
+                    (SELECT COUNT(*) FROM semantic_memories WHERE user_id = :owner) AS memory_count,
+                    (SELECT COUNT(DISTINCT resource_id) FROM usage_events
+                     WHERE user_id = :owner AND resource_id IS NOT NULL) AS session_count
+                """,
+                {"owner": str(user_id)},
+            ).fetchone()
+            return dict(row)
+
     def topic_counts(self, user_id: str) -> int:
         with self._lock:
             conn = self._connect()
@@ -979,7 +994,7 @@ class PersonalizationDB:
                 conn.close()
 
     def session_count(self, user_id: str) -> int:
-        """Count distinct sessions (unique event timestamps with type containing 'session')."""
+        """Count distinct non-null usage event resource IDs."""
         with self._lock:
             conn = self._connect()
             try:
