@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime
+from datetime import timezone as dt_timezone
 from typing import Any
 from uuid import uuid4
 
@@ -9,7 +10,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
-
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import scoped
 
 _SQLITE_BYOK_VALIDATION_RUNS_DDL = (
     """
@@ -137,7 +138,7 @@ class AuthnzByokValidationRunsRepo:
         now = datetime.now(dt_timezone.utc)
         created_at = now if self._is_postgres_backend() else now.isoformat()
         try:
-            await self.db_pool.execute(
+            await scoped(self.db_pool, "validation").execute(
                 """
                 INSERT INTO byok_validation_runs (
                     id, status, org_id, provider, keys_checked, valid_count, invalid_count,
@@ -164,7 +165,7 @@ class AuthnzByokValidationRunsRepo:
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         """Fetch a BYOK validation run by id."""
         try:
-            row = await self.db_pool.fetchone(
+            row = await scoped(self.db_pool, "validation").fetchone(
                 """
                 SELECT id, status, org_id, provider, keys_checked, valid_count, invalid_count,
                        error_count, requested_by_user_id, requested_by_label, job_id,
@@ -182,7 +183,7 @@ class AuthnzByokValidationRunsRepo:
     async def list_runs(self, *, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         """List BYOK validation runs newest-first with total count."""
         try:
-            rows = await self.db_pool.fetchall(
+            rows = await scoped(self.db_pool, "validation").fetchall(
                 """
                 SELECT id, status, org_id, provider, keys_checked, valid_count, invalid_count,
                        error_count, requested_by_user_id, requested_by_label, job_id,
@@ -193,7 +194,7 @@ class AuthnzByokValidationRunsRepo:
                 """,
                 (limit, offset),
             )
-            count_row = await self.db_pool.fetchone(
+            count_row = await scoped(self.db_pool, "validation").fetchone(
                 "SELECT COUNT(*) AS total FROM byok_validation_runs"
             )
             total = 0
@@ -211,7 +212,7 @@ class AuthnzByokValidationRunsRepo:
         """Mark a run as running and attach a job id."""
         started_at = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
         try:
-            result = await self.db_pool.execute(
+            result = await scoped(self.db_pool, "validation").execute(
                 """
                 UPDATE byok_validation_runs
                 SET status = 'running',
@@ -240,7 +241,7 @@ class AuthnzByokValidationRunsRepo:
         """Mark a run complete and persist aggregate counts."""
         completed_at = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
         try:
-            result = await self.db_pool.execute(
+            result = await scoped(self.db_pool, "validation").execute(
                 """
                 UPDATE byok_validation_runs
                 SET status = 'complete',
@@ -264,7 +265,7 @@ class AuthnzByokValidationRunsRepo:
         """Mark a run failed and persist a bounded error message."""
         completed_at = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
         try:
-            result = await self.db_pool.execute(
+            result = await scoped(self.db_pool, "validation").execute(
                 """
                 UPDATE byok_validation_runs
                 SET status = 'failed',
@@ -284,7 +285,7 @@ class AuthnzByokValidationRunsRepo:
     async def has_active_run(self) -> bool:
         """Return True when any BYOK validation run is queued or running."""
         try:
-            row = await self.db_pool.fetchone(
+            row = await scoped(self.db_pool, "validation").fetchone(
                 """
                 SELECT 1
                 FROM byok_validation_runs

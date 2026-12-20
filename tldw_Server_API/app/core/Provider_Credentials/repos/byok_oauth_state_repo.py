@@ -9,6 +9,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import callback_scope, scoped
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import normalize_provider_name
 
 
@@ -77,7 +78,7 @@ class AuthnzByokOAuthStateRepo:
             if getattr(self.db_pool, "pool", None) is not None:
                 expires_ts = _strip_tzinfo(expires_at)
                 created_pg = _strip_tzinfo(created_ts)
-                await self.db_pool.execute(
+                await scoped(self.db_pool, f"oauth:{int(user_id)}").execute(
                     """
                     INSERT INTO byok_oauth_state (
                         state, user_id, provider, auth_session_id, redirect_uri,
@@ -103,7 +104,7 @@ class AuthnzByokOAuthStateRepo:
                     expires_ts,
                     return_path,
                 )
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, f"oauth:{int(user_id)}").fetchone(
                     """
                     SELECT state, user_id, provider, auth_session_id, redirect_uri,
                            pkce_verifier_encrypted, created_at, expires_at, consumed_at, return_path
@@ -116,7 +117,7 @@ class AuthnzByokOAuthStateRepo:
                 )
                 return self._row_to_dict(row) if row else {}
 
-            await self.db_pool.execute(
+            await scoped(self.db_pool, f"oauth:{int(user_id)}").execute(
                 """
                 INSERT INTO byok_oauth_state (
                     state, user_id, provider, auth_session_id, redirect_uri,
@@ -144,7 +145,7 @@ class AuthnzByokOAuthStateRepo:
                     return_path,
                 ),
             )
-            row = await self.db_pool.fetchone(
+            row = await scoped(self.db_pool, f"oauth:{int(user_id)}").fetchone(
                 """
                 SELECT state, user_id, provider, auth_session_id, redirect_uri,
                        pkce_verifier_encrypted, created_at, expires_at, consumed_at, return_path
@@ -190,7 +191,7 @@ class AuthnzByokOAuthStateRepo:
                     LIMIT 1
                     """
                 fetch_state_sql = fetch_state_sql_template.format_map(locals())  # nosec B608
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, callback_scope(state, provider_norm)).fetchone(
                     fetch_state_sql,
                     *params,
                 )
@@ -213,7 +214,7 @@ class AuthnzByokOAuthStateRepo:
                 LIMIT 1
                 """
             fetch_state_sql = fetch_state_sql_template.format_map(locals())  # nosec B608
-            row = await self.db_pool.fetchone(
+            row = await scoped(self.db_pool, callback_scope(state, provider_norm)).fetchone(
                 fetch_state_sql,
                 tuple(params_sqlite),
             )
@@ -234,7 +235,7 @@ class AuthnzByokOAuthStateRepo:
         try:
             if getattr(self.db_pool, "pool", None) is not None:
                 consume_pg = _strip_tzinfo(consume_ts)
-                async with self.db_pool.transaction() as conn:
+                async with scoped(self.db_pool, callback_scope(state, provider_norm)).transaction() as conn:
                     row = await conn.fetchrow(
                         """
                         SELECT state, user_id, provider, auth_session_id, redirect_uri,
@@ -276,7 +277,7 @@ class AuthnzByokOAuthStateRepo:
                     item["consumed_at"] = consume_pg
                     return item
 
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, callback_scope(state, provider_norm)).transaction() as conn:
                 cursor = await conn.execute(
                     """
                     SELECT state, user_id, provider, auth_session_id, redirect_uri,
@@ -332,7 +333,7 @@ class AuthnzByokOAuthStateRepo:
         lookup_time = now or datetime.now(timezone.utc)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, f"oauth:{int(user_id)}").fetchone(
                     """
                     SELECT COUNT(*) AS count
                     FROM byok_oauth_state
@@ -346,7 +347,7 @@ class AuthnzByokOAuthStateRepo:
                     _strip_tzinfo(lookup_time),
                 )
             else:
-                row = await self.db_pool.fetchone(
+                row = await scoped(self.db_pool, f"oauth:{int(user_id)}").fetchone(
                     """
                     SELECT COUNT(*) AS count
                     FROM byok_oauth_state
@@ -395,7 +396,7 @@ class AuthnzByokOAuthStateRepo:
         provider_norm = normalize_provider_name(provider)
         try:
             if getattr(self.db_pool, "pool", None) is not None:
-                async with self.db_pool.transaction() as conn:
+                async with scoped(self.db_pool, f"oauth:{int(user_id)}").transaction() as conn:
                     rows = await conn.fetch(
                         """
                         WITH stale AS (
@@ -421,7 +422,7 @@ class AuthnzByokOAuthStateRepo:
                     )
                     return len(rows or [])
 
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, f"oauth:{int(user_id)}").transaction() as conn:
                 cursor = await conn.execute(
                     """
                     DELETE FROM byok_oauth_state
@@ -458,7 +459,7 @@ class AuthnzByokOAuthStateRepo:
         try:
             if getattr(self.db_pool, "pool", None) is not None:
                 purge_pg = _strip_tzinfo(purge_time)
-                async with self.db_pool.transaction() as conn:
+                async with scoped(self.db_pool, "purge").transaction() as conn:
                     rows = await conn.fetch(
                         """
                         DELETE FROM byok_oauth_state
@@ -469,7 +470,7 @@ class AuthnzByokOAuthStateRepo:
                     )
                     return len(rows or [])
 
-            async with self.db_pool.transaction() as conn:
+            async with scoped(self.db_pool, "purge").transaction() as conn:
                 cursor = await conn.execute(
                     """
                     DELETE FROM byok_oauth_state

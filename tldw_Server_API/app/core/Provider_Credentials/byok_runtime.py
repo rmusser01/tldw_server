@@ -1485,6 +1485,7 @@ class _PostgresConnectionBoundPool:
     """Expose one advisory-lock connection through the repository's pool API."""
 
     pool = object()
+    supports_provider_scope = True
 
     def __init__(self, connection: Any) -> None:
         self._connection = connection

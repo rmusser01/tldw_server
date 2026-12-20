@@ -3511,6 +3511,9 @@ async def test_postgres_oauth_refresh_does_not_deadlock_at_pool_capacity(monkeyp
         async def execute(self, query: str, *_args):
             if "pg_advisory_xact_lock" in query:
                 return "SELECT 1"
+            if query == "SELECT set_config('app.provider_scope', $1, true)":
+                assert _args == ("user:1",)
+                return "SELECT 1"
             if "DELETE FROM user_provider_secrets" in query:
                 return "DELETE 0"
             raise AssertionError(f"Unexpected provider-secret mutation: {query}")

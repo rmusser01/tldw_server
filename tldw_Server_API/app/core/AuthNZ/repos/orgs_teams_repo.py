@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGa
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
     get_authnz_transaction_policy,
 )
+from tldw_Server_API.app.core.DB_Management.provider_credential_scope import bind_scope
 
 DEFAULT_BASE_TEAM_NAME = "Default-Base"
 DEFAULT_BASE_TEAM_SLUG = "default-base"
@@ -842,17 +843,21 @@ class AuthnzOrgsTeamsRepo:
                             operation_time=datetime.now(timezone.utc),
                         )
                         if self._is_postgres(conn):
+                            await bind_scope(conn, f"shared:org:{org_id}")
                             await conn.execute(
                                 "DELETE FROM public.org_provider_secrets "
                                 "WHERE scope_type = 'org' AND scope_id = $1",
                                 org_id,
                             )
-                            await conn.execute(
-                                "DELETE FROM public.org_provider_secrets "
-                                "WHERE scope_type = 'team' AND scope_id IN "
-                                "(SELECT id FROM public.teams WHERE org_id = $1)",
-                                org_id,
-                            )
+                            for parent in snapshot.team_parents:
+                                await bind_scope(conn, f"shared:team:{parent.team_id}")
+                                await conn.execute(
+                                    "DELETE FROM public.org_provider_secrets "
+                                    "WHERE scope_type = 'team' AND scope_id = $1 AND scope_id IN "
+                                    "(SELECT id FROM public.teams WHERE org_id = $2)",
+                                    parent.team_id,
+                                    org_id,
+                                )
                             await _execute_membership_scope_sql(
                                 conn,
                                 "DELETE FROM public.organizations WHERE id = $1",
@@ -1071,6 +1076,7 @@ class AuthnzOrgsTeamsRepo:
                             operation_time=datetime.now(timezone.utc),
                         )
                         if self._is_postgres(conn):
+                            await bind_scope(conn, f"shared:team:{team_id}")
                             await conn.execute(
                                 "DELETE FROM public.org_provider_secrets "
                                 "WHERE scope_type = 'team' AND scope_id = $1",

@@ -9,7 +9,6 @@ admin_webhooks
 admin_webhooks_new
 api_key_audit_log
 api_keys
-audio_presets
 audio_studio_idempotency_keys
 audio_studio_media_tickets
 audio_studio_project_revisions
@@ -23,13 +22,11 @@ audit_events
 audit_log
 audit_logs
 auth_audit_log
-byok_oauth_state
 chat_workflow_runs
 chat_workflow_templates
 chunkingtemplates
 circuit_breaker_probe_leases
 claim_clusters
-claims
 claims_analytics_exports
 claims_monitoring_alerts
 claims_monitoring_config
@@ -54,11 +51,6 @@ data_tables
 datasets
 deleted_jobs
 deleted_sources
-document_annotations
-document_parsed_references_cache
-document_reading_progress
-documentstructureindex
-documentversions
 email_backfill_state
 email_labels
 email_messages
@@ -123,8 +115,6 @@ media
 media_collection_items
 media_collection_runs
 media_collections
-mediachunks
-mediafiles
 meeting_artifacts
 meeting_event_log
 meeting_integration_dispatch
@@ -145,7 +135,6 @@ org_config_overrides
 org_invite_redemptions
 org_invites
 org_members
-org_provider_secrets
 organizations
 output_templates
 outputs
@@ -227,9 +216,7 @@ team_members
 token_blacklist
 topic_alerts
 topic_profiles
-transcripts
 tts_history
-unvectorizedmediachunks
 usage_daily
 usage_events
 usage_log
@@ -237,7 +224,6 @@ user_config_overrides
 user_notifications
 user_permissions
 user_prompt_configs
-user_provider_secrets
 user_rate_limits
 user_roles
 users
@@ -248,7 +234,6 @@ visual_identity_idempotency
 visual_identity_pack_drafts
 visual_identity_pack_versions
 visual_identity_packs
-visualdocuments
 vn_asset_idempotency_records
 vn_asset_packs
 vn_pack_import_journal

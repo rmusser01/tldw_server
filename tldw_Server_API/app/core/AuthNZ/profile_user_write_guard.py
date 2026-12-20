@@ -625,6 +625,10 @@ def _active_capability_count() -> int:
 
 @lru_cache(maxsize=4096)
 def _classify_sql(query: str, backend: str) -> _SqlClassification:
+    from tldw_Server_API.app.core.DB_Management.provider_credential_policies import PROVIDER_STATEMENTS
+
+    if backend == "postgres" and query in PROVIDER_STATEMENTS:
+        return _SqlClassification(False, "provider_credential_schema", ())
     # sqlglot does not parse this fixed trigger DDL. Match the complete schema
     # statements byte-for-byte; their bodies and table names are part of the contract.
     if (backend == "sqlite" and query == SQLITE_EVAL_GUARD) or (
