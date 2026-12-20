@@ -199,9 +199,9 @@ def _collect_acp_summary() -> dict[str, Any]:
 
 
 def _collect_sandbox_runtimes() -> list[dict[str, Any]]:
-    from tldw_Server_API.app.core.Sandbox.service import SandboxService
+    from tldw_Server_API.app.core.Sandbox import default_service
 
-    return list(SandboxService(enable_background_tasks=False).feature_discovery())
+    return list(default_service.sandbox_service.feature_discovery())
 
 
 def _collect_provider_health() -> dict[str, Any]:

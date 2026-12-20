@@ -223,8 +223,11 @@ class OmniVoiceAdapter(TTSAdapter):
         reference_audio = request.voice_reference
         async with contextlib.AsyncExitStack() as resources:
             if reference_audio is not None:
+                # Use the directory passed to this sidecar. External supervisors
+                # without managed storage retain the adapter's temporary-file policy.
+                target_dir = getattr(supervisor, "scratch_dir", None) or self.scratch_dir or self.temp_dir
                 path = await _await_reference_io(
-                    asyncio.to_thread(self._materialize_reference_audio_sync, reference_audio, resources)
+                    asyncio.to_thread(self._materialize_reference_audio_sync, reference_audio, resources, target_dir)
                 )
                 payload["reference_audio_path"] = str(path)
             base_url = await supervisor.ensure_started()
@@ -533,8 +536,9 @@ class OmniVoiceAdapter(TTSAdapter):
     async def _remove_reference_audio(self, path: Path) -> None:
         await _await_reference_io(asyncio.to_thread(self._remove_temp_path_sync, path))
 
-    def _materialize_reference_audio_sync(self, voice_reference: bytes, resources: contextlib.AsyncExitStack) -> Path:
-        target_dir = self.scratch_dir or self.temp_dir
+    def _materialize_reference_audio_sync(
+        self, voice_reference: bytes, resources: contextlib.AsyncExitStack, target_dir: Path | None
+    ) -> Path:
         if target_dir is not None:
             target_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(

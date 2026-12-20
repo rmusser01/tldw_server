@@ -64,6 +64,9 @@ _SERVER_MANAGED_CHAT_REQUEST_FIELDS = frozenset(
         "streaming",
         "system_message",
         "target_api_provider",
+        "tldw_visual_mode_v1",
+        "tldw_visual_state_v1",
+        "x_tldw_visual_offer",
         "trusted_base_url_override",
     }
 )
@@ -735,12 +738,23 @@ class ChatCompletionRequest(BaseModel):
             if isinstance(field_name, str)
             and _is_server_managed_chat_request_field(field_name)
         )
+        extra_body = values.get("extra_body")
+        if isinstance(extra_body, Mapping):
+            from tldw_Server_API.app.core.Chat.visual_state_tool import HEADER, MODE_FIELD, STATE_FIELD, is_reserved
+
+            if any(key in extra_body for key in (HEADER, MODE_FIELD, STATE_FIELD)):
+                forbidden_fields.append("extra_body")
+            for field in ("tools", "functions"):
+                tools = extra_body.get(field)
+                if isinstance(tools, list) and any(is_reserved(item) for item in tools):
+                    forbidden_fields.append("extra_body")
+                    break
         extra_headers = values.get("extra_headers")
         forbidden_headers = sorted(
             header_name
             for header_name in extra_headers
             if isinstance(header_name, str)
-            and is_server_managed_extra_header(header_name)
+            and (header_name.casefold() == "x-tldw-visual-offer" or is_server_managed_extra_header(header_name))
         ) if isinstance(extra_headers, Mapping) else []
         invalid_header_values = sorted(
             header_name
