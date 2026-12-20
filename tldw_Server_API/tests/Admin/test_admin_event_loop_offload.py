@@ -113,7 +113,7 @@ def test_llamacpp_inventory_uses_threadpool(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.unit
-def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
+def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """The admin system-ops reads must wrap their sync service calls in asyncio.to_thread."""
     calls: list[tuple[Any, tuple, dict]] = []
     real_to_thread = asyncio.to_thread
@@ -129,42 +129,21 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(admin_ops_mod, "_get_admin_org_ids", _no_org_scoping)
 
-    def _fake_maintenance_state() -> dict[str, Any]:
-        return {"enabled": False, "message": "", "allowlist_user_ids": [], "allowlist_emails": []}
+    from tldw_Server_API.app.services import admin_system_ops_service as service
 
-    def _fake_list_feature_flags(**kwargs: Any) -> list[dict[str, Any]]:
-        return []
-
-    def _fake_list_incidents(**kwargs: Any) -> tuple[list[dict[str, Any]], int]:
-        return [], 0
-
-    def _fake_sla_metrics() -> dict[str, int]:
-        return {"total_incidents": 42}
-
-    def _fake_list_api_key_usage(*, limit: int = 10) -> list[dict[str, Any]]:
-        return [
-            {
-                "key_id": "key-1",
-                "request_count": 2,
-                "total_tokens": 40,
-                "estimated_cost_usd": 0.5,
-                "last_used_at": None,
-            }
-        ]
-
-    monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.get_maintenance_state", _fake_maintenance_state)
-    monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.list_feature_flags", _fake_list_feature_flags)
-    monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.list_incidents", _fake_list_incidents)
-    monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.list_api_key_usage", _fake_list_api_key_usage)
-
-    monkeypatch.setattr(
-        "tldw_Server_API.app.services.admin_system_ops_service.get_incident_sla_metrics", _fake_sla_metrics
-    )
+    store_path = tmp_path / "system_ops.json"
+    monkeypatch.setattr(service, "_STORE_PATH", store_path)
     app = _make_admin_app()
     with TestClient(app) as client:
         maintenance_resp = client.get("/api/v1/admin/maintenance")
         flags_resp = client.get("/api/v1/admin/feature-flags")
         incidents_resp = client.get("/api/v1/admin/incidents")
+
+        # The next offloaded read must observe a new snapshot, even after an empty page.
+        created = datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat()
+        store_path.write_text(json.dumps({"incidents": [{"created_at": created} for _ in range(42)]}))
+        service.record_api_key_usage("key-1", prompt_tokens=10, completion_tokens=10, cost_usd=0.25)
+        service.record_api_key_usage("key-1", prompt_tokens=20, cost_usd=0.25)
         sla_resp = client.get("/api/v1/admin/incidents/metrics/sla")
         usage_resp = client.get("/api/v1/admin/api-keys/usage/top", params={"limit": 5})
 
@@ -177,25 +156,26 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     assert sla_resp.status_code == 200, sla_resp.text
     assert sla_resp.json()["total_incidents"] == 42
     assert usage_resp.status_code == 200, usage_resp.text
-    assert usage_resp.json()["items"][0]["key_id"] == "key-1"
+    [usage] = usage_resp.json()["items"]
+    assert (usage["key_id"], usage["request_count"], usage["total_tokens"]) == ("key-1", 2, 40)
 
     offloaded_funcs = [call[0] for call in calls]
-    assert _fake_maintenance_state in offloaded_funcs
-    assert _fake_list_feature_flags in offloaded_funcs
-    assert _fake_list_incidents in offloaded_funcs
-    assert _fake_list_api_key_usage in offloaded_funcs
+    assert service.get_maintenance_state in offloaded_funcs
+    assert service.list_feature_flags in offloaded_funcs
+    assert service.list_incidents in offloaded_funcs
+    assert service.list_api_key_usage in offloaded_funcs
 
-    incident_calls = [call for call in calls if call[0] is _fake_list_incidents]
+    incident_calls = [call for call in calls if call[0] is service.list_incidents]
     assert incident_calls == [
-        (_fake_list_incidents, (), {"status": None, "severity": None, "tag": None, "limit": 50, "offset": 0}),
+        (service.list_incidents, (), {"status": None, "severity": None, "tag": None, "limit": 50, "offset": 0}),
     ]
-    assert (_fake_sla_metrics, (), {}) in calls
+    assert (service.get_incident_sla_metrics, (), {}) in calls
 
-    usage_calls = [call for call in calls if call[0] is _fake_list_api_key_usage]
-    assert usage_calls == [(_fake_list_api_key_usage, (), {"limit": 5})]
+    usage_calls = [call for call in calls if call[0] is service.list_api_key_usage]
+    assert usage_calls == [(service.list_api_key_usage, (), {"limit": 5})]
 
-    flags_calls = [call for call in calls if call[0] is _fake_list_feature_flags]
-    assert flags_calls == [(_fake_list_feature_flags, (), {"scope": None, "org_id": None, "user_id": None})]
+    flags_calls = [call for call in calls if call[0] is service.list_feature_flags]
+    assert flags_calls == [(service.list_feature_flags, (), {"scope": None, "org_id": None, "user_id": None})]
 
 
 @pytest.mark.integration

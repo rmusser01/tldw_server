@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -62,8 +62,12 @@ async def test_dependency_results_and_history_survive_probe_failure(
         db_health.side_effect = ImportError("optional database driver is missing")
 
     # The availability check works without initializing providers or asking for credentials.
-    provider_service = Mock(side_effect=AssertionError("unexpected provider initialization"))
-    monkeypatch.setattr(async_embeddings, "get_async_embedding_service", provider_service)
+    def reject_provider_startup() -> None:
+        pytest.fail("dependency probes must never initialize an embedding provider")
+
+    loop = asyncio.get_running_loop()
+    previous = async_embeddings._async_services.get(loop)
+    monkeypatch.setattr(async_embeddings, "get_async_embedding_service", reject_provider_startup)
 
     response = await client.get(PATH)
     assert response.status_code == 200
@@ -80,7 +84,7 @@ async def test_dependency_results_and_history_survive_probe_failure(
     history = json.loads(store_path.read_text())["dependency_health_history"]
     assert len(history) == len(expected)
     assert {sample["dependency_name"]: sample["status"] for sample in history} == expected
-    provider_service.assert_not_called()
+    assert async_embeddings._async_services.get(loop) is previous
 
 
 async def test_cancelling_the_request_cancels_the_probe_without_recording_partial_history(dependency_route) -> None:
