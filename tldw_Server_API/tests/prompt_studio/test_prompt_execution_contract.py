@@ -51,6 +51,7 @@ def test_missing_prompt_stops_before_provider(execution):
     client, payload, call = execution
     response = client.post(EXECUTE, json={**payload, "prompt_id": payload["prompt_id"] + 1})
     assert response.status_code == 404
+    assert response.json() == {"detail": f"Prompt {payload['prompt_id'] + 1} not found"}
     call.assert_not_awaited()
 
 

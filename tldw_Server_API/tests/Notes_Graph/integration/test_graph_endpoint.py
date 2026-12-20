@@ -678,6 +678,7 @@ def test_graph_rejects_a_window_that_ends_before_it_starts(client_and_db, route)
     )
 
     assert response.status_code == 422, response.text
+    assert "time_start must not be after time_end" in response.text
 
 
 # Bounds whose UTC instant falls outside datetime's range (#3558 review).

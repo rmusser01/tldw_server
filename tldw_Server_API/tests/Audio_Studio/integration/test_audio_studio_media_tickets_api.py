@@ -638,6 +638,7 @@ def test_malformed_ticket_path_is_generic_not_found(client_audio_studio_tickets)
     malformed = client.get("/api/v1/audio-studio/media-tickets/not valid")
 
     assert malformed.status_code == 404  # nosec B101
+    assert malformed.json() == {"detail": "audio_studio_media_ticket_not_found"}
 
 
 def test_unknown_valid_ticket_path_is_generic_not_found(client_audio_studio_tickets) -> None:

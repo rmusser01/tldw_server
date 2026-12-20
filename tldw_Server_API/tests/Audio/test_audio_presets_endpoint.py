@@ -175,6 +175,8 @@ def test_audio_presets_reject_duplicate_and_null_names(preset_client: PresetClie
         json={"name": None},
     )
     assert null_name.status_code == 400
+    stored = client.get("/api/v1/audio/presets").json()["items"]
+    assert [(item["id"], item["name"]) for item in stored] == [(created.json()["id"], "Shared name")]
 
 
 @pytest.mark.integration

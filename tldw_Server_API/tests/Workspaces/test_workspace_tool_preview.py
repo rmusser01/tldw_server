@@ -975,6 +975,7 @@ async def test_unmounted_preview_requires_hub_revision_guard_only_for_candidates
     candidate = json.dumps({"conversation_id": "saved-chat", "candidate_profile_id": live.profile}).encode()
     response = await _serve_http(_http_request(candidate, services=services))
     assert response.status_code == 503
+    assert json.loads(response.body) == {"error": "preview_service_unavailable"}
     baseline = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
     assert baseline.status_code == 200
 
@@ -1024,6 +1025,7 @@ async def test_unmounted_preview_does_not_start_content_read_after_runtime_shutd
     monkeypatch.setattr(chat_db.workspace_store, "preview_storage_ready", unexpected)
     response = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
     assert response.status_code == 503
+    assert json.loads(response.body) == {"error": "preview_service_unavailable"}
 
 
 @pytest.mark.asyncio

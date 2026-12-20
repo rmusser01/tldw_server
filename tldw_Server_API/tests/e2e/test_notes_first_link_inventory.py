@@ -120,6 +120,7 @@ def test_first_link_frontier_keeps_unresolved_accepted_work(harness, registered,
     store = harness.service.store
     envelope = store.insert_envelope(SyncEnvelopeCreate(**_note_envelope(**registered)))
     assert envelope.status == "accepted"
+    assert envelope.server_cursor > 0
     store.mark_envelope_apply_status(envelope.server_cursor, apply_status=apply_status)
     _assert_frontiers(harness, registered, 0 if apply_status == "superseded" else envelope.server_cursor)
 

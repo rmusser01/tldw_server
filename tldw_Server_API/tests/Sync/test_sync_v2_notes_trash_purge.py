@@ -436,6 +436,7 @@ def test_a_device_edit_that_lands_during_a_purge_is_kept_and_the_purge_answers_4
 
     assert purged.status_code == 409, purged.text
     _assert_phone_edit_kept(sync_service, chacha_db, note_id)
+    assert _outbox(chacha_db) == []
 
 
 def test_the_retention_job_skips_a_note_a_device_edits_while_it_is_purged(

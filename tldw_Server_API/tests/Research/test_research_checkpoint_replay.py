@@ -90,7 +90,8 @@ async def test_changed_json_value_type_is_a_different_decision(approval):
         assert accepted.status_code == 200, accepted.text
         before = _canonical_rows(db, jobs, checkpoint)
         changed = await client.post(url, json={"patch_payload": {"stop_criteria": {"min_sources": True}}})
-        assert changed.status_code == 409 and _canonical_rows(db, jobs, checkpoint) == before
+        assert (changed.status_code, changed.json()["detail"]) == (409, "checkpoint_decision_conflict")
+        assert _canonical_rows(db, jobs, checkpoint) == before
 
 
 @pytest.mark.parametrize("same", [False, True])

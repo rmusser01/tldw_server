@@ -264,7 +264,9 @@ def test_production_composition_enforces_the_same_http_pause(enrolled, monkeypat
     service = factory.sync_v2_service_for_user(OWNER)
     client = _sync_client(service, _test_user())
     ledger.location.path.unlink()
-    assert read(client, dataset).status_code == 503
+    response = read(client, dataset)
+    assert response.status_code == 503
+    assert response.json()["detail"]["error_code"] == "notes_purge_recovery_unavailable"
 
 
 def test_registered_default_cannot_remint_a_new_dataset_from_a_prebootstrap_home(enrolled):

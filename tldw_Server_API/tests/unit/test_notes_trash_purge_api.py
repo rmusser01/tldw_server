@@ -350,6 +350,7 @@ def test_api_purge_answers_404_for_an_unknown_note(tmp_path, monkeypatch):
         _set_sync_service(monkeypatch, service)
         resp = client.delete("/api/v1/notes/no-such-note/purge", headers={"expected-version": "1"})
         assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"] == "Note not found"
 
 
 def test_api_purge_keeps_409_for_a_live_note_and_a_stale_version(tmp_path, monkeypatch):
