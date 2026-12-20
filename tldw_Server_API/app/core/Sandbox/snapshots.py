@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
 import tarfile
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -40,6 +42,8 @@ _SNAPSHOTS_NONCRITICAL_EXCEPTIONS = (
 )
 
 _SAFE_SNAPSHOT_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_HASHED_SESSION_DIR = re.compile(r"session_id_[0-9a-f]{32}")
+_HASHED_SNAPSHOT_STEM = re.compile(r"snapshot_id_[0-9a-f]{32}")
 
 
 class SnapshotManager:
@@ -173,13 +177,6 @@ class SnapshotManager:
         raw_snapshot_id = self._raw_storage_component(snapshot_id, label="snapshot_id")
         return self._storage_file(self._legacy_snapshot_dir(session_id), f"{raw_snapshot_id}.meta.json")
 
-    def _existing_metadata_path(self, session_id: str, snapshot_id: str) -> Path:
-        """Return the existing current or legacy metadata path, preferring current."""
-        current = self._metadata_path(session_id, snapshot_id)
-        if current.exists():
-            return current
-        return self._legacy_metadata_path(session_id, snapshot_id)
-
     @staticmethod
     def _validate_tar_member(member: tarfile.TarInfo, extract_root: Path) -> None:
         """Validate a tar archive member before extraction."""
@@ -254,7 +251,7 @@ class SnapshotManager:
 
         Raises:
             ValueError: If the workspace path doesn't exist or isn't a directory.
-            IOError: If there's an error creating the snapshot archive.
+            IOError: If the archive or its metadata could not be published.
         """
         workspace_root = self._resolve_workspace_root(workspace_path, require_existing_dir=True)
         self._validate_workspace_tree_for_copy(workspace_root)
@@ -269,47 +266,35 @@ class SnapshotManager:
         except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as e:
             raise OSError(f"Failed to create snapshot directory: {e}") from e
 
-        # Create the tarball
         try:
-            with tarfile.open(snapshot_path, "w:gz") as tar:
-                # Add workspace contents with relative paths
-                for item_path in workspace_root.iterdir():
-                    self._add_workspace_item_to_tar(tar, item_path, item_path.name)
-        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as e:
-            # Clean up on failure
-            with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
-                snapshot_path.unlink(missing_ok=True)
-            raise OSError(f"Failed to create snapshot archive: {e}") from e
+            with tempfile.TemporaryDirectory(dir=snapshot_dir, prefix=".pending-") as staging:
+                staged_archive = Path(staging) / snapshot_path.name
+                staged_metadata = Path(staging) / metadata_path.name
+                with tarfile.open(staged_archive, "w:gz") as tar:
+                    for item_path in workspace_root.iterdir():
+                        self._add_workspace_item_to_tar(tar, item_path, item_path.name)
 
-        # Get snapshot size
-        try:
-            size_bytes = snapshot_path.stat().st_size
-        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS:
-            size_bytes = 0
+                result = {
+                    "snapshot_id": snapshot_id,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "size_bytes": staged_archive.stat().st_size,
+                }
+                metadata = {**result, "session_id": session_id, "workspace_path": str(workspace_root)}
+                with staged_metadata.open("w", encoding="utf-8") as stream:
+                    json.dump(metadata, stream, indent=2)
 
-        # Create metadata
-        created_at = datetime.now(timezone.utc).isoformat()
-        metadata = {
-            "snapshot_id": snapshot_id,
-            "session_id": session_id,
-            "created_at": created_at,
-            "size_bytes": size_bytes,
-            "workspace_path": str(workspace_root),
-        }
-
-        # Store metadata
-        try:
-            import json
-            with open(metadata_path, "w") as f:
-                json.dump(metadata, f, indent=2)
-        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Failed to write snapshot metadata: {e}")
-
-        return {
-            "snapshot_id": snapshot_id,
-            "created_at": created_at,
-            "size_bytes": size_bytes,
-        }
+                # Commit the archive last. Readers and collectors only consider final archives.
+                if metadata_path.exists() or snapshot_path.exists():
+                    raise FileExistsError("Snapshot already exists")
+                os.replace(staged_metadata, metadata_path)
+                try:
+                    os.replace(staged_archive, snapshot_path)
+                except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS:
+                    metadata_path.unlink(missing_ok=True)
+                    raise
+        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
+            raise OSError(f"Failed to create snapshot: {exc}") from exc
+        return result
 
     def restore_snapshot(
         self, session_id: str, snapshot_id: str, workspace_path: str
@@ -457,30 +442,13 @@ class SnapshotManager:
         """
         snapshots: list[dict] = []
         seen: set[str] = set()
-        import json
 
-        for snapshot_dir in self._snapshot_dirs(session_id):
-            if not snapshot_dir.exists():
-                continue
-            for meta_file in snapshot_dir.glob("*.meta.json"):
-                try:
-                    meta_file = self._storage_file(snapshot_dir, meta_file.name)
-                    with open(meta_file) as f:
-                        metadata = json.load(f)
-                        # Verify the actual archive exists
-                        snapshot_id = metadata.get("snapshot_id")
-                        if snapshot_id and snapshot_id not in seen:
-                            archive_path = self._snapshot_path(session_id, snapshot_id)
-                            if snapshot_dir != self._snapshot_dir(session_id):
-                                archive_path = self._legacy_snapshot_path(session_id, snapshot_id)
-                            if archive_path.exists():
-                                # Update size in case it changed
-                                with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
-                                    metadata["size_bytes"] = archive_path.stat().st_size
-                                snapshots.append(metadata)
-                                seen.add(snapshot_id)
-                except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Failed to read snapshot metadata {meta_file}: {e}")
+        for directory in self._snapshot_dirs(session_id):
+            for metadata, _, _ in self._quota_entries_for_directory(directory):
+                snapshot_id = metadata.get("snapshot_id")
+                if snapshot_id and snapshot_id not in seen and metadata.get("session_id", session_id) == session_id:
+                    snapshots.append(metadata)
+                    seen.add(snapshot_id)
 
         # Sort by created_at, newest first
         snapshots.sort(key=lambda x: x.get("created_at", ""), reverse=True)
@@ -571,23 +539,16 @@ class SnapshotManager:
         Returns:
             Snapshot metadata dictionary or None if not found.
         """
-        metadata_path = self._existing_metadata_path(session_id, snapshot_id)
-        snapshot_path = self._existing_snapshot_path(session_id, snapshot_id)
-
-        if not metadata_path.exists() or not snapshot_path.exists():
-            return None
-
-        try:
-            import json
-            with open(metadata_path) as f:
-                metadata = json.load(f)
-                # Update size
-                with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
-                    metadata["size_bytes"] = snapshot_path.stat().st_size
-                return metadata
-        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Failed to read snapshot metadata: {e}")
-            return None
+        for directory in self._snapshot_dirs(session_id):
+            stem = self._snapshot_stem(directory, snapshot_id)
+            archive = self._storage_file(directory, f"{stem}.tar.gz")
+            sidecar = self._storage_file(directory, f"{stem}.meta.json")
+            if archive.is_file():
+                metadata = self._read_metadata(sidecar)
+                if metadata.get("snapshot_id") == snapshot_id and metadata.get("session_id", session_id) == session_id:
+                    metadata["size_bytes"] = archive.stat().st_size
+                    return metadata
+        return None
 
     def get_total_size(self, session_id: str) -> int:
         """Get the total size of all snapshots for a session.
@@ -598,82 +559,66 @@ class SnapshotManager:
         Returns:
             Total size in bytes.
         """
-        total = 0
-        for snapshot_dir in self._snapshot_dirs(session_id):
-            if not snapshot_dir.exists():
-                continue
-            for archive in snapshot_dir.glob("*.tar.gz"):
-                with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
-                    total += archive.stat().st_size
-
-        return total
+        return sum(
+            metadata["size_bytes"]
+            for directory in self._snapshot_dirs(session_id)
+            for metadata, _, _ in self._quota_entries_for_directory(directory)
+        )
 
     def enforce_quota(
         self, session_id: str, max_snapshots: int = 10, max_size_mb: int = 256
     ) -> list[str]:
-        """Enforce snapshot quotas by deleting old snapshots.
+        """Charge all archives to quota and return only evicted public snapshot IDs."""
+        deleted = self._enforce_quota_for_directories(
+            self._snapshot_dirs(session_id), max_snapshots=max_snapshots, max_size_mb=max_size_mb
+        )
+        return [snapshot_id for snapshot_id in deleted if snapshot_id]
 
-        Deletes oldest snapshots to enforce count and size limits.
+    @classmethod
+    def _snapshot_stem(cls, directory: Path, snapshot_id: str) -> str:
+        """Map a public ID to its archive stem in the current or legacy layout."""
+        if _HASHED_SESSION_DIR.fullmatch(directory.name):
+            return cls._safe_storage_component(snapshot_id, label="snapshot_id")
+        return cls._raw_storage_component(snapshot_id, label="snapshot_id")
 
-        Args:
-            session_id: The session ID to enforce quotas for.
-            max_snapshots: Maximum number of snapshots to keep.
-            max_size_mb: Maximum total size in MB.
+    @classmethod
+    def _read_metadata(cls, sidecar: Path) -> dict:
+        """Return only metadata belonging to this physical pair, or an empty orphan record."""
+        try:
+            with sidecar.open(encoding="utf-8") as stream:
+                metadata = json.load(stream)
+            if not isinstance(metadata["snapshot_id"], str):
+                return {}
+            stem = cls._snapshot_stem(sidecar.parent, metadata["snapshot_id"])
+            if sidecar.name == f"{stem}.meta.json" and isinstance(metadata.get("created_at", ""), str):
+                return metadata
+        except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("Unavailable snapshot metadata {}: {}", sidecar, exc)
+        return {}
 
-        Returns:
-            List of deleted snapshot IDs.
-        """
-        snapshots = self.list_snapshots(session_id)
-        deleted: list[str] = []
-        max_size_bytes = max_size_mb * 1024 * 1024
-
-        # Delete by count (keep newest)
-        while len(snapshots) > max_snapshots:
-            oldest = snapshots[-1]  # List is sorted newest first
-            snap_id = oldest.get("snapshot_id")
-            if snap_id and self.delete_snapshot(session_id, snap_id):
-                snapshots.pop()
-                deleted.append(snap_id)
-            else:
-                break
-
-        # Delete by size (remove oldest until under limit)
-        total_size = sum(s.get("size_bytes", 0) for s in snapshots)
-        while total_size > max_size_bytes and snapshots:
-            oldest = snapshots[-1]
-            snap_id = oldest.get("snapshot_id")
-            snap_size = oldest.get("size_bytes", 0)
-            if snap_id and self.delete_snapshot(session_id, snap_id):
-                snapshots.pop()
-                deleted.append(snap_id)
-                total_size -= snap_size
-            else:
-                break
-
-        return deleted
-
-    @staticmethod
-    def _quota_entries_for_directory(
-        snapshot_dir: Path,
-    ) -> list[tuple[dict, Path, Path]]:
-        """Return quota metadata with paths resolved from one discovered directory."""
-        import json
-
+    @classmethod
+    def _quota_entries_for_directory(cls, snapshot_dir: Path) -> list[tuple[dict, Path, Path]]:
+        """Count final archives even without readable metadata. Never mutate them on read."""
         entries: list[tuple[dict, Path, Path]] = []
-        for metadata_path in snapshot_dir.glob("*.meta.json"):
+        for archive in snapshot_dir.glob("*.tar.gz"):
             try:
-                metadata_path = SnapshotManager._storage_file(snapshot_dir, metadata_path.name)
-                archive_stem = metadata_path.name.removesuffix(".meta.json")
-                archive_path = SnapshotManager._storage_file(snapshot_dir, f"{archive_stem}.tar.gz")
-                if not archive_path.is_file():
+                archive = cls._storage_file(snapshot_dir, archive.name)
+                if not archive.is_file():
                     continue
-                with open(metadata_path) as metadata_file:
-                    metadata = json.load(metadata_file)
-                metadata["size_bytes"] = archive_path.stat().st_size
-                entries.append((metadata, archive_path, metadata_path))
+                stem = archive.name.removesuffix(".tar.gz")
+                sidecar = cls._storage_file(snapshot_dir, f"{stem}.meta.json")
+                metadata = cls._read_metadata(sidecar)
+                if not metadata:
+                    # Unpaired files need a recognizable storage name before quota can evict them.
+                    if _HASHED_SESSION_DIR.fullmatch(snapshot_dir.name):
+                        if not _HASHED_SNAPSHOT_STEM.fullmatch(stem):
+                            continue
+                    elif not stem.startswith("snap-") or not _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(stem):
+                        continue
+                metadata["size_bytes"] = archive.stat().st_size
+                entries.append((metadata, archive, sidecar))
             except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to read snapshot metadata {metadata_path}: {exc}")
-        entries.sort(key=lambda entry: entry[0].get("created_at", ""), reverse=True)
+                logger.debug("Unavailable snapshot archive {}: {}", archive, exc)
         return entries
 
     def _enforce_quota_for_directory(
@@ -684,11 +629,10 @@ class SnapshotManager:
         max_size_mb: int,
     ) -> list[str]:
         """Enforce quotas without re-hashing a discovered session directory name."""
-        return self._enforce_quota_for_directories(
-            [snapshot_dir],
-            max_snapshots=max_snapshots,
-            max_size_mb=max_size_mb,
+        deleted = self._enforce_quota_for_directories(
+            [snapshot_dir], max_snapshots=max_snapshots, max_size_mb=max_size_mb
         )
+        return [snapshot_id for snapshot_id in deleted if snapshot_id]
 
     def _enforce_quota_for_directories(
         self,
@@ -696,51 +640,70 @@ class SnapshotManager:
         *,
         max_snapshots: int,
         max_size_mb: int,
-    ) -> list[str]:
-        """Enforce one logical session quota across current and legacy directories."""
+    ) -> list[str | None]:
+        """Evict unlisted archives first, then oldest pairs. An orphan has no public ID."""
         entries = [
             entry
             for snapshot_dir in snapshot_dirs
             for entry in self._quota_entries_for_directory(snapshot_dir)
         ]
-        entries.sort(key=lambda entry: entry[0].get("created_at", ""), reverse=True)
-        deleted: list[str] = []
-        max_size_bytes = max_size_mb * 1024 * 1024
-
-        def delete_oldest() -> bool:
-            metadata, archive_path, metadata_path = entries[-1]
-            snapshot_id = str(metadata.get("snapshot_id") or "")
+        entries.sort(key=lambda entry: (bool(entry[0].get("snapshot_id")), entry[0].get("created_at", "")))
+        deleted: list[str | None] = []
+        total_size = sum(entry[0]["size_bytes"] for entry in entries)
+        for metadata, archive_path, metadata_path in entries:
+            if len(entries) - len(deleted) <= max_snapshots and total_size <= max_size_mb * 1024 * 1024:
+                break
             try:
                 archive_path.unlink()
             except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(f"Failed to delete snapshot archive {archive_path}: {exc}")
-                return False
+                break
 
-            entries.pop()
+            deleted.append(metadata.get("snapshot_id"))
+            total_size -= metadata["size_bytes"]
             try:
                 metadata_path.unlink(missing_ok=True)
             except _SNAPSHOTS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(f"Failed to delete snapshot metadata {metadata_path}: {exc}")
-            if snapshot_id:
-                deleted.append(snapshot_id)
-            return True
-
-        while len(entries) > max_snapshots:
-            if not delete_oldest():
-                break
-
-        total_size = sum(entry[0].get("size_bytes", 0) for entry in entries)
-        while total_size > max_size_bytes and entries:
-            oldest_size = entries[-1][0].get("size_bytes", 0)
-            if not delete_oldest():
-                break
-            total_size -= oldest_size
 
         for snapshot_dir in snapshot_dirs:
             with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
                 if snapshot_dir.exists() and not any(snapshot_dir.iterdir()):
                     snapshot_dir.rmdir()
         return deleted
+
+    def _quota_groups(self, root: Path) -> list[tuple[str | None, list[Path]]]:
+        """Group by hashed storage name, retaining the raw session lock key when known."""
+        groups: dict[str, list[Path]] = {}
+        raw_ids: dict[str, str] = {}
+        for directory in root.iterdir():
+            if (
+                directory.is_symlink()
+                or not directory.is_dir()
+                or not _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(directory.name)
+            ):
+                continue
+            entries = self._quota_entries_for_directory(directory)
+            if not entries:
+                continue
+            if _HASHED_SESSION_DIR.fullmatch(directory.name):
+                key = directory.name
+                for metadata, _, _ in entries:
+                    raw_id = str(metadata.get("session_id") or "").strip()
+                    if _SAFE_SNAPSHOT_COMPONENT_RE.fullmatch(raw_id) and self._snapshot_dir(raw_id) == directory:
+                        raw_ids[key] = raw_id
+                        break
+            else:
+                # Unknown directories must not become eviction targets solely by containing a tarball.
+                key = self._safe_storage_component(directory.name, label="session_id")
+                if not any(
+                    metadata.get("session_id") == directory.name or archive.name.startswith("snap-")
+                    for metadata, archive, _ in entries
+                ):
+                    continue
+                raw_ids[key] = directory.name
+            groups.setdefault(key, []).append(directory)
+        return [(raw_ids.get(key), directories) for key, directories in groups.items()]
 
     def enforce_quota_all_sessions(
         self,
@@ -760,33 +723,12 @@ class SnapshotManager:
                 "evicted_sessions": 0,
                 "deleted_snapshots": 0,
             }
-        session_directories: dict[str, list[Path]] = {}
         with contextlib.suppress(_SNAPSHOTS_NONCRITICAL_EXCEPTIONS):
-            for session_dir in root.iterdir():
-                if session_dir.is_symlink() or not session_dir.is_dir():
-                    continue
-                resolved_session_dir = session_dir.resolve(strict=False)
-                if resolved_session_dir.parent != root:
-                    continue
-                entries = self._quota_entries_for_directory(resolved_session_dir)
-                raw_session_id = next(
-                    (
-                        str(metadata.get("session_id") or "").strip()
-                        for metadata, _archive_path, _metadata_path in entries
-                        if str(metadata.get("session_id") or "").strip()
-                    ),
-                    "",
-                )
-                if raw_session_id:
-                    session_directories.setdefault(raw_session_id, []).append(
-                        resolved_session_dir
-                    )
-
-            for raw_session_id, snapshot_dirs in session_directories.items():
+            for raw_session_id, snapshot_dirs in self._quota_groups(root):
                 scanned_sessions += 1
                 lock_context = (
                     lock_session(raw_session_id)
-                    if lock_session is not None
+                    if lock_session is not None and raw_session_id is not None
                     else contextlib.nullcontext()
                 )
                 with lock_context:

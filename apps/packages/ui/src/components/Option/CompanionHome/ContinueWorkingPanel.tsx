@@ -272,7 +272,7 @@ export function ContinueWorkingPanel({
     activeTab === "chats"
       ? { to: "/chat", label: "Open Chat workspace →" }
       : activeTab === "reading"
-        ? { to: "/collections", label: "Open Reading List →" }
+        ? { to: "/collections", label: "Open Reading Lists →" }
         : activeTab === "notes"
           ? { to: "/notes", label: "Open Notes →" }
           : activeTab === "goals"

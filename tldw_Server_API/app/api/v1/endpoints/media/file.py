@@ -4,14 +4,13 @@
 from __future__ import annotations
 
 import base64
-from builtins import anext
-from collections.abc import AsyncIterator
 import hashlib
 import hmac
 import json
-import os
 import time
-from typing import Any
+from builtins import anext
+from collections.abc import AsyncIterator
+from typing import Any, Literal
 from urllib.parse import quote
 
 import anyio
@@ -24,6 +23,7 @@ import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+from tldw_Server_API.app.core.config_sections.auth import jwt_secret_key_env, single_user_api_key_env
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 router = APIRouter(tags=["Media Files"])
@@ -58,7 +58,7 @@ def _resolve_authenticated_user_id(current_user: User) -> int:
     raw_id = getattr(current_user, "id_int", None)
     if raw_id is None:
         raw_id = getattr(current_user, "id", None)
-    if isinstance(raw_id, bool):
+    if raw_id is None or isinstance(raw_id, bool):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user identity is invalid",
@@ -88,21 +88,21 @@ def _get_stream_token_secret() -> bytes:
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
 
         auth_settings = get_auth_settings()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("Auth settings unavailable when resolving stream token secret: {}", type(exc).__name__)
         auth_settings = None
 
     candidates: tuple[Any, ...] = (
         getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
-        os.getenv("JWT_SECRET_KEY"),
+        jwt_secret_key_env(),
         getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
-        os.getenv("SINGLE_USER_API_KEY"),
+        single_user_api_key_env(),
     )
     for configured in candidates:
         if isinstance(configured, str):
             stripped = configured.strip()
             if stripped and stripped.lower() not in _INSECURE_SECRET_PLACEHOLDERS:
-                return hashlib.sha256(f"media-stream:{stripped}".encode("utf-8")).digest()
+                return hashlib.sha256(f"media-stream:{stripped}".encode()).digest()
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Media stream signing secret is not configured",
@@ -286,7 +286,7 @@ async def _file_response(
             is_inline_mime = mime == "application/pdf" or (
                 allow_inline_media and (mime.startswith("audio/") or mime.startswith("video/"))
             )
-            disposition = "inline" if head or is_inline_mime else "attachment"
+            disposition: Literal["inline", "attachment"] = "inline" if head or is_inline_mime else "attachment"
             headers = {
                 "Content-Disposition": content_disposition(disposition, filename),
                 "Cache-Control": "private, max-age=3600",

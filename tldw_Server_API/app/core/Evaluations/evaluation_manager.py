@@ -46,6 +46,49 @@ from tldw_Server_API.app.core.testing import is_production_like_env
 _SQLITE_BUSY_TIMEOUT_MS = 10_000
 
 
+def _parse_metric_reply(response: str, *, require_grade: bool) -> tuple[float | None, str]:
+    """Require a complete judge field, not a rubric example or a different output format."""
+    if not isinstance(response, str):
+        return None, ""
+    if require_grade:
+        grade = re.search(
+            r"\bGRADE[*_\t ]*:[*_\t \[]*(correct|incorrect|not[_ ]attempted)[\t *_\]]*(?=\r?$|EXPLANATION[ \t]*:)",
+            response, re.MULTILINE | re.IGNORECASE,
+        )
+        return (float(grade[1].lower() == "correct"), response.strip()) if grade else (None, "")
+
+    if response.lstrip().startswith(("{", "[")):
+        try:
+            json.loads(response)
+        except (ValueError, RecursionError):
+            if response.lstrip().startswith("{"):
+                return None, ""
+        else:
+            return parse_benchmark_reply(response, scale_max=10)
+
+    # Keep the shared parser's scale and denominator checks, but only feed it
+    # complete fields. A judge may echo "Score is 10 for a correct answer".
+    number = r"(?:\d+(?:\.\d+)?|\.\d+)"
+    scale = rf"[ \t]*(?:/|out[ \t]+of)[ \t]*{number}"
+    end = r"[ \t*_.]*(?=\r?$|EXPLANATION[ \t]*:)"
+    for pattern in (
+        rf"\b(?:score|rating)[*_\t ]*(?::|=|\bis\b)[*_\t ]*{number}[*_]*(?:{scale})?(?:[ \t]+points?)?{end}",
+        rf"^[ \t]*{number}{scale}[ \t]+points?{end}",
+        rf"^[ \t]*{number}(?:{scale})?[ \t]*\r?$",
+    ):
+        field = re.search(pattern, response, re.MULTILINE | re.IGNORECASE)
+        if field:
+            score, _ = parse_benchmark_reply(field[0].strip(), scale_max=10)
+            explanation = response
+            if "\n" in response:
+                explanation = "\n".join(
+                    line for line in response.split("\n")
+                    if not re.fullmatch(r"\s*\d+(?:\.\d+)?\s*(?:/\s*10)?\s*", line)
+                )
+            return score, explanation.strip()
+    return None, ""
+
+
 class EvaluationManager:
     """Manages evaluation operations and persistence."""
 
@@ -79,7 +122,8 @@ class EvaluationManager:
     @cached_property
     def config(self) -> ConfigParser:
         """Load storage configuration on first access for a deferred manager."""
-        return load_comprehensive_config()
+        config: ConfigParser = load_comprehensive_config()
+        return config
 
     @cached_property
     def db_path(self) -> Path:
@@ -588,6 +632,8 @@ class EvaluationManager:
         provider_credentials: Any = None,
         *,
         model: Optional[str] = None,
+        model_override: Optional[str] = None,
+        require_grade: bool = False,
     ) -> dict[str, Any]:
         """Evaluate using custom metric definition.
 
@@ -595,7 +641,9 @@ class EvaluationManager:
         run on the key of ``provider_credentials`` when it is given (the user's own key; TASK-15426), else on
         ``api_key`` or the server's. ``score`` is None when the item has no score (its model or judge call failed,
         or the reply held none): the callers count it unscored, in no average (TASK-15485).
+        SimpleQA declares require_grade to use categorical instead of numeric output.
         """
+        effective_model = model if model is not None else model_override
         runtime_input_data = dict(input_data)
         response_keys = self._model_response_keys(runtime_input_data)
         if response_keys:
@@ -604,7 +652,7 @@ class EvaluationManager:
                 api_name=api_name,
                 api_key=api_key,
                 provider_credentials=provider_credentials,
-                model=model,
+                model=effective_model,
             )
             try:
                 model_response = await model_call
@@ -632,7 +680,9 @@ class EvaluationManager:
 
         # Add scoring criteria to prompt
         criteria_text = "\n".join([f"- {k}: {v}" for k, v in scoring_criteria.items()])
-        full_prompt = f"{formatted_prompt}\n\nScoring Criteria:\n{criteria_text}\n\nProvide a score from 1-10 and explanation."
+        full_prompt = f"{formatted_prompt}\n\nScoring Criteria:\n{criteria_text}"
+        if not require_grade:
+            full_prompt += "\n\nProvide a score from 1-10 and explanation."
 
         try:
             # Get evaluation from LLM
@@ -646,7 +696,7 @@ class EvaluationManager:
                 system_message="You are an expert evaluator. Provide scores and detailed explanations.",
                 input_is_literal_text=True,
                 provider_credentials=provider_credentials,
-                model_override=model,
+                model_override=effective_model,
                 llm_surface="internal.eval_judge",  # exempt: moderating the judge would change the scores
             )
 
@@ -656,7 +706,7 @@ class EvaluationManager:
                 logger.error("Custom metric judge returned an error")
                 return {"metric_name": metric_name, "score": None, "explanation": response, "raw_output": None}
 
-            score, explanation = parse_benchmark_reply(response, scale_max=10, asks_grade="GRADE:" in evaluation_prompt)
+            score, explanation = _parse_metric_reply(response, require_grade=require_grade)
             if score is None:
                 return {
                     "metric_name": metric_name,
@@ -693,10 +743,15 @@ class EvaluationManager:
         if question:
             choices = visible.get("choices")
             if choices:
+                choice_instruction = (
+                    "Choose the answer letter and briefly explain your reasoning."
+                    if visible.get("require_reasoning") is True
+                    else "Answer the question directly."
+                )
                 return (
                     f"Question:\n{question}\n\n"
                     f"Choices:\n{choices}\n\n"
-                    "Answer the question directly."
+                    f"{choice_instruction}"
                 )
             return str(question)
 
