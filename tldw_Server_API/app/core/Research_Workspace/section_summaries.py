@@ -355,9 +355,15 @@ _LINKED_SCOPE = re.compile(
 
 _COMPARISON = re.compile(r"\b(?:compare|contrast|differ(?:s|ences?|ed)?|versus|vs|similarities)\b", re.I)
 _EXPLICIT_DETAIL = re.compile(
-    r"\b(?:words?|sentences?|paragraphs?|pages?|characters?|bullets?|tokens?|lists?|as a table|"
+    r"\b(?:words?|sentences?|paragraphs?|pages?|characters?|bullets?|tokens?|lists?|listing|(?:as|in) a table|"
+    r"every|all (?:roles|duties|steps|responsibilities|items|differences)|"
     r"details?|detailed|exhaustive\w*|comprehensive\w*|thorough\w*|in[- ]depth|step by step)\b", re.I,
 )
+
+
+def _concise_comparison(instruction: str) -> bool:
+    """Respect explicit length, format and exhaustive requests before applying a default."""
+    return bool(_COMPARISON.search(instruction) and not _EXPLICIT_DETAIL.search(instruction))
 
 
 def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> str:
@@ -394,6 +400,12 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
         "Group related actions in one cited sentence only with the same actor, the same support and "
         "the same conditions. Keep separate verbs and objects. These pointers are not evidence."
     )
+    if _concise_comparison(instruction):
+        checks.append(
+            "Count the prose across the selected rows once. If over 150 words, shorten the rows "
+            "before returning them. Keep each requested mechanism, qualification and citation. "
+            "Do not reproduce the private checklist or give an inventory of supporting examples."
+        )
     return "\n\n" + "\n".join(checks)
 
 
@@ -466,11 +478,15 @@ def build_section_extraction_prompt(
             "Use verified headings only to identify contributors. Never infer a position from a title. "
             + coverage
         )
-        if _COMPARISON.search(instruction) and not _EXPLICIT_DETAIL.search(instruction):
+        concise_comparison = _concise_comparison(instruction)
+        if concise_comparison:
             task += (
-                "Aim for one short paragraph per side, about 150 words total unless more is needed for "
-                "the requested facts. Select the actions that explain the contrast. Give shared context "
-                "once. Omit incidental duties and repeated conclusions. "
+                "Before writing, budget the evidence rows for one short paragraph per side. "
+                "Use about 150 prose words total across both sides. Aim for two or three compact "
+                "sentences per side. Start with the decisive contrast. Retain every requested fact "
+                "and qualification. Select only actions that explain the contrast. State shared "
+                "context once. Compress long lists of examples into the specific mechanism they "
+                "illustrate. Drop background and restatements before copying rows into the summary. "
             )
         if re.search(r"\b(?:compare|contrast|agree|disagree|agreement|difference|differ|alternative)\b"
                      r"|(?:^|:\s*|\band\s+)(?:do|does|did|is|are|can|has|have)\b", instruction, re.I):
@@ -482,11 +498,17 @@ def build_section_extraction_prompt(
                 "not show which actually occurred. Keep each side's diagnosis and remedy distinct. "
             )
         if re.search(r"\b(?:how|reorgani[sz]\w*|roles?|responsibilities)\b", instruction, re.I):
-            task += (
-                "Explain the mechanism. When roles are involved, include all linked responsibilities "
-                "and how separation, oversight or coordination between them works. Preserve the "
-                "specific class of actions each duty covers. "
-            )
+            if concise_comparison:
+                task += (
+                    "Explain how each side achieves the requested outcome, who controls each step "
+                    "and where their responsibilities differ. Exclude duties unrelated to that outcome. "
+                )
+            else:
+                task += (
+                    "Explain the mechanism. When roles are involved, include all linked responsibilities "
+                    "and how separation, oversight or coordination between them works. Preserve the "
+                    "specific class of actions each duty covers. "
+                )
     else:
         task = _REFERENCE_ATTRIBUTION_INSTRUCTION + "\n" + _FAITHFULNESS_INSTRUCTION + "\n" + (
             'Return {"summary":"factual summary", "evidence":[{"claim":"major supported point",'

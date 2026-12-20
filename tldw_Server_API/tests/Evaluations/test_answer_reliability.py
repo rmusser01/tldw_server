@@ -209,3 +209,25 @@ def test_comparison_budget_is_a_default_and_actions_are_checked_privately(detail
     assert "same actor" in prompt and "same support" in prompt
     assert "each independent action its own cited sentence" not in prompt
     assert "one row per actor per independent action" in prompt
+
+
+@pytest.mark.parametrize("detail", ["", " in detail", " in 300 words", " in a table", " listing every duty"])
+def test_short_comparisons_budget_the_evidence_before_writing(detail):
+    question = "Compare how the registrar and bursar handle refunds" + detail + "."
+    source = "The registrar must validate enrollment. The bursar must authorize the refund."
+    prompt, _ = build_section_extraction_prompt("Refunds", question, source, focused_qa=True)
+    assert ("budget the evidence rows" in prompt) == (not detail)
+    if not detail:
+        assert "include all linked responsibilities" not in prompt
+        assert "each side" in prompt and "mechanism" in prompt
+        assert "every requested" in prompt
+
+
+@pytest.mark.parametrize("scope", ["", " covering all responsibilities", " in five bullet points"])
+def test_comparison_coverage_rechecks_brevity_unless_the_reader_sets_scope(scope):
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    passages = [{"id": "P2", "text": "Both teams must certify purchases. They must also return receipts."}]
+    closing = focused_coverage_check("Compare the teams" + scope + ".", passages)
+    assert "P2" in closing
+    assert ("150 words" in closing) == (not scope)

@@ -574,6 +574,44 @@ def _paragraph_neighbors(
     return start, end
 
 
+def _summary_neighbors(
+    content: str, start: int, end: int, lower: int, upper: int, pages: list[dict[str, Any]],
+    kind: str, query: str, terms: set[str], budget: int,
+) -> tuple[int, int]:
+    """Keep a named short list or the first relevant sentence after a narrative hit."""
+    if budget <= 0:
+        return start, end
+    page = next((p for p in pages if p["start_char"] <= start < end <= p["end_char"]), None)
+    if not page:
+        return start, end
+    if kind == "list":
+        if lower < page["start_char"] or upper > page["end_char"] or upper - lower > 1600:
+            return start, end
+        if start - lower + upper - end > budget:
+            return start, end
+        heading = _SECTION_HEADING.match(content, lower, start)
+        if not heading or _SECTION_HEADING.search(content, heading.end(), upper):
+            return start, end
+        title = heading[0].strip("#* \t")
+        if len(title.split()) < 2 or not re.search(r"(?<!\w)" + re.escape(title) + r"(?!\w)", query, re.I):
+            return start, end
+        section = content[lower:upper].rstrip()
+        if "|" in section or not section.endswith((".", "!", "?")):
+            return start, end
+        return lower, max(end, lower + len(section))
+
+    # A long paragraph can begin with the requested measurement. Require a real
+    # sentence boundary in the source, never one created by the character cap.
+    if not content.startswith("\n\n", end):
+        return start, end
+    ceiling = min(page["end_char"], upper, end + budget, end + 640)
+    sentence = re.match(r"""[A-Z][^|\n]{1,637}?[.!?]["'”’)]*(?= [A-Z]|\n\n|\Z)""", content[end + 2:ceiling + 2])
+    if (sentence and end + 2 + sentence.end() <= ceiling
+            and len(_context_terms(sentence[0]) & terms) >= 2):
+        return start, end + 2 + sentence.end()
+    return start, end
+
+
 def _comparison_terms(query: str) -> set[str]:
     if not re.search(r"\b(?:compare|contrast|agree|disagree|differ|versus|both)\b", query, re.I):
         return set()
@@ -667,6 +705,9 @@ async def expand_media_context(
         incorporated = set()
         terms = _comparison_terms(query) if finish_pdf_sentences else set()
         neighbors_terms = _context_terms(query) if finish_pdf_sentences else set()
+        summary = finish_pdf_sentences and len(query) <= 2000 and re.search(
+            r"\b(?:summari[sz]e|summary|overview|summari[sz]ing)\b", query, re.I,
+        )
         neighbor_budget = 3200
         table_targets: list[tuple[int, int]] = []
         remaining = 3200
@@ -824,6 +865,16 @@ async def expand_media_context(
                             content, start, expanded_end, section_start, page_map, terms, neighbor_budget,
                         )
                         neighbor_budget -= start - expanded_start
+                if (summary and verify_locations and not enable_parent_expansion and not include_sibling_chunks
+                        and owner_metadata["type"] == "pdf" and metadata.get("chunk_type") in ("text", "list")
+                        and section_start is not None and section_end is not None
+                        and 0 <= section_start <= expanded_start < expanded_end <= section_end <= len(content)):
+                    earlier, later = _summary_neighbors(
+                        content, expanded_start, expanded_end, section_start, section_end, page_map,
+                        metadata["chunk_type"], query, neighbors_terms, neighbor_budget,
+                    )
+                    neighbor_budget -= expanded_start - earlier + later - expanded_end
+                    expanded_start, expanded_end = earlier, later
                 spans = page_spans_for_range(page_map, expanded_start, expanded_end)
                 cleaned.update(start_char=expanded_start, end_char=expanded_end)
                 if spans:

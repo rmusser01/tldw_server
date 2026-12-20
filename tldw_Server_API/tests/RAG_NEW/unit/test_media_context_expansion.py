@@ -1003,3 +1003,72 @@ async def test_long_named_table_keeps_caption_and_requested_endnotes_as_bounded_
     if slots > 1:
         assert hits[0].content.endswith("|") and hits[1].content.startswith("|")
         assert hits[1].content.endswith(tail) and hits[1].start_char > hits[0].end_char
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["recover", "other", "boundary", "nested", "long", "lookup"])
+async def test_summary_restores_a_named_list_containing_a_ranked_bullet(case):
+    """A hit on a middle item should retain the rest of the requested short list."""
+    title = "## **Dispatch options**"
+    prefix = "## Other\n\n" if case == "nested" else ""
+    pad = "a" * 1900 if case == "long" else ""
+    section = f"{title}\n\n{prefix}- Use a courier.\n\n- Send by rail.\n\n- Collect {pad}at the depot."
+    text = "Before.\n\n" + section + "\n\n## Next\n\n- Do not include." + " " * 3000
+    start = text.index("- Send")
+    end = text.index("\n\n", start)
+    db = OwnedParentReader(text)
+    if case == "boundary":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = end
+    question = "Summarize the dispatch options in 80 words."
+    if case == "other":
+        question = "Summarize the finance options."
+    if case == "lookup":
+        question = "Which dispatch options mention rail?"
+    doc = seed(text, start, end, chunk_type="list", section_start=text.index(title),
+               section_end=text.index("## Next"))
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=question)
+    hit, = hits
+    assert hit.content == (section if case == "recover" else text[start:end])
+    assert text[hit.start_char:hit.end_char] == hit.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["recover", "page", "section", "unrelated", "heading", "table", "lookup"])
+async def test_summary_reads_a_matching_followup_sentence_without_crossing_boundaries(case):
+    lead = "The expedition reached the harbor."
+    detail = "The expedition entered the harbor at 5 knots (Fig. 8)."
+    if case == "unrelated":
+        detail = "The ferry usually runs twice daily."
+    if case == "heading":
+        detail = "## Expedition harbor schedule."
+    if case == "table":
+        detail = "|Expedition|harbor|speed|."
+    text = lead + "\n\n" + detail + " More details" * 150 + ".\n\n" + " " * 2800
+    db = OwnedParentReader(text)
+    if case == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = len(lead) + 22
+    limit = len(lead) + 24 if case == "section" else len(text)
+    doc = seed(text, 0, len(lead), chunk_type="text", section_start=0, section_end=limit)
+    query = ("Locate" if case == "lookup" else "Summarize") + " the expedition's harbor arrival and speed."
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=query)
+    hit, = hits
+    assert hit.content == (lead + "\n\n" + detail if case == "recover" else lead)
+    assert text[hit.start_char:hit.end_char] == hit.content
+
+
+@given(budget=st.integers(min_value=0, max_value=130))
+def test_summary_expansion_spends_only_available_characters_on_a_complete_unit(budget):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _summary_neighbors
+
+    text = "## Permit rules\n\n- Pay fees.\n\n- File forms.\n\nPermit rules require a receipt."
+    pages = [{"start_char": 0, "end_char": len(text)}]
+    start = text.index("- File")
+    end = text.index("\n\nPermit")
+    for kind in ("list", "text"):
+        left, right = _summary_neighbors(text, start, end, 0, len(text), pages, kind,
+                                         "Summarize permit rules", {"permit", "rules"}, budget)
+        assert 0 <= left <= start < end <= right <= len(text)
+        assert start - left + right - end <= budget
+        assert left in (0, start) and right in (end, len(text))
