@@ -11377,11 +11377,12 @@ class CharactersRAGDB:
         normalized_status = self._normalize_wordcloud_status(status)
         options_json = self._serialize_json_payload(options, "Wordcloud options")
         now = self._get_current_utc_timestamp_iso()
+        owner_sql, owner_params = self.ctx.owner_filter(self.client_id, table="writing_wordclouds")
         query = (
             "INSERT INTO writing_wordclouds "
             "(id, status, options_json, input_chars, created_at, last_modified, client_id) "
             "SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
-            "(SELECT 1 FROM writing_wordclouds WHERE client_id = ? AND id = ?) "
+            f"(SELECT 1 FROM writing_wordclouds WHERE id = ?{owner_sql}) "  # nosec B608 - static owner filter
             "ON CONFLICT(id) DO NOTHING"
         )
         params = (
@@ -11392,8 +11393,8 @@ class CharactersRAGDB:
             now,
             now,
             self.client_id,
-            self.client_id,
             str(wordcloud_id),
+            *owner_params,
         )
         try:
             cursor = self.execute_query(query, params, commit=True)
@@ -11411,8 +11412,9 @@ class CharactersRAGDB:
         """
         if not wordcloud_id or not str(wordcloud_id).strip():
             raise InputError("Wordcloud ID cannot be empty.")  # noqa: TRY003
-        query = "SELECT * FROM writing_wordclouds WHERE client_id = ? AND id IN (?, ?)"
-        keys = (self.client_id, self.writing_store.wordcloud_storage_id(str(wordcloud_id)), str(wordcloud_id))
+        owner_sql, owner_params = self.ctx.owner_filter(self.client_id, table="writing_wordclouds")
+        query = f"SELECT * FROM writing_wordclouds WHERE id IN (?, ?){owner_sql}"  # nosec B608 - static owner filter
+        keys = (self.writing_store.wordcloud_storage_id(str(wordcloud_id)), str(wordcloud_id), *owner_params)
         try:
             cursor = self.execute_query(query, keys, read_only=True)
             row = cursor.fetchone()
@@ -11458,11 +11460,12 @@ class CharactersRAGDB:
             params.append(value)
         if not fields_sql:
             raise InputError("No valid fields provided for wordcloud update.")  # noqa: TRY003
+        owner_sql, owner_params = self.ctx.owner_filter(self.client_id, table="writing_wordclouds")
         fields_sql.append("last_modified = ?")
         params.extend(
-            [now, self.client_id, self.writing_store.wordcloud_storage_id(str(wordcloud_id)), str(wordcloud_id)]
+            [now, self.writing_store.wordcloud_storage_id(str(wordcloud_id)), str(wordcloud_id), *owner_params]
         )
-        query = f"UPDATE writing_wordclouds SET {', '.join(fields_sql)} WHERE client_id = ? AND id IN (?, ?)"  # nosec B608
+        query = f"UPDATE writing_wordclouds SET {', '.join(fields_sql)} WHERE id IN (?, ?){owner_sql}"  # nosec B608
         if expected_modified is not None:
             query += " AND status = ? AND last_modified = ?"
             params.extend(["queued" if update_data["status"] == "running" else "running", expected_modified])
