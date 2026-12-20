@@ -58,7 +58,6 @@ RAG_EVALUATION_CALL_TIMEOUT_SECONDS = 60.0
 # Safe import of embeddings helpers to avoid heavy deps during app import
 try:
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        OpenAIModelCfg,
         get_embedding_config,
     )
     _RAG_EMBEDDINGS_AVAILABLE = True
@@ -66,20 +65,12 @@ except ImportError:
     _RAG_EMBEDDINGS_AVAILABLE = False
     def get_embedding_config():  # type: ignore[misc]
         return {"embedding_config": {"default_model_id": ""}}
-    class _FallbackOpenAIModelCfg(dict):
-        """Lightweight stand-in when full embeddings stack is unavailable."""
-
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs)
-            for key, value in kwargs.items():
-                setattr(self, key, value)
-
-    OpenAIModelCfg = _FallbackOpenAIModelCfg  # type: ignore[assignment]
 
 from tldw_Server_API.app.core.Claims_Extraction.claims_engine import ClaimsEngine
 from tldw_Server_API.app.core.Embeddings.provider_resolution import _embedding_model_spec_from_config
 from tldw_Server_API.app.core.Evaluations.circuit_breaker import CircuitOpenError, llm_circuit_breaker
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
@@ -181,6 +172,8 @@ class RAGEvaluator:
         embedding_model: Optional[str] = "text-embedding-3-small",
         api_key: Optional[str] = None,
         *,
+        judge_provider: Optional[str] = None,
+        embedding_api_key: Optional[str] = None,
         app_config: Optional[dict[str, Any]] = None,
         credentials_resolved: bool = False,
         provider_credentials: ProviderCallCredentials | None = None,
@@ -191,8 +184,11 @@ class RAGEvaluator:
         Args:
             embedding_provider: Provider for embeddings (openai, huggingface, cohere)
             embedding_model: Model to use for embeddings
-            api_key: Optional API key for the embedding provider
-            app_config: Provider configuration captured with the API key
+            api_key: Judge key. Legacy unbound OpenAI calls may also use it for
+                OpenAI similarity only after the judge provider is known.
+            judge_provider: Bind this evaluator to a specific judge provider.
+            embedding_api_key: Independent OpenAI embedding key for probes and scoring.
+            app_config: Judge configuration captured with the API key
             credentials_resolved: Whether the key/config snapshot is authoritative
         """
         self.embedding_provider = embedding_provider
@@ -204,9 +200,22 @@ class RAGEvaluator:
             or credentials_resolved
         )
         self.provider_credentials = provider_credentials
+        handle_provider = canonical_provider_name(getattr(provider_credentials, "provider", ""))
+        self.judge_provider = canonical_provider_name(judge_provider or handle_provider)
+        if handle_provider and self.judge_provider != handle_provider:
+            raise ValueError("Judge credential does not match the selected provider")
+        if embedding_api_key and embedding_provider != "openai":
+            raise ValueError("An explicit embedding key requires the OpenAI embedding provider")
+        self.embedding_api_key = embedding_api_key or None
 
-        # If either provider or model is not specified (None/empty), treat embeddings as disabled.
-        self._embeddings_enabled = bool(self.embedding_provider and self.embedding_model and _RAG_EMBEDDINGS_AVAILABLE)
+        # A judge snapshot is never an implicit grant to use embeddings.
+        inherit_embeddings = not self.credentials_resolved and app_config is None
+        self._embeddings_enabled = bool(
+            self.embedding_provider
+            and self.embedding_model
+            and _RAG_EMBEDDINGS_AVAILABLE
+            and (inherit_embeddings or self.embedding_api_key)
+        )
         if not self._embeddings_enabled:
             # Minimal config stub to avoid downstream KeyErrors when referenced
             self.embedding_config = {"embedding_config": {"default_model_id": ""}}
@@ -215,49 +224,11 @@ class RAGEvaluator:
             logger.info("RAG evaluator initialized without embeddings (disabled by configuration)")
         else:
             # Get embedding configuration
-            self.embedding_config = self._setup_embedding_config()
+            self.embedding_config = get_embedding_config()
 
             # Lazy check - don't test embeddings on init, only when first used
             self._embedding_available = None  # Will be set on first use
             logger.info(f"RAG evaluator initialized with {embedding_provider}/{embedding_model} configuration")
-
-    def _setup_embedding_config(self) -> dict[str, Any]:
-        """Setup embedding configuration."""
-        config = get_embedding_config()
-
-        # Override model if specified
-        if self.embedding_model:
-            config["embedding_config"]["default_model_id"] = self.embedding_model
-
-        # Add/override API key if provided - ensure target model has correct key
-        if self.api_key and self.embedding_provider == "openai":
-            models = config["embedding_config"].setdefault("models", {})
-            existing = models.get(self.embedding_model)
-            try:
-                if existing is not None:
-                    existing.api_key = self.api_key
-                else:
-                    models[self.embedding_model] = OpenAIModelCfg(
-                        provider=self.embedding_provider,
-                        model_name_or_path=self.embedding_model,
-                        api_key=self.api_key
-                    )
-            except _RAG_EVAL_NONCRITICAL_EXCEPTIONS:
-                models[self.embedding_model] = OpenAIModelCfg(
-                    provider=self.embedding_provider,
-                    model_name_or_path=self.embedding_model,
-                    api_key=self.api_key
-                )
-
-            # Ensure batch embedding call can discover the API key: provide openai_api section
-            # get_openai_embeddings_batch reads app_config['openai_api']['api_key']
-            try:
-                oa = config.setdefault("openai_api", {})
-                oa.setdefault("api_key", self.api_key)
-            except _RAG_EVAL_NONCRITICAL_EXCEPTIONS:
-                pass
-
-        return config
 
     @property
     def embedding_available(self) -> bool:
@@ -276,26 +247,33 @@ class RAGEvaluator:
         self._embeddings_enabled = bool(value and self.embedding_provider and self.embedding_model and _RAG_EMBEDDINGS_AVAILABLE)
         self._embedding_available = self._embeddings_enabled
 
-    def _require_configured_embedding_model(self) -> None:
-        """Embed only a model ``[Embeddings]`` configures for this provider, so an unconfigured default never runs on
-        the server's key (I5, as K's ``embedding_call_target``). The lookup can match another provider's key by
-        suffix, so the spec's provider must be the evaluator's too (N8).
+    def _embedding_key(self, api_name: str | None = None) -> Optional[str]:
+        """Resolve only the key for this embedding call, keeping model settings read-only.
+
+        A legacy raw OpenAI key configures its own model. With no explicit embedding
+        key a cold probe has no judge identity, so it must use server configuration.
+        The runtime still applies its provider allowlist to explicit keys.
         """
+        if self.embedding_provider == "openai":
+            if self.embedding_api_key:
+                return self.embedding_api_key
+            if (
+                self.api_key and not self.credentials_resolved and self.app_config is None
+                and not self.judge_provider and canonical_provider_name(api_name or "") == "openai"
+            ):
+                return self.api_key
+        # Server credentials require a configured model from the same provider.
+        # The lookup may match a different provider by model suffix.
         spec = _embedding_model_spec_from_config(self.embedding_config, self.embedding_model)
         provider = spec.get("provider") if isinstance(spec, dict) else getattr(spec, "provider", None)
         if spec is None or str(provider or "").strip().lower() != str(self.embedding_provider or "").strip().lower():
             raise ValueError("The selected embedding model is not configured")
+        return None
 
-    def _embedding_key(self) -> Optional[str]:
-        """Only an openai evaluator's own key goes to the runtime, and a call with it bypasses the shared cache."""
-        return self.api_key if self.embedding_provider == "openai" and self.api_key else None
-
-    async def _embed_pair(self, response: str, ground_truth: str) -> list[list[float]]:
+    async def _embed_pair(self, response: str, ground_truth: str, key: Optional[str]) -> list[list[float]]:
         """Embed both texts through the runtime in this async frame; any non-refusal runtime error is a RuntimeError."""
         from tldw_Server_API.app.core.Embeddings import provider_runtime
 
-        self._require_configured_embedding_model()
-        key = self._embedding_key()
         try:
             return await provider_runtime.create_embeddings_batch_async(
                 [response, ground_truth],
@@ -314,7 +292,6 @@ class RAGEvaluator:
         from tldw_Server_API.app.core.Embeddings import provider_runtime
 
         try:
-            self._require_configured_embedding_model()
             key = self._embedding_key()
             result = provider_runtime.create_embeddings_batch_blocking(
                 ["test"],
@@ -356,6 +333,8 @@ class RAGEvaluator:
         Returns:
             Evaluation results with metrics and suggestions
         """
+        if self.judge_provider and canonical_provider_name(api_name) != self.judge_provider:
+            raise ValueError("Judge credential does not match the selected provider")
         caller_provided_metrics = metrics is not None
         if metrics is None:
             metrics = ["relevance", "faithfulness", "answer_similarity", "context_relevance"]
@@ -732,6 +711,7 @@ class RAGEvaluator:
 
     async def _evaluate_answer_similarity(self, response: str, ground_truth: str, api_name: str = "openai", model: Optional[str] = None) -> tuple:
         """Evaluate similarity between response and ground truth"""
+        key = None
         if self._embeddings_enabled:
             def compare(vectors: list[list[float]]) -> float:
                 # Import numerical dependencies and compute the similarity in the worker.
@@ -754,7 +734,8 @@ class RAGEvaluator:
                 return similarity
 
             try:
-                vectors = await self._embed_pair(response, ground_truth)
+                key = self._embedding_key(api_name)
+                vectors = await self._embed_pair(response, ground_truth, key)
                 similarity = await await_bounded_sync_call(
                     partial(compare, vectors),
                     pool=SYNC_ADAPTER_CALL_POOL,
@@ -792,7 +773,7 @@ class RAGEvaluator:
                     type(e).__name__,
                 )
                 # Only synthesize embeddings in TEST_MODE when an API key was explicitly provided
-                if is_test_mode() and self.api_key and (self.embedding_provider == "openai"):
+                if is_test_mode() and key:
                     import hashlib
 
                     from sklearn.metrics.pairwise import cosine_similarity
@@ -819,9 +800,9 @@ class RAGEvaluator:
                         "explanation": "Synthetic embedding similarity (TEST_MODE)",
                         "method": "embeddings"
                     })
-        # If embeddings are not available at all but we have api_key in TEST_MODE, synthesize
+        # Allow the existing test substitute only for a missing backend, never a disabled model.
         else:
-            if is_test_mode() and self.api_key and (self.embedding_provider == "openai"):
+            if is_test_mode() and self.embedding_api_key and self.embedding_model and not _RAG_EMBEDDINGS_AVAILABLE:
                 import hashlib
 
                 from sklearn.metrics.pairwise import cosine_similarity

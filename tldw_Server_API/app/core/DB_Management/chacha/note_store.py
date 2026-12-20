@@ -3373,6 +3373,16 @@ class NoteStore:
             logger.error("note_trash_failed")
             raise
 
+    def _delete_note_row(self, conn: Any, note_id: str, version: int) -> None:
+        """Roll back dependent cleanup if the locked note could not be removed."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"DELETE FROM notes WHERE id = ? AND version = ?{owner_clause}",  # nosec B608 - fixed owner filter
+            (note_id, version) + owner_params,
+        )
+        if cursor.rowcount != 1:
+            raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003
+
     def delete_note(
         self,
         note_id: str,
@@ -3380,7 +3390,7 @@ class NoteStore:
         hard_delete: bool = False,
         semantic_dataset_id: str | None = None,
     ) -> bool:
-        """Soft or hard delete a note."""
+        """Delete a note and its dependent state at the same locked version."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         try:
@@ -3392,6 +3402,10 @@ class NoteStore:
                 self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
                 cur_ver = int(row["version"])
                 deleted = bool(row["deleted"])
+                if deleted and not hard_delete:
+                    return True
+                if expected_version is not None and cur_ver != expected_version:
+                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003, TRY301
                 if hard_delete:
                     projection_store = self._ctx.db.note_graph_projection_store
                     deleted_title = projection_store.get_note_title(note_id, conn=conn)
@@ -3406,42 +3420,39 @@ class NoteStore:
                     )
                     self._delete_note_clipper_sidecars(note_id, conn=conn)
                     conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
-                    conn.execute(f"DELETE FROM notes WHERE id = ?{owner_clause}", (note_id,) + owner_params)  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                    self._delete_note_row(conn, note_id, cur_ver)
                     # [[Title]] links that resolved here fall back to another note or go unresolved.
                     projection_store.refresh_title_referrers((deleted_title,), conn=conn)
                     return True
-                if deleted:
-                    return True
-                if expected_version is not None and cur_ver != expected_version:
-                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003
                 deleted_val = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1
                 rc = conn.execute(
                     "UPDATE notes SET deleted = ?, last_modified = ?, version = ?, client_id = ? "
-                    f"WHERE id = ? AND deleted = 0{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
-                    (deleted_val, now, cur_ver + 1, self._ctx.client_id, note_id) + owner_params,
+                    f"WHERE id = ? AND version = ? AND deleted = 0{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                    (deleted_val, now, cur_ver + 1, self._ctx.client_id, note_id, cur_ver) + owner_params,
                 ).rowcount
-                if rc > 0:
-                    self._tombstone_provenance(note_id, conn)
-                    self._invalidate_note_clipper_sidecars(note_id, conn=conn, deleted=True)
-                    self._ctx.db.note_graph_projection_store.mark_lifecycle(
-                        note_id=note_id,
-                        source_version=cur_ver + 1,
-                        conn=conn,
-                    )
-                    self._advance_studio_lifecycle(conn, note_id=note_id, deleted=True)
-                    self._mark_note_semantic_tombstone(
-                        conn,
-                        dataset_id=semantic_dataset_id,
-                        note_id=note_id,
-                        title=str(row["title"]),
-                        content=str(row["content"]),
-                        content_version=cur_ver + 1,
-                    )
-                    self._ctx.db.note_graph_suggestion_store.invalidate_for_note_change(
-                        note_id=note_id,
-                        conn=conn,
-                    )
-                return rc > 0
+                if rc != 1:
+                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003, TRY301
+                self._tombstone_provenance(note_id, conn)
+                self._invalidate_note_clipper_sidecars(note_id, conn=conn, deleted=True)
+                self._ctx.db.note_graph_projection_store.mark_lifecycle(
+                    note_id=note_id,
+                    source_version=cur_ver + 1,
+                    conn=conn,
+                )
+                self._advance_studio_lifecycle(conn, note_id=note_id, deleted=True)
+                self._mark_note_semantic_tombstone(
+                    conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(row["title"]),
+                    content=str(row["content"]),
+                    content_version=cur_ver + 1,
+                )
+                self._ctx.db.note_graph_suggestion_store.invalidate_for_note_change(
+                    note_id=note_id,
+                    conn=conn,
+                )
+                return True
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
         except sqlite3.Error as e:
@@ -3647,10 +3658,7 @@ class NoteStore:
                 )
                 self._delete_note_clipper_sidecars(note_id, conn=conn)
                 self._purge_note_restricted_dependents(note_id, conn=conn, schema_info=schema_info)
-                conn.execute(
-                    f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
-                    (note_id,) + owner_params,
-                )
+                self._delete_note_row(conn, note_id, cur_ver)
                 projection_store.refresh_title_referrers((deleted_title,), conn=conn)
                 return True
         except ConflictError:

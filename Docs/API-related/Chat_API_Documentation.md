@@ -395,7 +395,8 @@ Prompt cost guardrails (optional):
 Queued execution (optional):
 - Enable job-queue processing for chat calls to smooth bursts.
 - Env: `CHAT_QUEUED_EXECUTION=1` or config `[Chat-Module] queued_execution = True`
-- Related settings when enabled: `max_queue_size`, `max_concurrent_requests`
+- `max_queue_size` bounds the waiting backlog. Requests with the same priority are dequeued in admission order.
+- `max_concurrent_requests` sets the number of queue workers per process. It defaults to 10. Startup adjusts values outside 1–256 to the nearest bound and logs a warning. Shared adapter and streaming pools still limit provider calls independently.
 
 ## Observability
 - Metrics: Tracks request size, LLM latency, streaming chunks/heartbeats, DB transactions, and image processing.
