@@ -7213,3 +7213,44 @@ def test_attachment_store_restore_summary_respects_domain_filter(
     assert notes_stats.attachment_size_classes == {"small": 1}
     assert all_stats.attachment_availability == {"available": 2}
     assert all_stats.attachment_size_classes == {"medium": 1, "small": 1}
+
+
+@pytest.mark.parametrize("previously_approved", [False, True])
+def test_revocation_survives_authorization_retry(sync_store: SyncV2Store, previously_approved: bool):
+    _check_revocation_survives_retry(sync_store, previously_approved)
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.parametrize("previously_approved", [False, True])
+def test_postgres_revocation_survives_authorization_retry(
+    pg_database_config: DatabaseConfig, previously_approved: bool,
+) -> None:
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        _check_revocation_survives_retry(SyncV2Store(SyncDatabase(backend=backend)), previously_approved)
+    finally:
+        backend.get_pool().close_all()
+
+
+def _check_revocation_survives_retry(sync_store: SyncV2Store, previously_approved: bool) -> None:
+    """Neither an outstanding request nor an approved receipt unrevokes a device."""
+    sync_store.enroll_dataset(_dataset())
+    sync_store.upsert_device(_device(status="pending_authorization"))
+    sync_store.create_device_authorization(
+        SyncDeviceAuthorizationCreate(
+            authorization_id="a1", dataset_id="dataset-1", user_id="user-1",
+            device_id="device-1", authorization_method="existing_device",
+        )
+    )
+    approve = sync_store.approve_device_authorization
+    for user, dataset in [("user-2", "dataset-1"), ("user-1", "dataset-2")]:
+        with pytest.raises(SyncStoreError):
+            approve("a1", user_id=user, dataset_id=dataset)
+    if previously_approved:
+        receipt = approve("a1", user_id="user-1", dataset_id="dataset-1")
+        assert approve("a1", user_id="user-1", dataset_id="dataset-1") == receipt
+    revoked = sync_store.revoke_device(user_id="user-1", device_id="device-1")
+    with pytest.raises(SyncStoreError, match="revoked"):
+        approve("a1", user_id="user-1", dataset_id="dataset-1")
+    assert sync_store.get_device("user-1", "device-1") == revoked

@@ -186,9 +186,9 @@ async def bulk_move_files(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid folder name") from None
 
-    await _load_owned_file_records(files_repo, request.file_ids, user.id)
-
-    moved_count = await files_repo.bulk_move_to_folder(request.file_ids, folder_tag)
+    records = await _load_owned_file_records(files_repo, request.file_ids, user.id)
+    verified_ids = [record["id"] for record in records]
+    moved_count = await files_repo.bulk_move_to_folder(verified_ids, folder_tag, user_id=user.id)
 
     return BulkMoveResponse(
         moved_count=moved_count,
@@ -283,6 +283,7 @@ async def update_file(
 
     updated = await files_repo.update_file(
         file_id,
+        user_id=user.id,
         folder_tag=update.folder_tag,
         tags=update.tags,
         retention_policy=update.retention_policy,

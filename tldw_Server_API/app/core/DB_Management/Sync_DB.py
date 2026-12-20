@@ -4958,43 +4958,54 @@ class SyncDatabase:
                 raise SyncStoreError(f"Sync device authorization not found: {authorization_id}")
             if row["status"] == "rejected":
                 raise SyncStoreError("Sync device authorization has been rejected")
-            if row["status"] == "pending":
-                self.execute(
-                    """
-                    UPDATE sync_device_authorizations
-                       SET status = 'approved',
-                           approved_at = ?,
-                           approving_device_id = ?,
-                           approval_idempotency_key = ?
-                     WHERE authorization_id = ?
-                       AND status = 'pending'
-                    """,
-                    (now, approving_device_id, idempotency_key, authorization_id),
-                    connection=conn,
-                )
             device_row = self._get_device_row(user_id, row["device_id"], connection=conn)
             if device_row is None:
                 raise SyncStoreError(f"Sync device is not registered: {row['device_id']}")
-            self.execute(
+            if device_row["status"] == "revoked" or device_row.get("revoked_at") is not None:
+                raise SyncStoreError("Sync device has been revoked")
+            if row["status"] == "approved":
+                # Returning an existing receipt must never change device state.
+                return _device_authorization_from_row(row)
+            if row["status"] != "pending":
+                raise SyncStoreError("Sync device authorization is not pending")
+
+            scope = (authorization_id, dataset_id, user_id)
+            changed = self.execute(
+                """
+                UPDATE sync_device_authorizations
+                   SET status = 'approved',
+                       approved_at = ?,
+                       approving_device_id = ?,
+                       approval_idempotency_key = ?
+                 WHERE authorization_id = ? AND dataset_id = ? AND user_id = ?
+                   AND status = 'pending'
+                """,
+                (now, approving_device_id, idempotency_key, *scope),
+                connection=conn,
+            )
+            if changed.rowcount != 1:
+                raise SyncStoreError("Sync device authorization is not pending")
+            activated = self.execute(
                 """
                 UPDATE sync_devices
                    SET status = 'active',
                        authorized_at = COALESCE(authorized_at, ?),
-                       revoked_at = NULL,
-                       revoked_reason = NULL,
                        last_seen_at = ?
                  WHERE user_id = ? AND device_id = ?
+                   AND status <> 'revoked' AND revoked_at IS NULL
                 """,
                 (now, now, user_id, row["device_id"]),
                 connection=conn,
             )
+            if activated.rowcount != 1:
+                raise SyncStoreError("Sync device is missing or revoked")
             approved = _first(
                 self.execute(
                     """
                     SELECT * FROM sync_device_authorizations
-                     WHERE authorization_id = ?
+                     WHERE authorization_id = ? AND dataset_id = ? AND user_id = ?
                     """,
-                    (authorization_id,),
+                    scope,
                     connection=conn,
                 )
             )

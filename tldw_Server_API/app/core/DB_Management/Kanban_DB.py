@@ -7714,10 +7714,12 @@ END;
                 placeholders = ",".join("?" * len(card_ids))
                 cur = conn.execute(
                     """
-                    SELECT id, board_id, title FROM kanban_cards
-                    WHERE id IN ({placeholders}) AND deleted = 0
+                    SELECT c.id, c.board_id, c.title FROM kanban_cards c
+                    JOIN kanban_boards b ON b.id = c.board_id
+                    WHERE c.id IN ({placeholders}) AND c.deleted = 0
+                      AND b.user_id = ? AND b.deleted = 0
                     """.format_map(locals()),  # nosec B608
-                    card_ids
+                    [*card_ids, self.user_id]
                 )
                 cards = cur.fetchall()
 
@@ -7729,7 +7731,11 @@ END;
                 # Get unique board IDs
                 board_ids = {c["board_id"] for c in cards}
 
-                # Verify labels belong to the same boards as the cards
+                # Each supplied label will be applied to every card in the batch.
+                if len(board_ids) != 1:
+                    raise InputError("All cards must belong to the same board")
+
+                # Verify labels belong to the same board as the cards
                 all_label_ids = set(add_label_ids) | set(remove_label_ids)
                 if all_label_ids:
                     label_placeholders = ",".join("?" * len(all_label_ids))
