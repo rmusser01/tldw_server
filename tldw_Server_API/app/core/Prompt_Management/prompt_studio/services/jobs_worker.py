@@ -2037,7 +2037,13 @@ async def _handle_job(
                 """Resolve only after the processor verifies the persisted snapshot."""
                 nonlocal eval_runtime
                 owner_id = int(user_id)
-                team_ids, org_ids = await _owner_membership_scope(owner_id)
+                try:
+                    team_ids, org_ids = await _owner_membership_scope(owner_id)
+                except Exception:  # noqa: BLE001 - map repository detail to one code
+                    raise ByokResolutionError(
+                        "credential_store_unavailable",
+                        "evaluation",
+                    ) from None
                 eval_runtime = ProviderCredentialRuntime(
                     user_id=owner_id,
                     team_ids=team_ids,

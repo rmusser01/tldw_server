@@ -180,3 +180,15 @@ async def test_retry_rejects_mismatched_prior_runs_without_losing_receipts(queue
     assert not raised.value.retryable
     assert len(q.calls) == 2
     assert q.db.get_evaluation(q.evaluation_id)["test_run_ids"] == [ids[1]]
+
+
+async def test_transient_membership_store_failure_is_retryable_for_queued_evaluation(
+    queued_evaluation, monkeypatch
+):
+    """Transient AuthNZ membership lookup failures must retry rather than permanently fail."""
+    q = queued_evaluation
+    monkeypatch.setattr(jobs_worker, "_owner_membership_scope", AsyncMock(side_effect=RuntimeError("db blip")))
+    with pytest.raises(jobs_worker.PromptStudioJobError) as raised:
+        await jobs_worker._handle_job(q.job, job_manager=q.manager)
+    assert raised.value.retryable
+    assert not q.calls
