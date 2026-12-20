@@ -35,7 +35,7 @@ def test_resolve_slide_asset_reads_output_artifact_bytes(tmp_path, monkeypatch):
         resolve_output_storage_path=lambda path_value: str(path_value),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_assets._resolve_output_path_for_user",
+        "tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user",
         lambda user_id, path_value: file_path,
     )
 
@@ -69,7 +69,7 @@ def test_resolve_slide_asset_rejects_oversized_files_before_read(tmp_path, monke
         resolve_output_storage_path=lambda path_value: str(path_value),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_assets._resolve_output_path_for_user",
+        "tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user",
         lambda user_id, path_value: file_path,
     )
     monkeypatch.setattr(
@@ -105,7 +105,7 @@ def test_resolve_slide_asset_enforces_default_size_limit_before_read(tmp_path, m
         resolve_output_storage_path=lambda path_value: str(path_value),
     )
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_assets._resolve_output_path_for_user",
+        "tldw_Server_API.app.services.outputs_service._resolve_output_path_for_user",
         lambda user_id, path_value: file_path,
     )
     monkeypatch.setattr(
@@ -135,7 +135,7 @@ def test_inline_limit_applies_before_decoding_even_in_the_same_quartet(limit, mo
 @pytest.mark.parametrize("size", [4, 5, 50])
 def test_render_copies_only_bounded_bytes_without_encoding(tmp_path, monkeypatch, size):
     from tldw_Server_API.app.core.Slides import presentation_rendering as renderer
-    from tldw_Server_API.app.core.Slides import slides_assets
+    from tldw_Server_API.app.services import outputs_service
 
     source = tmp_path / "cover.png"
     source.write_bytes(b"a" * size)
@@ -143,7 +143,7 @@ def test_render_copies_only_bounded_bytes_without_encoding(tmp_path, monkeypatch
         get_output_artifact=lambda _: SimpleNamespace(storage_path=source.name, format="png"),
         resolve_output_storage_path=lambda path: path,
     )
-    monkeypatch.setattr(slides_assets, "_resolve_output_path_for_user", lambda *_: source)
+    monkeypatch.setattr(outputs_service, "_resolve_output_path_for_user", lambda *_: source)
     monkeypatch.setattr(renderer, "MAX_RESOLVED_SLIDE_ASSET_BYTES", 4)
     monkeypatch.setattr(base64, "b64encode", lambda *_: pytest.fail("encoded a render-only file"))
     stat = Path.stat
@@ -189,7 +189,7 @@ def test_render_rejects_inline_image_before_decode(tmp_path, monkeypatch):
 
 def test_render_keeps_narration_limit_independent_of_image_limit(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.Slides import presentation_rendering as renderer
-    from tldw_Server_API.app.core.Slides import slides_assets
+    from tldw_Server_API.app.services import outputs_service
 
     source = tmp_path / "clip.wav"
     source.write_bytes(b"audio")
@@ -197,7 +197,7 @@ def test_render_keeps_narration_limit_independent_of_image_limit(tmp_path, monke
         get_output_artifact=lambda _: SimpleNamespace(storage_path=source.name, format="wav"),
         resolve_output_storage_path=lambda path: path,
     )
-    monkeypatch.setattr(slides_assets, "_resolve_output_path_for_user", lambda *_: source)
+    monkeypatch.setattr(outputs_service, "_resolve_output_path_for_user", lambda *_: source)
     monkeypatch.setattr(renderer, "MAX_RESOLVED_SLIDE_ASSET_BYTES", 4)
     monkeypatch.setattr(renderer, "MAX_RENDER_AUDIO_ASSET_BYTES", 5)
     slide = {"metadata": {"studio": {"audio": {"asset_ref": "output:7"}}}}

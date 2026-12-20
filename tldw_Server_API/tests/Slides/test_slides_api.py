@@ -595,11 +595,11 @@ def test_export_limits_growing_image_without_materializing_it(slides_client, mon
     """Even if the output grows after stat, read at most the configured cap plus one."""
     from pathlib import Path
 
-    from tldw_Server_API.app.core.Slides import slides_assets
+    from tldw_Server_API.app.services import outputs_service
 
     source = tmp_path / "cover.png"
     source.write_bytes(b"tiny")
-    monkeypatch.setattr(slides_assets, "_resolve_output_path_for_user", lambda *_: source)
+    monkeypatch.setattr(outputs_service, "_resolve_output_path_for_user", lambda *_: source)
     monkeypatch.setattr(FakeCollectionsDB, "get_output_artifact", lambda *_: SimpleNamespace(storage_path=source.name))
     monkeypatch.setattr(slides_ep, "MAX_RESOLVED_SLIDE_ASSET_BYTES", 4)
     reads = []

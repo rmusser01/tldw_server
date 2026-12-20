@@ -392,7 +392,7 @@ async def create_ingestion_source(
     payload: IngestionSourceCreateRequest,
     request: Request,
     current_user: User = Depends(get_request_user),
-) -> IngestionSourceResponse:
+) -> dict[str, Any]:
     """Create a new ingestion source for the authenticated user."""
     if (
         payload.source_type == "local_directory"
@@ -518,7 +518,7 @@ async def patch_ingestion_source(
     payload: IngestionSourcePatchRequest,
     request: Request,
     current_user: User = Depends(get_request_user),
-) -> IngestionSourceResponse:
+) -> dict[str, Any]:
     """Update mutable ingestion source settings while enforcing identity immutability."""
     db_pool = await _database.get_db_pool()
     async with db_pool.transaction() as db:

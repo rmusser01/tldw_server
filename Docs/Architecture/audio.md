@@ -27,7 +27,9 @@ All paths under `tldw_Server_API/` unless noted.
 5. All provider egress goes through the shared HTTP client's egress validation (SSRF allow/deny lists).
 6. Errors map through the TTS exception taxonomy (auth, rate-limit, quota, model-not-found/load, …) to HTTP.
 7. Response: audio bytes with optional sample-rate and alignment headers; metrics record totals, durations, TTFB.
-8. Long-form: `POST /speech/jobs` enqueues an audio-domain `tts_longform` job forcing non-streaming; artifacts are listed per job. The job goes on the `tts` queue. `TTS_JOBS_QUEUE` overrides it: set the same value for the API server and the TTS worker, and register a custom name in `JOBS_ALLOWED_QUEUES_AUDIO`. `default` and `transcribe` are refused, because the audio pipeline workers read them without a job-type filter. The TTS jobs worker reads that queue and takes only `tts_longform` jobs. It runs in-process wherever the audio routes do (`TTS_JOBS_WORKER_ENABLED`, default on by route policy); in sidecar mode it runs as the `tts` sidecar worker (`Dockerfiles/docker-compose.workers.yml`), and it can also run standalone as `python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`.
+8. Long-form: `POST /speech/jobs` enqueues an audio-domain `tts_longform` job forcing non-streaming; artifacts are listed per job. The job goes on the `tts` queue. `TTS_JOBS_QUEUE` overrides it: set the same value for the API server and the TTS worker, and register a custom name in `JOBS_ALLOWED_QUEUES_AUDIO`. `default` and `transcribe` remain reserved for the audio pipeline. The TTS worker alternates between the configured queue and legacy jobs on `default`, holding one lease at a time. It takes only `tts_longform` jobs. It runs in-process wherever the audio routes do (`TTS_JOBS_WORKER_ENABLED`, default on by route policy); in sidecar mode it runs as the `tts` sidecar worker (`Dockerfiles/docker-compose.workers.yml`), and it can also run standalone as `python -m tldw_Server_API.app.core.TTS.tts_jobs_worker`.
+   - Upgrade conversion workers before draining old speech jobs. Both owner-aware and ordinary conversion claims now select only the six pipeline stages. An older conversion worker can still claim and fail speech jobs on `default`.
+   - Queued speech rejects request-only secrets. The API saves credential scope and the worker rechecks the owner, scope and current credentials before dispatch. Older rows without scope use current owner credentials and ignore stored provider overrides. This update leaves historical job data intact. Rotate keys previously saved in job data and apply your retention policy to those records and backups.
 
 ## STT (condensed)
 
@@ -38,6 +40,12 @@ All paths under `tldw_Server_API/` unless noted.
 - `app/core/Audio/` is API-facing normalization; the heavy providers live in `app/core/TTS/` and the ingestion audio processor.
 - TTS job requests reject embedded credential fields outright.
 - Voice uploads are managed by the voice manager (type/size/path validation, quotas).
+
+## Audio preset credentials
+
+`POST /api/v1/audio/presets` and `PATCH /api/v1/audio/presets/{preset_id}` reject recognized credential keys in both `config` and `capability_assumptions` with HTTP 422. The check covers nested objects and arrays and ignores case and punctuation in keys such as `api_key` and `clientSecret`. It checks names only. Keep credential values out of free text and other fields as well.
+
+For older presets, API responses omit those keys while retaining ordinary settings. Listing, validating, or renaming a preset leaves the original JSON in the Media DB. To remove the credentials from the active record, rotate them with the provider, list the preset, review both filtered objects and send them together in a PATCH to that preset. Each supplied object replaces its stored value. Soft deletion leaves the stored JSON in place. Handle old backups under the deployment's retention policy.
 
 ## Failure behaviors (verified)
 

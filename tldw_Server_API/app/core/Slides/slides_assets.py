@@ -9,8 +9,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
-
 _OUTPUT_ASSET_REF_RE = re.compile(r"^output:(?P<output_id>\d+)$")
 MAX_RESOLVED_SLIDE_ASSET_BYTES = 5 * 1024 * 1024
 
@@ -77,6 +75,7 @@ def resolve_slide_asset_source(
     max_bytes: int | None = MAX_RESOLVED_SLIDE_ASSET_BYTES,
 ) -> tuple[Path, dict[str, Any]]:
     """Resolve the owner-local source and metadata before opening a slide asset."""
+    from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
 
     asset_kind, asset_id = parse_slide_asset_ref(asset_ref)
     if asset_kind != "output":
