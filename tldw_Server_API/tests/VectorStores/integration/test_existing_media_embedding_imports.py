@@ -32,7 +32,7 @@ def library(monkeypatch, tmp_path):
     monkeypatch.setitem(routes.settings, "EMBEDDING_CONFIG", {"chroma_client_settings": {"backend": "persistent"}})
     monkeypatch.setattr(routes, "_EXISTING_EMBEDDINGS_PAGE_SIZE", 2, raising=False)
     monkeypatch.setattr(jobs_worker, "invalidate_rag_caches", lambda *args, **kwargs: None)
-    monkeypatch.setattr(media_embeddings._rag_cache, "invalidate_rag_caches", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.rag_cache.invalidate_rag_caches", lambda *args, **kwargs: None)
     user = User(id=1, username="owner", is_active=True)
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/v1")
@@ -351,10 +351,10 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
 
     monkeypatch.setattr(Collection, "get", pause_second_page)
     if operation == "delete":
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
+        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.media_embeddings._user_embedding_config", deletion_config)
     else:
         # Reprocessing preserves the old rows until the real generation writer publishes.
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_publish_off_loop", publishing)
+        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.media_embeddings._publish_off_loop", publishing)
         monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
