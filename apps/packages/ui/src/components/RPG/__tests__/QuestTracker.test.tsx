@@ -67,6 +67,16 @@ describe("Objective tracker", () => {
       ]
     })
   })
+  it("marks the reward as forfeited once a deadline fails the quest", () => {
+    const expired = {
+      ...state,
+      quests: { ...state.quests, a: { title: "Cross", status: "failed" } }
+    }
+    mount(<QuestTracker state={expired} session={session} readOnly={false} />)
+    expect(screen.getByText("Forfeited · Guild · +3 reputation")).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Complete Row" })).toBeNull()
+    expect(screen.getByText("Standing · 1")).toBeVisible()
+  })
   it("adds an ordered plan to an existing quest without creating a duplicate", async () => {
     mount(
       <QuestTracker

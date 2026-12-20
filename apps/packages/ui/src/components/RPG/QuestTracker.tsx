@@ -84,8 +84,12 @@ export function QuestTracker({ state, session, readOnly }: Props) {
             </ol>
             {group && (
               <p>
-                {index === steps.length ? "Earned" : "On completion"} ·{" "}
-                {group.name} · {Number(item.reward) > 0 ? "+" : ""}
+                {status === "failed"
+                  ? "Forfeited"
+                  : index === steps.length
+                    ? "Earned"
+                    : "On completion"}{" "}
+                · {group.name} · {Number(item.reward) > 0 ? "+" : ""}
                 {label(item.reward)} reputation
               </p>
             )}
