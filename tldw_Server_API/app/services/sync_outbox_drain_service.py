@@ -208,10 +208,9 @@ def _drain_owner(
 
 def _warn_if_stale(db: Any, owner_id: str, stale_before: datetime, warned: set[tuple[str, int]]) -> None:
     """Warn once about the owner's oldest pending row when it was saved before ``stale_before``."""
-    oldest = db.sync_outbox.list_pending(owner_id, 1)
-    if not oldest:
+    row = db.sync_outbox.oldest_pending_metadata(owner_id)
+    if row is None:
         return
-    row = oldest[0]
     saved_at = _as_utc(row["created_at"])
     key = (owner_id, int(row["seq"]))
     if saved_at is None or saved_at >= stale_before or key in warned:
@@ -219,7 +218,7 @@ def _warn_if_stale(db: Any, owner_id: str, stale_before: datetime, warned: set[t
     warned.add(key)
     logger.warning(
         "Sync outbox: owner {} row {} ({} {}) saved at {} still waits to be published "
-        "(attempts={}, last error {}); check the owner's Sync dataset for an unresolved conflict.",
+        "(attempts={}, last error {}); check product enrollment, restore status and unresolved conflicts.",
         owner_id,
         row["seq"],
         row["domain"],
@@ -250,7 +249,7 @@ async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
     The first pass waits a random part (up to ``START_JITTER_FRACTION``) of the
     interval, so processes started together do not sweep together.
     """
-    from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_server_origin_sync_service_for_user
+    from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_outbox_sync_service_for_user
 
     config = load_sync_outbox_drain_config()
     logger.info(
@@ -272,7 +271,7 @@ async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
                 batch_size=config.batch_size,
                 list_owner_page=list_owner_page,
                 open_owner_db=_open_owner_database,
-                resolve_sync_service=get_active_server_origin_sync_service_for_user,
+                resolve_sync_service=get_active_outbox_sync_service_for_user,
                 stale_warn_sec=config.stale_warn_sec,
                 stale_warned=stale_warned,
                 stop_event=stop_event,

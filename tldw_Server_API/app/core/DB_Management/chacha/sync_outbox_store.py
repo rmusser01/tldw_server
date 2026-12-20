@@ -90,12 +90,20 @@ _LIST_PENDING = """
            state, attempts, last_attempt_at, last_error_code, error_since, created_at
     FROM sync_outbox
     WHERE owner_id = ? AND state = 'pending'
+      AND ((? AND object_domain IN ('chat.conversation', 'chat.message')) OR (? AND object_domain = 'notes.note'))
     ORDER BY seq
     LIMIT ?
 """
 _HAS_PENDING = "SELECT 1 AS pending FROM sync_outbox WHERE owner_id = ? AND state = 'pending' LIMIT 1"
 _PEEK_HEAD = """
     SELECT seq, last_error_code, last_attempt_at FROM sync_outbox
+    WHERE owner_id = ? AND state = 'pending'
+    ORDER BY seq
+    LIMIT 1
+"""
+_OLDEST_PENDING_METADATA = """
+    SELECT seq, object_domain AS domain, object_id, created_at, attempts, last_error_code
+    FROM sync_outbox
     WHERE owner_id = ? AND state = 'pending'
     ORDER BY seq
     LIMIT 1
@@ -279,8 +287,12 @@ class SyncOutboxStore:
             )
         return cursor.rowcount > 0
 
-    def list_pending(self, owner_id: str, limit: int) -> list[SyncOutboxRow]:
+    def list_pending(
+        self, owner_id: str, limit: int, *, include_chat: bool = True, include_notes: bool = True
+    ) -> list[SyncOutboxRow]:
         """Return up to ``limit`` of the owner's pending rows in sequence order; failed rows are skipped.
+
+        Filter before the limit so a paused product cannot starve another product's queue.
 
         A row whose stored tombstone payload cannot be read (not a JSON
         object) is marked ``failed`` with ``sync_outbox_payload_unreadable``
@@ -292,7 +304,8 @@ class SyncOutboxStore:
         _require_text("owner_id", owner_id)
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise InputError("Sync outbox limit must be a positive integer.")  # noqa: TRY003
-        rows = self._ctx.execute_query(_LIST_PENDING, (owner_id, limit), read_only=True).fetchall()
+        params = (owner_id, include_chat, include_notes, limit)
+        rows = self._ctx.execute_query(_LIST_PENDING, params, read_only=True).fetchall()
         listed: list[SyncOutboxRow] = []
         for row in rows:
             try:
@@ -336,6 +349,12 @@ class SyncOutboxStore:
         return SyncOutboxHead(
             seq=int(row["seq"]), last_error_code=row["last_error_code"], last_attempt_at=row["last_attempt_at"]
         )
+
+    def oldest_pending_metadata(self, owner_id: str) -> dict[str, Any] | None:
+        """Read warning fields only. A deferred row must not be decoded or marked failed by a health check."""
+        _require_text("owner_id", owner_id)
+        row = self._ctx.execute_query(_OLDEST_PENDING_METADATA, (owner_id,), read_only=True).fetchone()
+        return dict(row) if row is not None else None
 
     def has_pending(self, owner_id: str) -> bool:
         """Return whether the owner has any pending row."""

@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreConfigurationError
 from tldw_Server_API.app.core.Sync.v2.materializers import ChatConversationMaterializer, ChatMessageMaterializer
-from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, M1_SYNC_OPERATIONS
+from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, M1_SYNC_OPERATIONS, SyncDomain
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
 from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
@@ -40,7 +40,7 @@ from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import _read
 pytestmark = pytest.mark.unit
 
 NOW = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
-CHAT_DOMAINS = ["chat.conversation", "chat.message"]
+CHAT_DOMAINS: list[SyncDomain] = ["chat.conversation", "chat.message"]
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +57,13 @@ class _Owner:
     service: SyncV2Service
 
 
-def _active_profile_for(owner_id: str, sync_database: SyncDatabase, projection: CharactersRAGDB) -> SyncV2Service:
+def _active_profile_for(
+    owner_id: str,
+    sync_database: SyncDatabase,
+    projection: CharactersRAGDB,
+    *,
+    requested_domains: list[SyncDomain] | None = None,
+) -> SyncV2Service:
     """The server front end plus one registered Chatbook device, for ``owner_id``."""
     service = SyncV2Service(
         store=SyncV2Store(sync_database),
@@ -74,8 +80,14 @@ def _active_profile_for(owner_id: str, sync_database: SyncDatabase, projection: 
             server_trusted_encryption=_ready_encryption(),
         ),
     )
+    if requested_domains is not None:
+        service.store.get_or_create_default_personal_dataset(owner_id, reading_only=True)
     service.bootstrap_profile(
-        user_id=owner_id, mode="server_frontend", device_id="frontend-device", device_name="Server frontend"
+        user_id=owner_id,
+        mode="server_frontend",
+        device_id="frontend-device",
+        device_name="Server frontend",
+        requested_domains=requested_domains,
     )
     service.register_device(
         user_id=owner_id, display_name="Offline laptop", client_type="chatbook", device_id="offline-device"
@@ -464,6 +476,17 @@ async def test_a_row_pending_past_the_stale_threshold_is_warned_about_once(make_
     assert "owner 1" in stale[0] and "stuck" in stale[0]
 
 
+def test_stale_warning_never_decodes_or_fails_a_deferred_notes_tombstone(make_owner: Callable[[int], _Owner]) -> None:
+    db = make_owner(1).db
+    with db.transaction() as conn:
+        db.sync_outbox.enqueue(
+            conn, owner_id="1", domain="notes.note", object_id="deferred-note", tombstone_payload={"deleted_at": "then"}
+        )
+        conn.execute("UPDATE sync_outbox SET tombstone_payload_json = ? WHERE owner_id = ?", ("{invalid", "1"))
+    drain_service._warn_if_stale(db, "1", NOW, set())
+    assert _outbox(db) == [("deferred-note", 0, None)]
+
+
 @pytest.mark.asyncio
 async def test_a_stale_check_that_fails_keeps_the_owners_drain_counts(
     make_owner: Callable[[int], _Owner], monkeypatch: pytest.MonkeyPatch, warnings_logged: list[str]
@@ -517,10 +540,50 @@ async def test_the_sweep_opens_each_owner_with_that_owner_as_client_id(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_sweep_publishes_a_chat_only_turn_before_any_device_pulls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit Chat selection on a reserved home needs no Notes enrollment (#3182)."""
+    db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id="1")
+    try:
+        service = _active_profile_for(
+            "1", SyncDatabase(sqlite_path=tmp_path / "Sync.db"), db, requested_domains=CHAT_DOMAINS
+        )
+        saved = _save_turn(db)
+        stop = asyncio.Event()
+        waits = 0
+
+        async def wait(_stop: asyncio.Event, _seconds: float) -> None:
+            nonlocal waits
+            waits += 1
+            if waits == 3:  # startup jitter, then two real passes
+                stop.set()
+
+        async def owner_page_source() -> Any:
+            return _owner_pages([1])
+
+        async def open_db(owner: int) -> CharactersRAGDB:
+            assert owner == 1
+            return db
+
+        monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user", lambda _: service)
+        monkeypatch.setattr(drain_service, "_authnz_owner_page", owner_page_source)
+        monkeypatch.setattr(drain_service, "_open_owner_database", open_db)
+        monkeypatch.setattr(drain_service, "_wait_for_next_pass", wait)
+        await drain_service.run_sync_outbox_drain_loop(stop)
+        assert _outbox(db) == []
+        dataset = service.store.list_datasets_for_user("1")[0]
+        envelopes = service.store.list_envelopes_after(dataset.dataset_id, 0, domains=CHAT_DOMAINS, limit=100)
+        assert [item.object_id for item in envelopes] == saved
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.asyncio
 async def test_the_loop_wires_authnz_owners_the_owner_open_and_the_profile_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_server_origin_sync_service_for_user
+    from tldw_Server_API.app.core.Sync.v2.server_origin import get_active_outbox_sync_service_for_user
 
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_BATCH", "50")
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC", "45")
@@ -550,7 +613,7 @@ async def test_the_loop_wires_authnz_owners_the_owner_open_and_the_profile_looku
     (options,) = passes
     assert options["list_owner_page"] is pager
     assert options["open_owner_db"] is chacha_owner_sweep.open_owner_chacha_database
-    assert options["resolve_sync_service"] is get_active_server_origin_sync_service_for_user
+    assert options["resolve_sync_service"] is get_active_outbox_sync_service_for_user
     assert (options["batch_size"], options["stale_warn_sec"], options["stop_event"]) == (50, 600, stop)
     assert waits[1:] == [45]
 

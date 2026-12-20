@@ -93,6 +93,7 @@ from .server_origin import (
     applied_capture_refusal,
     find_default_personal_dataset,
     publish_unpublished_server_origin_objects,
+    selected_server_origin_products,
 )
 
 if TYPE_CHECKING:
@@ -207,19 +208,44 @@ def drain_sync_outbox(
 
     owner_id = str(user_id)
     _expire_failed(db, owner_id)
-    rows = db.sync_outbox.list_pending(owner_id, limit)
-    if not rows:
+    if not db.sync_outbox.has_pending(owner_id):
         return SyncOutboxDrainResult()
     if sync_service is None:
-        return _drop_without_profile(db, owner_id, rows)
+        return _drop_without_profile(db, owner_id, db.sync_outbox.list_pending(owner_id, limit))
     try:
         dataset = find_default_personal_dataset(sync_service, owner_id)
     except Exception as exc:  # noqa: BLE001 - Sync never fails the caller; the rows wait
-        return _leave_pending(db, owner_id, rows, exc)
+        rows = db.sync_outbox.list_pending(owner_id, limit)
+        return _leave_pending(db, owner_id, rows, exc) if rows else SyncOutboxDrainResult()
+
+    try:
+        products = selected_server_origin_products(sync_service, dataset, owner_id) if dataset else {"chat", "notes"}
+    except Exception as exc:  # noqa: BLE001 - no row is eligible for a retry until device selection is known
+        logger.warning("Sync outbox: device selection unavailable for owner {} ({}).", owner_id, type(exc).__name__)
+        return SyncOutboxDrainResult()
+
+    # The publish-time barrier alone is too late for rows a replacement dataset would drop.
+    if "notes" in products and sync_service.notes_deletion_home is not None:
+        try:
+            sync_service.notes_deletion_home.require_default_selection(owner_id, dataset.dataset_id if dataset else None)
+        except Exception as exc:  # noqa: BLE001 - retain Notes rows for recovery without blocking Chat
+            logger.warning("Sync outbox: Notes home unavailable for owner {} ({}).", owner_id, type(exc).__name__)
+            products.remove("notes")
+
+    def pending() -> list[SyncOutboxRow]:
+        if products == {"chat", "notes"}:
+            return db.sync_outbox.list_pending(owner_id, limit)
+        return db.sync_outbox.list_pending(
+            owner_id, limit, include_chat="chat" in products, include_notes="notes" in products
+        )
+
+    rows = pending()
+    if not rows:
+        return SyncOutboxDrainResult()
     if dataset is None:
         return _drop_without_profile(db, owner_id, rows)
     if _reopen_messages_of_listed_chats(db, owner_id, rows):
-        rows = db.sync_outbox.list_pending(owner_id, limit)
+        rows = pending()
 
     refused, publishable = _split_unpublishable(sync_service, dataset, _chats_before_their_messages(rows))
     dropped = _drop_refused_by_dataset(db, owner_id, [entry for entry in refused if entry[1] in _DATASET_REFUSALS])
