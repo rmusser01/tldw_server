@@ -231,6 +231,31 @@ async def test_auth_governor_budget_check_failure_defaults_to_fail_closed(monkey
 
 
 @pytest.mark.asyncio
+async def test_budget_guard_rejects_a_failed_inspection_without_private_details(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty limits on a governor outage must not look like a non-virtual key."""
+    from tldw_Server_API.app.core.AuthNZ import auth_governor
+    from tldw_Server_API.app.core.Usage import llm_budget_guard
+
+    async def offline(_key_id: int) -> dict[str, object]:
+        raise TimeoutError("private budget backend address")
+
+    monkeypatch.delenv("AUTH_BUDGET_FAIL_OPEN", raising=False)
+    monkeypatch.setattr(auth_governor, "is_key_over_budget", offline)
+    settings = SimpleNamespace(VIRTUAL_KEYS_ENABLED=True, LLM_BUDGET_ENFORCE=True)
+    monkeypatch.setattr(llm_budget_guard, "get_settings", lambda: settings)
+    request = _make_request()
+    request.state.api_key_id = 321
+    request.state.user_id = 4
+
+    with pytest.raises(HTTPException) as exc_info:
+        await enforce_llm_budget(request)
+
+    assert exc_info.value.status_code == 503  # nosec B101
+    assert exc_info.value.detail["error"] == "budget_check_failed"  # nosec B101
+    assert "private" not in str(exc_info.value.detail)  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_enforce_llm_budget_uses_auth_governor_and_raises_402(monkeypatch):
     # Settings with budget enforcement enabled and virtual keys enabled
     fake_settings = SimpleNamespace(

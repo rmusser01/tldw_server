@@ -25,12 +25,14 @@ _answer_mode_scope_guard = TokenScopeGuard(
 async def enforce_answer_mode_generation_controls(
     request: Request,
     principal: AuthPrincipal,
+    *,
+    reuse_request_admission: bool = True,
 ) -> None:
     """Apply chat permission, token-scope, budget, and rate controls for answer mode."""
 
     await _answer_mode_permission_guard(principal)
     await _answer_mode_scope_guard(request, credentials=_bearer_credentials_from_request(request))
-    await _llm_budget_guard.enforce_llm_budget(request)
+    await _llm_budget_guard.enforce_llm_call_budget(request, reuse_request_admission=reuse_request_admission)
     await _auth_deps.enforce_rbac_rate_limit(request, CHAT_CREATE_RATE_LIMIT, await _database.get_db_pool())
 
 

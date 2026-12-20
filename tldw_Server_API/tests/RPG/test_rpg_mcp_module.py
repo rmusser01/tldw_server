@@ -278,6 +278,10 @@ def _rules_call(request_id: int, session_id: int, *, mode: str = "answer", spoof
         ("no_chat", []),
         ("no_principal", []),
         ("scope", ["scope"]),
+        ("mismatch", []),
+        ("denials", ["scope"] * 5 + ["lookup"]),
+        ("outage", ["scope", "budget"]),
+        ("fail_open", ["scope", "budget", "rate", "answer"]),
         ("budget", ["scope", "budget"]),
         ("rate", ["scope", "budget", "rate"]),
         ("batch", ["scope", "budget", "rate", "answer", "scope", "budget", "lookup"]),
@@ -295,14 +299,19 @@ async def test_mounted_rpg_answer_controls(
 
     from tldw_Server_API.app.api.v1.API_Deps import rpg_answer as guards
     from tldw_Server_API.app.api.v1.endpoints import mcp_unified_endpoint as host
+    from tldw_Server_API.app.core.AuthNZ import auth_governor
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
     from tldw_Server_API.app.core.MCP_unified.server import MCPServer
+    from tldw_Server_API.app.core.Usage import llm_budget_guard
+    from tldw_Server_API.app.core.Usage.llm_budget_admission import budget_principal, record_budget_admission
 
     calls: list[str] = []
     markers: list[object] = []
     claims = ["rpg.rules.read", "media.read", "chat.completions"]
     principal = AuthPrincipal(kind="user", user_id=42, permissions=claims, roles=[], is_admin=False)
     user = host._principal_to_token_data(principal)
+    if case == "mismatch":
+        principal.user_id = 43
     if case == "no_chat":
         # Even if the MCP tool claims allow chat, the request principal must agree.
         principal.permissions = claims[:-1]
@@ -311,13 +320,21 @@ async def test_mounted_rpg_answer_controls(
     async def scope(request: Any, credentials: Any) -> None:
         assert credentials.credentials == "scoped-token"  # nosec B101
         calls.append("scope")
-        if case == "scope":
+        if case in {"scope", "denials"}:
             raise HTTPException(403, "private scope detail")
+        request.state.api_key_id = 7
+        request.state.user_id = 42
+        if case == "batch" and calls.count("scope") == 1:
+            # A deployment can configure LLMBudgetMiddleware to cover the MCP route.
+            record_budget_admission(request, budget_principal(request, 7), 7)
 
-    async def budget(request: Any) -> None:
+    async def budget(key_id: int) -> dict[str, Any]:
+        assert key_id == 7  # nosec B101
         calls.append("budget")
-        if case == "budget" or (case == "batch" and calls.count("budget") == 2):
-            raise HTTPException(429, "private budget detail")
+        if case in {"outage", "fail_open"}:
+            raise TimeoutError("private budget detail")
+        over = case == "budget" or (case == "batch" and calls.count("budget") == 2)
+        return {"limits": {"is_virtual": True}, "over": over}
 
     async def rate(request: Any, resource: str, pool: Any) -> None:
         assert resource == "chat.create"  # nosec B101
@@ -336,12 +353,12 @@ async def test_mounted_rpg_answer_controls(
     original_service = RPGModule._service_for_context
     paths = {"chacha": _chacha_path(tmp_path), "media": str(tmp_path / "rules.sqlite")}
     session_id = 1
-    if "answer" in expected:
+    if "answer" in expected or "lookup" in expected:
         media_id = _seed_media(paths["media"], title="MCP Rules", content="Stress rules")
         session_id = _seed_session_with_rules_pack(paths["chacha"], media_id)
 
     def service(self: RPGModule, context: RequestContext, **kwargs: Any) -> tuple[Any, list[Any]]:
-        if "answer" not in expected:
+        if "answer" not in expected and "lookup" not in expected:
             pytest.fail("opened an RPG database before enforcing controls")
         marker = context.metadata.get("mcp_rpg_answer_generation_controls")
         markers.append(marker)
@@ -352,7 +369,10 @@ async def test_mounted_rpg_answer_controls(
     monkeypatch.setattr(rpg_module, "MultiDatabaseRetriever", _FakeRagRetriever)
     monkeypatch.setattr("tldw_Server_API.app.core.RPG.rules.answering._default_chat_call", chat)
     monkeypatch.setattr(guards, "_answer_mode_scope_guard", scope)
-    monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_budget", budget)
+    monkeypatch.setenv("AUTH_BUDGET_FAIL_OPEN", "1" if case == "fail_open" else "0")
+    monkeypatch.setattr(llm_budget_guard.get_settings(), "VIRTUAL_KEYS_ENABLED", True)
+    monkeypatch.setattr(llm_budget_guard.get_settings(), "LLM_BUDGET_ENFORCE", True)
+    monkeypatch.setattr(auth_governor, "is_key_over_budget", budget)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", AsyncMock(return_value=object()))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.enforce_rbac_rate_limit", rate)
     monkeypatch.setattr(RPGModule, "_service_for_context", service)
@@ -375,6 +395,10 @@ async def test_mounted_rpg_answer_controls(
     if case == "batch":
         route += "/batch"
         payload = [_rules_call(1, session_id), _rules_call(2, session_id), _rules_call(3, session_id, mode="lookup")]
+    if case == "denials":
+        route += "/batch"
+        payload = [_rules_call(i, session_id) for i in range(1, 6)]
+        payload.append(_rules_call(6, session_id, mode="lookup"))
     if case == "shortcut":
         route = "/api/v1/mcp/tools/execute"
         payload = {"tool_name": "rpg.rules.lookup", "arguments": payload["params"]["arguments"]}
@@ -389,9 +413,13 @@ async def test_mounted_rpg_answer_controls(
         first, denied, plain = response.json()
         assert first.get("result") and plain.get("result")  # nosec B101
         assert denied["error"]["code"] == -32001  # nosec B101
+    elif case == "denials":
+        *rejected, lookup = response.json()
+        assert len(rejected) == 5 and all(item["error"]["code"] == -32001 for item in rejected)  # nosec B101
+        assert lookup.get("result")  # nosec B101
     elif case == "spoof":
         assert response.json()["error"]["code"] == -32602  # nosec B101
-    elif case in {"allowed", "shortcut"}:
+    elif case in {"allowed", "shortcut", "fail_open"}:
         assert "matched rule" in response.text and "answer_citation_ids" in response.text  # nosec B101
     else:
         assert response.json()["error"]["code"] == -32001  # nosec B101

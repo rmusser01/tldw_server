@@ -665,8 +665,8 @@ def test_answer_mode_generation_controls_pass_bearer_credentials(monkeypatch):
     async def fake_scope_guard(request, credentials=None):
         captured["credentials"] = credentials
 
-    async def fake_llm_budget(request):
-        captured["budget_checked"] = True
+    async def fake_llm_budget(request, *, reuse_request_admission):
+        captured["reuse_request_admission"] = reuse_request_admission
 
     async def fake_rbac_limit(request, resource, db_pool):
         captured["rate_limit_resource"] = resource
@@ -677,7 +677,7 @@ def test_answer_mode_generation_controls_pass_bearer_credentials(monkeypatch):
 
     monkeypatch.setattr(rpg_answer, "_answer_mode_permission_guard", fake_permission_guard)
     monkeypatch.setattr(rpg_answer, "_answer_mode_scope_guard", fake_scope_guard)
-    monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_budget", fake_llm_budget)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.llm_budget_guard.enforce_llm_call_budget", fake_llm_budget)
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.enforce_rbac_rate_limit", fake_rbac_limit)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", fake_get_db_pool)
 
@@ -703,7 +703,7 @@ def test_answer_mode_generation_controls_pass_bearer_credentials(monkeypatch):
     assert credentials.scheme == "Bearer"  # nosec B101
     assert credentials.credentials == "scoped-token"  # nosec B101
     assert captured["principal"] is principal  # nosec B101
-    assert captured["budget_checked"] is True  # nosec B101
+    assert captured["reuse_request_admission"] is True  # nosec B101
     assert captured["rate_limit_resource"] == rpg_answer.CHAT_CREATE_RATE_LIMIT  # nosec B101
 
 

@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.MCP_unified import MCPRequest, MCPResponse, MCPSer
 from tldw_Server_API.app.core.MCP_unified.auth import UserRole
 from tldw_Server_API.app.core.MCP_unified.auth.jwt_manager import TokenData
 from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticated_execution_scope
+from tldw_Server_API.app.core.MCP_unified.execution_outcomes import ModuleAdmissionDenied
 from tldw_Server_API.app.core.MCP_unified.jsonrpc_transport import (
     invalid_request_response,
     mcp_response_to_json,
@@ -380,10 +381,12 @@ def _rpg_answer_controls(request: Request, auth: McpAuthContext) -> Iterator[Non
 
     async def authorize(user_id: str | None) -> None:
         if principal is None or principal.user_id is None or str(principal.user_id) != user_id:
-            raise PermissionError("RPG answers require an authenticated principal")
+            raise ModuleAdmissionDenied("RPG answers require an authenticated principal")
         try:
-            await enforce_answer_mode_generation_controls(request, principal)
+            await enforce_answer_mode_generation_controls(request, principal, reuse_request_admission=False)
         except HTTPException as exc:
+            if 400 <= exc.status_code < 500:
+                raise ModuleAdmissionDenied("RPG answer generation denied") from exc
             raise PermissionError("RPG answer generation denied") from exc
 
     token = rpg_answer_guard.set(authorize)

@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.RPG.rules.retrieval import RulesRetrievalAdapter
 from tldw_Server_API.app.core.RPG.rules.source_validation import RPGRulesSourceValidator
 from tldw_Server_API.app.core.RPG.service import RPGService
 
+from ...execution_outcomes import ModuleAdmissionDenied
 from ...transport.rpg_answer import rpg_answer_guard
 from ..base import BaseModule, ModuleConfig, create_tool_definition
 
@@ -546,7 +547,7 @@ class RPGModule(BaseModule):
 
         missing = [permission for permission in required if permission not in permissions]
         if missing:
-            raise PermissionError(f"RPG MCP tool requires permissions: {', '.join(missing)}")
+            raise ModuleAdmissionDenied(f"RPG MCP tool requires permissions: {', '.join(missing)}")
 
     @staticmethod
     def _context_role_and_permission_sets(metadata: Any) -> tuple[set[str], set[str]]:
@@ -560,13 +561,13 @@ class RPGModule(BaseModule):
     @staticmethod
     def _require_answer_generation_controls(metadata: Any) -> None:
         if not isinstance(metadata, dict):
-            raise PermissionError("RPG MCP answer mode requires host-enforced answer generation controls")
+            raise ModuleAdmissionDenied("RPG MCP answer mode requires host-enforced answer generation controls")
         value = metadata.get(_ANSWER_GENERATION_CONTROLS_METADATA)
         if value is True:
             return
         if isinstance(value, str) and value.strip().lower() in {"enforced", "true", "1", "yes"}:
             return
-        raise PermissionError("RPG MCP answer mode requires host-enforced answer generation controls")
+        raise ModuleAdmissionDenied("RPG MCP answer mode requires host-enforced answer generation controls")
 
     def _service_for_context(
         self,
