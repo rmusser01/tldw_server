@@ -8,7 +8,7 @@ Provides guards that check subscription limits before allowing operations.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Query, Request, Response, status
@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.Resource_Governance import cost_units
 
 # FastAPI injects the concrete request. Direct callers may omit it.
 if TYPE_CHECKING:
-    _BillingRequest = Request | None
+    _BillingRequest: TypeAlias = Request | None
 else:
     _BillingRequest = Request
 
