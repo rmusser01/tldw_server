@@ -62,3 +62,39 @@ describe("regional travel", () => {
     expect(JSON.stringify(request.mock.calls)).toContain("Grove")
   })
 })
+
+it("cannot restore a withdrawn waypoint by saving an older draft", () => {
+  const client = new QueryClient()
+  const view = (sequence: number, visible: boolean) => (
+    <QueryClientProvider client={client}>
+      <WorldAtlas
+        session={{ ...session, last_event_sequence: sequence }}
+        readOnly={false}
+        state={{
+          atlas: {
+            ...atlas,
+            marks: {
+              "0,0": {
+                x: 0,
+                y: 0,
+                label: "Jetty",
+                public: visible,
+                note: "Dock"
+              }
+            }
+          }
+        }}
+      />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(7, true))
+  click("Edit waypoints")
+  click("1, 1 plain")
+  set("Waypoint", "Fishing pier")
+  rerender(view(8, false))
+  expect(screen.getByRole("button", { name: "Save waypoint" })).toBeDisabled()
+  click("Cancel waypoint")
+  click("Edit waypoints")
+  click("1, 1 plain")
+  expect(screen.getByLabelText("Show once explored")).not.toBeChecked()
+})

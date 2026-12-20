@@ -15,6 +15,8 @@ type Props = { session: RpgSession; state: World; readOnly: boolean }
 export function AdventureLibrary({ session, state, readOnly }: Props) {
   const [source, setSource] = useState("")
   const [media, select] = useState(0)
+  const [reviewCursor, setReviewCursor] = useState<number>()
+  const stale = !!media && reviewCursor !== session.last_event_sequence
   const [selection, setSelection] = useState<{
     revision: string
     choices: Record<number, string>
@@ -36,9 +38,27 @@ export function AdventureLibrary({ session, state, readOnly }: Props) {
   const selected = rows.filter(
     (row) => choices[row.index] && choices[row.index] !== "skip"
   )
+  // Mirror the compact, UTF-8 adventure.published event payload. Key order
+  // differs from the canonical server JSON but does not affect byte length.
+  const sections = Object.fromEntries(
+    selected.map((row) => [
+      `${media}-${row.index}`,
+      { ...row, media_id: media, revision, visibility: choices[row.index] }
+    ])
+  )
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ source_id: String(media), sections })
+  ).length
+  const limit =
+    selected.length > 100
+      ? "Select up to 100 sections. Omit some passages to continue."
+      : bytes > 64 * 1024
+        ? "The selected passages exceed 64 KiB. Omit some passages to continue."
+        : ""
   const valid =
+    !stale &&
+    !limit &&
     selected.length > 0 &&
-    selected.length <= 100 &&
     rows.every((row) => !!choices[row.index])
   function close() {
     select(0)
@@ -76,6 +96,7 @@ export function AdventureLibrary({ session, state, readOnly }: Props) {
               !Number.isSafeInteger(Number(source)) || Number(source) < 1
             }
             onClick={() => {
+              setReviewCursor(session.last_event_sequence)
               setChoices({})
               if (media) void draft.refetch()
               else select(Number(source))
@@ -98,41 +119,51 @@ export function AdventureLibrary({ session, state, readOnly }: Props) {
                     Publishing replaces prior sections from this item. Choose a
                     visibility for each. Hidden sections can be revealed later.
                   </p>
-                  {rows.map((row) => (
-                    <article
-                      key={row.index}
-                      className="rounded-lg bg-surface2 p-3"
-                    >
-                      <strong>
-                        {row.kind} · Media {media} · line {row.line}
-                      </strong>
-                      <p className="whitespace-pre-line">{row.text}</p>
-                      <label>
-                        Visibility for section {row.index + 1}
-                        <select
-                          className={field}
-                          value={choices[row.index] ?? ""}
-                          onChange={(e) =>
-                            setChoices({
-                              ...choices,
-                              [row.index]: e.target.value
-                            })
-                          }
-                        >
-                          <option value="">Choose visibility</option>
-                          <option value="skip">Omit</option>
-                          <option value="private">GM only</option>
-                          <option value="hidden">
-                            Hidden until discovered
-                          </option>
-                          <option value="players">Players only</option>
-                          <option value="table">
-                            Entire table and linked GM
-                          </option>
-                        </select>
-                      </label>
-                    </article>
-                  ))}
+                  <fieldset disabled={stale} className="space-y-2">
+                    {rows.map((row) => (
+                      <article
+                        key={row.index}
+                        className="rounded-lg bg-surface2 p-3"
+                      >
+                        <strong>
+                          {row.kind} · Media {media} · line {row.line}
+                        </strong>
+                        <p className="whitespace-pre-line">{row.text}</p>
+                        <label>
+                          Visibility for section {row.index + 1}
+                          <select
+                            className={field}
+                            value={choices[row.index] ?? ""}
+                            onChange={(e) =>
+                              setChoices({
+                                ...choices,
+                                [row.index]: e.target.value
+                              })
+                            }
+                          >
+                            <option value="">Choose visibility</option>
+                            <option value="skip">Omit</option>
+                            <option value="private">GM only</option>
+                            <option value="hidden">
+                              Hidden until discovered
+                            </option>
+                            <option value="players">Players only</option>
+                            <option value="table">
+                              Entire table and linked GM
+                            </option>
+                          </select>
+                        </label>
+                      </article>
+                    ))}
+                  </fieldset>
+                  {stale ? (
+                    <p role="alert">
+                      The session changed. Preview again and review the latest
+                      visibility before publishing.
+                    </p>
+                  ) : (
+                    limit && <p role="alert">{limit}</p>
+                  )}
                   <Button
                     disabled={!valid}
                     onClick={() =>

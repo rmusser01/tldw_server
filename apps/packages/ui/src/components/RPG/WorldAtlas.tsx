@@ -118,6 +118,8 @@ export function WorldAtlas({
   const [warning, warn] = useState("")
   const [mark, edit] = useState<Atlas["marks"][string]>()
   const write = useRpgWrite({ preserveRetryOnRefresh: true })
+  const [waypointCursor, setWaypointCursor] = useState<number>()
+  const staleMark = waypointCursor !== session.last_event_sequence
   const rows = terrain.trim().split("\n")
   function send(event_type: string, event_payload: World) {
     write.save(
@@ -242,8 +244,14 @@ export function WorldAtlas({
                     />{" "}
                     Show once explored
                   </label>
+                  {staleMark && (
+                    <p role="alert">
+                      The session changed. Cancel and reopen the waypoint before
+                      saving.
+                    </p>
+                  )}
                   <Button
-                    disabled={!mark.label.trim()}
+                    disabled={staleMark || !mark.label.trim()}
                     onClick={() =>
                       send("atlas.marked", {
                         ...mark,
@@ -287,7 +295,8 @@ export function WorldAtlas({
                   </Button>
                   <Button
                     variant="ghost"
-                    onClick={() =>
+                    onClick={() => {
+                      setWaypointCursor(session.last_event_sequence)
                       edit(
                         atlas.marks[id(atlas.position)] ?? {
                           ...atlas.position,
@@ -296,7 +305,7 @@ export function WorldAtlas({
                           public: false
                         }
                       )
-                    }
+                    }}
                   >
                     Edit waypoints
                   </Button>

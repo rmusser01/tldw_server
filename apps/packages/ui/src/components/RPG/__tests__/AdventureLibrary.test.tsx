@@ -133,3 +133,60 @@ it("searches only the current projection and drops stale results when demoted", 
   rerender(<SharedExcerpts sections={[article]} />)
   expect(screen.queryByText("Pilot")).toBeNull()
 })
+
+it("requires fresh review when a different tab changes the session", async () => {
+  const client = new QueryClient()
+  const view = (sequence: number) => (
+    <QueryClientProvider client={client}>
+      <AdventureLibrary
+        session={{ ...session, last_event_sequence: sequence }}
+        readOnly={false}
+        state={{}}
+      />
+    </QueryClientProvider>
+  )
+  const source = {
+    media_id: 7,
+    revision: "v",
+    sections: [{ index: 0, kind: "map", text: "Reef", line: 1 }]
+  }
+  request.mockResolvedValue(source)
+  const { rerender } = render(view(7))
+  set("Media ID", "7")
+  click("Preview adventure")
+  await screen.findByText("Reef")
+  set("Visibility for section 1", "table")
+  rerender(view(8))
+  expect(
+    screen.getByRole("button", { name: "Publish reviewed sections" })
+  ).toBeDisabled()
+  click("Preview adventure")
+  await screen.findByText("Reef")
+  expect(screen.getByLabelText("Visibility for section 1")).toHaveValue("")
+})
+
+it("measures the UTF-8 event budget and lets the owner omit oversized passages", async () => {
+  request.mockResolvedValueOnce({
+    media_id: 7,
+    revision: "v".repeat(64),
+    sections: Array.from({ length: 16 }, (_, index) => ({
+      index,
+      line: index + 1,
+      kind: "scene",
+      text: "海".repeat(1500)
+    }))
+  })
+  mount(<AdventureLibrary session={session} state={{}} readOnly={false} />)
+  set("Media ID", "7")
+  click("Preview adventure")
+  await screen.findByLabelText("Visibility for section 1")
+  for (let i = 1; i <= 16; i++) set("Visibility for section " + i, "table")
+  const button = screen.getByRole("button", {
+    name: "Publish reviewed sections"
+  })
+  expect(button).toBeDisabled()
+  expect(screen.getByRole("alert")).toHaveTextContent(/64 KiB/)
+  for (let i = 1; i <= 3; i++) set("Visibility for section " + i, "skip")
+  expect(button).toBeEnabled()
+  expect(screen.queryByRole("alert")).toBeNull()
+})
