@@ -6,8 +6,10 @@ import asyncio
 import hashlib
 import json
 import wave
+from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from tldw_Server_API.app.core.Audio_Studio.jobs import AUDIO_STUDIO_DOMAIN, JOB_TYPE_READY_EXPORT
@@ -48,10 +50,10 @@ def _ready_body(artifact_id, version):
     return {"artifact_id": artifact_id, "expected_audio_state_version": version, "request_key": uuid4().hex}
 
 
-async def _insert_section(client, project: str, section: str, order: int) -> dict:
+async def _insert_section(client: httpx.AsyncClient, project: str, section: str, order: int, **fields: Any) -> dict:
     revision = _checked(await client.get(project))["current_revision_id"]
     return _checked(await client.put(f"{project}/sections/{section}", json={
-        "base_revision_id": revision, "title": section, "body_text": "Read this aloud.", "order_index": order,
+        "base_revision_id": revision, "title": section, "body_text": "Read this aloud.", "order_index": order, **fields,
     }))
 
 
@@ -158,6 +160,92 @@ async def test_review_defaults_to_every_section_and_omission_does_not_change_sel
     })
     assert rejected.status_code == 422  # nosec B101
     assert (await _review(client, project))["sections"][1]["included"]  # nosec B101
+
+
+@pytest.fixture
+async def reviewed_project(client: httpx.AsyncClient) -> tuple[str, dict]:
+    """Review two Ready sections with an unfinished section between them."""
+    project, _ = await _create_section(client)
+    await _insert_section(client, project, "scratch", 1)
+    await _insert_section(client, project, "closing", 2)
+    for section in (SECTION_ID, "closing"):
+        take = _take(project, section=section)
+        _checked(
+            await client.put(
+                f"{project}/sections/{section}/editor/ready",
+                json=_ready_body(take.artifact_id, 0),
+            )
+        )
+    review = await _review(client, project, ["scratch"])
+    assert review["can_queue"]  # nosec B101
+    return project, {
+        "review_id": review["review_id"],
+        "omitted_section_ids": ["scratch"],
+        "idempotency_key": uuid4().hex,
+    }
+
+
+async def test_move_omitted_section_keeps_review_valid(
+    client: httpx.AsyncClient, reviewed_project: tuple[str, dict]
+) -> None:
+    """Saving a new position for every section must preserve the relative order of included audio."""
+    project, body = reviewed_project
+    # The WebUI rewrites even the unchanged first section and renumbers closing.
+    await _insert_section(client, project, SECTION_ID, 0, title="Opening")
+    await _insert_section(client, project, "closing", 1)
+    saved = await _insert_section(client, project, "scratch", 2)
+    response = await client.post(project + "/ready-export", json=body)
+    assert response.status_code == 202, response.text  # nosec B101
+    job = JobManager().get_job_by_uuid(response.json()["job_id"])
+    assert job["payload"]["review_id"] == body["review_id"]  # nosec B101
+    assert job["payload"]["target_revision_id"] == saved["current_revision_id"]  # nosec B101
+    assert [s["section_id"] for s in job["payload"]["sections"]] == [SECTION_ID, "closing"]  # nosec B101
+
+
+@pytest.mark.parametrize("change", ["included_order", "text", "title", "speaker", "settings", "ready", "edit"])
+async def test_included_change_invalidates_review_with_omission(
+    client: httpx.AsyncClient,
+    reviewed_project: tuple[str, dict],
+    change: str,
+) -> None:
+    """An included change must require fresh approval even with an explicit omission."""
+    project, body = reviewed_project
+    if change == "ready":
+        replacement = _take(project, section="closing", sample=42)
+        _checked(
+            await client.put(
+                f"{project}/sections/closing/editor/ready",
+                json=_ready_body(replacement.artifact_id, 1),
+            )
+        )
+    elif change == "edit":
+        editor = _editor(project)
+        stage = await _upload(client, editor, _wav(), "replacement-source")
+        _checked(
+            await client.put(
+                editor + "/edit",
+                json=_save_request(
+                    "new-included-arrangement",
+                    _manifest({"stage_id": stage}),
+                    expected=1,
+                ),
+            )
+        )
+    elif change == "included_order":
+        await _insert_section(client, project, "closing", 0)
+        await _insert_section(client, project, SECTION_ID, 2, title="Opening")
+    else:
+        changes = {
+            "text": {"body_text": "Updated narration."},
+            "title": {"title": "Renamed"},
+            "speaker": {"speaker_id": "narrator"},
+            "settings": {"settings": {"voice": "alternate"}},
+        }
+        await _insert_section(client, project, "closing", 2, **changes[change])
+    response = await client.post(project + "/ready-export", json=body)
+    assert response.status_code == 409  # nosec B101
+    assert response.json()["detail"] == "ready_export_stale_review"  # nosec B101
+    assert _checked(await client.get(project + "/jobs"))["jobs"] == []  # nosec B101
 
 
 async def test_admission_replays_original_inputs_after_reorder_and_coexists_with_legacy_job(

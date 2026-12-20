@@ -107,5 +107,5 @@ class QuizStore:
             cursor = conn.execute(insert_sql, params)
             question_id = cursor.lastrowid
         if question_id is None:
-            raise CharactersRAGDBError("Failed to determine question ID after insert")  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to determine question ID after insert")
         return int(question_id)
