@@ -43,6 +43,9 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import (
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import (
     RoleplayResumeUserAppendResponse as RoleplayResumeUserAppendResponse,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import (
+    RoleplayStreamPersistV1,
+)
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, reject_assistant_startup_input
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingOverride
 from tldw_Server_API.app.core.Sync_Contracts.notes_provenance_contract import validate_notes_provenance_payload
@@ -804,8 +807,8 @@ class CharacterChatCompletionV2Request(BaseModel):
             and value["append_user_message"] is not False
         ):
             raise ValueError("Protected Resume uses only its acknowledged input")
-        if "stream" in value and value["stream"] is not False:
-            raise ValueError("Protected streaming Resume is not supported")
+        if "stream" in value and not isinstance(value["stream"], bool):
+            raise ValueError("Protected Resume requires a boolean stream control")
         return {**value, "append_user_message": None, "save_to_db": True}
 
     # Character/context controls
@@ -912,8 +915,31 @@ class CharacterChatStreamPersistRequest(BaseModel):
 
     tldw_history_admission_v1: HistoryAdmissionReferenceV1 | None = None
 
+    tldw_roleplay_resume_v1: RoleplayStreamPersistV1 | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _require_only_signed_resume_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "tldw_roleplay_resume_v1" in value:
+            if (
+                value["tldw_roleplay_resume_v1"] is None
+                or set(value) != {
+                    "assistant_content", "user_message_id", "assistant_message_id", "tldw_roleplay_resume_v1"
+                }
+                or value["assistant_message_id"] != str(value["assistant_message_id"]).strip()
+            ):
+                raise ValueError("Protected persist requires exactly the server-issued fields")
+        return value
+
     @model_validator(mode="after")
     def _require_history_assistant_id(self) -> "CharacterChatStreamPersistRequest":
+        if self.tldw_roleplay_resume_v1 is not None:
+            generation = self.tldw_roleplay_resume_v1.generation
+            if (
+                self.user_message_id != generation.input_message_id
+                or self.assistant_message_id != generation.assistant_message_id
+            ):
+                raise ValueError("Protected persist requires the original parent and assistant IDs")
         if self.tldw_history_admission_v1 is not None and not self.assistant_message_id:
             raise ValueError("Versioned persistence requires assistant_message_id")
         return self
@@ -978,6 +1004,7 @@ class CharacterChatStreamPersistRequest(BaseModel):
 
 class CharacterChatStreamPersistResponse(BaseModel):
     chat_id: str
+    user_message_id: Optional[str] = None
     assistant_message_id: Optional[str] = None
     saved: bool = False
 
