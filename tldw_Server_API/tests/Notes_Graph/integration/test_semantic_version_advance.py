@@ -11,6 +11,7 @@ its vectors. A real text change still re-embeds.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timezone
 
 import pytest
@@ -22,7 +23,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.note_semantic_models import (
     SemanticNoteState,
     SemanticSnapshotSeed,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendConnectionWrapper, CharactersRAGDB
 from tldw_Server_API.app.core.Notes_Graph.semantic_content import (
     build_semantic_chunks,
     reconstruct_semantic_chunk,
@@ -236,6 +237,79 @@ def test_version_only_bump_keeps_an_indexed_note_visible_without_reembedding(db:
         version=2,
         dirty_generation=before.dirty_generation,
         semantic_index_revision=revision + 1,
+    )
+
+
+def _sync_revision(
+    db: CharactersRAGDB,
+    version: int,
+    content: str = BODY,
+    *,
+    conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+) -> None:
+    assert db.note_store.upsert_note_from_sync(
+        note_id=NOTE_ID,
+        title=TITLE,
+        content=content,
+        conversation_id=None,
+        message_id=None,
+        sync_client_id=OWNER_ID,
+        object_revision=version,
+        object_hash=f"hash-{version}",
+        semantic_dataset_id=DATASET_ID,
+        conn=conn,
+    )
+
+
+def test_sync_revision_preserves_vectors_and_replay_is_a_semantic_noop(db: CharactersRAGDB) -> None:
+    generation_id, vector_ids = _index_note(db)
+    store = db.note_semantic_store
+    before = store.get_note_state(DATASET_ID, generation_id, NOTE_ID)
+    revision = store.get_configuration(DATASET_ID).semantic_index_revision
+
+    _sync_revision(db, 2)
+    _sync_revision(db, 2)
+    _assert_advanced_without_reembedding(
+        db,
+        generation_id,
+        vector_ids,
+        version=2,
+        dirty_generation=before.dirty_generation,
+        semantic_index_revision=revision + 1,
+    )
+
+    _sync_revision(db, 3, "New text")
+    assert _visible_chunks(db, generation_id, vector_ids) == ()
+    assert store.has_pending_index_work(DATASET_ID, generation_id)
+    _sync_revision(db, 4, "New text")
+    pending = store.get_note_state(DATASET_ID, generation_id, NOTE_ID)
+    assert (pending.state, pending.content_version) == (SemanticNoteState.PENDING, 4)
+    assert pending.content_fingerprint == semantic_content_fingerprint(TITLE, "New text", 4)
+
+
+def test_sync_semantic_advance_rolls_back_with_the_note(db: CharactersRAGDB) -> None:
+    generation_id, vector_ids = _index_note(db)
+    store = db.note_semantic_store
+    before = store.get_note_state(DATASET_ID, generation_id, NOTE_ID)
+    revision = store.get_configuration(DATASET_ID).semantic_index_revision
+
+    with pytest.raises(RuntimeError, match="abort sync"):
+        with db.transaction() as conn:
+            _sync_revision(db, 2, conn=conn)
+            manifest = store.load_indexed_note_manifest(
+                dataset_id=DATASET_ID, generation_id=generation_id, note_id=NOTE_ID, tx=conn
+            )
+            assert manifest is not None and manifest[0].content_version == 2
+            raise RuntimeError("abort sync")
+
+    assert db.note_store.get_note_by_id(NOTE_ID)["version"] == 1
+    _assert_advanced_without_reembedding(
+        db,
+        generation_id,
+        vector_ids,
+        version=1,
+        dirty_generation=before.dirty_generation,
+        semantic_index_revision=revision,
     )
 
 

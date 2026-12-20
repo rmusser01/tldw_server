@@ -172,6 +172,29 @@ def _push(service: SyncV2Service, envelope: SyncEnvelopeCreate):
     )
 
 
+def test_sync_same_text_revision_advances_pending_index_work(
+    sync_service: SyncV2Service, chacha_db: CharactersRAGDB
+) -> None:
+    generation_id = _activate_semantic_generation(chacha_db)
+    assert _push(sync_service, _envelope()).accepted
+    head = sync_service.store.get_object_state(DATASET_ID, "notes.note", "note-1")
+    assert head is not None
+    update = _envelope(
+        client_envelope_id="env-update",
+        client_sequence=2,
+        object_revision=2,
+        base_server_cursor=head.latest_server_cursor,
+        base_object_revision=head.object_revision,
+        base_object_hash=head.object_hash,
+    )
+    assert _push(sync_service, update).accepted
+    assert chacha_db.note_store.get_note_by_id("note-1")["version"] == 2
+    record = chacha_db.note_semantic_store.get_note_state(DATASET_ID, generation_id, "note-1")
+    assert record is not None and record.content_version == 2
+    assert record.content_fingerprint == semantic_content_fingerprint("Trip notes", "Body", 2)
+    assert chacha_db.note_semantic_store.has_pending_index_work(DATASET_ID, generation_id)
+
+
 def test_sync_note_mutations_use_envelope_dataset_for_semantic_ledger(
     sync_service: SyncV2Service, chacha_db: CharactersRAGDB
 ) -> None:
