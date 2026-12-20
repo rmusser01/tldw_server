@@ -67,8 +67,6 @@ def _candidate(row: Any) -> tuple[set[str], dict[str, Any] | None] | None:
     paper_id, title = row.get("paperId"), row.get("title")
     if not isinstance(paper_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", paper_id):
         return None
-    if not isinstance(title, str) or not title.strip() or not title.isprintable():
-        return None
     ids = row.get("ids") or {}
     aliases = _identities(ids) if isinstance(ids, dict) else []
     primary = row.get("primaryId")
@@ -78,6 +76,8 @@ def _candidate(row: Any) -> tuple[set[str], dict[str, Any] | None] | None:
             aliases.insert(0, key)
     if not aliases:
         return set(), None
+    if not isinstance(title, str) or not title.strip() or not title.isprintable():
+        return {f"paper:{paper_id}", *aliases}, None
     kind, _, value = aliases[0].partition(":")
     score = row.get("score")
     if isinstance(score, bool) or not isinstance(score, (int, float)) or abs(score) > 1e308 or not math.isfinite(score):
@@ -109,26 +109,37 @@ def normalize_related(raw: dict[str, Any], aliases: dict[str, Any], *, limit: in
     groups: dict[int, set[str]] = {0: set(_identities(aliases))}
     ranked: dict[int, dict[str, Any]] = {}
     unlinked = 0
-    for rank, row in enumerate(rows, 1):
+    candidates = []
+    bridges = []
+    for row in rows:
         candidate = _candidate(row)
         if candidate is None:
             partial = True
             continue
         keys, item = candidate
         if item is None:
-            unlinked += 1
+            if keys:
+                bridges.append(keys)
+            else:
+                unlinked += 1
             partial = True
             continue
+        candidates.append((keys, item))
+
+    # Process non-displayable rows last so they can join identity groups
+    # without displacing a usable title or changing the provider's ranking.
+    for rank, keys in enumerate([keys for keys, _ in candidates] + bridges, 1):
         matches = [index for index, seen in groups.items() if not keys.isdisjoint(seen)]
         if not matches:
             groups[rank] = keys
-            ranked[rank] = item
+            if rank <= len(candidates):
+                ranked[rank] = candidates[rank - 1][1]
             continue
         group = groups[matches[0]]
         group.update(keys)
         for duplicate in matches[1:]:
             group.update(groups.pop(duplicate))
-            del ranked[duplicate]
+            ranked.pop(duplicate, None)
     return {
         "unlinked_count": unlinked,
         "items": list(ranked.values())[:limit],

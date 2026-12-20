@@ -234,8 +234,11 @@ def latest_briefing(monitor_id: ResourceID, db: OwnerDB) -> dict[str, Any] | Non
     response_model=RadarObservation,
     dependencies=[Depends(require_expected_user), *_read],
 )
-def get_observation(match_id: ResourceID, observation_id: ResourceID, db: OwnerDB) -> dict[str, Any]:
+def get_observation(
+    match_id: ResourceID, observation_id: ResourceID, db: OwnerDB, response: Response
+) -> dict[str, Any]:
     """Resolve the authorized evidence link even after the current card changes."""
+    response.headers["Cache-Control"] = "no-store"
     with radar_errors():
         return HandoffStore(db).observation(match_id, observation_id)
 

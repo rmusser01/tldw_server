@@ -237,7 +237,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A implemented and verified locally · TASK-16936. 5B onward await separate design reviews and opt-ins.
+**Status:** 5A implemented and verified locally · TASK-16936. 5B in progress · TASK-16937. 5C onward await separate design reviews and opt-ins.
 
 **ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
@@ -257,7 +257,13 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **5B · RR-12 · Passage inspection**
 
-- [ ] Gate on the 5A identity and ownership tests. Search authorized local text first. Add optional external question-based passage retrieval after rights and retention review. Keep leads distinct from verified claims. Test quote and locator validation, version loss, denial, missing text, failure and no automatic import. Require A9 and report verified yield per question.
+**ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs evidence integrity. ADR-018, ADR-026 and proposed ADRs 343–345 above govern authorization, egress and publication identity. The reader has no persistence, new worker or verdict contract.
+
+1. [x] Review 5A. Keep self-link and duplicate suppression intact even if an alias bridge has no displayable title. Check sensitive response caching.
+2. [ ] Support one explicitly requested [Firecrawl reader](https://docs.firecrawl.dev/api-reference/endpoint/research-paper) lookup under an independent opt-in. Send only the retained seed, question and count. Test status, timeout, response limits, mismatched papers and partial results. The provider supplies text and score without stable document offsets. Display short, ephemeral leads only, with the provider paper ID and retrieval time. Require deployment review of source permissions and provider retention before enablement.
+3. [ ] Search current, authorized personal Media first. Resolve by identifier and current version, never by title. Rank bounded exact slices locally. Recheck the owner, grants, paper, version, locator and quote before display or reuse. Reject unavailable versions. Test Unicode offsets, tampering, replacement, revoked access and no imports.
+4. [ ] Add scoped inspection and recheck routes and live and frozen card controls. Local search must send no text outside the server. Require a separate disclosed action for each provider call. Show source, version, location, retrieval time and verified count per question. A missing passage cannot refute a finding. Keep the original card and saved artifacts unchanged.
+5. [ ] Verify A9 using offline provider fixtures, real local Media, browser and authorization tests. Document controls, rollback and results. Keep query and excerpt data out of persistence and diagnostics.
 
 **5C · RR-13 · Expanded monitoring**
 

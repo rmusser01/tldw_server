@@ -30,6 +30,7 @@ def catalog(tmp_path, monkeypatch, client):
 def test_asserted_account_required_when_reading_handoff_link(client, catalog):
     _, _, path = catalog
     assert client.get(path).status_code == 200
+    assert client.get(path).headers.get("cache-control") == "no-store"
     assert client.get(path, headers=STALE).status_code == 412
 
 
@@ -39,6 +40,7 @@ def test_exploration_off_is_independent_of_handoff(client, catalog, monkeypatch)
     assert client.get(API + "/monitors").json()["settings"]["exploration_enabled"] is False
     assert client.post(path + "/explore", json=BODY).status_code == 404
     assert client.get(path).status_code == 200
+    assert client.get(path).headers.get("cache-control") == "no-store"
 
 
 @pytest.fixture

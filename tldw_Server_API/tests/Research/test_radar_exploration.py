@@ -89,3 +89,21 @@ def test_provider_order_and_bound(values, limit):
     raw = response([paper(str(key), f"pmid:{key}") for key in values])
     data = normalize_related(raw, {"pmid": "3"}, limit=limit)
     assert [r["paper_id"] for r in data["items"]] == list(dict.fromkeys(str(k) for k in values if k != 3))[:limit]
+
+
+def test_undisplayable_alias_bridge_still_excludes_seed_and_duplicate():
+    """Losing display metadata must never split known identities."""
+    from tldw_Server_API.app.core.Research.discovery.exploration import normalize_related
+
+    raw = response(
+        [
+            paper("1", "arxiv:2401.12345"),
+            paper("2", "pmid:123"),
+            paper("3", "pmcid:PMC456"),
+            {"paperId": "1", "primaryId": "doi:10.1234/seed"},
+            {"paperId": "3", "primaryId": "pmid:123", "title": " "},
+        ]
+    )
+    result = normalize_related(raw, {"doi": "10.1234/seed"}, limit=10)
+    assert [item["paper_id"] for item in result["items"]] == ["2"]
+    assert result["truncated"]
