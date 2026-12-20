@@ -1866,13 +1866,14 @@ class CharactersRAGDB:
             f"[Client ID: {self.client_id}] (backend={self.backend_type.value})"
         )
         try:
-            self._initialize_schema()
+            ran_maintenance = self._initialize_schema()
             key = self._backend_target_key(self._backend)
             if key:
                 self._bootstrapped_backend_targets.add(key)
             if self._owner_managed_backend and self.backend_type == BackendType.SQLITE and not self.is_memory_db:
-                # File bootstrap owns this checkout; runtime work opens its own.
-                self.close_connection()
+                # Retire this checkout before runtime work. A TRUNCATE checkpoint
+                # here would wait on other writers even after a read-only probe.
+                self.close_connection(checkpoint=ran_maintenance)
             logger.debug(f"CharactersRAGDB initialization completed successfully for {self.db_path_str}")
         except (CharactersRAGDBError, sqlite3.Error) as e:
             logger.critical(f"FATAL: DB Initialization failed for {self.db_path_str}: {e}", exc_info=True)
@@ -2282,13 +2283,12 @@ class CharactersRAGDB:
             return raw_conn
         return BackendConnectionWrapper(self, raw_conn, backend)
 
-    def close_connection(self):
+    def close_connection(self, *, checkpoint: bool = True) -> None:
         """
         Closes the current thread's database connection.
 
-        If the database is file-based and in WAL mode, it attempts to perform
-        a WAL checkpoint (TRUNCATE) before closing to commit changes from the WAL file
-        to the main database file.
+        File-backed SQLite connections in WAL mode normally attempt a TRUNCATE
+        checkpoint before closing. The read-only bootstrap probe opts out.
         If a transaction is active and uncommitted on this connection, it attempts a rollback.
         Clears the connection reference from `threading.local` for the current thread.
         """
@@ -2319,7 +2319,7 @@ class CharactersRAGDB:
                                 rb_err,
                             )
 
-                    if not conn.in_transaction:
+                    if checkpoint and not conn.in_transaction:
                         mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
                         if mode_row and mode_row[0].lower() == 'wal':
                             try:
@@ -3267,7 +3267,8 @@ class CharactersRAGDB:
                 return _execute(transaction_conn)
         return _execute(conn)
 
-    def _initialize_schema(self):
+    def _initialize_schema(self) -> bool:
+        """Initialize stores and report whether this was more than a SQLite probe."""
         from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema, manuscript_word_counts
         from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
         from tldw_Server_API.app.core.DB_Management.chacha.manuscript_version_schema import (
@@ -3277,16 +3278,23 @@ class CharactersRAGDB:
         if self.backend_type == BackendType.SQLITE:
             backend = self.backend
             storage_file = backend.database_file_path if isinstance(backend, SQLiteBackend) else None
-            if storage_file is None and self.is_memory_db:
-                self._initialize_schema_sqlite()
-            else:
-                with self._sqlite_schema_init_lock_for_path(str(storage_file) if storage_file else self.db_path_str):
-                    if self._CURRENT_SCHEMA_VERSION >= 93 and storage_file is not None and storage_file.is_file():
-                        from .chacha.migrations.sync_history import preflight_sqlite_file
-
-                        preflight_sqlite_file(self.ctx, storage_file, self._CURRENT_SCHEMA_VERSION)
+            guard = (
+                contextlib.nullcontext()
+                if storage_file is None and self.is_memory_db
+                else self._sqlite_schema_init_lock_for_path(str(storage_file) if storage_file else self.db_path_str)
+            )
+            with guard, schema_bootstrap.sqlite_schema_maintenance(self.ctx, storage_file) as needs_repair:
+                if needs_repair:
                     self._initialize_schema_sqlite()
-            feedback_schema.ensure_sqlite(self)
+                    feedback_schema.ensure_sqlite(self)
+                else:
+                    self._message_metadata_table_ready = True
+                # These schemas have independent version markers. Check them
+                # even on a healthy reopen and finish them before publication.
+                manuscript_word_counts.ensure_manuscript_word_counts(self)
+                ensure_document_schema(self)
+                ensure_manuscript_version_schema(self)
+            return needs_repair
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
             feedback_schema.ensure_postgres(self.backend)
@@ -3297,6 +3305,7 @@ class CharactersRAGDB:
         manuscript_word_counts.ensure_manuscript_word_counts(self)
         ensure_document_schema(self)
         ensure_manuscript_version_schema(self)
+        return True
 
     @classmethod
     def _sqlite_schema_init_lock_for_path(cls, db_path_str: str) -> threading.RLock:
@@ -12518,8 +12527,8 @@ class TransactionContextManager:
         self.conn = self.db.get_connection()
         if not self.conn.in_transaction:
             begin_immediate_if_needed(self.conn)
-            # Load any schema another connection changed (every CharactersRAGDB open
-            # issues DDL) before the caller's first write. Otherwise SQLite re-prepares
+            # Reload any schema changed by a concurrent upgrade or repair
+            # before the caller's first write. Otherwise SQLite re-prepares
             # an INSERT on a table with an FTS5 trigger plus another AFTER INSERT trigger
             # mid-statement and fails with "no such table". The write lock is held now,
             # so the schema cannot change again inside this transaction.

@@ -1,7 +1,7 @@
 ---
 id: TASK-16564
 title: Resolve backend regressions in the dev to main 0.1.48 comparison
-status: In Progress
+status: Done
 labels:
 - ci
 - backend
@@ -40,6 +40,7 @@ Rebased through #5852 (fdd7a3a70b2). Retained the upstream fake-timer test for t
 Replayed #5890 on dev 47fc44410a9 through #5164. Removed only the obsolete delete result cast. Both Notes deletion methods match upstream exactly, including version conflict handling and cleanup rollback. All 110 tests from seven changed modules passed, including the SQLite and PostgreSQL delete races. Ruff and mypy reported no regressions across 1126 and 839 files. The function-size checks passed. The Collections endpoint patch count exceeded its limit (19 vs 12). Moved scheduler and personalization mocks to their actual services, isolated update activity and verified a single forced sync and activity update without changing limits. The 62 feed and endpoint checks passed, followed by 12 passing checks on the final binding assertions and endpoint limit. Staged Ruff passed and Bandit found no new findings on the five overlaps or the two test edits. Independent Superpowers review cleared the rebase and test changes while Qodo was out of credits. ADR required: no. The cleanup preserves upstream behavior and changes test isolation only.
 Reconcile #5890 with current dev and #5893. Preserve streaming validation, per-choice moderation and exemplar workers, then verify frontend behavior and both merge orders. ADR required: no. ADR-324 and ADR-325 govern existing static checks. No new service rules.
 Integrated dev ea41bb23bd4 and removed all nine conflicts with #5893 without including its branch. Preserved per-choice stream moderation, framing, typed state and bounded exemplar work. Aligned avatar labels and route and tutorial contracts, kept the unmount and streaming assertions, and separated creation recovery from sync messages. Six backend suites passed all 188 tests. The six UI suites passed 102 tests alone and 133 combined. Both catalog runs with #5893 passed all 24 checks after d34c10ccfab. Strict TS and its ratchet passed. ESLint showed the same 19 pre-existing warnings and no errors. Bandit had no new findings. Follow up on the two SQLite conflicts introduced by #5302 before pushing.
+Merged dev 1fe2e0aac4e (#5302). Keep the maintenance result for checkpoint selection and #5890’s backend target registration. The flashcard repair savepoint owns rollback and preserves unrelated caller changes. All 14 SQLite reopen and FTS tests passed. Bandit found no new findings. The two simulated merge orders with #5893 d34c10ccfab produced the same tree. The HTTP, embedding and compile checks passed, and the CI-pinned Ruff and mypy comparisons found no regressions on the first reconciliation. https://github.com/rmusser01/tldw_server/pull/5890
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

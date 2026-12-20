@@ -3846,15 +3846,16 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
                     "interval_days": row["interval_days"],
                     "due_at": row["due_at"],
                 }
-                scheduler_params.append((_infer_queue_state_for_row(ctx, record), int(row["id"])))
+                queue_state = _infer_queue_state_for_row(ctx, record)
+                if queue_state != row["queue_state"]:
+                    scheduler_params.append((queue_state, int(row["id"])))
                 if not row["due_at"]:
                     due_params.append((str(row["created_at"] or now_iso), int(row["id"])))
             if scheduler_params:
                 conn.executemany(
                     """
                         UPDATE flashcards
-                           SET queue_state = ?,
-                               suspended_reason = NULL
+                           SET queue_state = ?
                          WHERE id = ?
                         """,
                     scheduler_params,
@@ -3972,17 +3973,9 @@ def _ensure_flashcard_deck_sharing_schema_sqlite(ctx, conn: sqlite3.Connection) 
 
 def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Upgrade flashcard FTS once, using only live, sanitized shadow columns."""
-    try:
-        script = """
-            BEGIN;
-            DROP TRIGGER IF EXISTS flashcards_ai;
-            DROP TRIGGER IF EXISTS flashcards_au;
-            DROP TRIGGER IF EXISTS flashcards_ad;
-        """
-        if not _fts_table_stems(conn, "flashcards_fts"):
-            logger.info("Rebuilding flashcards_fts for stemmed flashcard search.")
-            script += """
-                DROP TABLE IF EXISTS flashcards_fts;
+    # A missing or replaced trigger can leave even a stemmed table incomplete.
+    # Compare the definitions before deciding whether to refill from live rows.
+    table = """
                 CREATE VIRTUAL TABLE flashcards_fts
                 USING fts5(
                   front_search, back_search, notes_search,
@@ -3990,18 +3983,17 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
                   content_rowid='id',
                   tokenize='porter unicode61'
                 );
-                INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search)
-                SELECT id, front_search, back_search, notes_search FROM flashcards WHERE deleted = 0;
-            """
-        conn.executescript(
-            script + """
+    """
+    triggers = (
+        """
                 CREATE TRIGGER flashcards_ai
                 AFTER INSERT ON flashcards BEGIN
                   INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search)
                   SELECT new.id, new.front_search, new.back_search, new.notes_search
                   WHERE new.deleted = 0;
                 END;
-
+        """,
+        """
                 CREATE TRIGGER flashcards_au
                 AFTER UPDATE ON flashcards BEGIN
                   INSERT INTO flashcards_fts(flashcards_fts, rowid, front_search, back_search, notes_search)
@@ -4012,20 +4004,46 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
                   SELECT new.id, new.front_search, new.back_search, new.notes_search
                   WHERE new.deleted = 0;
                 END;
-
+        """,
+        """
                 CREATE TRIGGER flashcards_ad
                 AFTER DELETE ON flashcards BEGIN
                   INSERT INTO flashcards_fts(flashcards_fts, rowid, front_search, back_search, notes_search)
                   SELECT 'delete', old.id, old.front_search, old.back_search, old.notes_search
                   WHERE old.deleted = 0;
                 END;
-                COMMIT;
-                """
+        """,
+    )
+    try:
+        installed = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name IN "
+            "('flashcards_fts','flashcards_ai','flashcards_au','flashcards_ad')"
         )
+        expected = {" ".join(sql.strip().rstrip(";").split()) for sql in (table, *triggers)}
+        if {" ".join(row[0].split()) for row in installed} == expected:
+            return
+
+        logger.info("Rebuilding flashcards_fts for stemmed flashcard search.")
+        conn.execute("SAVEPOINT repair_flashcard_fts")
+        try:
+            conn.execute("DROP TRIGGER IF EXISTS flashcards_ai")
+            conn.execute("DROP TRIGGER IF EXISTS flashcards_au")
+            conn.execute("DROP TRIGGER IF EXISTS flashcards_ad")
+            conn.execute("DROP TABLE IF EXISTS flashcards_fts")
+            conn.execute(table)
+            conn.execute(
+                "INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search) "
+                "SELECT id, front_search, back_search, notes_search FROM flashcards WHERE deleted = 0"
+            )
+            for trigger in triggers:
+                conn.execute(trigger)
+        except sqlite3.Error:
+            conn.execute("ROLLBACK TO repair_flashcard_fts")
+            raise
+        finally:
+            conn.execute("RELEASE repair_flashcard_fts")
     except sqlite3.Error as exc:
-        if conn.in_transaction:
-            conn.rollback()
-        raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc
+        raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc  # noqa: TRY003
 
 
 def _ensure_study_assistant_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:

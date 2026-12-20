@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
@@ -68,6 +70,77 @@ def postgres_schema_migration(backend: DatabaseBackend, lock_timeout: str) -> It
         raise
     else:
         pool.return_connection(connection)
+
+
+# Change the marker name if a compatibility repair changes without a main
+# schema migration. SQLite increments the schema cookie on every DDL change.
+_SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v1"
+_sqlite_maintenance = threading.local()
+
+
+def _sqlite_repairs_current(ctx: Any, path: Path) -> bool:
+    """Validate installed histories before a normal connection can switch to WAL."""
+    from .migrations.sync_history import preflight_sqlite_file
+
+    if not path.is_file():
+        return False
+    preflight_sqlite_file(ctx, path, ctx.code_schema_version)
+    conn = ctx.get_connection()
+    if sqlite_schema._get_db_version(ctx, conn) != ctx.code_schema_version:
+        return False
+    marker = conn.execute(
+        "SELECT 1 FROM db_schema_version WHERE schema_name = ? "
+        "AND version = (SELECT schema_version FROM pragma_schema_version)",
+        (_SQLITE_REPAIR_MARKER,),
+    ).fetchone()
+    return marker is not None
+
+
+@contextmanager
+def sqlite_schema_maintenance(ctx: Any, path: Path | None) -> Iterator[bool]:
+    """Run file repairs once, publishing the catalog cookie only after success.
+
+    Several legacy scripts commit implicitly. A SQLite transaction alone cannot
+    cover them all, so serialize repairers across processes and recheck after
+    waiting. Ordinary opens never take a writer or create a lock file.
+    """
+    if path is None or ctx.code_schema_version < 102:
+        if ctx.code_schema_version >= 93 and path is not None and path.is_file():
+            from .migrations.sync_history import preflight_sqlite_file
+
+            preflight_sqlite_file(ctx, path, ctx.code_schema_version)
+        yield True
+        return
+    if _sqlite_repairs_current(ctx, path):
+        yield False
+        return
+
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+
+    # The per-path thread lock is reentrant. A compatible constructor can
+    # finish the same upgrade inside an outer probe. Let the outer owner
+    # publish once both have returned, without waiting on its own file lock.
+    held = getattr(_sqlite_maintenance, "paths", ())
+    if path in held:
+        yield True
+        return
+    with FileLock(path.with_name(path.name + ".schema.lock")):
+        if _sqlite_repairs_current(ctx, path):
+            yield False
+            return
+        _sqlite_maintenance.paths = (*held, path)
+        try:
+            yield True
+        finally:
+            _sqlite_maintenance.paths = held
+        with ctx.transaction() as conn:
+            if sqlite_schema._get_db_version(ctx, conn) != ctx.code_schema_version:
+                raise SchemaError("SQLite schema changed during maintenance.")
+            conn.execute(
+                "INSERT INTO db_schema_version(schema_name,version) VALUES (?,?) "
+                "ON CONFLICT(schema_name) DO UPDATE SET version=excluded.version",
+                (_SQLITE_REPAIR_MARKER, conn.execute("PRAGMA main.schema_version").fetchone()[0]),
+            )
 
 
 def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
@@ -143,11 +216,11 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                         conn.execute("CREATE INDEX IF NOT EXISTS idx_character_exemplars_novelty ON character_exemplars(novelty_hint)")
                     except sqlite3.Error:
                         pass
-                    # Verify core FTS tables exist to avoid silent search failures
+                    # Restore missing flashcard search storage before verifying the FTS inventory.
+                    sqlite_schema._ensure_flashcard_asset_schema_sqlite(ctx, conn)
                     sqlite_schema._verify_required_fts_tables_sqlite(ctx, conn)
                     sqlite_schema._ensure_workspace_subresource_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_workspace_migration_schema_sqlite(ctx, conn)
-                    sqlite_schema._ensure_flashcard_asset_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_template_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_scheduler_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_study_pack_schema_sqlite(ctx, conn)
