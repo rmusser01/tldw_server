@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
@@ -52,6 +53,13 @@ _MEMORY_WHITESPACE = (
 )
 _UNSET = object()
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
+# The previous Python fold used str.strip() on stored event fields. SQL TRIM
+# defaults to a single space on both backends, so supply Python's whitespace set.
+_SETUP_EVENT_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 _CURRENT_PERSONA_POLICY = """
     SELECT p.created_at AS profile_created_at, p.version AS profile_version,
            r.id AS rule_id, r.version AS rule_version, r.persona_id AS rule_persona_id,
@@ -160,7 +168,15 @@ class PersonaStateStore:
             )  # noqa: TRY003
         return status
 
-    def _ensure_persona_live_voice_session_summaries_table(self, *, connection: Any | None = None) -> None:
+    def _auxiliary_schema_ready(self) -> bool:
+        """The facade publishes a target only after its schema initialization succeeds."""
+        return self._db.backend_schema_ready()
+
+    def _ensure_persona_live_voice_session_summaries_table(
+        self, *, connection: Any | None = None, force: bool = False
+    ) -> None:
+        if connection is None and not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -436,17 +452,29 @@ class PersonaStateStore:
         self._ensure_persona_live_voice_session_summaries_table()
         cutoff = (
             datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
-        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        )
+        if self.backend_type == BackendType.POSTGRESQL:
+            # The fallback column and offsetless historical starts are UTC wall times.
+            # Only the time portion of an ISO start can contain a UTC offset.
+            session_time = """COALESCE(
+                CASE WHEN substring(started_at FROM 11) ~ '[-+Zz]'
+                     THEN started_at::timestamptz
+                     ELSE NULLIF(started_at, '')::timestamp AT TIME ZONE 'UTC' END,
+                created_at AT TIME ZONE 'UTC')"""
+            updated_time = "updated_at"
+        else:
+            session_time = "COALESCE(tldw_utc_timestamp(started_at), tldw_utc_timestamp(created_at))"
+            updated_time = "tldw_utc_timestamp(updated_at)"
         cursor = self.execute_query(
-            """
+            f"""
             SELECT *
             FROM persona_live_voice_session_summaries
             WHERE user_id = ? AND persona_id = ?
-              AND COALESCE(started_at, created_at) >= ?
-            ORDER BY COALESCE(started_at, created_at) DESC, updated_at DESC
+              AND {session_time} >= ?
+            ORDER BY {session_time} DESC, {updated_time} DESC, id DESC
             LIMIT ?
-            """,
-            (user_id, persona_id, cutoff, max(1, int(limit))),
+            """,  # nosec B608 - fixed timestamp expressions selected by backend
+            (user_id, persona_id, utc_iso_sort_key(cutoff), max(1, int(limit))),
         )
         return [dict(row) for row in cursor.fetchall() if row]
 
@@ -468,7 +496,9 @@ class PersonaStateStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def _ensure_persona_setup_events_table(self) -> None:
+    def _ensure_persona_setup_events_table(self, *, force: bool = False) -> None:
+        if not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -511,38 +541,50 @@ class PersonaStateStore:
             return
 
         if self.backend_type == BackendType.POSTGRESQL:
-            self.backend.execute(
-                """
-                CREATE TABLE IF NOT EXISTS persona_setup_events(
-                  id BIGSERIAL PRIMARY KEY,
-                  event_id TEXT NOT NULL UNIQUE,
-                  user_id BIGINT NOT NULL,
-                  persona_id TEXT NOT NULL,
-                  run_id TEXT NOT NULL,
-                  event_type TEXT NOT NULL,
-                  event_key TEXT,
-                  step TEXT,
-                  completion_type TEXT,
-                  detour_source TEXT,
-                  action_target TEXT,
-                  metadata_json TEXT,
-                  created_at TEXT NOT NULL
+            schema_ready = """
+                SELECT to_regclass('persona_setup_events') IS NOT NULL
+                   AND to_regclass('idx_persona_setup_events_event_key') IS NOT NULL
+                   AND to_regclass('idx_persona_setup_events_persona_created') IS NOT NULL AS ready
+            """
+            if self.execute_query(schema_ready, read_only=True).fetchone()["ready"]:
+                return
+            # Concurrent CREATE TABLE IF NOT EXISTS can still race on the BIGSERIAL sequence.
+            with self.transaction(preserve_existing=True) as conn:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext('tldw.persona_setup_events.bootstrap'))")
+                if conn.execute(schema_ready).fetchone()["ready"]:
+                    return
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS persona_setup_events(
+                      id BIGSERIAL PRIMARY KEY,
+                      event_id TEXT NOT NULL UNIQUE,
+                      user_id BIGINT NOT NULL,
+                      persona_id TEXT NOT NULL,
+                      run_id TEXT NOT NULL,
+                      event_type TEXT NOT NULL,
+                      event_key TEXT,
+                      step TEXT,
+                      completion_type TEXT,
+                      detour_source TEXT,
+                      action_target TEXT,
+                      metadata_json TEXT,
+                      created_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
-            self.backend.execute(
-                """
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_setup_events_event_key
-                ON persona_setup_events(user_id, persona_id, run_id, event_key)
-                WHERE event_key IS NOT NULL
-                """
-            )
-            self.backend.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_persona_setup_events_persona_created
-                ON persona_setup_events(user_id, persona_id, created_at, id)
-                """
-            )
+                conn.execute(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_setup_events_event_key
+                    ON persona_setup_events(user_id, persona_id, run_id, event_key)
+                    WHERE event_key IS NOT NULL
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_persona_setup_events_persona_created
+                    ON persona_setup_events(user_id, persona_id, created_at, id)
+                    """
+                )
             return
 
         raise NotImplementedError(
@@ -613,41 +655,15 @@ class PersonaStateStore:
         now = self._get_current_utc_timestamp_iso()
         metadata_json = self._ensure_json_string(metadata if isinstance(metadata, dict) else {})
 
-        with self.transaction():
+        with self.transaction(preserve_existing=True):
             row = self.execute_query(
-                """
-                SELECT *
-                FROM persona_setup_events
-                WHERE user_id = ? AND persona_id = ? AND event_id = ?
-                """,
-                (user_id, persona_id, event_id),
-            ).fetchone()
-            if row:
-                item = self._persona_setup_event_row_to_dict(row)
-                item["deduped"] = True
-                return item
-
-            if event_key:
-                row = self.execute_query(
-                    """
-                    SELECT *
-                    FROM persona_setup_events
-                    WHERE user_id = ? AND persona_id = ? AND run_id = ? AND event_key = ?
-                    """,
-                    (user_id, persona_id, run_id, event_key),
-                ).fetchone()
-                if row:
-                    item = self._persona_setup_event_row_to_dict(row)
-                    item["deduped"] = True
-                    return item
-
-            self.execute_query(
                 """
                 INSERT INTO persona_setup_events(
                     event_id, user_id, persona_id, run_id, event_type, event_key,
                     step, completion_type, detour_source, action_target,
                     metadata_json, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING RETURNING *
                 """,
                 (
                     event_id,
@@ -663,19 +679,29 @@ class PersonaStateStore:
                     metadata_json,
                     now,
                 ),
-            )
-            row = self.execute_query(
-                """
-                SELECT *
-                FROM persona_setup_events
-                WHERE user_id = ? AND persona_id = ? AND event_id = ?
-                """,
-                (user_id, persona_id, event_id),
             ).fetchone()
-            if not row:
-                raise CharactersRAGDBError("Failed to load inserted persona setup event.")  # noqa: TRY003
+            deduped = row is None
+            if deduped:
+                # An ID is global while a replay key belongs to one owned run.
+                # Both supplied identities must agree if they already exist.
+                matches = self.execute_query(
+                    """
+                    SELECT owned.* FROM persona_setup_events owned
+                     WHERE owned.user_id = ? AND owned.persona_id = ?
+                       AND (owned.event_id = ? OR (owned.run_id = ? AND owned.event_key = ?))
+                       AND NOT EXISTS (
+                           SELECT 1 FROM persona_setup_events other
+                            WHERE other.event_id = ?
+                              AND (other.user_id <> owned.user_id OR other.persona_id <> owned.persona_id)
+                       )
+                    """,
+                    (user_id, persona_id, event_id, run_id, event_key, event_id),
+                ).fetchall()
+                if len(matches) != 1:
+                    raise ConflictError("Conflicting persona setup event identities.")
+                row = matches[0]
             item = self._persona_setup_event_row_to_dict(row)
-            item["deduped"] = False
+            item["deduped"] = deduped
             return item
 
     def list_persona_setup_events(
@@ -704,7 +730,7 @@ class PersonaStateStore:
         query += " ORDER BY created_at DESC, id DESC LIMIT ?"
         params.append(max(1, int(limit)))
 
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [self._persona_setup_event_row_to_dict(row) for row in cursor.fetchall() if row]
 
     def get_persona_setup_analytics_summary(
@@ -715,151 +741,93 @@ class PersonaStateStore:
         days: int = 30,
         recent_run_limit: int = 10,
     ) -> dict[str, Any]:
-        events = self.list_persona_setup_events(
-            user_id=user_id,
-            persona_id=persona_id,
-            days=days,
-            limit=5000,
-        )
-        runs: dict[str, dict[str, Any]] = {}
-        detour_started_counts: dict[str, int] = {}
-        detour_returned_counts: dict[str, int] = {}
-
-        for event in events:
-            run_id = str(event.get("run_id") or "").strip()
-            if not run_id:
-                continue
-            run = runs.setdefault(
-                run_id,
-                {
-                    "run_id": run_id,
-                    "started_at": None,
-                    "completed_at": None,
-                    "completion_type": None,
-                    "terminal_step": None,
-                    "handoff_clicked": False,
-                    "handoff_target_reached": False,
-                    "handoff_dismissed": False,
-                    "first_post_setup_action": False,
-                    "_reached_targets": set(),
-                    "_latest_id": -1,
-                    "_earliest_created_at": None,
-                    "_latest_step_id": -1,
-                },
+        self._ensure_persona_setup_events_table()
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        # One statement keeps totals, grouped counts and the bounded details on the same snapshot.
+        rows = self.execute_query(
+            """
+            WITH whitespace(chars) AS (VALUES (CAST(? AS TEXT))), events AS (
+                SELECT id, TRIM(run_id, chars) AS run_id, TRIM(event_type, chars) AS event_type,
+                       NULLIF(TRIM(created_at, chars), '') AS created_at,
+                       NULLIF(TRIM(step, chars), '') AS step, NULLIF(TRIM(completion_type, chars), '') AS completion_type,
+                       NULLIF(TRIM(detour_source, chars), '') AS source, NULLIF(TRIM(action_target, chars), '') AS target
+                  FROM persona_setup_events CROSS JOIN whitespace
+                 WHERE user_id = ? AND persona_id = ? AND created_at >= ? AND TRIM(run_id, chars) <> ''
+            ), ranked AS (
+                SELECT events.*,
+                       ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY
+                           CASE WHEN event_type = 'setup_completed' AND created_at IS NOT NULL THEN 0 ELSE 1 END,
+                           created_at DESC, id DESC) AS completion_rank,
+                       ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY
+                           CASE WHEN step IS NULL THEN 1 ELSE 0 END, id DESC) AS step_rank
+                  FROM events
+            ), runs AS (
+                SELECT run_id, MAX(id) AS latest_id,
+                       COALESCE(MIN(CASE WHEN event_type = 'setup_started' THEN created_at END),
+                                MIN(created_at)) AS started_at,
+                       MAX(CASE WHEN event_type = 'setup_completed' THEN created_at END) AS completed_at,
+                       MAX(CASE WHEN event_type = 'setup_completed' AND created_at IS NOT NULL AND completion_rank = 1
+                                THEN completion_type END) AS completion_type,
+                       MAX(CASE WHEN step_rank = 1 THEN step END) AS terminal_step,
+                       MAX(CASE WHEN event_type = 'handoff_action_clicked' THEN 1 ELSE 0 END) AS handoff_clicked,
+                       MAX(CASE WHEN event_type = 'handoff_target_reached' THEN 1 ELSE 0 END) AS handoff_target_reached,
+                       MAX(CASE WHEN event_type = 'handoff_dismissed' THEN 1 ELSE 0 END) AS handoff_dismissed,
+                       MAX(CASE WHEN event_type = 'first_post_setup_action' THEN 1 ELSE 0 END) AS first_post_setup_action
+                  FROM ranked GROUP BY run_id
+            ), recent AS (
+                SELECT * FROM runs ORDER BY latest_id DESC LIMIT ?
+            ), totals AS (
+                SELECT COUNT(*) AS total_runs, COUNT(completion_type) AS completed_runs,
+                       COUNT(CASE WHEN completion_type = 'dry_run' THEN 1 END) AS dry_runs,
+                       COUNT(CASE WHEN completion_type = 'live_session' THEN 1 END) AS live_runs,
+                       COALESCE(SUM(handoff_clicked), 0) AS clicked_runs,
+                       COALESCE(SUM(handoff_target_reached), 0) AS reached_runs,
+                       COALESCE(SUM(first_post_setup_action), 0) AS first_action_runs FROM runs
+            ), report(kind, label, amount) AS (
+                SELECT 'summary', CAST(NULL AS TEXT), CAST(NULL AS BIGINT)
+                UNION ALL SELECT 'recent', run_id, NULL FROM recent
+                UNION ALL SELECT 'dropoff', terminal_step, COUNT(*) FROM runs
+                          WHERE completion_type IS NULL AND terminal_step IS NOT NULL GROUP BY terminal_step
+                UNION ALL SELECT event_type, source, COUNT(*) FROM events
+                          WHERE event_type IN ('detour_started', 'detour_returned') AND source IS NOT NULL
+                          GROUP BY event_type, source
+                UNION ALL SELECT 'reached', target, COUNT(DISTINCT run_id) FROM events
+                          WHERE event_type = 'handoff_target_reached' AND target IS NOT NULL GROUP BY target
             )
-            event_id_value = int(event.get("id") or 0)
-            created_at = str(event.get("created_at") or "").strip() or None
-            event_type = str(event.get("event_type") or "").strip()
-            step = str(event.get("step") or "").strip() or None
-            detour_source = str(event.get("detour_source") or "").strip() or None
+            SELECT report.*, totals.*, recent.* FROM report
+              LEFT JOIN totals ON report.kind = 'summary'
+              LEFT JOIN recent ON report.kind = 'recent' AND report.label = recent.run_id
+             ORDER BY recent.latest_id DESC
+            """,
+            (_SETUP_EVENT_WHITESPACE, user_id, persona_id, cutoff, max(1, int(recent_run_limit))),
+            read_only=True,
+        ).fetchall()
 
-            if event_id_value > int(run["_latest_id"]):
-                run["_latest_id"] = event_id_value
-            if created_at and (
-                run["_earliest_created_at"] is None
-                or created_at < str(run["_earliest_created_at"])
-            ):
-                run["_earliest_created_at"] = created_at
-            if event_type == "setup_started" and created_at and (
-                run["started_at"] is None or created_at < str(run["started_at"])
-            ):
-                run["started_at"] = created_at
-            if event_type == "setup_completed" and created_at and (
-                run["completed_at"] is None or created_at > str(run["completed_at"])
-            ):
-                run["completed_at"] = created_at
-                run["completion_type"] = (
-                    str(event.get("completion_type") or "").strip() or None
-                )
-            if step and event_id_value >= int(run["_latest_step_id"]):
-                run["_latest_step_id"] = event_id_value
-                run["terminal_step"] = step
-            if event_type == "handoff_action_clicked":
-                run["handoff_clicked"] = True
-            elif event_type == "handoff_target_reached":
-                run["handoff_target_reached"] = True
-                action_target = str(event.get("action_target") or "").strip()
-                if action_target:
-                    reached_targets = run["_reached_targets"]
-                    if isinstance(reached_targets, set):
-                        reached_targets.add(action_target)
-            elif event_type == "handoff_dismissed":
-                run["handoff_dismissed"] = True
-            elif event_type == "first_post_setup_action":
-                run["first_post_setup_action"] = True
-            elif event_type == "detour_started" and detour_source:
-                detour_started_counts[detour_source] = (
-                    detour_started_counts.get(detour_source, 0) + 1
-                )
-            elif event_type == "detour_returned" and detour_source:
-                detour_returned_counts[detour_source] = (
-                    detour_returned_counts.get(detour_source, 0) + 1
-                )
+        counts: dict[str, dict[str, int]] = {
+            "dropoff": {}, "detour_started": {}, "detour_returned": {}, "reached": {},
+        }
+        totals = next(row for row in rows if row["kind"] == "summary")
+        total_runs = int(totals["total_runs"])
+        completed_runs = int(totals["completed_runs"])
+        handoff_clicked_runs = int(totals["clicked_runs"])
+        recent_runs = []
+        for row in rows:
+            if row["kind"] == "recent":
+                recent_runs.append({
+                    "run_id": row["run_id"], "started_at": row["started_at"], "completed_at": row["completed_at"],
+                    "completion_type": row["completion_type"], "terminal_step": row["terminal_step"],
+                    "handoff_clicked": bool(row["handoff_clicked"]),
+                    "handoff_target_reached": bool(row["handoff_target_reached"]),
+                    "handoff_dismissed": bool(row["handoff_dismissed"]),
+                    "first_post_setup_action": bool(row["first_post_setup_action"]),
+                })
+            elif row["kind"] != "summary":
+                counts[row["kind"]][row["label"]] = int(row["amount"])
 
-        recent_runs: list[dict[str, Any]] = []
-        completed_runs = 0
-        dry_run_completion_count = 0
-        live_session_completion_count = 0
-        handoff_clicked_runs = 0
-        handoff_target_reached_runs = 0
-        first_post_setup_action_runs = 0
-        handoff_target_reached_counts: dict[str, int] = {}
-        dropoff_counts: dict[str, int] = {}
-
-        for run in sorted(
-            runs.values(),
-            key=lambda item: int(item["_latest_id"]),
-            reverse=True,
-        ):
-            if run["started_at"] is None:
-                run["started_at"] = run["_earliest_created_at"]
-            completion_type = str(run.get("completion_type") or "").strip() or None
-            if completion_type:
-                completed_runs += 1
-                if completion_type == "dry_run":
-                    dry_run_completion_count += 1
-                elif completion_type == "live_session":
-                    live_session_completion_count += 1
-            else:
-                terminal_step = str(run.get("terminal_step") or "").strip() or None
-                if terminal_step:
-                    dropoff_counts[terminal_step] = dropoff_counts.get(terminal_step, 0) + 1
-
-            if bool(run.get("handoff_clicked")):
-                handoff_clicked_runs += 1
-            if bool(run.get("handoff_target_reached")):
-                handoff_target_reached_runs += 1
-            if bool(run.get("first_post_setup_action")):
-                first_post_setup_action_runs += 1
-            reached_targets = run.get("_reached_targets")
-            if isinstance(reached_targets, set):
-                for action_target in reached_targets:
-                    handoff_target_reached_counts[action_target] = (
-                        handoff_target_reached_counts.get(action_target, 0) + 1
-                    )
-
-            recent_runs.append(
-                {
-                    "run_id": run["run_id"],
-                    "started_at": run["started_at"],
-                    "completed_at": run["completed_at"],
-                    "completion_type": completion_type,
-                    "terminal_step": run["terminal_step"],
-                    "handoff_clicked": bool(run["handoff_clicked"]),
-                    "handoff_target_reached": bool(run["handoff_target_reached"]),
-                    "handoff_dismissed": bool(run["handoff_dismissed"]),
-                    "first_post_setup_action": bool(run["first_post_setup_action"]),
-                }
-            )
-
-        total_runs = len(runs)
-        most_common_dropoff_step = None
-        if dropoff_counts:
-            most_common_dropoff_step = max(
-                dropoff_counts.items(),
-                key=lambda item: (item[1], item[0]),
-            )[0]
-
+        dropoffs = counts["dropoff"]
+        most_common_dropoff_step = max(dropoffs, key=lambda step: (dropoffs[step], step), default=None)
         return {
             "summary": {
                 "total_runs": total_runs,
@@ -869,8 +837,8 @@ class PersonaStateStore:
                     if total_runs
                     else 0.0
                 ),
-                "dry_run_completion_count": dry_run_completion_count,
-                "live_session_completion_count": live_session_completion_count,
+                "dry_run_completion_count": int(totals["dry_runs"]),
+                "live_session_completion_count": int(totals["live_runs"]),
                 "most_common_dropoff_step": most_common_dropoff_step,
                 "handoff_click_rate": (
                     float(handoff_clicked_runs) / float(total_runs)
@@ -878,20 +846,20 @@ class PersonaStateStore:
                     else 0.0
                 ),
                 "handoff_target_reach_rate": (
-                    float(handoff_target_reached_runs) / float(handoff_clicked_runs)
+                    float(totals["reached_runs"]) / float(handoff_clicked_runs)
                     if handoff_clicked_runs
                     else 0.0
                 ),
                 "first_post_setup_action_rate": (
-                    float(first_post_setup_action_runs) / float(total_runs)
+                    float(totals["first_action_runs"]) / float(total_runs)
                     if total_runs
                     else 0.0
                 ),
-                "handoff_target_reached_counts": handoff_target_reached_counts,
-                "detour_started_counts": detour_started_counts,
-                "detour_returned_counts": detour_returned_counts,
+                "handoff_target_reached_counts": counts["reached"],
+                "detour_started_counts": counts["detour_started"],
+                "detour_returned_counts": counts["detour_returned"],
             },
-            "recent_runs": recent_runs[: max(1, int(recent_run_limit))],
+            "recent_runs": recent_runs,
         }
 
     def _persona_profile_row_to_dict(self, row: Any) -> dict[str, Any] | None:
@@ -1487,7 +1455,7 @@ class PersonaStateStore:
         draft also rolls back its siblings.
         """
         if len(candidates) > 10:
-            raise InputError("A transcript import accepts at most ten exemplars.")  # noqa: TRY003
+            raise InputError("A transcript import accepts at most ten exemplars.")
         owner_query = "SELECT id FROM persona_profiles WHERE id = ? AND user_id = ? AND deleted = FALSE"
         if self.backend_type == BackendType.POSTGRESQL:
             owner_query += " FOR SHARE"
@@ -1515,11 +1483,11 @@ class PersonaStateStore:
                     if exemplar is not None:
                         by_id[exemplar["id"]] = exemplar
                 if len(by_id) != len(ids):
-                    raise NotFoundError("Failed to load imported persona exemplar")  # noqa: TRY003
+                    raise NotFoundError("Failed to load imported persona exemplar")
                 ordered = [by_id[exemplar_id] for exemplar_id in ids]
                 return [project(row) for row in ordered] if project is not None else ordered
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Failed to import persona exemplars") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to import persona exemplars") from exc
 
     def get_persona_exemplar(
         self,
@@ -1721,7 +1689,7 @@ class PersonaStateStore:
             self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def soft_delete_persona_exemplar(
         self,
@@ -1749,7 +1717,7 @@ class PersonaStateStore:
             )
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def create_persona_profile(self, profile_data: dict[str, Any]) -> str:
         user_id = str(profile_data.get("user_id") or "").strip()
@@ -2064,7 +2032,7 @@ class PersonaStateStore:
                 )
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def soft_delete_persona_profile(
         self,
@@ -3098,7 +3066,7 @@ class PersonaStateStore:
             )
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def update_persona_visual_pack_manifest(
         self,
@@ -3684,7 +3652,7 @@ class PersonaStateStore:
         with self.transaction() as conn:
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def create_persona_visual_asset(
         self,
@@ -4592,6 +4560,61 @@ class PersonaStateStore:
         cursor = self.execute_query(query, tuple(params))
         return [self._persona_session_row_to_dict(row) for row in cursor.fetchall() if row]
 
+    def find_live_session_id(
+        self,
+        *,
+        user_id: str,
+        persona_id: str,
+        activity_surface: str,
+        idempotency_key: str | None = None,
+    ) -> str | None:
+        """Select the newest eligible session ID inside the caller's owner transaction.
+
+        A digest already includes the original surface. Only legacy scalar
+        claims and unkeyed resumes are scoped by the row's current surface.
+        """
+        surface = self._normalize_persona_session_activity_surface(activity_surface)
+        params = [user_id, persona_id]
+        if idempotency_key is None:
+            match = "activity_surface = ?"
+            params.append(surface)
+        else:
+            from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
+
+            params.extend((creation_key_digest(surface, idempotency_key), surface, idempotency_key))
+            # Mirror creation_claims: an array, even an empty one, supersedes
+            # the legacy scalar. Match exact JSON strings on both backends.
+            if self.backend_type == BackendType.POSTGRESQL:
+                match = """
+                    CASE WHEN jsonb_typeof(preferences_json::jsonb #> '{persona_live_control,create_key_digests}') = 'array'
+                    THEN (preferences_json::jsonb #> '{persona_live_control,create_key_digests}')
+                         @> jsonb_build_array(CAST(? AS TEXT))
+                    ELSE activity_surface = ?
+                         AND (preferences_json::jsonb #> '{persona_live_control,create_idempotency_key}')
+                             = to_jsonb(CAST(? AS TEXT))
+                    END
+                """
+            else:
+                match = """
+                    CASE WHEN NOT json_valid(preferences_json) THEN 0
+                    WHEN json_type(preferences_json, '$.persona_live_control.create_key_digests') = 'array'
+                    THEN EXISTS (
+                        SELECT 1 FROM json_each(preferences_json, '$.persona_live_control.create_key_digests')
+                        WHERE type = 'text' AND value = ?
+                    )
+                    ELSE activity_surface = ?
+                         AND json_type(preferences_json, '$.persona_live_control.create_idempotency_key') = 'text'
+                         AND json_extract(preferences_json, '$.persona_live_control.create_idempotency_key') = ?
+                    END
+                """
+        query = (
+            "SELECT id FROM persona_sessions WHERE user_id = ? AND persona_id = ? "  # nosec B608 - static predicates
+            "AND deleted = FALSE AND status IN ('active', 'paused') "
+            f"AND ({match}) ORDER BY last_modified DESC, id ASC LIMIT 1"
+        )
+        row = self.execute_query(query, tuple(params)).fetchone()
+        return str(row["id"]) if row else None
+
     def list_focused_persona_sessions(
         self,
         *,
@@ -4737,7 +4760,7 @@ class PersonaStateStore:
                 )
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def get_current_persona_state_entries(
         self, *, persona_id: str, user_id: str, conn: Any = None
@@ -4769,7 +4792,7 @@ class PersonaStateStore:
                 profile = self.get_persona_profile(persona_id, user_id=user_id, conn=conn, for_update=True)
                 yield conn if profile is not None else None
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Failed to update Persona state documents") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to update Persona state documents") from exc
 
     @staticmethod
     def _archive_other_state_entries(
@@ -4786,7 +4809,7 @@ class PersonaStateStore:
             (now, *params),
         )
         if conn.execute(f"SELECT 1 FROM persona_memory_entries WHERE {where} LIMIT 1", tuple(params)).fetchone():  # nosec B608
-            raise CharactersRAGDBError("Could not archive the previous Persona state revision")  # noqa: TRY003
+            raise CharactersRAGDBError("Could not archive the previous Persona state revision")
 
     def replace_persona_state_documents(
         self, *, persona_id: str, user_id: str, updates: Mapping[str, str | None]
@@ -4801,7 +4824,7 @@ class PersonaStateStore:
             expected: dict[str, str | None] = {}
             for field, value in updates.items():
                 if field not in PERSONA_STATE_FIELD_TO_MEMORY_TYPE:
-                    raise InputError("Unknown Persona state document field")  # noqa: TRY003
+                    raise InputError("Unknown Persona state document field")
                 memory_type = PERSONA_STATE_FIELD_TO_MEMORY_TYPE[field]
                 self._archive_other_state_entries(
                     conn, persona_id=persona_id, user_id=user_id, memory_type=memory_type, now=archived_at
@@ -4821,7 +4844,7 @@ class PersonaStateStore:
             rows = self.get_current_persona_state_entries(persona_id=persona_id, user_id=user_id, conn=conn)
             active = {row["memory_type"]: row["id"] for row in rows}
             if any(active.get(memory_type) != entry_id for memory_type, entry_id in expected.items()):
-                raise CharactersRAGDBError("Could not publish the requested Persona state revision")  # noqa: TRY003
+                raise CharactersRAGDBError("Could not publish the requested Persona state revision")
             return rows
 
     def set_persona_state_revision_archived(
@@ -4841,7 +4864,7 @@ class PersonaStateStore:
                 query, (entry_id, persona_id, user_id, *PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
             ).fetchone()
             if target is None:
-                raise NotFoundError("State history entry not found")  # noqa: TRY003
+                raise NotFoundError("State history entry not found")
             now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             if not archived:
                 self._archive_other_state_entries(
@@ -4859,7 +4882,7 @@ class PersonaStateStore:
                     (archived, now, entry_id, persona_id, user_id),
                 )
                 if changed.rowcount != 1:
-                    raise CharactersRAGDBError("Could not change the requested Persona state revision")  # noqa: TRY003
+                    raise CharactersRAGDBError("Could not change the requested Persona state revision")
             return self.get_current_persona_state_entries(persona_id=persona_id, user_id=user_id, conn=conn)
 
     def add_persona_memory_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -5049,10 +5072,10 @@ class PersonaStateStore:
             include_archived=include_archived,
             include_deleted=include_deleted,
         )
-        query = f"SELECT COUNT(*) FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
+        query = f"SELECT COUNT(*) AS cnt FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
         cursor = self.execute_query(query, tuple(params))
         row = cursor.fetchone()
-        return (row["count"] if self.backend_type == BackendType.POSTGRESQL else row[0]) if row else 0
+        return int(row["cnt"]) if row is not None else 0
 
     def set_persona_memory_archived(
         self,
@@ -5174,7 +5197,7 @@ class PersonaStateStore:
             params.extend(where_params)
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def backfill_persona_memory_scope_namespace(
         self,

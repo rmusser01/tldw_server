@@ -370,7 +370,7 @@ def _write_chacha_persona_turn(
         missing = _missing_turn_entries(chacha_db, entries)
         if missing:
             try:
-                chacha_db.add_persona_memory_entries(missing)
+                chacha_db.persona_state_store.add_persona_memory_entries(missing)
             except Exception as exc:
                 # A concurrent replay may have committed since our read.
                 if not _is_unique_entry_conflict(exc) or _missing_turn_entries(chacha_db, entries):
@@ -458,13 +458,18 @@ def _read_chacha_memories(
                 normalized_user_id=normalized_user_id, persona_id=normalized_persona_id
             )
             if legacy_scope:
-                owner = {
-                    "user_id": normalized_user_id,
-                    "persona_id": normalized_persona_id,
-                    "scope_snapshot_id": legacy_scope,
-                }
-                if not chacha_db.list_persona_memory_entries(**owner, limit=1):
-                    chacha_db.backfill_persona_memory_scope_namespace(**owner, require_missing_session_id=True)
+                if not chacha_db.list_persona_memory_entries(
+                    user_id=normalized_user_id,
+                    persona_id=normalized_persona_id,
+                    scope_snapshot_id=legacy_scope,
+                    limit=1,
+                ):
+                    chacha_db.backfill_persona_memory_scope_namespace(
+                        user_id=normalized_user_id,
+                        persona_id=normalized_persona_id,
+                        scope_snapshot_id=legacy_scope,
+                        require_missing_session_id=True,
+                    )
                 namespaces.append((legacy_scope, None))
 
         limit = max(1, min(int(top_k), 10))
@@ -527,13 +532,16 @@ def _reconcile_existing_backfill(
 ) -> bool:
     """Confirm the owned copy and apply a legacy hide without disturbing other edits."""
     scope = {"entry_id": entry_id, "user_id": user_id, "persona_id": persona_id}
-    existing = db.get_persona_memory_entry_by_id(**scope, include_deleted=True)
-    if existing is None:
-        return False
-    if hidden and not existing["archived"] and not existing["deleted"]:
-        if not db.set_persona_memory_archived(**scope, archived=True):
-            raise _PersonaMemoryBackfillError("Could not archive the existing destination memory for backfill")
-    return True
+    # Own the read and the optional archive together. Otherwise PostgreSQL opens
+    # an implicit transaction on the SELECT and the archive only releases its savepoint.
+    with db.transaction():
+        existing = db.persona_state_store.get_persona_memory_entry_by_id(**scope, include_deleted=True)
+        if existing is None:
+            return False
+        if hidden and not existing["archived"] and not existing["deleted"]:
+            if not db.set_persona_memory_archived(**scope, archived=True):
+                raise _PersonaMemoryBackfillError("Could not archive the existing destination memory for backfill")
+        return True
 
 
 def _insert_backfill_entry(db: CharactersRAGDB, entry: dict[str, Any]) -> bool:

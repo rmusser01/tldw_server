@@ -61,7 +61,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
           <button
             type="button"
             onClick={toggle}
-            className="flex min-w-0 flex-1 items-center justify-between py-1.5 text-[11px] uppercase tracking-[0.08em] text-text-muted hover:text-text transition-colors"
+            className="flex min-w-0 flex-1 items-center justify-between py-1.5 text-label uppercase text-text-muted hover:text-text transition-colors"
             aria-expanded={open}
             aria-controls={panelId}
             data-testid={testId ? `${testId}-toggle` : undefined}
@@ -70,7 +70,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
               <span className="truncate">{title}</span>
               {badge != null && !open && (
                 <span
-                  className="inline-flex items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+                  className="inline-flex items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary"
                   data-testid={testId ? `${testId}-badge` : undefined}
                 >
                   {badge}

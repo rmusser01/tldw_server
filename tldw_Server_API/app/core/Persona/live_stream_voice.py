@@ -51,7 +51,7 @@ def _mark_live_control_stream_connected(st: PersonaLiveStream, session_id: str) 
         st._clear_persona_live_wake_state(sid)
         st._cancel_persona_live_processing_notice(sid)
         with contextlib.suppress(Exception):
-            await st.stream.send_json({"event": "notice", "session_id": sid,
+            await st.active_stream.send_json({"event": "notice", "session_id": sid,
                                     "reason_code": "SESSION_TERMINAL", "level": "info",
                                     "message": "Persona session stopped."})
 
@@ -60,11 +60,14 @@ def _mark_live_control_stream_connected(st: PersonaLiveStream, session_id: str) 
         st.owned_control_tasks.add(task)
         task.add_done_callback(st.owned_control_tasks.discard)
 
+    def on_stop() -> None:
+        loop.call_soon_threadsafe(schedule_stop)
+
     persona_live_stream_registry.mark_connected(
         user_id=st.authenticated_user_id,
         session_id=sid,
         connection_id=st.voice_connection_id,
-        on_stop=lambda: loop.call_soon_threadsafe(schedule_stop),
+        on_stop=on_stop,
     )
 
 
@@ -105,7 +108,7 @@ async def _record_turn(
     )
     snapshot = await run_quiescent_operation(
         asyncio.to_thread(
-            chacha_operation(independent=True)(st.persona_scope_db.persona_transcript_store.append_persona_transcript_turn),
+            chacha_operation(independent=True)(st.active_db.persona_transcript_store.append_persona_transcript_turn),
             session_id=session_id,
             user_id=st.connection_user_id,
             persona_id=effective_persona_id,
@@ -451,7 +454,7 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
             "client_message_id": client_message_id,
         }
         installed = True
-        await st.stream.send_json({
+        await st.active_stream.send_json({
             "event": "voice_readiness", "session_id": session_id,
             "client_message_id": client_message_id, "ready": True,
             "reason_code": "VOICE_READY", "message": "Voice runtime is ready. Microphone capture may now be started.",
@@ -462,7 +465,7 @@ async def _prepare_persona_live_voice(st: PersonaLiveStream, *, session_id: str,
         # Clear only this attempt; an older failure cannot revoke its replacement.
         if persona_live_voice_registry.fail_preparation(**key, token=token):
             with contextlib.suppress(Exception):
-                await st.stream.send_json({
+                await st.active_stream.send_json({
                     "event": "voice_readiness", "session_id": session_id,
                     "client_message_id": client_message_id, "ready": False,
                     "reason_code": reason_code, "message": message,
