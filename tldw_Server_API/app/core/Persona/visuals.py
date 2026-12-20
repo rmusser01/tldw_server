@@ -281,6 +281,7 @@ def _normalize_manifest_shape(
     if not isinstance(manifest, dict):
         raise PersonaVisualManifestError("Manifest must be an object")
 
+    _check_animation_sequences(manifest.get("animations", {}))
     normalized = deepcopy(manifest)
     if ARTWORK_MANIFEST_KEY in normalized:
         try:
@@ -307,8 +308,6 @@ def _normalize_manifest_shape(
 
     if not isinstance(states, dict):
         raise PersonaVisualManifestError("states must be an object")
-    if not isinstance(animations, dict):
-        raise PersonaVisualManifestError("animations must be an object")
     if not isinstance(fallbacks, dict):
         raise PersonaVisualManifestError("fallbacks must be an object")
     if not isinstance(authored_triggers, list):
@@ -316,12 +315,9 @@ def _normalize_manifest_shape(
     if not isinstance(state_catalog, dict):
         raise PersonaVisualManifestError("state_catalog must be an object")
 
-    for animation_id, animation in animations.items():
-        if not isinstance(animation_id, str) or not animation_id:
-            raise PersonaVisualManifestError("Animation ids must be non-empty strings")
-        if not isinstance(animation, dict):
-            raise PersonaVisualManifestError(f"Animation {animation_id} must be an object")
-        animation["frames"] = _normalize_animation_frames(animation_id, animation)
+    for animation in animations.values():
+        if animation.get("frames") is None:
+            animation["frames"] = [{"asset_id": asset_id} for asset_id in animation["asset_ids"]]
 
     _validate_state_catalog(state_catalog)
 
@@ -336,27 +332,25 @@ def _format_renderer_type_for_error(renderer_type: Any) -> str:
     return value or "<empty>"
 
 
-def _normalize_animation_frames(
-    animation_id: str,
-    animation: dict[str, Any],
-) -> list[dict[str, Any]]:
-    frames = animation.get("frames")
-    asset_ids = animation.get("asset_ids")
-    if frames is None:
-        if asset_ids is None:
+def _check_animation_sequences(animations: Any) -> None:
+    """Bound each sequence before copying the input or expanding legacy asset IDs."""
+    if not isinstance(animations, dict):
+        raise PersonaVisualManifestError("animations must be an object")
+    for animation_id, animation in animations.items():
+        if not isinstance(animation_id, str) or not animation_id:
+            raise PersonaVisualManifestError("Animation ids must be non-empty strings")
+        if not isinstance(animation, dict):
+            raise PersonaVisualManifestError(f"Animation {animation_id} must be an object")
+        field = "frames" if animation.get("frames") is not None else "asset_ids"
+        sequence = animation.get(field)
+        if sequence is None:
             raise PersonaVisualManifestError(f"Animation {animation_id} must define frames or asset_ids")
-        if not isinstance(asset_ids, list):
-            raise PersonaVisualManifestError(f"Animation {animation_id} asset_ids must be a list")
-        frames = [{"asset_id": asset_id} for asset_id in asset_ids]
-    elif not isinstance(frames, list):
-        raise PersonaVisualManifestError(f"Animation {animation_id} frames must be a list")
-
-    normalized_frames: list[dict[str, Any]] = []
-    for index, frame in enumerate(frames):
-        if not isinstance(frame, dict):
-            raise PersonaVisualManifestError(f"Animation {animation_id} frame {index} must be an object")
-        normalized_frames.append(deepcopy(frame))
-    return normalized_frames
+        if not isinstance(sequence, list):
+            raise PersonaVisualManifestError(f"Animation {animation_id} {field} must be a list")
+        if len(sequence) > MAX_FRAMES_PER_ANIMATION:
+            raise PersonaVisualManifestError(
+                f"Animation {animation_id} may reference at most {MAX_FRAMES_PER_ANIMATION} frames"
+            )
 
 
 def _validate_animation(
@@ -377,13 +371,11 @@ def _validate_animation(
     frames = animation["frames"]
     if not frames:
         raise PersonaVisualManifestError(f"Animation {animation_id} must contain frames")
-    if len(frames) > MAX_FRAMES_PER_ANIMATION:
-        raise PersonaVisualManifestError(
-            f"Animation {animation_id} may reference at most {MAX_FRAMES_PER_ANIMATION} frames"
-        )
 
     frame_asset_ids: set[str] = set()
     for index, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise PersonaVisualManifestError(f"Animation {animation_id} frame {index} must be an object")
         asset_id = frame.get("asset_id")
         if not isinstance(asset_id, str) or not asset_id:
             raise PersonaVisualManifestError(f"Animation {animation_id} frame {index} asset_id is required")
@@ -616,21 +608,25 @@ def _validate_fallbacks(
             if fallback_state not in allowed_states:
                 raise PersonaVisualManifestError(f"Fallback {state} references unknown state {fallback_state}")
 
-    deepest_visit: dict[str, int] = {}
+    # Each prefix and suffix is at most MAX_FALLBACK_DEPTH states long.
+    # Remember the entire longest suffix so shared paths count toward the
+    # limit and diagnostics include the complete route regardless of key order.
+    suffixes: dict[str, tuple[str, ...]] = {}
 
-    def visit(state: str, path: tuple[str, ...]) -> None:
-        if len(path) >= MAX_FALLBACK_DEPTH:
+    def visit(state: str, path: tuple[str, ...]) -> tuple[str, ...]:
+        cached = suffixes.get(state)
+        route = path + (cached or (state,))
+        if len(route) > MAX_FALLBACK_DEPTH:
             raise PersonaVisualManifestError(
-                f"Fallback chain depth exceeds {MAX_FALLBACK_DEPTH}: " + " -> ".join((*path, state))
+                f"Fallback chain depth exceeds {MAX_FALLBACK_DEPTH}: " + " -> ".join(route)
             )
+        if cached is not None:
+            return cached
         if state in path:
-            raise PersonaVisualManifestError("Fallback cycle detected: " + " -> ".join((*path, state)))
-        # A longer path to the same state leaves less room for its fallbacks.
-        if deepest_visit.get(state, -1) >= len(path):
-            return
-        deepest_visit[state] = len(path)
-        for next_state in fallbacks.get(state, []):
-            visit(next_state, (*path, state))
+            raise PersonaVisualManifestError("Fallback cycle detected: " + " -> ".join(route))
+        longest = max((visit(child, route) for child in fallbacks.get(state, [])), key=len, default=())
+        suffixes[state] = (state, *longest)
+        return suffixes[state]
 
     for state in fallbacks:
         visit(state, ())

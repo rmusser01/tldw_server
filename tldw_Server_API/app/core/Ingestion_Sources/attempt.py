@@ -57,7 +57,7 @@ def terminal_job(jm, job_id: str) -> bool:
 
 @dataclass
 class SourceAttempt:
-    jm: object
+    jm: JobManager
     jid: int
     job_uuid: str
     lease: str

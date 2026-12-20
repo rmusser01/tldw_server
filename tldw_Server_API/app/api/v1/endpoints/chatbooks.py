@@ -346,6 +346,22 @@ def _upload_size(upload: UploadFile) -> int:
     return size
 
 
+async def _remove_rejected_upload(path: Path, route: str) -> Path | None:
+    """Leave failed removals to the endpoint's final cleanup attempt."""
+    try:
+        await run_upload_operation(path.unlink, missing_ok=True)
+    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Rejected Chatbook {} cleanup failed ({})", route, type(exc).__name__)
+        event = f"{route}_invalid_upload_cleanup_failed"
+        _safe_increment_metric(
+            "app_warning_events_total",
+            labels={"component": "chatbooks", "event": event},
+            error_context=f"chatbooks {event}",
+        )
+        return path
+    return None
+
+
 def _copy_upload(upload: UploadFile, path: Path, *, validate_for_queue: bool) -> None:
     """Copy a managed upload and validate it before any handoff to Jobs."""
     with path.open("wb") as destination:
@@ -1027,7 +1043,9 @@ async def import_chatbook(
                 )
             raise HTTPException(status_code=400, detail=message)
 
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == 400 and temp_file is not None and not queue_owns_upload:
+            temp_file = await _remove_rejected_upload(temp_file, "import")
         raise
     except QuotaExceededError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from None
@@ -1047,7 +1065,7 @@ async def import_chatbook(
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 await run_upload_operation(temp_file.unlink, missing_ok=True)
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Cleanup of temp import file failed: path={temp_file}, user={user.id}, error={e}")
+                logger.warning("Chatbook import cleanup failed ({})", type(e).__name__)
                 _safe_increment_metric(
                     "app_warning_events_total",
                     labels={"component": "chatbooks", "event": "import_cleanup_failed"},
@@ -1222,7 +1240,9 @@ async def preview_chatbook(
             )
         return PreviewChatbookResponse(**response_payload)
 
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == 400 and temp_file is not None:
+            temp_file = await _remove_rejected_upload(temp_file, "preview")
         raise
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         get_ps_logger(
@@ -1240,7 +1260,7 @@ async def preview_chatbook(
                 # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 await run_upload_operation(temp_file.unlink, missing_ok=True)
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
+                logger.warning("Chatbook preview cleanup failed ({})", type(e).__name__)
                 _safe_increment_metric(
                     "app_warning_events_total",
                     labels={"component": "chatbooks", "event": "preview_cleanup_failed"},

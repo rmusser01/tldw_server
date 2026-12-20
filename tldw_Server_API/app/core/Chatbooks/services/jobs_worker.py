@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 
 _CHATBOOKS_DOMAIN = "chatbooks"
 _MAX_HYDRATION_JOB_WARNINGS = 100
@@ -109,13 +110,6 @@ def _normalize_user_id(value: Any) -> str:
     # correct; in multi-user mode a job with no owner raises instead of
     # opening another account's database.
     return str(resolve_user_id_value(value, allow_none=False))
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _get_db(user_id: str) -> CharactersRAGDB:

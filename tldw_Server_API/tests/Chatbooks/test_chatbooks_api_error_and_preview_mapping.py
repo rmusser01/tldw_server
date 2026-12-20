@@ -2,6 +2,7 @@ import io
 import json
 import zipfile
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,7 +19,9 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ImportJob,
     ImportStatus,
 )
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.exceptions import JobError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 pytestmark = pytest.mark.unit
 
@@ -567,3 +570,38 @@ def test_health_sanitizes_storage_base_failure(monkeypatch):
     body = response.json()
     assert body["status"] == "unhealthy"
     assert body["error"] == "Chatbooks health check failed"
+
+
+@pytest.mark.parametrize("route", ["import", "preview"])
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_invalid_archive_only_counts_failed_removal(route, fail_first, monkeypatch, tmp_path):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    events = []
+    attempts = []
+    original = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.name.startswith(route + "_") and path.name.endswith("invalid.chatbook"):
+            attempts.append(path)
+            if fail_first and len(attempts) == 1:
+                raise PermissionError("temporary removal failure")
+        return original(path, *args, **kwargs)
+
+    def record(metric_name, *args, labels=None, **kwargs):
+        if metric_name == "app_warning_events_total" and labels and labels.get("component") == "chatbooks":
+            events.append(labels["event"])
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_manager.increment_counter", record)
+    files = {"file": ("invalid.chatbook", b"not a zip", "application/zip")}
+    db = CharactersRAGDB(tmp_path / "chatbook.db", client_id="1", owner_user_id="1")
+    try:
+        service = ChatbookService(user_id="1", user_id_int=1, db=db)
+        with TestClient(_make_app(service)) as client:
+            response = client.post(f"/api/v1/chatbooks/{route}", files=files)
+    finally:
+        db.close_all_connections()
+
+    assert response.status_code == 400
+    assert attempts and not attempts[0].exists()
+    assert events == ([f"{route}_invalid_upload_cleanup_failed"] if fail_first else [])
