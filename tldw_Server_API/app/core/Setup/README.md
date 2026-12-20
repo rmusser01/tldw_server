@@ -34,6 +34,8 @@ configuration.
   provider setup inputs.
 - `install_manager.py` builds and executes controlled install plans.
 - `readiness_*` modules store and compute setup readiness state.
+- `state_directory.py` checks installer and readiness directories with a unique
+  temporary file for each write attempt.
 - `audio_*` modules rank, package, and track local audio resource bundles.
 - `first_chat_verifier.py` checks whether configured chat providers can respond.
 

@@ -57,7 +57,7 @@ async def _admit_persona_tool_session(st: PersonaLiveStream, *, session_id: str,
         bound_persona = str(context.get("persona_id") or _DEFAULT_PERSONA_ID)
         persisted = await run_quiescent_operation(
             asyncio.to_thread(
-                chacha_operation(independent=True)(st.persona_scope_db.persona_transcript_store.validate_persona_transcript_session),
+                chacha_operation(independent=True)(st.active_db.persona_transcript_store.validate_persona_transcript_session),
                 session_id=session_id,
                 user_id=st.connection_user_id,
                 persona_id=bound_persona,
@@ -579,7 +579,7 @@ async def _execute_persona_tool_step(
     )
     if visual_override:
         result["visual_state_override"] = visual_override
-        await st.stream.send_json(
+        await st.active_stream.send_json(
             {
                 "event": "visual_state_override",
                 **st._next_ws_event_meta(session_id),

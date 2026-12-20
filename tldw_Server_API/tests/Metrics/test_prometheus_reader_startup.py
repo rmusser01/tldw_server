@@ -82,7 +82,7 @@ def _check_startup(mode: str) -> None:
     from prometheus_client.parser import text_string_to_metric_families
 
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-    from tldw_Server_API.app.api.v1.endpoints import metrics as scrape
+    from tldw_Server_API.app.api.v1.utils import embeddings_requests
     from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 
@@ -90,7 +90,8 @@ def _check_startup(mode: str) -> None:
         kind="user", user_id=1, subject="metrics-test", roles=["user"], permissions=[SYSTEM_LOGS]
     )
     client = TestClient(app)
-    with patch.object(scrape, "_refresh_embeddings_stage_flags"):
+    # Exercise the real refresh path without making a Redis connection.
+    with patch.object(embeddings_requests, "_get_redis_client", side_effect=ConnectionError("offline")):
         for path in ("/metrics", "/api/v1/metrics/text"):
             response = client.get(path)
             assert response.status_code == 200, (path, response.status_code)
