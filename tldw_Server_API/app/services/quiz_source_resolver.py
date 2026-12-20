@@ -368,8 +368,8 @@ def resolve_quiz_sources(
                     if not text:
                         continue
                     room = budget.chars - _prompt_header_chars(item)
-                    # Keep a nonempty item even when the final header alone fills the
-                    # prompt. The prompt builder will truncate that header as before.
+                    # Keep a nonempty item so the renderer can reject a header
+                    # with no room for an excerpt just as it would for eager input.
                     item["text"] = text[:max(1, room)]
                     budget.chars = room - len(text) - 2
                 evidence.append(item)
