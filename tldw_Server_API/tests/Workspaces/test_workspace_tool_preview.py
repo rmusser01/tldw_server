@@ -1050,22 +1050,27 @@ async def test_unmounted_preview_deadline_leaves_a_blocked_read_owning_its_slot(
         finally:
             finished.set()
 
-    monkeypatch.setattr(tool_policy_preview, "_WORKSPACE_REVISION_WAIT_SECONDS", 0.2, raising=False)
-    monkeypatch.setattr(tool_policy_preview, "_WORKSPACE_REVISION_READ_SLOTS", BoundedSemaphore(1), raising=False)
-    if phase == "preflight":
-        monkeypatch.setattr(chat_db.workspace_store, "preview_storage_ready", blocked)
-    else:
-        monkeypatch.setattr(chat_db.conversation_store, "get_scope_revision", blocked)
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr(tool_policy_preview, "_WORKSPACE_REVISION_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(tool_policy_preview, "_WORKSPACE_REVISION_READ_SLOTS", slots)
+    store, method = {
+        "preflight": (chat_db.workspace_store, "preview_storage_ready"),
+        "conversation": (chat_db.conversation_store, "get_scope_revision"),
+    }[phase]
+    monkeypatch.setattr(store, method, blocked)
     services = initialized_preview_app_services
     try:
         first = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
         assert first.status_code == 503 and entered.is_set() and not finished.is_set()
         second = await _serve_http(_http_request(b'{"conversation_id":"saved-chat"}', services=services))
         assert second.status_code == 503 and calls == 1
+        assert not slots.acquire(blocking=False)
     finally:
         release.set()
         if entered.is_set():
             assert await anyio.to_thread.run_sync(finished.wait, 3)
+    assert await anyio.to_thread.run_sync(lambda: slots.acquire(timeout=3))
+    slots.release()
 
 
 @pytest.mark.asyncio
@@ -1372,12 +1377,60 @@ async def test_interruption_blocks_ready_pin_handoff(
     assert attach_decisions == [True, False]
 
 
+@pytest.fixture
+async def preview_leases(chat_db, monkeypatch):
+    """Follow each checkout through real attachment and asynchronous return to the original pool."""
+    from threading import Lock
+
+    from tldw_Server_API.app.core.DB_Management.chacha import preview_pin
+
+    pool = chat_db.backend.initialized_pool
+    assert pool is not None
+    acquire, checkin = preview_pin._PinLease.acquire, preview_pin._PinLease._checkin
+    attach = preview_pin.attach_prepared_checkout
+    lock = Lock()
+    pending = {}
+    attachments = []
+    checked_in = []
+
+    def snapshot():
+        with lock:
+            return tuple(pending.values())
+
+    async def drain(since=0):
+        results = [await anyio.to_thread.run_sync(done.wait, 4) for done in snapshot()[since:]]
+        return all(results)
+
+    def observe_preparation(lease, backend, owner_id):
+        assert lease.pool is pool
+        with lock:
+            pending[lease] = Event()
+        return acquire(lease, backend, owner_id)
+
+    def observe_checkin(lease, conn, *, discard=False):
+        checkin(lease, conn, discard=discard)
+        with lock:
+            checked_in.append((conn, discard))
+            pending[lease].set()
+
+    def observe_attachment(db, state, backend, conn, **kwargs):
+        attachments.append(conn)
+        return attach(db, state, backend, conn, **kwargs)
+
+    monkeypatch.setattr(preview_pin._PinLease, "acquire", observe_preparation)
+    monkeypatch.setattr(preview_pin._PinLease, "_checkin", observe_checkin)
+    monkeypatch.setattr(preview_pin, "attach_prepared_checkout", observe_attachment)
+    yield SimpleNamespace(snapshot=snapshot, drain=drain, attachments=attachments, checked_in=checked_in)
+    assert await drain(), "A preview lease outlived its request and never checked in"
+    assert len(checked_in) == len(snapshot())
+
+
 @pytest.mark.asyncio
 @pytest.mark.postgres
 @pytest.mark.parametrize("chat_db", ["shared-postgres-2"], indirect=True)
 @pytest.mark.parametrize("interrupt", ["disconnect", "caller"])
 async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
-    unmounted_preview_ingress, chat_db, preview_maintenance, monkeypatch, interrupt,
+    preview_leases, unmounted_preview_ingress, chat_db, preview_maintenance, monkeypatch, interrupt,
 ) -> None:
     import asyncio
 
@@ -1391,7 +1444,6 @@ async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
     checkin = pool.return_connection
     prepared = None
     ready_decisions = []
-    attach_attempts = []
 
     def hold_published_lease(lease, backend, owner_id):
         nonlocal prepared
@@ -1414,10 +1466,6 @@ async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
                 db, owner_id=owner_id, can_attach=observe_ready_decision,
             )
 
-    def observe_attachment(*_args, **_kwargs):
-        attach_attempts.append(True)
-        return False
-
     def observe_return(conn):
         checkin(conn)
         if conn is prepared:
@@ -1433,7 +1481,6 @@ async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
         return message
 
     monkeypatch.setattr(preview_pin._PinLease, "acquire", hold_published_lease)
-    monkeypatch.setattr(preview_pin, "attach_prepared_checkout", observe_attachment)
     monkeypatch.setattr(pool, "return_connection", observe_return)
     monkeypatch.setattr(workspace_tool_preview, "prepare_workspace_preview_pin", resume_ready_handoff)
 
@@ -1459,7 +1506,63 @@ async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
         if published.is_set():
             assert await anyio.to_thread.run_sync(returned.wait, 3)
     assert ready_decisions == [False]
-    assert returned.is_set() and not attach_attempts
+    assert returned.is_set() and not preview_leases.attachments
+    assert await preview_leases.drain()
+    assert preview_leases.checked_in == [(prepared, False)]
+
+
+@pytest.fixture
+def paused_preview_pool(chat_db, monkeypatch):
+    """Hold the first real checkout and checkin independently, including after request cancellation."""
+    backend = chat_db.backend
+    pool = backend.initialized_pool
+    assert pool is not None
+    borrow, checkin = pool.get_connection, pool.return_connection
+    apply_scope = backend.apply_and_verify_scope
+    trace = SimpleNamespace(
+        pin_ready=Event(), allow_prepare=Event(), checkin_started=Event(), allow_checkin=Event(),
+        pin_returned=Event(), checkouts=[], prepared_connection=None, pin_returns=[], verified_pins=[],
+        tracking=True, checkin_resumed=False, checkin_thread=None,
+    )
+    request_thread = get_ident()
+
+    def record_checkout(*, timeout=None):
+        assert get_ident() != request_thread
+        conn = borrow(timeout=timeout)
+        trace.checkouts.append((timeout, conn.info.backend_pid))
+        if len(trace.checkouts) == 1:
+            trace.prepared_connection = conn
+            trace.pin_ready.set()
+            if not trace.allow_prepare.wait(6):
+                checkin(conn)
+                pytest.fail("Pin preparation never resumed")
+        return conn
+
+    def record_checkin(conn):
+        if trace.tracking and conn is trace.prepared_connection:
+            # The lease catches reset errors. Check the thread and wait result on the caller.
+            trace.checkin_thread = get_ident()
+            trace.pin_returns.append(conn)
+            trace.checkin_started.set()
+            trace.checkin_resumed = trace.allow_checkin.wait(6)
+            checkin(conn)
+            trace.pin_returned.set()
+        else:
+            checkin(conn)
+
+    def observe_scope(conn, **kwargs):
+        if conn is trace.prepared_connection:
+            trace.verified_pins.append(conn)
+        apply_scope(conn, **kwargs)
+
+    monkeypatch.setattr(pool, "get_connection", record_checkout)
+    monkeypatch.setattr(pool, "return_connection", record_checkin)
+    monkeypatch.setattr(backend, "apply_and_verify_scope", observe_scope)
+    try:
+        yield trace
+    finally:
+        trace.allow_prepare.set()
+        trace.allow_checkin.set()
 
 
 @pytest.mark.asyncio
@@ -1470,62 +1573,29 @@ async def test_interruption_returns_a_prepared_postgres_pin_without_attachment(
     "withdraw-after-handoff",
 ])
 async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
-    unmounted_preview_ingress, chat_db, preview_maintenance, monkeypatch, interruption,
+    unmounted_preview_ingress, chat_db, preview_maintenance, monkeypatch, interruption, preview_leases, paused_preview_pool,
 ) -> None:
     import asyncio
 
     from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
     from tldw_Server_API.app.core.DB_Management import content_backend
-    from tldw_Server_API.app.core.DB_Management.chacha import preview_pin
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 
     make_request, invoke = unmounted_preview_ingress
     backend = chat_db.backend
     pool = backend.initialized_pool
-    borrow, checkin = pool.get_connection, pool.return_connection
-    pin_ready, allow_prepare, checkin_started, allow_checkin, pin_returned = (Event() for _ in range(5))
-    checkouts = []
-    prepared_connection = None
-    tracking = True
-    pin_returns = []
-    verified_pins = []
-    request_thread = get_ident()
-
-    def record_checkout(*, timeout=None):
-        nonlocal prepared_connection
-        assert get_ident() != request_thread
-        conn = borrow(timeout=timeout)
-        checkouts.append((timeout, conn.info.backend_pid))
-        if len(checkouts) == 1:
-            prepared_connection = conn
-            pin_ready.set()
-            assert allow_prepare.wait(6)
-        return conn
-
-    def record_checkin(conn):
-        if tracking and conn is prepared_connection:
-            assert get_ident() != request_thread, "Preview pin checkin must not block the request loop"
-            pin_returns.append(conn)
-            checkin_started.set()
-            assert allow_checkin.wait(6)
-            checkin(conn)
-            pin_returned.set()
-        else:
-            checkin(conn)
-
-    apply_scope = backend.apply_and_verify_scope
-
-    def observe_scope(conn, **kwargs):
-        if conn is prepared_connection:
-            verified_pins.append(conn)
-        apply_scope(conn, **kwargs)
+    trace = paused_preview_pool
+    checkouts = trace.checkouts
 
     def unexpected_attachment(*_args, **_kwargs):
-        pytest.fail("A stale or closed checkout reached the handoff")
+        pytest.fail("A stale checkout used the replacement pool")
 
-    monkeypatch.setattr(pool, "get_connection", record_checkout)
-    monkeypatch.setattr(pool, "return_connection", record_checkin)
-    monkeypatch.setattr(backend, "apply_and_verify_scope", observe_scope)
+    def withdraw():
+        assert content_backend.is_published_content_backend(backend)
+        monkeypatch.setattr(content_backend, "_cached_backend", None)
+        assert not content_backend.is_published_content_backend(backend)
+        assert not pool.closed
+
     if interruption == "withdraw-after-handoff":
         hub_ready = McpHubRepo.workspace_preview_storage_ready
 
@@ -1533,7 +1603,7 @@ async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
             assert chat_db.ctx.idle_revision_backend(for_worker=True) is backend
             assert await hub_ready(repo, require_candidate=require_candidate)
             assert not pool.closed
-            monkeypatch.setattr(content_backend, "_cached_backend", None)
+            withdraw()
             return True
 
         monkeypatch.setattr(McpHubRepo, "workspace_preview_storage_ready", withdraw_backend)
@@ -1544,84 +1614,89 @@ async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
         preview_maintenance["enabled"] = False
         assert checkouts == []
     request = make_request()
-    task = asyncio.create_task(invoke(request))
-    try:
-        if not await anyio.to_thread.run_sync(pin_ready.wait, 3):
-            status = (await task).status_code if task.done() else "pending"
-            pytest.fail(f"Validated ingress never checked out a pin (response {status})")
-        assert checkouts[0][0] == 1.0
+    with monkeypatch.context() as replacement:
+        task = asyncio.create_task(invoke(request))
+        try:
+            if not await anyio.to_thread.run_sync(trace.pin_ready.wait, 3):
+                status = (await task).status_code if task.done() else "pending"
+                pytest.fail(f"Validated ingress never checked out a pin (response {status})")
+            assert checkouts[0][0] == 1.0
 
-        if interruption == "cancel":
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        elif interruption == "timeout":
-            assert (await task).status_code == 503
-        elif interruption == "pool-withdrawn":
-            monkeypatch.setattr(content_backend, "_cached_backend", None)
-        elif interruption == "pool-replaced":
-            monkeypatch.setattr(backend, "_pool", SimpleNamespace(
-                get_connection=unexpected_attachment, return_connection=unexpected_attachment,
-            ))
-        elif interruption == "pool-closed":
-            await anyio.to_thread.run_sync(pool.close_all)
-        elif interruption == "authority-changed":
-            request.state.auth.principal.user_id = 43
+            if interruption == "cancel":
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            elif interruption == "timeout":
+                assert (await task).status_code == 503
+            elif interruption == "pool-withdrawn":
+                withdraw()
+            elif interruption == "pool-replaced":
+                replacement.setattr(backend, "_pool", SimpleNamespace(
+                    get_connection=unexpected_attachment, return_connection=unexpected_attachment,
+                ))
+            elif interruption == "pool-closed":
+                await anyio.to_thread.run_sync(pool.close_all)
+            elif interruption == "authority-changed":
+                request.state.auth.principal.user_id = 43
 
-        if interruption in {"pool-withdrawn", "pool-replaced", "pool-closed", "authority-changed"}:
-            monkeypatch.setattr(preview_pin, "attach_prepared_checkout", unexpected_attachment)
+            if interruption in {"overlap", "cancel", "timeout"}:
+                assert (await invoke(make_request())).status_code == 503
+                assert len(checkouts) == 1
 
-        if interruption in {"overlap", "cancel", "timeout"}:
-            assert (await invoke(make_request())).status_code == 503
-            assert len(checkouts) == 1
+            trace.allow_prepare.set()
+            if interruption not in {"cancel", "timeout"}:
+                response = await task
+                assert response.status_code == {"overlap": 200, "authority-changed": 403}.get(interruption, 503)
+                if interruption == "overlap":
+                    assert checkouts[1:] and all(timeout == 1.0 and pid != checkouts[0][1] for timeout, pid in checkouts[1:])
 
-        allow_prepare.set()
-        if interruption not in {"cancel", "timeout"}:
-            response = await task
-            assert response.status_code == {"overlap": 200, "authority-changed": 403}.get(interruption, 503)
-            if interruption == "overlap":
-                assert checkouts[1:] and all(timeout == 1.0 and pid != checkouts[0][1] for timeout, pid in checkouts[1:])
-
-        assert await anyio.to_thread.run_sync(checkin_started.wait, 3)
-        if interruption in {"overlap", "cancel", "timeout"}:
-            before = len(checkouts)
-            assert (await invoke(make_request())).status_code == 503
-            assert len(checkouts) == before
-        if interruption != "overlap":
-            assert len(checkouts) == 1
-        if interruption in {"cancel", "timeout", "pool-closed"}:
-            assert not verified_pins
-        if interruption == "withdraw-after-handoff":
-            assert content_backend._cached_backend is None
-    finally:
-        allow_prepare.set()
-        allow_checkin.set()
-        if not task.done():
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
-        if pin_ready.is_set():
-            assert await anyio.to_thread.run_sync(pin_returned.wait, 4)
-        if interruption == "pool-replaced":
-            monkeypatch.setattr(backend, "_pool", pool)
+            assert await anyio.to_thread.run_sync(trace.checkin_started.wait, 3)
+            if interruption in {"overlap", "cancel", "timeout"}:
+                before = len(checkouts)
+                assert (await invoke(make_request())).status_code == 503
+                assert len(checkouts) == before
+            if interruption != "overlap":
+                assert len(checkouts) == 1
+            if interruption in {"cancel", "timeout", "pool-closed"}:
+                assert not trace.verified_pins
+            if interruption == "withdraw-after-handoff":
+                assert content_backend._cached_backend is None
+        finally:
+            trace.allow_prepare.set()
+            trace.allow_checkin.set()
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            if trace.pin_ready.is_set():
+                assert await anyio.to_thread.run_sync(trace.pin_returned.wait, 4)
+    assert trace.checkin_resumed, "Pin checkin timed out before the caller released it"
+    assert trace.checkin_thread != get_ident(), "Preview pin checkin must not block the request loop"
+    assert backend.initialized_pool is pool
+    assert await preview_leases.drain()
+    assert preview_leases.checked_in == [(trace.prepared_connection, False)]
+    if interruption in {"overlap", "withdraw-after-handoff"}:
+        assert preview_leases.attachments == [trace.prepared_connection]
+    else:
+        assert not preview_leases.attachments
 
     def check_both_slots():
-        pin = borrow(timeout=1.0)
+        pin = pool.get_connection(timeout=1.0)
         try:
-            spare = borrow(timeout=1.0)
+            spare = pool.get_connection(timeout=1.0)
             try:
                 assert pin.info.backend_pid != spare.info.backend_pid
             finally:
-                checkin(spare)
+                pool.return_connection(spare)
         finally:
-            checkin(pin)
+            pool.return_connection(pin)
 
+    trace.tracking = False
     if interruption == "pool-closed":
-        assert prepared_connection.closed
+        assert trace.prepared_connection.closed
     else:
         await anyio.to_thread.run_sync(check_both_slots)
-    assert pin_returns == [prepared_connection]
-    tracking = False
+    assert trace.pin_returns == [trace.prepared_connection]
 
     if interruption == "overlap":
         with scoped_context(user_id=42), chacha_operation(independent=True):
@@ -1635,46 +1710,19 @@ async def test_unmounted_ingress_prepares_an_idle_pin_without_leaking_capacity(
             assert checkouts[before:] and all(pid != raw.info.backend_pid for _, pid in checkouts[before:])
 
 
-@pytest.mark.asyncio
-@pytest.mark.postgres
-@pytest.mark.parametrize("chat_db", ["shared-postgres-nonowner-2"], indirect=True)
-@pytest.mark.parametrize("initialized_workspace_preview", ["separate-postgres"], indirect=True)
-@pytest.mark.parametrize(("cancel_at", "trigger"), [
-    pytest.param(None, None, id="admission"),
-    pytest.param("checkout", "task", id="cancel-checkout"),
-    pytest.param("reader", "task", id="cancel-reader"),
-    pytest.param("checkout", "disconnect", id="disconnect-checkout"),
-    pytest.param("reader", "disconnect", id="disconnect-reader"),
-])
-async def test_signed_preview_prepares_pin_through_assembled_middleware(
-    chat_db, migrated_runtime, initialized_preview_app_services, initialized_workspace_preview,
-    preview_maintenance, ingress_fallback_lookups, monkeypatch, cancel_at, trigger,
-) -> None:
-    """Join the real ingress gates and the non-owner checkout without registering a route."""
-    import asyncio
+@pytest.fixture
+async def signed_preview_owner(initialized_workspace_preview, monkeypatch):
+    """Use the isolated AuthNZ database for membership, identity and token revocation."""
+    from datetime import datetime, timedelta, timezone
     from secrets import token_urlsafe
-    from threading import Lock
 
-    from httpx import ASGITransport, AsyncClient
-
-    from tldw_Server_API.app.api.v1.utils.exception_handlers import client_disconnect_handler
     from tldw_Server_API.app.core.AuthNZ import User_DB_Handling as user_handling
     from tldw_Server_API.app.core.AuthNZ import jwt_service
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     from tldw_Server_API.app.core.AuthNZ.repos import users_repo
-    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
     from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import AuthnzTokenBlacklistRepo
     from tldw_Server_API.app.core.AuthNZ.settings import Settings
-    from tldw_Server_API.app.core.DB_Management.chacha import preview_pin
-    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
-        current_connection_state,
-        current_operation_holds_connection,
-        current_operation_is_open,
-    )
-    from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
-    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
-    from tldw_Server_API.app.services.app_lifecycle import get_or_create_lifecycle_state
-    from tldw_Server_API.tests.helpers.app_main_state import app_main_isolated, reload_app_main
 
     owner = int(OWNER)
     auth_pool = initialized_workspace_preview.pool
@@ -1684,6 +1732,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     ))
     token = jwt.create_access_token(owner, "preview-owner", "user")
     auth_reads = []
+    token_id = jwt.verify_token(token, token_type="access")["jti"]
+    blacklist = AuthnzTokenBlacklistRepo(auth_pool)
+    await blacklist.ensure_schema()
 
     async def local_pool():
         return auth_pool
@@ -1693,13 +1744,24 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         auth_reads.append("user")
         return await DatabasePool.fetchone(auth_pool, query, *params)
 
-    async def not_revoked(bearer, _jti):
-        assert bearer == token
+    async def revoked(bearer, jti):
+        assert bearer == token and jti == token_id
         auth_reads.append("revocation")
-        return False
+        return await blacklist.get_active_expiry_for_jti(jti, datetime.now(timezone.utc)) is not None
+
+    async def revoke():
+        assert await blacklist.insert_blacklisted_token(
+            jti=token_id, user_id=owner, token_type="access", expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            reason="logout", revoked_by=owner, ip_address=None,
+        )
+
+    async def denied(bearer, default):
+        assert bearer == token
+        assert await blacklist.get_reason_for_jti(token_id) == "logout"
+        return default
 
     async def local_session_manager():
-        return SimpleNamespace(is_token_blacklisted=not_revoked)
+        return SimpleNamespace(is_token_blacklisted=revoked, revoked_token_exception=denied)
 
     monkeypatch.setattr(auth_pool, "fetchone", fetch_user)
     monkeypatch.setattr(users_repo, "get_db_pool", local_pool)
@@ -1720,6 +1782,16 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     monkeypatch.setenv("ROUTES_ENABLE", "workspaces")
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
 
+    return SimpleNamespace(token=token, auth_reads=auth_reads, settings=settings, revoke=revoke)
+
+
+@pytest.fixture
+def preview_reads(chat_db, cancel_at, monkeypatch):
+    """Observe PostgreSQL session state on the actual reader and coordinate interrupted checkouts."""
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_connection_state
+    from tldw_Server_API.app.core.Workspaces import tool_policy_preview
+
     backend = chat_db.backend
     pool = backend.initialized_pool
     assert pool is not None and pool.config.pool_size == 2
@@ -1728,44 +1800,26 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     borrows, reader_roles, pins = [], [], []
     paused, resume, reader_returned = Event(), Event(), Event()
     reader_discarded = Event()
-    adapter_cancelled = Event()
-    disconnect = asyncio.Event()
-    lease_events = {}
-    lease_lock = Lock()
     revision_workers = []
     first_revision_results = []
-    held_reader = None
+    state = SimpleNamespace(held_reader=None, checkout_attempts=0)
     reader_thread = None
-    checkout_attempts = 0
-    acquire, checkin = preview_pin._PinLease.acquire, preview_pin._PinLease._checkin
     hub_ready = McpHubRepo.workspace_preview_storage_ready
     run_revision = tool_policy_preview.run_revision_in_worker
 
-    def lease_snapshot():
-        with lease_lock:
-            return tuple(lease_events.values())
-
-    async def drain_leases(since=0):
-        results = [await anyio.to_thread.run_sync(done.wait, 4) for done in lease_snapshot()[since:]]
-        return all(results)
-
-    def observe_preparation(lease, backend, owner_id):
-        with lease_lock:
-            lease_events[lease] = Event()
-        return acquire(lease, backend, owner_id)
-
     def observe_borrow(*, timeout=None):
-        nonlocal checkout_attempts
-        checkout_attempts += 1
+        state.checkout_attempts += 1
         conn = borrow(timeout=timeout)
         borrows.append((timeout, conn.info.backend_pid, conn.info.user))
         if cancel_at == "checkout" and not paused.is_set():
             paused.set()
-            resume.wait(10)
+            if not resume.wait(10):
+                return_connection(conn)
+                pytest.fail("Checkout never resumed")
         return conn
 
     def observe_return(conn):
-        is_held_reader = conn is held_reader and not reader_returned.is_set()
+        is_held_reader = conn is state.held_reader and not reader_returned.is_set()
         if is_held_reader:
             assert get_ident() == reader_thread, "Only the reader may return its checkout"
         return_connection(conn)
@@ -1773,16 +1827,9 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
             reader_returned.set()
 
     def observe_discard(conn):
-        if conn is held_reader:
+        if conn is state.held_reader:
             reader_discarded.set()
         discard_connection(conn)
-
-    def observe_checkin(lease, conn, *, discard=False):
-        try:
-            checkin(lease, conn, discard=discard)
-        finally:
-            with lease_lock:
-                lease_events[lease].set()
 
     async def observe_revision(read, **kwargs):
         entered, finished = Event(), Event()
@@ -1802,21 +1849,21 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         return await run_revision(track_worker, **kwargs)
 
     async def observe_hub(repo, *, require_candidate):
-        state = current_connection_state(chat_db)
-        pin = state.conn
-        assert state.prepared_checkout and pin.info.transaction_status.name == "IDLE"
+        operation = current_connection_state(chat_db)
+        pin = operation.conn
+        assert operation.prepared_checkout and pin.info.transaction_status.name == "IDLE"
         pins.append(pin)
         return await hub_ready(repo, require_candidate=require_candidate)
 
     def observe_reader(query, *args, **kwargs):
-        nonlocal held_reader, reader_thread
+        nonlocal reader_thread
         # The committed query supplies its bound parameters; transaction setup does not.
         if args and kwargs.get("connection") is not None:
             if cancel_at == "reader" and not paused.is_set():
-                held_reader = kwargs["connection"]
+                state.held_reader = kwargs["connection"]
                 reader_thread = get_ident()
                 paused.set()
-                resume.wait(10)
+                assert resume.wait(10)
             reader_roles.append(execute(
                 "SELECT session_user::text AS login, current_user::text AS role, "
                 "current_setting('transaction_read_only') AS read_only, "
@@ -1829,13 +1876,56 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
     monkeypatch.setattr(pool, "get_connection", observe_borrow)
     monkeypatch.setattr(pool, "return_connection", observe_return)
     monkeypatch.setattr(pool, "discard_connection", observe_discard)
-    monkeypatch.setattr(preview_pin._PinLease, "acquire", observe_preparation)
-    monkeypatch.setattr(preview_pin._PinLease, "_checkin", observe_checkin)
     monkeypatch.setattr(McpHubRepo, "workspace_preview_storage_ready", observe_hub)
     monkeypatch.setattr(backend, "execute", observe_reader)
     if cancel_at is not None:
         monkeypatch.setattr(tool_policy_preview, "run_revision_in_worker", observe_revision)
 
+    try:
+        yield SimpleNamespace(
+            state=state, paused=paused, resume=resume, reader_returned=reader_returned, reader_discarded=reader_discarded,
+            revision_workers=revision_workers, first_revision_results=first_revision_results,
+            borrows=borrows, reader_roles=reader_roles, pins=pins,
+        )
+    finally:
+        resume.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres
+@pytest.mark.parametrize("chat_db", ["shared-postgres-nonowner-2"], indirect=True)
+@pytest.mark.parametrize("initialized_workspace_preview", ["separate-postgres"], indirect=True)
+@pytest.mark.parametrize(("cancel_at", "trigger"), [
+    pytest.param(None, None, id="admission"),
+    pytest.param("checkout", "task", id="cancel-checkout"),
+    pytest.param("reader", "task", id="cancel-reader"),
+    pytest.param("checkout", "disconnect", id="disconnect-checkout"),
+    pytest.param("reader", "disconnect", id="disconnect-reader"),
+])
+async def test_signed_preview_prepares_pin_through_assembled_middleware(
+    chat_db, migrated_runtime, initialized_preview_app_services, initialized_workspace_preview,
+    preview_maintenance, ingress_fallback_lookups, cancel_at, trigger, signed_preview_owner, preview_leases, preview_reads,
+) -> None:
+    """Join the real ingress gates and the non-owner checkout without registering a route."""
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    from tldw_Server_API.app.api.v1.utils.exception_handlers import client_disconnect_handler
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+        current_operation_holds_connection,
+        current_operation_is_open,
+    )
+    from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
+    from tldw_Server_API.app.services.app_lifecycle import get_or_create_lifecycle_state
+    from tldw_Server_API.tests.helpers.app_main_state import app_main_isolated, reload_app_main
+
+    owner = int(OWNER)
+    token, auth_reads, settings = signed_preview_owner.token, signed_preview_owner.auth_reads, signed_preview_owner.settings
+    reads = preview_reads
+    borrows, reader_roles, pins = reads.borrows, reads.reader_roles, reads.pins
+    adapter_cancelled = Event()
+    disconnect = asyncio.Event()
     path = "/api/v1/__verification__"
     loader = SimpleNamespace(
         get_snapshot=lambda: SimpleNamespace(route_map={"by_path": {path: "probe"}}, tenant={}, policies={}),
@@ -1874,11 +1964,11 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
         body = {"conversation_id": "saved-chat", "candidate_profile_id": initialized_workspace_preview.profile}
         async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://127.0.0.1") as client:
             async def post(request_headers):
-                before = len(lease_snapshot())
+                before = len(preview_leases.snapshot())
                 try:
                     return await client.post(path, headers=request_headers, json=body)
                 finally:
-                    assert await drain_leases(before)
+                    assert await preview_leases.drain(before)
 
             async def overlap():
                 async with asyncio.timeout(2):  # Shorter than the first request's preparation/read wait.
@@ -1925,13 +2015,13 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                     post_with_disconnect() if trigger == "disconnect" else client.post(path, headers=headers, json=body),
                 )
                 try:
-                    assert await anyio.to_thread.run_sync(paused.wait, 4)
-                    (original_cleanup,) = lease_snapshot()
+                    assert await anyio.to_thread.run_sync(reads.paused.wait, 4)
+                    (original_cleanup,) = preview_leases.snapshot()
                     expected_borrows = 1 if cancel_at == "checkout" else 2
                     assert len(borrows) == expected_borrows
                     if cancel_at == "reader":
                         assert (await overlap()).status_code == 503
-                        assert checkout_attempts == expected_borrows and not reader_returned.is_set()
+                        assert reads.state.checkout_attempts == expected_borrows and not reads.reader_returned.is_set()
                     assert not pending.done()
                     if trigger == "disconnect":
                         disconnect.set()
@@ -1949,30 +2039,31 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                         assert not pins and not original_cleanup.is_set()
                         # Cancellation cannot make the still-borrowed slot available.
                         assert (await overlap()).status_code == 503
-                        assert checkout_attempts == expected_borrows and not pins
+                        assert reads.state.checkout_attempts == expected_borrows and not pins
                     else:
                         # The abandoned read must keep its own checkout, not the request's pin.
                         assert await anyio.to_thread.run_sync(original_cleanup.wait, 4)
-                        assert not reader_returned.is_set() and not reader_discarded.is_set()
-                        assert held_reader is not None and held_reader is not pins[0] and not held_reader.closed
-                        assert held_reader.info.transaction_status.name == "INTRANS"
+                        assert not reads.reader_returned.is_set() and not reads.reader_discarded.is_set()
+                        reader = reads.state.held_reader
+                        assert reader is not None and reader is not pins[0] and not reader.closed
+                        assert reader.info.transaction_status.name == "INTRANS"
                 finally:
-                    resume.set()
+                    reads.resume.set()
                     if not pending.done():
                         pending.cancel()
                     try:
                         with suppress(asyncio.CancelledError):
                             await pending
                     finally:
-                        pins_clean = await drain_leases()
+                        pins_clean = await preview_leases.drain()
                         # A worker entering after adapter exit sees abandonment before borrowing.
                         readers_clean = [
                             await anyio.to_thread.run_sync(finished.wait, 4)
-                            for entered, finished in revision_workers if entered.is_set()
+                            for entered, finished in reads.revision_workers if entered.is_set()
                         ]
                         assert pins_clean and all(readers_clean)
-                        assert held_reader is None or (
-                            first_revision_results == [True] and reader_returned.is_set() and not reader_discarded.is_set()
+                        assert reads.state.held_reader is None or (
+                            reads.first_revision_results == [True] and reads.reader_returned.is_set() and not reads.reader_discarded.is_set()
                         )
                 assert len(pins) == (0 if cancel_at == "checkout" else 1)
 
@@ -1996,10 +2087,22 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
                 assert reader_roles == [
                     {"login": role, "role": role, "read_only": "on", "owner": OWNER, "timeout_ms": 1000},
                 ] * len(readers)
+            expected_arrivals = (["ip:127.0.0.1"] if cancel_at is None else []) + [f"user:{owner}"] * 3
+            assert arrivals == expected_arrivals
+            assert preview_leases.attachments == pins
+            assert auth_reads == ["revocation", "user"] * 3
+            if cancel_at is None:
+                before = reads.state.checkout_attempts
+                await signed_preview_owner.revoke()
+                rejected = await post(headers)
+                assert rejected.status_code == 401
+                assert rejected.json() == {"error": "preview_authentication_required"}
+                # Ingress identifies the signed subject before the adapter checks revocation.
+                assert arrivals == [*expected_arrivals, f"user:{owner}"]
+                assert reads.state.checkout_attempts == before
+                assert auth_reads == ["revocation", "user"] * 3 + ["revocation"]
         assert not probe.routes and not ingress_fallback_lookups
 
-    assert arrivals == (["ip:127.0.0.1"] if cancel_at is None else []) + [f"user:{owner}"] * 3
-    assert auth_reads == ["revocation", "user"] * 3
 
 
 @pytest.mark.asyncio
