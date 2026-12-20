@@ -54,7 +54,9 @@ describe("saved-question Retry rules (8B)", () => {
       ["a Sync v2 owner", capture({ supported: false }), true],
       ["plain history", capture({}, [{ id: "u0", role: "user", message: "Hi" }, { id: "a0", role: "assistant", message: "Hello" }]), false],
       ["a saved system row", capture({}, [{ id: "s0", role: "system", message: "Saved instruction" }]), true],
+      ["a saved system row the server keeps", capture({ saved_context_rows_supported: true }, [{ id: "s0", role: "system", message: "Saved instruction" }]), false],
       ["a saved error reply", capture({}, [{ id: "u0", role: "user", message: "Hi" }, { id: "a0", role: "assistant", message: error }]), true],
+      ["a saved error reply the server keeps", capture({ saved_context_rows_supported: true }, [{ id: "u0", role: "user", message: "Hi" }, { id: "a0", role: "assistant", message: error }]), false],
       ["reasoning the server can't keep", capture({}, [{ id: "a0", role: "assistant", message: "<think>plan</think>Answer" }]), true],
       ["reasoning the server keeps", capture({ reasoning_history_supported: true }, [{ id: "a0", role: "assistant", message: "<think>plan</think>Answer" }]), false]
     ])("%s → client-settled: %s", (_label, captured, expected) => {
@@ -67,6 +69,7 @@ describe("saved-question Retry rules (8B)", () => {
     ["plain", capture({}), true],
     ["plain", capture(null), false],
     ["plain", capture({}, [{ id: "s0", role: "system", message: "Saved instruction" }]), false],
+    ["plain", capture({ saved_context_rows_supported: true }, [{ id: "s0", role: "system", message: "Saved instruction" }]), true],
     ["persona", capture({}), false],
     [null, capture({}), false]
   ] as const)("offers the review for a %s chat: %s", (kind, captured, offered) => {
