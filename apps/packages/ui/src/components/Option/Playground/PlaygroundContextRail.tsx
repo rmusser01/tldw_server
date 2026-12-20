@@ -391,7 +391,7 @@ export const PlaygroundContextRail = ({
                       {source.onOpen ? (
                         <button
                           type="button"
-                          className={cockpitRailStyles.clearAction}
+                          className={cockpitRailStyles.sourceAction}
                           aria-label={openLabel}
                           title={openLabel}
                           onClick={source.onOpen}
@@ -402,7 +402,7 @@ export const PlaygroundContextRail = ({
                       {source.onRemove ? (
                         <button
                           type="button"
-                          className={cockpitRailStyles.clearAction}
+                          className={cockpitRailStyles.sourceAction}
                           aria-label={removeLabel}
                           title={removeLabel}
                           onClick={source.onRemove}
@@ -478,8 +478,8 @@ export const PlaygroundContextRail = ({
       {characterSessionsPanel}
       <PlaygroundRailSection
         key={`session-${recoveryModeKey}`}
-        label={t("cockpit.session", "Session")}
-        title={t("cockpit.conversation", "Conversation")}
+        label={t("cockpit.session", "Chat status")}
+        title={t("cockpit.conversation", "Chat")}
         defaultOpen={!setupRecoveryMode || sessionStatus === "failed"}
       >
         <div className="flex items-start justify-between gap-2">
@@ -533,12 +533,12 @@ export const PlaygroundContextRail = ({
           aria-pressed={temporaryChat}
           aria-label={
             temporaryChat
-              ? t("cockpit.saveConversation", "Save conversation")
+              ? t("cockpit.saveConversation", "Save chat")
               : t("cockpit.useTemporaryChat", "Use temporary chat")
           }
         >
           {temporaryChat
-            ? t("cockpit.saveConversation", "Save conversation")
+            ? t("cockpit.saveConversation", "Save chat")
             : t("cockpit.useTemporaryChat", "Use temporary chat")}
         </button>
       </PlaygroundRailSection>

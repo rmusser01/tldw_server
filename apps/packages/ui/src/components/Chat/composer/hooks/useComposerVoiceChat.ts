@@ -1,4 +1,7 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { describeBrowserDictationError } from "@/utils/server-error-message"
 import {
   resolveAudioCapturePlan,
   type AudioCaptureRequestedSource
@@ -162,6 +165,8 @@ export function useComposerVoiceChat(
   onAutoSubmitRef.current = onAutoSubmit
 
   // --- Browser SpeechRecognition ---
+  const { t } = useTranslation(["playground", "common"])
+  const notification = useAntdNotification()
   const {
     transcript,
     isListening,
@@ -172,8 +177,15 @@ export function useComposerVoiceChat(
   } = useSpeechRecognition({
     autoStop: autoSubmitVoiceMessage,
     autoStopTimeout,
-    onEnd: async () => {
-      if (autoSubmitVoiceMessage) {
+    onError: (event) => {
+      if (event.error === "aborted") return
+      notification.error({
+        message: t("playground:actions.speechErrorTitle", "Dictation failed"),
+        description: describeBrowserDictationError(event, t)
+      })
+    },
+    onEnd: (canSubmit) => {
+      if (canSubmit && autoSubmitVoiceMessage) {
         onAutoSubmitRef.current?.()
       }
     }
@@ -489,7 +501,7 @@ export function useComposerVoiceChat(
 
   // --- Browser-dictation transcript stream → onTranscript ---
   React.useEffect(() => {
-    if (isListening) {
+    if (isListening && transcript.trim()) {
       onTranscriptRef.current(transcript)
     }
   }, [transcript, isListening])

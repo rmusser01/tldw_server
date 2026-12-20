@@ -1,10 +1,12 @@
 import React from "react"
 import { type PopoverProps } from "antd"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ControlRow } from "../ControlRow"
 
 type MockSelectProps = {
+  id?: string
   children?: React.ReactNode
   value?: string | string[] | null
   onChange?: (value: string) => void
@@ -30,6 +32,7 @@ type MockInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
 
 const mocks = vi.hoisted(() => ({
   useNativePopover: false,
+  requestQuickIngestOpen: vi.fn(),
   runtimeId: "handoff-extension" as string | undefined,
   selectedAssistant: null as null | {
     kind: "character"
@@ -84,6 +87,7 @@ vi.mock("antd", async (importOriginal) => {
   const actual = await importOriginal<typeof import("antd")>()
   const Select = ({ children, ...props }: MockSelectProps) => (
     <select
+      id={props.id}
       aria-label={props["aria-label"]}
       value={Array.isArray(props.value) ? props.value[0] ?? "" : props.value ?? ""}
       onChange={(event) => props.onChange?.(event.target.value)}
@@ -163,7 +167,9 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("@/components/Common/ModelSelect", () => ({
-  ModelSelect: () => <button type="button">Model</button>
+  ModelSelect: React.forwardRef(function ModelSelect() {
+    return <button type="button">Model</button>
+  })
 }))
 
 vi.mock("@/components/Common/PromptSelect", () => ({
@@ -233,7 +239,7 @@ vi.mock("@/services/tldw-server", () => ({
 
 vi.mock("@/utils/quick-ingest-open", () => ({
   buildQuickIngestOpenDetailFromUrl: vi.fn(),
-  requestQuickIngestOpen: vi.fn()
+  requestQuickIngestOpen: mocks.requestQuickIngestOpen
 }))
 
 vi.mock("@/hooks/useSelectedAssistant", () => ({
@@ -339,6 +345,48 @@ describe("ControlRow vocabulary matches the full page (XP-12)", () => {
     mocks.useNativePopover = false
     mocks.runtimeId = "handoff-extension"
     mocks.selectedAssistant = null
+  })
+
+  it("opens Tools as a named dialog and leaves outside focus alone", async () => {
+    mocks.useNativePopover = true
+    const user = userEvent.setup()
+    render(<><ControlRow {...defaultProps()} /><button>Outside</button></>)
+    const trigger = screen.getByRole("button", { name: "Tools" })
+    expect(trigger).toHaveAttribute("aria-haspopup", "dialog")
+    trigger.focus()
+    await user.keyboard("{Enter}")
+    const dialog = await screen.findByRole("dialog", { name: "Tools" })
+    expect(trigger).toHaveAttribute("aria-controls", dialog.id)
+    await waitFor(() => expect(dialog).toHaveFocus())
+    await user.tab()
+    expect(within(dialog).getByRole("switch", { name: "Web search" })).toHaveFocus()
+    expect(within(dialog).getByRole("switch", { name: "Vision" })).toBeInTheDocument()
+    for (const label of ["Catalog", "catalog name", "Catalog ID", "Module"]) {
+      expect(within(dialog).getByLabelText(label)).toHaveAccessibleName(label)
+    }
+    const advanced = within(dialog).getByRole("button", { name: "Advanced" })
+    await user.click(advanced)
+    expect(advanced).toHaveAttribute("aria-expanded", "true")
+    for (const control of within(dialog).getAllByRole("switch")) {
+      expect(control).toHaveAccessibleName()
+    }
+    const outside = screen.getByRole("button", { name: "Outside" })
+    await user.click(outside)
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"))
+    await new Promise(requestAnimationFrame)
+    expect(outside).toHaveFocus()
+  })
+
+  it("leaves focus in Quick ingest after the Tools dialog closes", async () => {
+    render(<><ControlRow {...defaultProps()} /><input aria-label="Ingest URL" /></>)
+    const trigger = screen.getByRole("button", { name: "Tools" })
+    const input = screen.getByLabelText("Ingest URL")
+    mocks.requestQuickIngestOpen.mockImplementationOnce(() => input.focus())
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByTestId("chat-quick-ingest"))
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"))
+    await new Promise(requestAnimationFrame)
+    expect(input).toHaveFocus()
   })
 
   it("names the toolbar controls as the full page does", () => {

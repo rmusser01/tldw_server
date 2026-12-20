@@ -1,6 +1,7 @@
 import React from "react"
 import { X } from "lucide-react"
 
+import { clipPlainText } from "@/utils/plain-text-preview"
 import type { SidepanelChatHandoffPageContext } from "@/services/sidepanel-chat-handoff"
 
 export function SidepanelImportedContextBanner({
@@ -26,11 +27,9 @@ export function SidepanelImportedContextBanner({
       ? labels?.snippetSummary?.(snippetCount) ??
         `${snippetCount} snippet${snippetCount === 1 ? "" : "s"}`
       : labels?.noSnippets ?? "No snippets"
-  const firstSnippetPreview = context.snippets[0]?.text.trim()
-  const preview =
-    firstSnippetPreview && firstSnippetPreview.length > 0
-      ? firstSnippetPreview.slice(0, 120)
-      : null
+  const first = context.snippets[0]
+  const selection = first?.text.trim()
+  const preview = selection ? clipPlainText(selection, 120, first.truncated) : ""
   const removeLabel =
     labels?.removeContext?.(title) || `Remove imported context from ${title}`
 
@@ -53,7 +52,7 @@ export function SidepanelImportedContextBanner({
           type="button"
           onClick={onRemove}
           aria-label={removeLabel}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-subtle hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-text-subtle hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

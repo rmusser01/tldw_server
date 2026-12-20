@@ -254,7 +254,7 @@ export const SplitBriefV3: React.FC<SplitBriefV3Props> = ({
         {briefSlot ?? defaultBrief}
 
         {/* Question panel */}
-        <div className="flex flex-col" data-testid="v3-question-pane">
+        <div className="flex min-w-0 flex-col" data-testid="v3-question-pane">
           {textareaSlot ?? (
             <textarea
               ref={textareaRef}
@@ -264,14 +264,14 @@ export const SplitBriefV3: React.FC<SplitBriefV3Props> = ({
               placeholder={placeholder}
               className={`w-full bg-transparent text-text border-0 outline-none resize-none font-sans leading-relaxed flex-1 ${
                 compact
-                  ? "px-3 py-2.5 text-[13px] min-h-[70px]"
+                  ? "px-3 py-2.5 text-control min-h-[70px]"
                   : "px-4 py-3.5 text-sm min-h-[100px]"
               }`}
               aria-label="Question"
             />
           )}
           <div
-            className={`flex items-center gap-2 border-t border-border ${
+            className={`flex flex-wrap items-center gap-2 border-t border-border ${
               compact ? "px-1.5 py-1.5" : "px-2.5 py-2"
             }`}
             data-testid="v3-bottom-bar"

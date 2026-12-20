@@ -25,7 +25,7 @@ describe("Chat send-preflight notifications", () => {
   it("preserves the specific recovery for an unverified conversation setup", () => {
     const error = new NativeHistorySettingsReadError(createServicePromptScopeChangedError(), () => true)
     expect(nativeCharacterPreflightMessage(error, t)).toBe(
-      "Conversation settings could not be verified. Your message has not been sent. Reload this saved chat or try again."
+      "Chat settings could not be verified. Your message has not been sent. Reload this saved chat or try again."
     )
   })
 })
@@ -47,7 +47,7 @@ describe("regeneration recovery guidance", () => {
     "explains a retired %s without claiming that a send was rolled back",
     (code) => {
       expect(nativeRegenerationFeedback(new Error(code), t)).toBe(
-        "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
+        "The saved message or chat changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
       )
     }
   )
@@ -62,7 +62,7 @@ describe("regeneration recovery guidance", () => {
         },
         t
       )
-    ).toContain("saved message or conversation changed")
+    ).toContain("saved message or chat changed")
   })
   it.each([
     "unsupported_history_regeneration",
@@ -71,7 +71,7 @@ describe("regeneration recovery guidance", () => {
     "native_history_setting_unsupported:numCtx"
   ])("guides unsupported %s setup without discarding the original", (code) => {
     expect(nativeRegenerationFeedback(new Error(code), t)).toBe(
-      "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat."
+      "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review chat and response settings or start a compatible saved chat."
     )
   })
   it("certifies no new request only from the settings preflight boundary", () => {
@@ -81,7 +81,7 @@ describe("regeneration recovery guidance", () => {
         t
       )
     ).toBe(
-      "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept."
+      "Chat settings could not be verified. No new reply was requested. Reload this saved chat or try again. Your original exchange and draft are kept."
     )
   })
   it("recognizes an explicit server context refusal", () => {

@@ -1,8 +1,10 @@
 import React from "react";
 import { ChevronDown, ChevronUp, Download, RefreshCcw } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { formatServerRequestErrorToast } from "@/utils/server-error-message";
 import { useTranslation } from "react-i18next";
-import { message } from "antd";
+import { message as staticMessage } from "antd";
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage";
 import {
   tldwClient,
   type WorldBookProcessDiagnostic,
@@ -107,6 +109,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
   recursiveScanning,
 }) => {
   const { t } = useTranslation(["playground", "common"]);
+  const message = useAnnouncingMessage(staticMessage);
   const [open, setOpen] = React.useState(false);
   const [isExporting, setIsExporting] = React.useState(false);
 
@@ -498,35 +501,35 @@ export const LorebookDebugPanel: React.FC<Props> = ({
       });
       downloadBlob(blob, `lorebook-diagnostics-${serverChatId}.json`);
     } catch (err) {
-      const errorMessage =
-        err instanceof Error ? err.message : "Unknown error";
-      console.error(
-        "[handleExportDiagnostics] Failed during tldwClient.getChatLorebookDiagnostics / downloadBlob:",
-        err,
-      );
       message.error(
-        `Failed to export lorebook diagnostics: ${errorMessage}`,
+        formatServerRequestErrorToast(
+          err,
+          t("common:requestError.lorebookExportFailed", {
+            defaultValue: "Could not export the lorebook log.",
+          }),
+          t,
+        ),
       );
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, serverChatId]);
+  }, [isExporting, message, serverChatId, t]);
 
   return (
-    <div className="rounded-lg border border-border/60 bg-surface2/40">
+    <div className="min-w-0 rounded-lg border border-border/60 bg-surface2/40 [overflow-wrap:anywhere]">
       <button
         type="button"
         className="flex w-full items-center justify-between px-3 py-2 text-left"
         onClick={() => setOpen((value) => !value)}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="text-sm font-medium text-text">
             {t("playground:composer.lorebookDebug.title", {
               defaultValue: "Lorebook Debug",
             })}
           </span>
           {payload && (
-            <span className="rounded-full border border-border/60 bg-surface2 px-2 py-0.5 text-[11px] text-text-muted">
+            <span className="rounded-full border border-border/60 bg-surface2 px-2 py-0.5 text-caption text-text-muted">
               {payload.tokensUsed}{" "}
               {t("playground:composer.lorebookDebug.tokensUsed", {
                 defaultValue: "tokens",
@@ -535,9 +538,9 @@ export const LorebookDebugPanel: React.FC<Props> = ({
           )}
         </div>
         {open ? (
-          <ChevronUp className="h-4 w-4 text-text-muted" />
+          <ChevronUp className="h-4 w-4 shrink-0 text-text-muted" />
         ) : (
-          <ChevronDown className="h-4 w-4 text-text-muted" />
+          <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" />
         )}
       </button>
 
@@ -564,10 +567,10 @@ export const LorebookDebugPanel: React.FC<Props> = ({
           {serverChatId && serverChatAssistantKind !== "persona" && (
             <>
               <div className="mb-2 flex items-center justify-end">
-                <div className="inline-flex items-center gap-2">
+                <div className="inline-flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1 rounded border border-border/60 px-2 py-1 text-[11px] text-text-muted hover:border-primary/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border/60 px-2 py-1 text-control text-text-muted hover:border-primary/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => void query.refetch()}
                     disabled={query.isFetching || isExporting}
                   >
@@ -576,7 +579,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    className="inline-flex items-center gap-1 rounded border border-border/60 px-2 py-1 text-[11px] text-text-muted hover:border-primary/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-border/60 px-2 py-1 text-control text-text-muted hover:border-primary/50 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => void handleExportDiagnostics()}
                     disabled={query.isFetching || isExporting}
                   >
@@ -621,7 +624,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
                       budgetStatus.skippedEntriesDueToBudget > 0 ||
                       budgetStatus.isCaution) && (
                       <div className="rounded-md border border-warn/40 bg-warn/10 p-2 text-text">
-                        <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-warn">
+                        <div className="mb-1 text-label font-semibold uppercase tracking-wide text-warn">
                           {t(
                             "playground:composer.lorebookDebug.budgetWarningTitle",
                             {
@@ -656,7 +659,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
 
                   {keywordConflicts.length > 0 && (
                     <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-text">
-                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-danger">
+                      <div className="mb-1 text-label font-semibold uppercase tracking-wide text-danger">
                         {t("playground:composer.lorebookDebug.conflictsTitle", {
                           defaultValue: "Potential conflicts",
                         })}
@@ -693,7 +696,7 @@ export const LorebookDebugPanel: React.FC<Props> = ({
                           key={`${entry.entry_id ?? "entry"}-${index}`}
                           className="rounded-md border border-border/60 bg-surface2/70 p-2"
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted">
                             <span>
                               {entry.worldBookName ||
                                 t(

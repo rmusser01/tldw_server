@@ -1,3 +1,5 @@
+import { WorkspaceTitle } from "@/components/Common/WorkspaceTitle"
+import { WorkspaceSaveDetails } from "@/components/Common/WorkspaceSaveDetails"
 import React from "react"
 import type { TFunction } from "i18next"
 import { Tooltip, Input, type MenuProps } from "antd"
@@ -51,6 +53,7 @@ type ChatHeaderProps = {
   isEditingTitle: boolean
   onTitleChange: (value: string) => void
   onTitleEditStart: () => void
+  onTitleCancel: () => void
   onTitleCommit: (value: string) => void | Promise<void>
   onToggleSidebar?: () => void
   sidebarCollapsed?: boolean
@@ -109,6 +112,7 @@ export function ChatHeader({
   isEditingTitle,
   onTitleChange,
   onTitleEditStart,
+  onTitleCancel,
   onTitleCommit,
   onToggleSidebar,
   sidebarCollapsed = false,
@@ -144,6 +148,8 @@ export function ChatHeader({
   onEditFolders
 }: ChatHeaderProps) {
   const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false)
+  const titleButtonRef = React.useRef<HTMLButtonElement>(null)
+  const renameLabel = toText(t("option:header.renameChat", "Rename chat"))
   const conversationHeaderRef = React.useRef<HTMLElement>(null)
   const [notificationPopoverOpen, setNotificationPopoverOpen] =
     React.useState(false)
@@ -209,13 +215,13 @@ export function ChatHeader({
     ? toText(
         t(
           "playground:header.shareStatusAria",
-          "Share conversation ({{status}})",
+          "Share chat ({{status}})",
           {
             status: shareStatusLabel
           } as any
         )
       )
-    : toText(t("playground:header.shareConversation", "Share conversation"))
+    : toText(t("playground:header.shareConversation", "Share chat"))
   const focusRingClasses =
     "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
   const notificationCopy =
@@ -418,7 +424,7 @@ export function ChatHeader({
           aria-haspopup="dialog"
           aria-expanded={notificationPopoverOpen}
           aria-controls="chat-header-notification-status"
-          className={`relative inline-flex items-center justify-center min-h-11 min-w-11 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+          className={`relative inline-flex items-center justify-center min-h-11 min-w-11 rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
           data-testid="chat-header-notifications-bell"
         >
           <NotificationIcon
@@ -435,7 +441,7 @@ export function ChatHeader({
           {notificationState === "active" && (notificationCount ?? 0) > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground"
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-caption font-bold text-primary-foreground"
             >
               {notificationCount! > 99 ? "99+" : notificationCount}
             </span>
@@ -465,7 +471,7 @@ export function ChatHeader({
                   <button
                     type="button"
                     onClick={() => void onRetryNotifications()}
-                    className={`rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
+                    className={`rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground ${focusRingClasses}`}
                   >
                     {toText(t("option:header.notificationsTryAgain", "Try again"))}
                   </button>
@@ -473,7 +479,7 @@ export function ChatHeader({
                 <button
                   type="button"
                   onClick={openNotifications}
-                  className={`rounded-md border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+                  className={`rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
                 >
                   {toText(
                     t("option:header.notificationsOpen", "Open notifications")
@@ -604,11 +610,11 @@ export function ChatHeader({
       onClick: () => runMenuAction(onOpenShortcutsModal)
     }
   ]
-  const headerActionClass = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+  const headerActionClass = `inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-lg px-2 text-sm text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
 
   const navigationActionClass = showChatTitle
     ? headerActionClass
-    : `inline-flex items-center justify-center rounded-md p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+    : `inline-flex items-center justify-center rounded-lg p-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
   const navigationControls = (
     <>
       <Tooltip title={companionHomeLabel}>
@@ -636,7 +642,7 @@ export function ChatHeader({
           className={
             showChatTitle
               ? navigationActionClass
-              : `inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
+              : `inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`
           }
           title={shortcutsToggleLabel}
           data-testid="chat-toggle-shortcuts"
@@ -652,22 +658,32 @@ export function ChatHeader({
     </>
   )
 
+  const persistenceBadge = (title?: string) => (
+    <span
+      className={`inline-flex max-w-full items-center rounded border px-1.5 py-0.5 text-caption [overflow-wrap:anywhere] ${persistenceBadgeClass}`}
+      title={title}
+      data-testid="chat-header-persistence-badge"
+      data-persistence-kind={resolvedPersistenceKind}
+    >
+      {persistenceBadgeLabel}
+    </span>
+  )
+
   const sessionBadges = showSessionModeBadge ? (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-      <span
-        className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[11px] ${persistenceBadgeClass}`}
-        title={persistenceBadgeHelp}
-        data-testid="chat-header-persistence-badge"
-        data-persistence-kind={resolvedPersistenceKind}
+      <WorkspaceSaveDetails
+        key={historyId}
+        detail={persistenceBadgeHelp}
+        fallback={persistenceBadge(persistenceBadgeHelp)}
       >
-        {persistenceBadgeLabel}
-      </span>
+        {persistenceBadge()}
+      </WorkspaceSaveDetails>
       {temporaryChat && canSaveTemporaryChat && onSaveTemporaryChat ? (
         <button
           type="button"
           data-testid="chat-header-save-temporary-chat"
           onClick={onSaveTemporaryChat}
-          className={`inline-flex shrink-0 items-center rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
+          className={`inline-flex min-h-7 max-w-full items-center rounded-lg border border-border bg-surface px-2 py-0.5 text-control [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11 font-medium text-text hover:bg-surface2 ${focusRingClasses}`}
           title={toText(
             t(
               "playground:header.saveTemporaryChatHelp",
@@ -680,7 +696,7 @@ export function ChatHeader({
       ) : null}
       {activeCharacterName ? (
         <span
-          className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text`}
+          className={`${showChatTitle ? "hidden sm:inline-flex" : "inline-flex"} max-w-[180px] items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-caption font-medium text-text`}
           title={toText(
             t(
               "playground:header.modeCharacterHelp",
@@ -697,7 +713,7 @@ export function ChatHeader({
       ) : null}
       {shareStatusLabel ? (
         <span
-          className="inline-flex max-w-full items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-text sm:max-w-[220px]"
+          className="inline-flex max-w-full items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-caption font-medium text-text sm:max-w-[220px]"
           title={shareButtonLabel}
           data-testid="chat-header-share-status"
         >
@@ -738,28 +754,33 @@ export function ChatHeader({
                 <Input
                   size="small"
                   autoFocus
-                  aria-label={toText(
-                    t("option:header.renameConversation", "Rename conversation")
-                  )}
+                  aria-label={renameLabel}
                   placeholder={toText(
                     t("option:header.untitledChat", "Untitled")
                   )}
                   value={chatTitle}
                   onChange={(event) => onTitleChange(event.target.value)}
-                  onPressEnter={() => void onTitleCommit(chatTitle)}
+                  onKeyDown={event => {
+                    if (event.key !== "Escape" && event.key !== "Enter") return
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (event.key === "Escape") onTitleCancel()
+                    else void onTitleCommit(chatTitle)
+                    // The trigger remounts only if the edit actually closed.
+                    queueMicrotask(() => titleButtonRef.current?.focus())
+                  }}
                   onBlur={() => void onTitleCommit(chatTitle)}
                 />
               ) : (
-                <button
-                  type="button"
-                  onClick={onTitleEditStart}
-                  className={`block w-full truncate rounded text-left ${focusRingClasses}`}
-                  title={toText(
-                    t("option:header.renameConversation", "Rename conversation")
-                  )}
+                <WorkspaceTitle
+                  ref={titleButtonRef}
+                  editableByDefault
+                  onEdit={onTitleEditStart}
+                  editLabel={renameLabel}
                 >
                   {chatTitle || t("option:header.untitledChat", "Untitled")}
-                </button>
+                </WorkspaceTitle>
               )
             ) : temporaryChat ? (
               t(
@@ -773,7 +794,7 @@ export function ChatHeader({
           {sessionBadges}
           {parentChatTitle != null && onOpenParentChat ? (
             <p
-              className="flex min-w-0 max-w-full items-center gap-1 text-[11px] text-text-muted"
+              className="flex min-w-0 max-w-full items-center gap-1 text-caption text-text-muted"
               data-testid="chat-header-parent-chat"
             >
               <span className="shrink-0">
@@ -789,7 +810,7 @@ export function ChatHeader({
                       toText(t("option:header.untitledChat", "Untitled"))
                   } as any)
                 )}
-                className={`inline-flex min-w-0 items-center gap-1 rounded text-text-muted underline-offset-2 hover:text-text hover:underline ${focusRingClasses}`}
+                className={`inline-flex min-h-7 min-w-0 items-center gap-1 rounded-lg text-control text-text-muted underline-offset-2 hover:text-text hover:underline ${focusRingClasses}`}
               >
                 <CornerUpLeft className="size-3 shrink-0" aria-hidden="true" />
                 <span className="truncate">
@@ -898,7 +919,7 @@ export function ChatHeader({
                 aria-label={sidebarLabel}
                 aria-expanded={!sidebarCollapsed}
                 data-testid="chat-header-sidebar-toggle"
-                className={`shrink-0 rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+                className={`shrink-0 rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
               >
                 <Menu className="size-4" aria-hidden="true" />
               </button>
@@ -922,7 +943,7 @@ export function ChatHeader({
             type="button"
             onClick={onOpenCommandPalette}
             aria-label={commandPaletteAccessibleLabel}
-            className={`inline-flex items-center gap-2 rounded-md p-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:px-2.5 sm:py-1.5 ${focusRingClasses}`}
+            className={`inline-flex items-center gap-2 rounded-lg p-2 text-xs text-text-muted transition hover:bg-surface2 hover:text-text sm:px-2.5 sm:py-1.5 ${focusRingClasses}`}
             title={commandPaletteTitle}
             data-testid="chat-header-command-palette-trigger"
           >
@@ -945,7 +966,7 @@ export function ChatHeader({
                     "New saved chat"
                   ) as string
                 }
-                className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+                className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
                 title={t("playground:header.newSavedChat", "New saved chat")}
                 data-testid="new-chat-button"
               >
@@ -969,7 +990,7 @@ export function ChatHeader({
                     "Temporary chat (on this device)"
                   ) as string
                 }
-                className={`hidden items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+                className={`hidden min-h-8 items-center justify-center rounded-lg px-2 py-1.5 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
                 title={t(
                   "playground:header.newTemporaryChat",
                   "Temporary chat (on this device)"
@@ -992,7 +1013,7 @@ export function ChatHeader({
                     "Character chat"
                   ) as string
                 }
-                className={`hidden items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+                className={`hidden min-h-8 items-center justify-center rounded-lg px-2 py-1.5 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
                 title={t(
                   "playground:header.newCharacterChat",
                   "Character chat"
@@ -1009,7 +1030,7 @@ export function ChatHeader({
                 onClick={onOpenShareModal}
                 disabled={shareButtonDisabled}
                 aria-label={shareButtonLabel}
-                className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-60 ${focusRingClasses}`}
+                className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-60 ${focusRingClasses}`}
                 title={shareButtonLabel}
                 data-testid="chat-header-share-button"
               >
@@ -1027,7 +1048,7 @@ export function ChatHeader({
                   "Open settings"
                 ) as string
               }
-              className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+              className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
               title={t("sidepanel:header.settingsShortLabel", "Settings")}
             >
               <CogIcon className="size-4" aria-hidden="true" />
@@ -1040,7 +1061,7 @@ export function ChatHeader({
                 type="button"
                 onClick={onToggleTheme}
                 aria-label={themeToggleLabel}
-                className={`inline-flex items-center justify-center rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
+                className={`inline-flex items-center justify-center rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text ${focusRingClasses}`}
                 title={themeToggleLabel}
                 data-testid="chat-header-theme-toggle"
               >
@@ -1067,7 +1088,7 @@ export function ChatHeader({
                   "Show keyboard shortcuts"
                 ) as string
               }
-              className={`hidden items-center justify-center rounded-md p-1.5 text-text-subtle hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
+              className={`hidden items-center justify-center rounded-lg p-1.5 text-text-subtle hover:bg-surface2 hover:text-text sm:inline-flex ${focusRingClasses}`}
               title={t("option:header.keyboardShortcuts", "Keyboard shortcuts")}
             >
               <kbd className="rounded border border-border px-1.5 py-0.5 text-xs font-medium text-text-subtle">

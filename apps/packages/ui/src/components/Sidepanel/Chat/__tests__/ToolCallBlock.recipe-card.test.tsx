@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
@@ -53,6 +53,37 @@ const recipePayload = {
 }
 
 describe("ToolCallBlock recipe card rendering", () => {
+  it("only puts overflowing tool output in the tab order and names each pane", async () => {
+    const updates = new Set<() => void>()
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private update: () => void) {}
+      observe() { updates.add(this.update) }
+      disconnect() { updates.delete(this.update) }
+    })
+    try {
+      const user = userEvent.setup()
+      render(<ToolCallBlock toolCalls={[recipeToolCall]} results={[{ tool_call_id: recipeToolCall.id, content: "short" }]} />)
+      const trigger = screen.getByRole("button", { name: /Recipe Card/ })
+      await user.click(trigger)
+      const args = screen.getByText("{}").parentElement!
+      const result = screen.getByText("short").parentElement!
+      expect(args.tabIndex).toBe(-1)
+      expect(result.tabIndex).toBe(-1)
+      Object.defineProperty(args, "scrollWidth", { value: 800, configurable: true })
+      Object.defineProperty(result, "scrollHeight", { value: 500 })
+      act(() => updates.forEach(update => update()))
+      await user.tab()
+      expect(screen.getByRole("region", { name: "Arguments" })).toHaveFocus()
+      await user.tab()
+      expect(screen.getByRole("region", { name: "Result" })).toHaveFocus()
+      Object.defineProperty(args, "scrollWidth", { value: 0 })
+      act(() => updates.forEach(update => update()))
+      expect(args.tabIndex).toBe(-1)
+      await user.click(trigger)
+      expect(updates.size).toBe(0)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it("renders a valid recipe card tool result instead of raw JSON", async () => {
     render(
       <ToolCallBlock

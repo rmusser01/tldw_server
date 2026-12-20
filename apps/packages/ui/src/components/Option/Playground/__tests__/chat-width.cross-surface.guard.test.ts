@@ -39,8 +39,12 @@ describe("chat width cross-surface guard", () => {
       /max-w-\[calc\(100%-1\.75rem\)\]/g
     )
     expect(messageInsetMatches?.length ?? 0).toBeGreaterThanOrEqual(3)
-    expect(combinedMessageSource).toContain(
-      '"prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"'
+    for (const source of [messageSource, messageContentSource]) {
+      expect(source).toContain("MARKDOWN_BASE_CLASSES")
+      expect(source).not.toMatch(/text-(?:body|message) .*\$\{assistantTextClass\}/)
+    }
+    expect(turnPresentationSource).toContain(
+      '"prose break-words dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"'
     )
     expect(combinedMessageSource).toContain(
       "prose max-w-none dark:prose-invert whitespace-pre-line"

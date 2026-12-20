@@ -23,6 +23,12 @@ export const FEATURE_FLAGS = {
   COMMAND_PALETTE: "ff_commandPalette",
   /** Compact message bubbles in chat */
   COMPACT_MESSAGES: "ff_compactMessages",
+  /** S6 usability trial for the Notes and saved chat lists. */
+  WORKSPACE_FILTER_CHIPS: "ff_workspaceFilterChips",
+  WORKSPACE_LIST_DENSITY: "ff_workspaceListDensity",
+  WORKSPACE_NEW_MENU: "ff_workspaceNewMenu",
+  WORKSPACE_TITLE: "ff_workspaceTitle",
+  WORKSPACE_SAVE_DETAILS: "ff_workspaceSaveDetails",
   /** Collapsible sidebar in chat view */
   CHAT_SIDEBAR: "ff_chatSidebar",
   /** Side-by-side model comparison in chat */
@@ -52,6 +58,11 @@ export const FEATURE_FLAGS = {
 export type FeatureFlagKey = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS]
 
 const FEATURE_FLAG_DEFAULTS: Partial<Record<FeatureFlagKey, boolean>> = {
+  [FEATURE_FLAGS.WORKSPACE_FILTER_CHIPS]: false,
+  [FEATURE_FLAGS.WORKSPACE_LIST_DENSITY]: false,
+  [FEATURE_FLAGS.WORKSPACE_NEW_MENU]: false,
+  [FEATURE_FLAGS.WORKSPACE_TITLE]: false,
+  [FEATURE_FLAGS.WORKSPACE_SAVE_DETAILS]: false,
   [FEATURE_FLAGS.COMPARE_MODE]: false,
   [FEATURE_FLAGS.KNOWLEDGE_QA_STREAMING]: true,
   [FEATURE_FLAGS.KNOWLEDGE_QA_COMPARISON]: false,

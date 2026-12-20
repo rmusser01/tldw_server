@@ -143,6 +143,7 @@ describe("TerminalStackV1", () => {
     )
     const root = container.querySelector("[data-variant='v1']")
     expect(root?.getAttribute("data-density")).toBe("compact")
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveClass("text-control")
   })
 
   it("honors the tokens prop in the meter", () => {

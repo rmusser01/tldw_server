@@ -42,3 +42,19 @@ it("keeps managed loading and legacy styling/type props without leaking them", (
   expect(button).toBeDisabled()
   for (const attribute of ["size", "shape", "icononly", "loading", "variant", "htmltype"]) expect(button).not.toHaveAttribute(attribute)
 })
+
+it.each([["sm", "min-h-7"], ["md", "min-h-10"], ["lg", "min-h-11"]] as const)(
+  "uses the shared %s control size for text and icon buttons",
+  (size, height) => {
+    render(
+      <>
+        <Button size={size}>Save</Button>
+        <Button size={size} iconOnly ariaLabel="Add">+</Button>
+      </>
+    )
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toHaveClass(height, "rounded-lg")
+    }
+    expect(screen.getByRole("button", { name: "Add" })).toHaveClass("leading-none", height.replace("-h-", "-w-"))
+  }
+)

@@ -75,7 +75,7 @@ describe("Tools value lines", () => {
 
   it("says a temporary chat's values last while it is open", () => {
     expect(thisChatHint(true, t)).toBe("Kept while this temporary chat is open")
-    expect(thisChatHint(false, t)).toBe("Saved with this conversation")
+    expect(thisChatHint(false, t)).toBe("Saved with this chat")
   })
 })
 

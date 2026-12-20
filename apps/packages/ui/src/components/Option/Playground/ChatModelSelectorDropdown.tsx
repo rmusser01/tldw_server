@@ -1,3 +1,5 @@
+import { usePickerOpeningFocus } from "@/hooks/playground/useSearchablePicker"
+import { PICKER_SEARCH_INPUT, handlePickerKeyDownCapture, preventPickerReopen } from "@/utils/menu-keyboard"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
 import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
@@ -8,35 +10,6 @@ import type { ModelSortMode } from "@/hooks/playground"
 import type { ComposerModelReadiness } from "./hooks/useComposerModelReadiness"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
-
-// The search box, not the scope control's radio inputs, takes focus on open.
-const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
-const MODEL_LIST_ITEM = "[role='menuitem']:not([aria-disabled='true'])"
-
-/**
- * ArrowDown from the search box, or from the Sort control while its own
- * options are closed, moves into the model list; ArrowUp on the first model
- * returns to the search (AX-01). Runs in the capture phase, ahead of the
- * controls' own handlers (a closed Select would open on ArrowDown). Returns
- * true when it moved focus.
- */
-const moveBetweenSearchAndList = (popup: HTMLElement, event: React.KeyboardEvent) => {
-  const target = event.target as HTMLElement
-  const first = popup.querySelector<HTMLElement>(MODEL_LIST_ITEM)
-  if (!first || event.altKey || event.ctrlKey || event.metaKey) return false
-  if (event.key === "ArrowDown") {
-    const entry = target.matches(MODEL_SEARCH_INPUT)
-    const listOpen = target.getAttribute("aria-expanded") === "true"
-    if (!entry || listOpen) return false
-    first.focus()
-    return true
-  }
-  if (event.key === "ArrowUp" && target === first) {
-    popup.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
-    return true
-  }
-  return false
-}
 
 type ChatModelSelectorDropdownProps = {
   apiModelLabel: string
@@ -102,30 +75,16 @@ export const ChatModelSelectorDropdown = React.memo(
   }: ChatModelSelectorDropdownProps) {
     const { t } = useTranslation(["playground", "common"])
     const announce = useAnnounce()
+    const pickerId = React.useId()
     const footerReasonId = React.useId()
     const selectorRef = React.useRef<HTMLButtonElement>(null)
     const popupRef = React.useRef<HTMLDivElement>(null)
-    const returningFocusRef = React.useRef(false)
-    const returnFocusToSelector = () => {
-      returningFocusRef.current = true
-      selectorRef.current?.focus()
-      returningFocusRef.current = false
+    const returnFocusToSelector = () => selectorRef.current?.focus({ preventScroll: true })
+    const leavePicker = () => {
+      setModelDropdownOpen(false, false)
+      setModelSearchQuery("")
     }
-    React.useEffect(() => {
-      if (!modelDropdownOpen) return
-      const openingFocus = document.activeElement
-      let current = true
-      const frame = window.requestAnimationFrame(() => {
-        if (!current || !popupRef.current?.isConnected) return
-        const active = document.activeElement
-        if (active !== openingFocus && active !== document.body) return
-        popupRef.current.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
-      })
-      return () => {
-        current = false
-        window.cancelAnimationFrame(frame)
-      }
-    }, [modelDropdownOpen])
+    const onTriggerKeyDown = usePickerOpeningFocus(modelDropdownOpen, popupRef)
     // When no model is selected, the provider connection may well be "Healthy",
     // but showing that green badge next to "Select a model" is contradictory —
     // you cannot chat yet. Surface a truthful "No model selected" state instead.
@@ -213,6 +172,7 @@ export const ChatModelSelectorDropdown = React.memo(
         }}
         menu={{
           items: modelDropdownMenuItems,
+          "aria-label": t("common:modelSelect.results", "Model results"),
           className: "no-scrollbar [&_.ant-dropdown-menu-item]:whitespace-normal [&_.ant-dropdown-menu-item-group-title]:!text-text",
           style: { minWidth: 0 },
           activeKey: selectedModel ?? undefined
@@ -220,25 +180,26 @@ export const ChatModelSelectorDropdown = React.memo(
         popupRender={(menu) => (
           <div
             ref={popupRef}
+            id={pickerId}
+            role="dialog"
+            aria-label={t("common:modelSelect.choose", "Choose model")}
             tabIndex={-1}
             onFocus={(event) => {
               if (event.target === event.currentTarget) {
-                event.currentTarget.querySelector<HTMLInputElement>(MODEL_SEARCH_INPUT)?.focus()
+                event.currentTarget.querySelector<HTMLInputElement>(PICKER_SEARCH_INPUT)?.focus()
               }
             }}
             onBlur={(event) => {
-              if (!returningFocusRef.current && !event.currentTarget.contains(event.relatedTarget)) {
-                setModelDropdownOpen(false, false)
-                setModelSearchQuery("")
+              if (event.relatedTarget !== selectorRef.current && !event.currentTarget.contains(event.relatedTarget)) {
+                leavePicker()
               }
             }}
             className="flex max-h-[calc(100dvh-16px)] min-w-0 flex-col overflow-y-auto rounded-lg border border-border bg-surface shadow-lg"
             onKeyDownCapture={(event) => {
-              if (!moveBetweenSearchAndList(event.currentTarget, event)) return
-              event.preventDefault()
-              event.stopPropagation()
+              handlePickerKeyDownCapture(event, selectorRef.current, leavePicker)
             }}
             onKeyDown={(event) => {
+              preventPickerReopen(event)
               // Keep Tab available to the search, sort, menu and help controls.
               if (event.key === "Tab") event.stopPropagation()
               // Dropdown wraps a Tooltip; its ref cannot focus the native button.
@@ -308,7 +269,7 @@ export const ChatModelSelectorDropdown = React.memo(
                     type="button"
                     disabled={footerAction.disabled}
                     aria-describedby={footerAction.reason ? footerReasonId : undefined}
-                    className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => {
                       setModelDropdownOpen(false)
                       footerAction.onClick()
@@ -317,7 +278,7 @@ export const ChatModelSelectorDropdown = React.memo(
                     <span>{footerAction.label}</span>
                   </button>
                   {footerAction.reason ? (
-                    <p id={footerReasonId} className="px-1 text-[11px] text-text-muted">
+                    <p id={footerReasonId} className="px-1 text-caption text-text-muted">
                       {footerAction.reason}
                     </p>
                   ) : null}
@@ -357,12 +318,14 @@ export const ChatModelSelectorDropdown = React.memo(
           <button
             type="button"
             ref={selectorRef}
+            onKeyDown={onTriggerKeyDown}
             onMouseDown={(event) => {
               if (modelDropdownOpen) event.preventDefault()
             }}
             title={modelDropdownOpen ? undefined : statusTitle}
             aria-label={chipAccessibleName}
-            aria-haspopup="menu"
+            aria-haspopup="dialog"
+            aria-controls={modelDropdownOpen ? pickerId : undefined}
             aria-expanded={modelDropdownOpen}
             data-tutorial-prompt-blocker
             data-testid="model-selector"

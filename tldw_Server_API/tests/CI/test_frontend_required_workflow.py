@@ -55,6 +55,24 @@ def test_frontend_required_gates_webui_typecheck() -> None:
     assert not step.get("continue-on-error", False)
 
 
+def test_frontend_required_checks_chat_and_notes_color_output() -> None:
+    data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
+    steps = data["jobs"]["frontend-required"]["steps"]
+    name = "Check Chat and Notes Tailwind color output"
+    expected = {
+        "if": "inputs.tldw_frontend_changed == 'true'",
+        "working-directory": "apps/packages/ui",
+        "run": "bunx vitest run chat-notes-color-classes.guard.test.ts",
+        "continue-on-error": False,
+    }
+    step = next((item for item in steps if item.get("name") == name), None)
+    if step is None:
+        pytest.fail(f"Missing required step {name}")
+    for key, value in expected.items():
+        if step.get(key, False) != value:
+            pytest.fail(f"{name} requires {key}={value!r}, got {step.get(key)!r}")
+
+
 def test_frontend_required_lints_chat_and_notes_copy_for_changed_dev_prs() -> None:
     data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
     step = next(

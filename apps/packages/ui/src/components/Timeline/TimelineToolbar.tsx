@@ -5,7 +5,7 @@
  */
 
 import React from 'react'
-import { Input, Button, Tooltip, Space, Select, Badge, Typography } from 'antd'
+import { Input, Button, Tooltip, Space, Select } from 'antd'
 import {
   SearchOutlined,
   ReloadOutlined,
@@ -22,7 +22,6 @@ import { translateMessage } from '@/i18n/translateMessage'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 
-const { Text } = Typography
 const TOOLBAR_FOCUS_RING_CLASS =
   "focus:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
 
@@ -30,11 +29,15 @@ const TOOLBAR_FOCUS_RING_CLASS =
 // Component
 // ============================================================================
 
-export const TimelineToolbar: React.FC = () => {
+export const TimelineToolbar = ({ reading = false, onToggleReading }: {
+  reading?: boolean
+  onToggleReading?: () => void
+}) => {
   const { t } = useTranslation(['common'])
   const {
     graph,
     searchQuery,
+    searchPending,
     searchResults,
     searchMode,
     settings,
@@ -53,6 +56,7 @@ export const TimelineToolbar: React.FC = () => {
     useShallow((state) => ({
       graph: state.graph,
       searchQuery: state.searchQuery,
+      searchPending: state.searchPending,
       searchResults: state.searchResults,
       searchMode: state.searchMode,
       settings: state.settings,
@@ -70,9 +74,9 @@ export const TimelineToolbar: React.FC = () => {
     }))
   )
 
-  const hasSearchResults = searchResults.length > 0
+  const count = searchResults.length
   const hasSearch = searchQuery.trim().length > 0
-  const canZoom = Boolean(graph) && !isLoading && !error
+  const graphReady = Boolean(graph) && !isLoading && !error
   const nextLayoutDirectionLabel =
     settings.layoutDirection === 'TB'
       ? translateMessage(t, 'common:timeline.layout.horizontal', 'horizontal')
@@ -95,29 +99,29 @@ export const TimelineToolbar: React.FC = () => {
           aria-label={translateMessage(t, "common:timeline.close", "Close timeline")}
           style={{ marginRight: 8 }}
         />
-        <Text strong style={{ fontSize: 16 }}>
+        <strong className="text-base">
           {translateMessage(
             t,
             'common:timeline.title',
-            'Conversation Timeline'
+            'Chat timeline'
           )}
-        </Text>
+        </strong>
       </div>
 
       {/* Center section - Search */}
       <div className="toolbar-center">
-        <Space.Compact style={{ width: 400 }}>
+        <div className="timeline-search-fields">
           <Select
             value={searchMode}
             onChange={setSearchMode}
-            style={{ width: 120 }}
+            aria-label={translateMessage(t, 'common:timeline.searchModeLabel', 'Match messages by')}
             options={[
               {
                 value: 'fragments',
                 label: translateMessage(
                   t,
                   'common:timeline.searchMode.fragments',
-                  'Fragments'
+                  'All terms'
                 )
               },
               {
@@ -125,7 +129,7 @@ export const TimelineToolbar: React.FC = () => {
                 label: translateMessage(
                   t,
                   'common:timeline.searchMode.substring',
-                  'Substring'
+                  'Exact phrase'
                 )
               },
               {
@@ -133,28 +137,30 @@ export const TimelineToolbar: React.FC = () => {
                 label: translateMessage(
                   t,
                   'common:timeline.searchMode.regex',
-                  'Regex'
+                  'Regular expression'
                 )
               }
             ]}
           />
           <Input
             id="timeline-search-input"
-            className="timeline-search-input"
+            aria-label={translateMessage(t, 'common:timeline.searchLabel', 'Search messages')}
             placeholder={translateMessage(
               t,
               'common:timeline.searchPlaceholder',
-              'Search messages... (space = AND)'
+              'Search messages'
             )}
             prefix={<SearchOutlined />}
             suffix={
               <Button
                 type="text"
-                size="small"
-                icon={<CloseOutlined />}
-                onClick={clearSearch}
-                disabled={!hasSearch}
                 className={TOOLBAR_FOCUS_RING_CLASS}
+                icon={<CloseOutlined />}
+                onClick={(event) => {
+                  event.currentTarget.ownerDocument.getElementById('timeline-search-input')?.focus()
+                  clearSearch()
+                }}
+                disabled={!hasSearch}
                 aria-label={translateMessage(t, "common:timeline.clearSearch", "Clear search")}
                 aria-hidden={!hasSearch}
                 tabIndex={hasSearch ? 0 : -1}
@@ -168,163 +174,160 @@ export const TimelineToolbar: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             allowClear={false}
-            style={{ width: 280 }}
           />
-        </Space.Compact>
-
-        {hasSearch && (
-          <Badge
-            count={searchResults.length}
-            style={{ marginLeft: 8 }}
-            showZero
-            color={hasSearchResults ? 'green' : 'red'}
-          >
-            <Text type="secondary" style={{ marginLeft: 4, fontSize: 12 }}>
-              {hasSearchResults
-                ? translateMessage(
-                    t,
-                    'common:timeline.searchMatches',
-                    'matches'
-                  )
-                : translateMessage(
-                    t,
-                    'common:timeline.searchNoMatches',
-                    'no matches'
-                  )}
-            </Text>
-          </Badge>
-        )}
+        </div>
+        <span role="status" className="text-xs text-text-muted">
+          {hasSearch && !searchPending && graphReady && (
+            count === 0
+              ? translateMessage(t, 'common:timeline.searchNoMatches', 'No matches')
+              : count === 1
+                ? translateMessage(t, 'common:timeline.searchMatch', '1 match')
+                : count + ' ' + translateMessage(t, 'common:timeline.searchMatches', 'matches')
+          )}
+        </span>
       </div>
 
       {/* Right section - Actions */}
-      <div className="toolbar-right">
-        <Space>
-          {/* Refresh */}
-          <Tooltip
-            title={translateMessage(t, 'common:timeline.refreshGraph', 'Refresh graph')}
+      <div className="toolbar-right flex-wrap gap-2">
+        {onToggleReading && (
+          <Button
+            aria-pressed={reading}
+            type={reading ? 'primary' : 'default'}
+            className={TOOLBAR_FOCUS_RING_CLASS}
+            onClick={onToggleReading}
           >
-            <Button
-              icon={<ReloadOutlined spin={isLoading} />}
-              onClick={() => void refreshGraph()}
-              disabled={isLoading}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(t, "common:timeline.refreshGraph", "Refresh graph")}
-            />
-          </Tooltip>
+            {translateMessage(t, 'common:timeline.messages', 'Messages')}
+          </Button>
+        )}
+        {/* Refresh */}
+        <Tooltip
+          title={translateMessage(t, 'common:timeline.refreshGraph', 'Refresh graph')}
+        >
+          <Button
+            icon={<ReloadOutlined spin={isLoading} />}
+            onClick={() => void refreshGraph()}
+            disabled={isLoading}
+            className={TOOLBAR_FOCUS_RING_CLASS}
+            aria-label={translateMessage(t, "common:timeline.refreshGraph", "Refresh graph")}
+          />
+        </Tooltip>
 
-          {/* Toggle layout direction */}
-          <Tooltip
-            title={translateMessage(
-              t,
-              'common:timeline.switchLayout',
-              'Switch to {{layout}} layout',
-              { layout: nextLayoutDirectionLabel }
-            )}
-          >
-            <Button
-              icon={<RotateRightOutlined />}
-              onClick={toggleLayoutDirection}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(
+        {!reading && (
+          <Space wrap>
+            {/* Toggle layout direction */}
+            <Tooltip
+              title={translateMessage(
                 t,
-                "common:timeline.switchLayout",
-                "Switch to {{layout}} layout",
+                'common:timeline.switchLayout',
+                'Switch to {{layout}} layout',
                 { layout: nextLayoutDirectionLabel }
               )}
-            />
-          </Tooltip>
-
-          {/* Expand/Collapse swipes */}
-          <Tooltip
-            title={translateMessage(
-              t,
-              'common:timeline.expandAllAlternatives',
-              'Expand all alternatives'
-            )}
-          >
-            <Button
-              icon={<ExpandOutlined />}
-              onClick={expandAllSwipes}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(
-                t,
-                "common:timeline.expandAllAlternatives",
-                "Expand all alternatives"
-              )}
-            />
-          </Tooltip>
-          <Tooltip
-            title={translateMessage(
-              t,
-              'common:timeline.collapseAllAlternatives',
-              'Collapse all alternatives'
-            )}
-          >
-            <Button
-              icon={<CompressOutlined />}
-              onClick={collapseAllSwipes}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={translateMessage(
-                t,
-                "common:timeline.collapseAllAlternatives",
-                "Collapse all alternatives"
-              )}
-            />
-          </Tooltip>
-
-          {/* Toggle legend */}
-          <Tooltip
-            title={
-              settings.showLegend
-                ? translateMessage(
-                    t,
-                    'common:timeline.hideLegend',
-                    'Hide legend'
-                  )
-                : translateMessage(
-                    t,
-                    'common:timeline.showLegend',
-                    'Show legend'
-                  )
-            }
-          >
-            <Button
-              icon={<UnorderedListOutlined />}
-              type={settings.showLegend ? 'primary' : 'default'}
-              onClick={() => updateSettings({ showLegend: !settings.showLegend })}
-              className={TOOLBAR_FOCUS_RING_CLASS}
-              aria-label={
-                settings.showLegend
-                  ? translateMessage(t, "common:timeline.hideLegend", "Hide legend")
-                  : translateMessage(t, "common:timeline.showLegend", "Show legend")
-              }
-            />
-          </Tooltip>
-
-          {/* Zoom controls */}
-          <Button.Group>
-            <Tooltip title={translateMessage(t, 'common:timeline.zoomIn', 'Zoom in')}>
+            >
               <Button
-                icon={<ZoomInOutlined />}
-                disabled={!canZoom}
-                onClick={() => zoomTo(settings.zoomLevel * 1.2)}
+                icon={<RotateRightOutlined />}
+                onClick={toggleLayoutDirection}
                 className={TOOLBAR_FOCUS_RING_CLASS}
-                aria-label={translateMessage(t, "common:timeline.zoomIn", "Zoom in")}
+                aria-label={translateMessage(
+                  t,
+                  "common:timeline.switchLayout",
+                  "Switch to {{layout}} layout",
+                  { layout: nextLayoutDirectionLabel }
+                )}
+              />
+            </Tooltip>
+
+            {/* Expand/Collapse swipes */}
+            <Tooltip
+              title={translateMessage(
+                t,
+                'common:timeline.expandAllAlternatives',
+                'Expand all alternatives'
+              )}
+            >
+              <Button
+                icon={<ExpandOutlined />}
+                onClick={expandAllSwipes}
+                className={TOOLBAR_FOCUS_RING_CLASS}
+                aria-label={translateMessage(
+                  t,
+                  "common:timeline.expandAllAlternatives",
+                  "Expand all alternatives"
+                )}
               />
             </Tooltip>
             <Tooltip
-              title={translateMessage(t, 'common:timeline.zoomOut', 'Zoom out')}
+              title={translateMessage(
+                t,
+                'common:timeline.collapseAllAlternatives',
+                'Collapse all alternatives'
+              )}
             >
               <Button
-                icon={<ZoomOutOutlined />}
-                disabled={!canZoom}
-                onClick={() => zoomTo(settings.zoomLevel / 1.2)}
+                icon={<CompressOutlined />}
+                onClick={collapseAllSwipes}
                 className={TOOLBAR_FOCUS_RING_CLASS}
-                aria-label={translateMessage(t, "common:timeline.zoomOut", "Zoom out")}
+                aria-label={translateMessage(
+                  t,
+                  "common:timeline.collapseAllAlternatives",
+                  "Collapse all alternatives"
+                )}
               />
             </Tooltip>
-          </Button.Group>
-        </Space>
+
+            {/* Toggle legend */}
+            <Tooltip
+              title={
+                settings.showLegend
+                  ? translateMessage(
+                      t,
+                      'common:timeline.hideLegend',
+                      'Hide legend'
+                    )
+                  : translateMessage(
+                      t,
+                      'common:timeline.showLegend',
+                      'Show legend'
+                    )
+              }
+            >
+              <Button
+                icon={<UnorderedListOutlined />}
+                type={settings.showLegend ? 'primary' : 'default'}
+                onClick={() => updateSettings({ showLegend: !settings.showLegend })}
+                className={TOOLBAR_FOCUS_RING_CLASS}
+                aria-label={
+                  settings.showLegend
+                    ? translateMessage(t, "common:timeline.hideLegend", "Hide legend")
+                    : translateMessage(t, "common:timeline.showLegend", "Show legend")
+                }
+              />
+            </Tooltip>
+
+            {/* Zoom controls */}
+            <Space.Compact>
+              <Tooltip title={translateMessage(t, 'common:timeline.zoomIn', 'Zoom in')}>
+                <Button
+                  icon={<ZoomInOutlined />}
+                  disabled={!graphReady}
+                  onClick={() => zoomTo(settings.zoomLevel * 1.2)}
+                  className={TOOLBAR_FOCUS_RING_CLASS}
+                  aria-label={translateMessage(t, "common:timeline.zoomIn", "Zoom in")}
+                />
+              </Tooltip>
+              <Tooltip
+                title={translateMessage(t, 'common:timeline.zoomOut', 'Zoom out')}
+              >
+                <Button
+                  icon={<ZoomOutOutlined />}
+                  disabled={!graphReady}
+                  onClick={() => zoomTo(settings.zoomLevel / 1.2)}
+                  className={TOOLBAR_FOCUS_RING_CLASS}
+                  aria-label={translateMessage(t, "common:timeline.zoomOut", "Zoom out")}
+                />
+              </Tooltip>
+            </Space.Compact>
+          </Space>
+        )}
       </div>
     </div>
   )

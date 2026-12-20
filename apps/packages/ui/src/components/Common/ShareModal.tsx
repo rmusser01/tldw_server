@@ -49,7 +49,7 @@ export const PlaygroundMessage = (
       <div className="text-base gap-4 md:gap-6 md:max-w-2xl lg:max-w-xl xl:max-w-3xl flex lg:px-0 m-auto w-full">
         <div className="flex flex-row gap-4 md:gap-6 md:max-w-2xl lg:max-w-xl xl:max-w-3xl m-auto w-full">
           <div className="w-8 flex flex-col relative items-end">
-            <div className="relative h-7 w-7 p-1 rounded-sm text-white flex items-center justify-center  text-opacity-100r">
+            <div className="relative h-7 w-7 p-1 rounded-sm text-white flex items-center justify-center">
               {props.isBot ? (
                 <div className="absolute h-8 w-8 rounded-full bg-gradient-to-r from-green-300 to-purple-400"></div>
               ) : (
@@ -219,7 +219,7 @@ export const ShareModal: React.FC<Props> = ({
           <div className="flex justify-end">
             <button
               type="submit"
-              className="inline-flex items-center rounded-md border border-transparent bg-primary px-2 py-2.5 text-md font-medium leading-4 text-white shadow-sm hover:bg-primaryStrong focus:outline-none focus:ring-2 focus:ring-focus disabled:opacity-50">
+              className="inline-flex min-h-10 items-center rounded-lg border border-transparent bg-primary px-3 py-2 text-control font-medium text-primary-foreground shadow-sm hover:bg-primaryStrong hover:text-primary-strong-foreground focus:outline-none focus:ring-2 focus:ring-focus disabled:opacity-50">
               {isPending
                 ? t("share.form.btn.saving")
                 : t("share.form.btn.save")}

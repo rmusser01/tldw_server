@@ -1,4 +1,5 @@
 import React from "react"
+import { useOptionalAnnounce } from "@/hooks/useAnnounce"
 import { useTranslation } from "react-i18next"
 
 type ChatReplyAnnouncer = {
@@ -18,19 +19,35 @@ const ChatReplyAnnouncerContext = React.createContext<ChatReplyAnnouncer | null>
 export const useChatReplyAnnouncer = () =>
   React.useContext(ChatReplyAnnouncerContext)
 
+type ReplyContent = {
+  message: string
+  images?: readonly string[]
+  toolCalls?: readonly { id: string }[]
+}
+
+const sameContent = (previous: ReplyContent, current: ReplyContent) =>
+  previous.message === current.message &&
+  (previous.images?.length ?? 0) === (current.images?.length ?? 0) &&
+  !previous.images?.some((image, index) => image !== current.images?.[index]) &&
+  (previous.toolCalls?.length ?? 0) === (current.toolCalls?.length ?? 0) &&
+  !previous.toolCalls?.some((call, index) => call.id !== current.toolCalls?.[index]?.id)
+
 export function useChatReplyCompletion({
+  content: { message, images, toolCalls },
   replyId,
   variant,
   generating,
   successful
 }: {
+  content: ReplyContent
   replyId: string | null
   variant: number
   generating: boolean
   successful: boolean
 }) {
   const instanceId = React.useId()
-  const startedReply = React.useRef<string | null>(null)
+  const startedReply = React.useRef<{ replyId: string; variant: number } | null>(null)
+  const settled = React.useRef<(ReplyContent & { replyId: string; variant: number }) | null>(null)
   const sequence = React.useRef(0)
   const [completion, setCompletion] = React.useState<{
     replyId: string
@@ -40,24 +57,34 @@ export function useChatReplyCompletion({
 
   React.useEffect(() => {
     if (replyId !== null && generating) {
-      // A view change while generation is active cannot give it a new owner.
-      startedReply.current ??= replyId
+      // Cancelling regeneration can restore an older variant under the same reply ID.
+      startedReply.current ??= { replyId, variant }
       setCompletion(null)
       return
     }
 
     const originalReply = startedReply.current
     startedReply.current = null
-    if (replyId === null || originalReply !== replyId || !successful) {
+    // Request preparation can mark the previous answer busy before a new row exists.
+    const previous = settled.current
+    settled.current = replyId !== null && successful ? { replyId, variant, message, images, toolCalls } : null
+    const sameTurn = previous?.replyId === replyId && previous.variant === variant
+    if (!originalReply && sameTurn && successful) return
+    if (originalReply?.replyId !== replyId || originalReply.variant !== variant || !successful ||
+        (sameTurn && sameContent(previous, { message, images, toolCalls }))) {
       setCompletion(null)
       return
     }
 
     sequence.current += 1
     setCompletion({ replyId, variant, key: `${instanceId}:${sequence.current}` })
+  }, [generating, instanceId, replyId, successful, variant, message, images, toolCalls])
+
+  React.useEffect(() => {
+    if (!completion) return
     const timer = setTimeout(() => setCompletion(null), ANNOUNCEMENT_CLEAR_MS)
     return () => clearTimeout(timer)
-  }, [generating, instanceId, replyId, successful, variant])
+  }, [completion])
 
   return !generating && successful && completion && completion.replyId === replyId && completion.variant === variant
     ? completion.key
@@ -77,6 +104,7 @@ export const ChatReplyAnnouncerProvider = ({
   children: React.ReactNode
 }) => {
   const { t } = useTranslation(["playground"])
+  const announce = useOptionalAnnounce()
   const [announcement, setAnnouncement] = React.useState("")
   const lastKeyRef = React.useRef<string | null>(null)
   const clearTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -95,21 +123,26 @@ export const ChatReplyAnnouncerProvider = ({
           defaultValue: "Response complete"
         })
       )
+      if (announce) {
+        announce(text)
+        return
+      }
       // A second reply finishing before the first clears still changes the region.
       setAnnouncement((previous) => (previous === text ? `${text}${NO_BREAK_SPACE}` : text))
       if (clearTimerRef.current) clearTimeout(clearTimerRef.current)
       clearTimerRef.current = setTimeout(() => setAnnouncement(""), ANNOUNCEMENT_CLEAR_MS)
     },
-    [t]
+    [announce, t]
   )
   const value = React.useMemo(() => ({ announceComplete }), [announceComplete])
   return (
     <ChatReplyAnnouncerContext.Provider value={value}>
       {children}
-      {/* A polite region, not role=status, so it does not compete with a surface's own status notices. */}
-      <div aria-live="polite" aria-atomic="true" className="sr-only" data-testid="chat-reply-announcer">
-        {announcement}
-      </div>
+      {!announce && (
+        <div aria-live="polite" aria-atomic="true" className="sr-only" data-testid="chat-reply-announcer">
+          {announcement}
+        </div>
+      )}
     </ChatReplyAnnouncerContext.Provider>
   )
 }

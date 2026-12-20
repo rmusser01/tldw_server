@@ -193,7 +193,7 @@ it("distinguishes long same-titled workspace choices before selecting their stab
   fireEvent.click(
     await screen.findByRole("button", { name: "Open Duck — Workspace" })
   )
-  const select = screen.getByRole("combobox", { name: "Reply to conversation" })
+  const select = screen.getByRole("combobox", { name: "Reply to chat" })
   const options = Array.from(select.querySelectorAll("option")).filter(
     (option) => option.value
   )
@@ -211,7 +211,7 @@ it("exposes an initial failure and retries the collections", async () => {
   mocks.listBuddies.mockRejectedValueOnce(new Error("Cannot load avatars"))
   useBuddyManagementStore.getState().show()
   render(<IndependentBuddySession />)
-  await screen.findByText("Cannot load avatars")
+  await screen.findByText("Could not load avatars. Try again.")
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
   await screen.findByText("Manage Duck")
 })
@@ -394,7 +394,7 @@ it("offers repair and suppresses the legacy shell when the attached profile cann
       name: "Avatar attachment needs attention"
     })
   )
-  await screen.findByText("Attached artwork is unavailable")
+  await screen.findByText("Could not load avatars. Try again.")
   expect(useBuddyManagementStore.getState().attached).toBe(true)
   expect(screen.queryByTestId("independent-buddy")).not.toBeInTheDocument()
   mocks.getBuddy.mockResolvedValue({
@@ -455,11 +455,11 @@ it("keeps later workspace conversation choices and drafts through refresh and ar
     await screen.findByRole("button", { name: "Open Duck — Research" })
   )
   fireEvent.click(
-    screen.getByRole("button", { name: "Load more conversations" })
+    screen.getByRole("button", { name: "Load more chats" })
   )
   await screen.findByRole("option", { name: "Later conversation" })
   fireEvent.change(
-    screen.getByLabelText("Reply to conversation", { exact: true }),
+    screen.getByLabelText("Reply to chat", { exact: true }),
     { target: { value: "later" } }
   )
   fireEvent.change(screen.getByLabelText("Draft reply"), {
@@ -484,7 +484,7 @@ it("keeps later workspace conversation choices and drafts through refresh and ar
     await screen.findByRole("button", { name: "Open Cat — Research" })
   )
   expect(
-    screen.getByLabelText("Reply to conversation", { exact: true })
+    screen.getByLabelText("Reply to chat", { exact: true })
   ).toHaveValue("later")
   expect(screen.getByLabelText("Draft reply")).toHaveValue("Later draft")
   expect(screen.getByLabelText("Expressions", { exact: true })).toHaveValue(

@@ -11,6 +11,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { notification } from "antd";
+import * as selection from "../TranscriptSelectionPill";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CurrentChatModelSettings } from "@/components/Common/Settings/CurrentChatModelSettings";
@@ -223,6 +225,8 @@ const tldwServerState = vi.hoisted(() => ({
 }));
 
 const tldwClientState = vi.hoisted(() => ({
+  saveChatKnowledge: vi.fn(),
+  createNote: vi.fn(),
   initialize: vi.fn(async () => null),
   getProvidersStatus: vi.fn(async () => ({
     providers: [
@@ -739,6 +743,30 @@ describe("Playground cockpit controls", () => {
     });
   });
 
+  it.each([true, false])("explains an uncertain excerpt save (server message %s)", async server => {
+    const error = vi.spyOn(notification, "error").mockImplementation(() => {});
+    const save = server ? tldwClientState.saveChatKnowledge : tldwClientState.createNote;
+    save.mockRejectedValueOnce(new Error("private save detail"));
+    const pill = vi.spyOn(selection, "TranscriptSelectionPill").mockImplementation(({ onSaveToNote }) => (
+      <button onClick={() => void onSaveToNote({
+        excerpt: "An excerpt", messageId: "local", serverMessageId: server ? "remote" : null,
+        role: "assistant", surroundingText: ""
+      })}>Save excerpt</button>
+    ));
+    try {
+      renderPlayground();
+      fireEvent.click(await screen.findByRole("button", { name: "Save excerpt" }));
+      await waitFor(() => expect(error).toHaveBeenCalledWith(expect.objectContaining({
+        description: "Could not confirm the save to Notes. Check Notes before trying again."
+      })));
+      expect(save).toHaveBeenCalledOnce();
+    } finally {
+      pill.mockRestore();
+      error.mockRestore();
+      save.mockClear();
+    }
+  });
+
   it.each(["different-chat", "same-id-new-draft"])("refuses a retained settings callback after %s retirement", async retirement => {
     messageOptionState.value.historyId = "original-local";
     messageOptionState.value.serverChatId = "original-chat";
@@ -826,7 +854,7 @@ describe("Playground cockpit controls", () => {
     });
     fireEvent.click(settingsButton);
     fireEvent.click(
-      await screen.findByRole("tab", { name: "Conversation" }),
+      await screen.findByRole("tab", { name: "Chat" }),
     );
     const instruction =
       "UAT367 NATIVE ORBIT742. Describe visible image contents accurately in one short sentence.";
@@ -843,7 +871,7 @@ describe("Playground cockpit controls", () => {
     expect(useStoreChatModelSettings.getState().systemPrompt).toBe(instruction);
     fireEvent.click(settingsButton);
     fireEvent.click(
-      await screen.findByRole("tab", { name: "Conversation" }),
+      await screen.findByRole("tab", { name: "Chat" }),
     );
     expect(
       await screen.findByPlaceholderText("Enter System Prompt"),
@@ -874,7 +902,7 @@ describe("Playground cockpit controls", () => {
       const leftRail = await screen.findByTestId("playground-cockpit-left-rail");
       const contextRail = within(leftRail).getByTestId("playground-context-rail");
       const compositionPreview = within(contextRail).getByRole("region", {
-        name: "Next message composition",
+        name: "Request preview",
       });
       fireEvent.click(within(compositionPreview).getByRole("button", { name: "Expand Request preview" }));
       expect(within(compositionPreview).getByText("Inline system prompt selected")).toBeInTheDocument();
@@ -883,9 +911,9 @@ describe("Playground cockpit controls", () => {
       expect(
         within(compositionPreview).getAllByText("gpt-4.1-mini (OpenAI)").length,
       ).toBeGreaterThan(0);
-      expect(within(compositionPreview).getAllByText("MCP tools").length).toBeGreaterThan(0);
+      expect(within(compositionPreview).getAllByText("Model tools").length).toBeGreaterThan(0);
       expect(
-        within(compositionPreview).getByText("Scope: gpt-4.1-mini (OpenAI)"),
+        within(compositionPreview).getByText("Model · gpt-4.1-mini (OpenAI)"),
       ).toBeInTheDocument();
       expect(within(contextRail).getByText("1 file")).toBeInTheDocument();
       expect(
@@ -954,7 +982,7 @@ describe("Playground cockpit controls", () => {
       expect(openKnowledgePanel).toHaveBeenCalledTimes(1);
       fireEvent.click(
         within(contextRail).getByRole("button", {
-          name: /save conversation/i,
+          name: /save chat/i,
         }),
       );
       expect(setTemporaryChat).toHaveBeenCalledTimes(1);
@@ -974,7 +1002,7 @@ describe("Playground cockpit controls", () => {
       expect(within(runtimeInspector).getByText("gpt-4.1-mini")).toBeInTheDocument();
       // The raw route stays available to screen readers (CC-06).
       expect(
-        within(runtimeInspector).getByText("Route openai:gpt-4.1-mini"),
+        within(runtimeInspector).getByText("Using gpt-4.1-mini · OpenAI"),
       ).toBeInTheDocument();
       fireEvent.click(within(runtimeInspector).getByText("Default settings"));
       expect(within(runtimeInspector).getByText("Temperature")).toBeInTheDocument();
@@ -998,13 +1026,13 @@ describe("Playground cockpit controls", () => {
       ).toBeDisabled();
       expect(
         within(runtimeInspector).getByText(
-          "Wait for the current turn to finish before regenerating.",
+          "Wait for the reply to finish before regenerating.",
         ),
       ).toBeInTheDocument();
       expect(within(runtimeInspector).getByText("2 messages")).toBeInTheDocument();
       expect(within(contextRail).getAllByText("Mira Vale")[0]).toBeInTheDocument();
       const mcpCounts = within(runtimeInspector).getByLabelText(
-        "MCP tool state counts",
+        "Model tool state counts",
       );
       expect(within(mcpCounts).getByText("Discovered")).toBeInTheDocument();
       expect(
@@ -1039,12 +1067,12 @@ describe("Playground cockpit controls", () => {
       );
       fireEvent.click(
         within(runtimeInspector).getByRole("button", {
-          name: "MCP tool choice Required",
+          name: "Model tool choice Required",
         }),
       );
       fireEvent.click(
         within(runtimeInspector).getByRole("button", {
-          name: "Configure MCP tools",
+          name: "Configure model tools",
         }),
       );
 
@@ -1249,20 +1277,20 @@ describe("Playground cockpit controls", () => {
       ).getByTestId("playground-runtime-inspector");
 
       expect(
-        within(runtimeInspector).getByText("MCP unavailable"),
+        within(runtimeInspector).getByText("Tools unavailable"),
       ).toBeInTheDocument();
       expect(
-        within(runtimeInspector).getByText("MCP tools unavailable"),
+        within(runtimeInspector).getByText("Model tools unavailable"),
       ).toBeInTheDocument();
       expect(
         within(runtimeInspector).queryByRole("button", {
-          name: "MCP tool choice Auto",
+          name: "Model tool choice Auto",
         }),
       ).toBeNull();
 
       fireEvent.click(
         within(runtimeInspector).getByRole("button", {
-          name: "Configure MCP tools",
+          name: "Configure model tools",
         }),
       );
 
@@ -1734,7 +1762,7 @@ describe("Playground cockpit controls", () => {
     expect(screen.queryByTestId("playground-context-rail")).toBeNull();
     expect(screen.queryByTestId("playground-runtime-inspector")).toBeNull();
     expect(
-      screen.queryByRole("region", { name: "Next message composition" }),
+      screen.queryByRole("region", { name: "Request preview" }),
     ).toBeNull();
     await waitFor(() => {
       expect(layoutShellOverrideState.overrides).toContainEqual({
@@ -1780,7 +1808,7 @@ describe("Playground cockpit controls", () => {
         name: "Stop generation",
       }),
     ).toBeDisabled();
-    expect(within(runtimeInspector).getByText("No turn is running.")).toBeInTheDocument();
+    expect(within(runtimeInspector).getByText("There’s no reply to stop.")).toBeInTheDocument();
 
     fireEvent.click(
       within(runtimeInspector).getByRole("button", {
@@ -2069,10 +2097,10 @@ describe("Playground cockpit controls", () => {
     expect(onLeftRailVisibleChange).not.toHaveBeenCalled();
     expect(onRightRailVisibleChange).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit context" }),
+      screen.getByRole("complementary", { name: "Chat context panel" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("complementary", { name: "Chat cockpit runtime" }),
+      screen.getByRole("complementary", { name: "Chat runtime panel" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Mobile message" })).toBe(draft);
     expect(draft).toHaveValue("Retained message");
@@ -2091,7 +2119,7 @@ describe("Playground cockpit controls", () => {
   });
   it("keeps conversation view actions together while theme belongs to the header menu", async () => {
     renderPlayground();
-    const view = await screen.findByRole("group", {name: "Conversation view"});
+    const view = await screen.findByRole("group", {name: "Chat view"});
     expect(within(view).getByRole("button", {name: "Enter focus chat"})).toBeInTheDocument();
     expect(within(view).getByRole("button", {name: "Show keyboard shortcuts"})).toBeInTheDocument();
     expect(screen.queryByTestId("chat-header-theme-toggle")).toBeNull();

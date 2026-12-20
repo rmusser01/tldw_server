@@ -1,3 +1,6 @@
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
+import { createInstance } from "i18next"
+import { I18nextProvider } from "react-i18next"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { useMessageOption as useMessageOptionHook } from "@/hooks/useMessageOption"
@@ -70,12 +73,6 @@ vi.mock("@/hooks/useMessageOption", () => ({
     chatHookState.useMessageOption(...args)
 }))
 
-vi.mock("@/hooks/chat/chat-action-utils", () => ({
-  isChatSubmitSuccess: (result: { status: string }) => result.status === "submitted",
-  normalizeChatSubmitResult: (result?: { status: string }) =>
-    result ?? { status: "submitted" }
-}))
-
 vi.mock("@/services/chat-macros", () => ({
   cancelChatMacroRun: (...args: unknown[]) =>
     macroServiceMocks.cancelChatMacroRun(...args),
@@ -90,7 +87,9 @@ vi.mock("@/components/Common/Playground/Message", () => ({
   PlaygroundMessage: (props: {
     conversationInstanceId: string
     message: string
+    isProcessing?: boolean
     headingOffset?: number
+    activeVariantIndex?: number
     isBot?: boolean
     role?: "user" | "assistant" | "system"
     sources?: unknown[]
@@ -105,9 +104,12 @@ vi.mock("@/components/Common/Playground/Message", () => ({
     }>
   }) => (
     <article
+      tabIndex={-1}
       data-testid="workspace-panel-message"
       data-conversation-instance-id={props.conversationInstanceId}
+      data-processing={props.isProcessing}
       data-heading-offset={props.headingOffset}
+      data-active-variant={props.activeVariantIndex}
       data-message-role={props.role}
       data-citation-sources={JSON.stringify(props.sources)}
       data-hide-source-actions={props.hideSourceActions}
@@ -220,6 +222,7 @@ describe("WorkspaceChatPanel", () => {
     chatHookState.value.serverChatMetaLoaded = false
     chatHookState.value.serverChatLoadState = "idle"
     chatHookState.value.serverChatLoadError = null
+    chatHookState.value.serverChatLoadRecovery = null
     themeSettings.themeId = "default"
     themeSettings.mode = "light"
     chatHookState.value.temporaryChat = false
@@ -240,6 +243,9 @@ describe("WorkspaceChatPanel", () => {
 
   afterEach(() => vi.unstubAllGlobals())
 
+  const failedSendCopy = "Could not complete the chat request. Try again."
+  const interruptedCopy = "The reply was interrupted. Review the partial reply before trying again."
+
   const failWorkspaceTurn = () => {
     chatHookState.onSubmit.mockImplementationOnce(async (request) => {
       chatHookState.value.messages = [
@@ -252,13 +258,126 @@ describe("WorkspaceChatPanel", () => {
     })
   }
 
-  it("forwards a one-level heading offset to workspace transcript messages", () => {
+  it("navigates Workspace messages and active macros without intercepting nested keys", async () => {
+    const i18n = createInstance()
+    await i18n.init({ lng: "en", resources: {} })
+    const panel = () => (
+      <I18nextProvider i18n={i18n}>
+        <ChatTranscriptNavigation>
+          <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+            backendAvailable onClearStagedSources={vi.fn()} />
+        </ChatTranscriptNavigation>
+      </I18nextProvider>
+    )
+    const { rerender } = render(panel())
+    const log = screen.getByRole("log", { name: "Workspace chat" })
+    expect(log).not.toContainElement(screen.getByTestId("chat-reply-announcer"))
+    expect(log).not.toHaveAttribute("tabindex")
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    chatHookState.value.messages = [
+      { id: "question", isBot: false, role: "user", message: "Question" },
+      { id: "run", isBot: true, role: "assistant", message: "",
+        metadataExtra: { chat_macro: { run_id: "r", command: "wrapup", status: "running" } } },
+      { id: "answer", isBot: true, role: "assistant", message: "Answer" }
+    ] as UseMessageOptionState["messages"]
+    chatHookState.value.streaming = true
+    rerender(panel())
+    expect(log).toHaveAttribute("tabindex", "0")
+    expect(log).toHaveAttribute("aria-busy", "true")
+    const [question, macro, answer] = screen.getAllByRole("article")
+    expect(macro).toHaveAccessibleDescription("Chat item 2 of 3")
+    expect(screen.getByRole("heading", { level: 3, name: /wrapup/ })).toBeInTheDocument()
+    const up = { key: "ArrowUp", altKey: true }
+    const down = { key: "ArrowDown", altKey: true }
+    const skip = screen.getByRole("link", { name: "Skip to messages" })
+    expect(skip).toHaveAttribute("href", "#" + log.id)
+    fireEvent.click(skip)
+    expect(log).toHaveFocus()
+    fireEvent.keyDown(log, up)
+    expect(answer).toHaveFocus()
+    fireEvent.keyDown(answer, up)
+    expect(macro).toHaveFocus()
+    fireEvent.keyDown(macro, up)
+    expect(question).toHaveFocus()
+    fireEvent.keyDown(question, down)
+    expect(macro).toHaveFocus()
+    const cancel = screen.getByRole("button", { name: "Cancel macro run" })
+    cancel.focus()
+    fireEvent.keyDown(cancel, down)
+    expect(cancel).toHaveFocus()
+    log.scrollTo = vi.fn()
+    chatHookState.value.streaming = false
+    chatHookState.value.isProcessing = true
+    rerender(panel())
+    expect(log).toHaveAttribute("aria-busy", "true")
+    expect(question).toHaveAttribute("data-processing", "false")
+    expect(answer).toHaveAttribute("data-processing", "true")
+    chatHookState.value.isProcessing = false
+    rerender(panel())
+    expect(answer).toHaveAttribute("data-processing", "false")
+    expect(log).not.toHaveAttribute("aria-busy")
+    expect(cancel).toHaveFocus()
+    expect(log.scrollTo).not.toHaveBeenCalled()
+    chatHookState.value.messages = []
+    rerender(panel())
+    expect(skip).not.toBeInTheDocument()
+  })
+
+  it("follows the outer viewport until keyboard reading, then resumes on explicit return", async () => {
+    const i18n = createInstance()
+    await i18n.init({ lng: "en", resources: {} })
+    const panel = () => (
+      <I18nextProvider i18n={i18n}>
+        <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+          backendAvailable onClearStagedSources={vi.fn()} />
+      </I18nextProvider>
+    )
+    const { rerender } = render(panel())
+    const log = screen.getByRole("log")
+    const viewport = log.closest<HTMLElement>(".overflow-y-auto")!
+    Object.defineProperties(viewport, {
+      scrollHeight: { value: 1500 },
+      clientHeight: { value: 400 }
+    })
+    viewport.scrollTo = vi.fn()
+    log.scrollTo = vi.fn()
+    chatHookState.value.messages = [
+      { id: "question", isBot: false, role: "user", message: "Question" },
+      { id: "answer", isBot: true, role: "assistant", message: "Partial" }
+    ] as UseMessageOptionState["messages"]
+    chatHookState.value.streaming = true
+    rerender(panel())
+    await waitFor(() => expect(viewport.scrollTo).toHaveBeenCalledWith({ top: 1500, behavior: "auto" }))
+    expect(log.scrollTo).not.toHaveBeenCalled()
+
+    act(() => log.focus())
+    fireEvent.keyDown(log, { key: "ArrowDown", altKey: true })
+    const first = screen.getAllByRole("article")[0]
+    expect(first).toHaveFocus()
+    expect(screen.getByRole("button", { name: /Reply in progress, scroll/ })).toBeVisible()
+    vi.mocked(viewport.scrollTo).mockClear()
+    chatHookState.value.messages = chatHookState.value.messages.map(message =>
+      message.id === "answer" ? { ...message, message: "Completed" } : message
+    )
+    chatHookState.value.streaming = false
+    rerender(panel())
+    const latest = screen.getByRole("button", { name: /New messages below, scroll/ })
+    expect(first).toHaveFocus()
+    expect(viewport.scrollTo).not.toHaveBeenCalled()
+    latest.focus()
+    fireEvent.click(latest)
+    expect(log).toHaveFocus()
+    expect(viewport.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 1500 }))
+  })
+
+  it("forwards the active reply variant and heading offset to workspace transcript messages", () => {
     chatHookState.value.messages = [{
-      id: "assistant-heading", isBot: true, role: "assistant", message: "# Model response"
+      id: "assistant-heading", isBot: true, role: "assistant", message: "# Model response", activeVariantIndex: 2
     }] as UseMessageOptionState["messages"]
     render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
       backendAvailable onClearStagedSources={vi.fn()} />)
     expect(screen.getByTestId("workspace-panel-message")).toHaveAttribute("data-heading-offset", "1")
+    expect(screen.getByTestId("workspace-panel-message")).toHaveAttribute("data-active-variant", "2")
   })
 
   it("forwards existing RAG citation sources without projecting away metadata", () => {
@@ -350,7 +469,7 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.queryByText("Sending")).not.toBeInTheDocument()
     expect(composer).toHaveValue("Preserved request")
     expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
-    expect(screen.getByRole("alert")).toHaveTextContent("Scope lookup unavailable")
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not verify the server and account. Try again.")
     expect(chatHookState.onSubmit).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
     await waitFor(() => expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1))
@@ -402,8 +521,8 @@ describe("WorkspaceChatPanel", () => {
 
   it.each([
     { state: "loading" as const, error: null, loading: true, expectedError: null },
-    { state: "failed" as const, error: "History unavailable", loading: false, expectedError: "History unavailable" },
-    { state: "failed" as const, error: null, loading: false, expectedError: "Chat history unavailable" }
+    { state: "failed" as const, error: "server_chat_not_found", loading: false, expectedError: "Check whether the chat is still in History." },
+    { state: "failed" as const, error: null, loading: false, expectedError: "Reopen this chat and try again." }
   ])("publishes and blocks incomplete history (%j)", ({ state, error, loading, expectedError }) => {
     chatHookState.value.serverChatLoadState = state
     chatHookState.value.serverChatLoadError = error
@@ -413,8 +532,34 @@ describe("WorkspaceChatPanel", () => {
     expect(onRuntimeStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       historyLoading: loading, historyLoadError: expectedError
     }))
+    expect(screen.getByRole("textbox")).toHaveAccessibleDescription(expectedError ?? "Wait for chat history to load before sending.")
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Send with staged context" })).toBeDisabled()
+  })
+
+  it("uses the loader's recovery without exposing diagnostics and clears it when ready", () => {
+    const onRuntimeStateChange = vi.fn()
+    const panel = () => <WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+      backendAvailable onClearStagedSources={vi.fn()} onRuntimeStateChange={onRuntimeStateChange} />
+    const surface = render(panel())
+    const field = screen.getByRole("textbox")
+    fireEvent.change(field, { target: { value: "Keep this" } })
+    chatHookState.value.serverChatLoadError = "private server detail"
+    chatHookState.value.serverChatLoadState = "failed"
+    chatHookState.value.serverChatLoadRecovery = "Sign in again."
+    surface.rerender(panel())
+    expect(field).toHaveAccessibleDescription("Sign in again.")
+    expect(screen.getByText("Sign in again.")).toBeVisible()
+    expect(screen.queryByText(/private server detail/)).not.toBeInTheDocument()
+    expect(onRuntimeStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ historyLoadError: "Sign in again." }))
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
+    chatHookState.value.serverChatLoadError = null
+    chatHookState.value.serverChatLoadState = "loaded"
+    surface.rerender(panel())
+    expect(field).not.toHaveAttribute("aria-describedby")
+    expect(field).toHaveValue("Keep this")
+    expect(screen.queryByText("Sign in again.")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
   })
 
   it("does not hydrate or send for an unhydrated workspace with an identity", () => {
@@ -431,7 +576,7 @@ describe("WorkspaceChatPanel", () => {
       backendAvailable onClearStagedSources={vi.fn()} onRuntimeStateChange={onRuntimeStateChange} />)
     fireEvent.change(screen.getByRole("textbox", { name: "Chat workspace message" }), { target: { value: "Retry this" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     await screen.findByRole("option", { name: "Gemma (ollama)" })
     fireEvent.change(screen.getByRole("combobox", { name: "Retry model" }), { target: { value: JSON.stringify(["ollama", "ollama/gemma"]) } })
@@ -472,7 +617,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
 
     resolveServicePromptScope.mockResolvedValue({
       config: { serverUrl: "https://other.example.test", authMode: "multi-user" },
@@ -528,7 +673,7 @@ describe("WorkspaceChatPanel", () => {
     )
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "New unsent draft" } })
     chatHookState.value.selectedModel = "global-model-changed"
     rerender(
@@ -565,7 +710,7 @@ describe("WorkspaceChatPanel", () => {
     expect(screen.getByRole("textbox")).toHaveValue("New unsent draft")
     expect(clearStaged).not.toHaveBeenCalled()
     finishRetry({ status: "submitted" })
-    await waitFor(() => expect(screen.queryByText("Provider unavailable")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(failedSendCopy)).not.toBeInTheDocument())
     expect(screen.getByRole("textbox")).toHaveValue("New unsent draft")
     expect(clearStaged).not.toHaveBeenCalled()
   })
@@ -576,7 +721,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     modelSettings.temperature = 0.9
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     const selector = await screen.findByRole("combobox", { name: "Retry model" })
@@ -611,7 +756,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Connection dropped")
+    await screen.findByText(interruptedCopy)
     const originalMessages = [...chatHookState.value.messages]
     const originalOverrides = getSubmitPayload().requestOverrides
     chatHookState.onSubmit.mockImplementationOnce(async () => {
@@ -626,8 +771,8 @@ describe("WorkspaceChatPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Retry with selected model" }))
     } else fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
 
-    if (failure === "cancelled") await waitFor(() => expect(screen.queryByText("Connection dropped")).not.toBeInTheDocument())
-    else await screen.findByText(failure === "throws" ? "Send failed" : "Conversation lookup failed (503)")
+    if (failure === "cancelled") await waitFor(() => expect(screen.queryByText(interruptedCopy)).not.toBeInTheDocument())
+    else await screen.findByText(failedSendCopy)
     expect(chatHookState.value.messages).toEqual(originalMessages)
     expect(screen.getAllByText("Partial workspace answer")).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
@@ -645,7 +790,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     chatHookState.onSubmit.mockImplementationOnce(async (request) => {
       chatHookState.value.messages = [...request.messages!, {
         id: "replacement-assistant", isBot: true, message: "New partial answer", parentMessageId: "user-failed",
@@ -656,7 +801,7 @@ describe("WorkspaceChatPanel", () => {
       return status === "submitted" ? { status: "submitted" } : { status: "failed", errorMessage: "Connection dropped" }
     })
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
-    await waitFor(() => expect(screen.queryByText("Provider unavailable")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(failedSendCopy)).not.toBeInTheDocument())
     expect(chatHookState.value.messages.map((message) => message.id)).toEqual(["user-failed", "replacement-assistant"])
     expect(screen.getAllByText("New partial answer")).toHaveLength(1)
   })
@@ -667,7 +812,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     const selector = await screen.findByRole("combobox", { name: "Retry model" })
     expect(screen.getByRole("group", { name: "Failed request model" })).toHaveClass("flex-wrap")
@@ -704,7 +849,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     chatHookState.value.serverChatId = "different-conversation"
     rerender(<WorkspaceChatPanel {...props} />)
     const retry = screen.queryByRole("button", { name: "Retry same model" })
@@ -713,6 +858,64 @@ describe("WorkspaceChatPanel", () => {
       fireEvent.click(retry)
     }
     expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it("publishes the recovery guidance instead of the diagnostic", async () => {
+    const onRuntimeStateChange = vi.fn()
+    chatHookState.onSubmit.mockResolvedValueOnce({
+      status: "failed", errorMessage: "private diagnostic", recoveryMessage: "Review the saved question."
+    })
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]} backendAvailable
+      onClearStagedSources={vi.fn()} onRuntimeStateChange={onRuntimeStateChange} />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Review the saved question.")
+    expect(screen.getByRole("textbox")).toHaveAccessibleDescription("Review the saved question.")
+    expect(onRuntimeStateChange).toHaveBeenCalledWith(expect.objectContaining({ sendError: "Review the saved question." }))
+    expect(JSON.stringify(onRuntimeStateChange.mock.calls)).not.toContain("private diagnostic")
+  })
+
+  it("reloads a failed list without disclosing diagnostics or losing the staged draft", async () => {
+    fetchChatModels.mockRejectedValueOnce({ status: 403, message: "private diagnostic" })
+      .mockResolvedValueOnce([{ model: "available" }])
+    failWorkspaceTurn()
+    const clear = vi.fn()
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={staged}
+      onClearStagedSources={clear} backendAvailable />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Switch model" }))
+    await screen.findByText("Could not load models. Your account does not have permission for this action.")
+    expect(screen.queryByText(/private diagnostic/)).not.toBeInTheDocument()
+    const reload = screen.getByRole("button", { name: "Reload models" })
+    expect(fetchChatModels).toHaveBeenCalledWith({ requireFresh: true })
+    expect(reload).toHaveFocus()
+    fireEvent.click(reload)
+    await screen.findByRole("option", { name: "available" })
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    expect(screen.getByRole("textbox")).toHaveValue("Original question")
+    expect(clear).not.toHaveBeenCalled()
+    expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores a late model list after closing and reopening the picker", async () => {
+    let resolveList!: (models: { model: string }[]) => void
+    fetchChatModels.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve }))
+      .mockResolvedValueOnce([])
+    failWorkspaceTurn()
+    render(<WorkspaceChatPanel workspaceId="workspace-1" stagedSources={[]}
+      onClearStagedSources={vi.fn()} backendAvailable />)
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Question" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    const switchModel = await screen.findByRole("button", { name: "Switch model" })
+    fireEvent.click(switchModel)
+    fireEvent.keyDown(screen.getByRole("group", { name: "Failed request model" }), { key: "Escape" })
+    expect(screen.getByRole("textbox")).toHaveFocus()
+    fireEvent.click(switchModel)
+    await screen.findByText("No models available.")
+    await act(async () => resolveList([{ model: "stale" }]))
+    expect(screen.queryByRole("option", { name: "stale" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Reload models" })).toHaveFocus()
   })
 
   it("keeps duplicate model IDs distinct and overrides the failed request provider locally", async () => {
@@ -725,7 +928,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Switch model" }))
     const openai = await screen.findByRole<HTMLOptionElement>("option", { name: "shared-model (openai)" })
     const ollama = screen.getByRole<HTMLOptionElement>("option", { name: "shared-model (ollama)" })
@@ -746,7 +949,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     modelSettings.apiProvider = "anthropic"
     rerender(<WorkspaceChatPanel {...props} />)
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
@@ -800,7 +1003,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Preflight failed")
+    await screen.findByText(failedSendCopy)
     expect(screen.getByRole("button", { name: "Retry same model" })).toBeEnabled()
     chatHookState.value.serverChatId = "unrelated-later-conversation"
     rerender(<WorkspaceChatPanel {...props} />)
@@ -862,7 +1065,7 @@ describe("WorkspaceChatPanel", () => {
       onClearStagedSources={vi.fn()} backendAvailable />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     fireEvent.click(screen.getByRole("button", { name: "Retry same model" }))
     await waitFor(() => expect(chatHookState.onSubmit).toHaveBeenCalledTimes(2))
     expect(chatHookState.onSubmit.mock.calls[1][0]).toMatchObject({
@@ -879,7 +1082,7 @@ describe("WorkspaceChatPanel", () => {
     const { rerender } = render(<WorkspaceChatPanel {...props} />)
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Original question" } })
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
-    await screen.findByText("Provider unavailable")
+    await screen.findByText(failedSendCopy)
     chatHookState.value.messages = chatHookState.value.messages.map((message) => ({
       ...message, id: `other-${message.id}`, parentMessageId: message.isBot ? "other-user-failed" : null
     }))
@@ -949,7 +1152,7 @@ describe("WorkspaceChatPanel", () => {
       expect(macroServiceMocks.cancelChatMacroRun).toHaveBeenCalledWith("run-1")
     )
     expect(
-      screen.getByRole("article", { name: "/wrapup macro run cancel_requested" })
+      screen.getByRole("article", { name: "/wrapup macro run Cancellation requested" })
     ).toBeVisible()
     expect(screen.queryByRole("button", { name: "Cancel macro run" }))
       .not.toBeInTheDocument()
@@ -983,8 +1186,9 @@ describe("WorkspaceChatPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel macro run" }))
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Jobs manager unavailable"
+      "Could not confirm the cancellation."
     )
+    expect(screen.queryByText("Jobs manager unavailable")).toBeNull()
     expect(screen.getByRole("button", { name: "Cancel macro run" })).toBeVisible()
   })
 
@@ -1423,7 +1627,7 @@ describe("WorkspaceChatPanel", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
 
-    await screen.findByText("network")
+    await screen.findByText(failedSendCopy)
     expect(screen.getByRole("textbox", { name: "Chat workspace message" })).toHaveValue("Keep this draft")
     expect(onClearStagedSources).not.toHaveBeenCalled()
   })
@@ -1450,9 +1654,9 @@ describe("WorkspaceChatPanel", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
 
-    await screen.findByText("network")
+    await screen.findByText(failedSendCopy)
     expect(onRuntimeStateChange).toHaveBeenCalledWith(
-      expect.objectContaining({ sendError: "network" })
+      expect.objectContaining({ sendError: failedSendCopy })
     )
   })
 
@@ -1501,7 +1705,7 @@ describe("WorkspaceChatPanel", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
 
-    await screen.findByText("Send failed")
+    await screen.findByText(failedSendCopy)
     expect(screen.getByRole("textbox", { name: "Chat workspace message" })).toHaveValue("Keep this draft")
     expect(onClearStagedSources).not.toHaveBeenCalled()
   })

@@ -136,6 +136,7 @@ describe("CodeBlock preview contracts", () => {
   it("places copy and download in the existing header alongside view", () => {
     render(<CodeBlock language="python" value="header_controls = 1" />)
     const view = screen.getByRole("button", { name: /view/i })
+    expect(view).toHaveClass("text-control", "min-h-7", "rounded-lg")
     expect(view.parentElement).toContainElement(
       screen.getByRole("button", { name: "Copy to clipboard" })
     )

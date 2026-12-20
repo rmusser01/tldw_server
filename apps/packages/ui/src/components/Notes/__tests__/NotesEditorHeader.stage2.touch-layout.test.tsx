@@ -4,6 +4,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesEditorHeader from "../NotesEditorHeader"
 
+const titleTrial = vi.hoisted(() => ({ enabled: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceTitle" ? titleTrial.enabled : fallback, vi.fn()
+  ]
+}))
+
 const responsiveState = vi.hoisted(() => ({
   isMobile: false
 }))
@@ -74,7 +81,19 @@ const finishMenuAnimation = async (popup: Element) => {
 
 describe("NotesEditorHeader stage 2 touch layout", () => {
   beforeEach(() => {
+    titleTrial.enabled = false
     vi.clearAllMocks()
+  })
+
+  it.each([
+    { enabled: false, disabled: false, available: true },
+    { enabled: true, disabled: true, available: true },
+    { enabled: true, disabled: false, available: false }
+  ])("keeps unavailable title actions static %o", ({ enabled, disabled, available }) => {
+    titleTrial.enabled = enabled
+    renderHeader({ editorDisabled: disabled, onEditTitle: available ? vi.fn() : undefined })
+    expect(screen.getByRole("heading", { name: "Stage 2 note" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Stage 2 note" })).toBeNull()
   })
 
   it.each([false, true])("keeps click-open Export available after the pointer leaves (mobile=%s)", async (isMobile) => {
@@ -122,7 +141,10 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(onExport).not.toHaveBeenCalled()
   })
 
-  it.each(["Copy", "From Template"])("keeps %s submenu dispatch after click-open", async (label) => {
+  it.each([
+    ["Copy", "click"], ["From Template", "click"],
+    ["Copy", "Space"], ["From Template", "Space"]
+  ])("dispatches the %s submenu action with %s after click-open", async (label, gesture) => {
     responsiveState.isMobile = false
     const onCopy = vi.fn()
     const onApplyTemplate = vi.fn()
@@ -137,7 +159,13 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     await finishMenuAnimation(itemLabel.closest(".ant-dropdown-menu-submenu-popup")!)
     const item = screen.getByRole("menuitem", { name: label === "Copy" ? "Content only" : "Template one" })
     expect(item).toBeVisible()
-    fireEvent.click(item)
+    if (gesture === "Space") {
+      item.focus()
+      expect(fireEvent.keyDown(item, { key: " " })).toBe(false)
+      expect(screen.getByTestId("notes-overflow-menu-button")).toHaveFocus()
+    } else {
+      fireEvent.click(item)
+    }
     if (label === "Copy") {
       expect(onCopy).toHaveBeenCalledExactlyOnceWith("content")
       expect(onApplyTemplate).not.toHaveBeenCalled()

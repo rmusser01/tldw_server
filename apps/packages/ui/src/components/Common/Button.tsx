@@ -45,24 +45,24 @@ const variantStyles: Record<ButtonVariant, string> = {
 }
 
 const sizeStyles: Record<ButtonSize, string> = {
-  sm: "px-2.5 py-1 text-xs min-h-[28px]",
-  md: "px-3.5 py-1.5 text-sm min-h-[36px]",
-  lg: "px-5 py-2 text-base min-h-[44px]"
+  sm: "px-2.5 py-1 text-xs min-h-7",
+  md: "px-3.5 py-1.5 text-sm min-h-10",
+  lg: "px-5 py-2 text-base min-h-11"
 }
 
 const iconOnlyStyles: Record<ButtonSize, string> = {
-  sm: "p-1.5 min-h-[28px] min-w-[28px]",
-  md: "p-2 min-h-[36px] min-w-[36px]",
-  lg: "p-2.5 min-h-[44px] min-w-[44px]"
+  sm: "p-1 leading-none min-h-7 min-w-7",
+  md: "p-2 leading-none min-h-10 min-w-10",
+  lg: "p-2.5 leading-none min-h-11 min-w-11"
 }
 
 const shapeStyles: Record<ButtonShape, string> = {
-  rounded: "rounded-md",
+  rounded: "rounded-lg",
   pill: "rounded-full"
 }
 
 const baseStyles =
-  "inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors duration-150 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-50 disabled:cursor-not-allowed"
+  "inline-flex items-center justify-center gap-1.5 font-medium transition-colors duration-150 ease-out motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:opacity-50 disabled:cursor-not-allowed"
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   (
@@ -111,7 +111,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
           baseStyles,
           variantStyles[resolvedVariant],
           iconOnly ? iconOnlyStyles[resolvedSize] : sizeStyles[resolvedSize],
-          shape ? shapeStyles[shape] : null,
+          shapeStyles[shape ?? "rounded"],
           className
         ]
           .filter(Boolean)

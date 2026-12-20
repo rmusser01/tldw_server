@@ -215,8 +215,8 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
         <div data-testid="notes-list-no-results-state">
           <FeatureEmptyState
             title={
-              <span className="inline-flex items-center gap-2">
-                <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text">
+              <span className="inline-flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-surface2 px-2 py-0.5 text-caption font-medium text-text">
                   No results
                 </span>
                 <span>

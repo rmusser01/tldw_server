@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event"
 import React from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -61,7 +62,7 @@ vi.mock("wxt/browser", () => ({
 }))
 
 vi.mock("antd", async () => {
-  const React = await import("react")
+  const antd = await vi.importActual<typeof import("antd")>("antd")
 
   const Avatar = ({
     src,
@@ -80,51 +81,13 @@ vi.mock("antd", async () => {
       />
     ) : null
 
-  const Dropdown = ({
-    children,
-    open,
-    popupRender
-  }: {
-    children: React.ReactNode
-    open?: boolean
-    popupRender?: (menu: React.ReactNode) => React.ReactNode
-  }) => (
-    <>
-      {children}
-      {open && popupRender ? (
-        <div data-testid="character-select-dropdown">
-          {popupRender(<div data-testid="character-select-menu" />)}
-        </div>
-      ) : null}
-    </>
-  )
-  const Tooltip = ({ children }: { children: React.ReactNode }) => <>{children}</>
-  type MockInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
-    allowClear?: boolean
-    prefix?: React.ReactNode
-  }
-
-  const Input = React.forwardRef<HTMLInputElement, MockInputProps>(
-    ({ allowClear: _allowClear, prefix: _prefix, ...props }, ref) => (
-      <input ref={ref} {...props} />
-    )
-  )
-  const Select = () => null
-  const Empty = () => null
-
-  return {
-    Avatar,
-    Dropdown,
-    Empty,
-    Input,
-    Select,
-    Tooltip
-  }
+  return { ...antd, Avatar }
 })
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: () => mocks.initialize(),
+    getCharacter: async (id: string) => ({ id, name: "Guide" }),
     listPersonaProfiles: () => mocks.listPersonaProfiles()
   }
 }))
@@ -223,13 +186,15 @@ vi.mock("@/utils/characters-route", () => ({
 
 import CharacterSelect from "../CharacterSelect"
 
-describe("CharacterSelect persona avatar", () => {
+describe("CharacterSelect assistant picker", () => {
   it.each(["character", "persona"] as const)("shows a catalog failure with retry instead of an empty %s library", async tab => {
     const retry = vi.fn();
     mocks.useQuery.mockImplementation(() => ({ data: [], isLoading: false, isError: true, refetch: retry }));
     render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={vi.fn()} openRequest={{ id: 1, tab }} />);
     const alert = await screen.findByRole("alert");
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const button = within(alert).getByRole("button", { name: "Retry" });
+    expect(button).toHaveClass("min-h-10", "[@media(pointer:coarse)]:min-h-11");
+    fireEvent.click(button);
     expect(retry).toHaveBeenCalledOnce();
     expect(screen.queryByText(/No (characters|personas) available/)).not.toBeInTheDocument();
   });
@@ -259,6 +224,113 @@ describe("CharacterSelect persona avatar", () => {
         refetch: vi.fn()
       }
     })
+  })
+
+  it.each([
+    ["characters-list", "ArrowDown", "First"],
+    ["characters-list", "ArrowUp", "Second"],
+    ["persona-profiles", "ArrowDown", "First"],
+    ["persona-profiles", "ArrowUp", "Second"],
+    ["characters-list", "ArrowUp", ""]
+  ])("opens %s with %s on %s or search when empty", async (list, key, name) => {
+    const characters = list === "characters-list"
+    mocks.setCapabilities({ hasCharacters: characters, hasPersona: !characters })
+    mocks.useQuery.mockImplementation(({ queryKey }) => ({
+      data: name && queryKey[0] === list ? [{ id: "one", name: "First" }, { id: "two", name: "Second" }] : []
+    }))
+    const select = vi.fn()
+    render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={select} />)
+    const trigger = screen.getByTestId("chat-character-select")
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key })
+    const target = name
+      ? await screen.findByRole(characters ? "menuitem" : "button", { name: new RegExp(name) })
+      : await screen.findByRole("textbox", { name: /Search characters/ })
+    await waitFor(() => expect(target).toHaveFocus())
+    fireEvent.keyDown(target, { key: "Escape" })
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it("navigates character results without activating setup actions or selecting favorites", async () => {
+    const user = userEvent.setup()
+    const select = vi.fn()
+    mocks.useQuery.mockImplementation(({ queryKey }) => ({
+      data: queryKey[0] === "characters-list" ? [{ id: "guide", name: "Guide" }] : []
+    }))
+    render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={select}
+      openRequest={{ id: 1, tab: "character" }} />)
+    const trigger = screen.getByTestId("chat-character-select")
+    const search = await screen.findByRole("textbox", { name: /Search characters/ })
+    await waitFor(() => expect(search).toHaveFocus())
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    const dialog = screen.getByRole("dialog", { name: "Select an assistant" })
+    expect(trigger).toHaveAttribute("aria-controls", dialog.id)
+    const sort = screen.getByRole("combobox", { name: "Sort characters" })
+    expect(fireEvent.keyDown(search, { key: "Escape", isComposing: true })).toBe(true)
+    expect(search).toHaveFocus()
+    expect(fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 229 })).toBe(true)
+    expect(search).toHaveFocus()
+    await user.type(search, "zzz{ArrowDown}")
+    expect(search).toHaveFocus()
+    await user.clear(search)
+    await user.keyboard("{ArrowDown}")
+    const row = () => screen.getByRole("menuitem", { name: /Guide/ })
+    expect(row()).toHaveFocus()
+    await user.keyboard("{ArrowUp}")
+    expect(search).toHaveFocus()
+    await user.tab()
+    expect(sort).toHaveFocus()
+    await user.keyboard("{ArrowDown}")
+    expect(row()).toHaveFocus()
+    within(row()).getByRole("button", { name: "Add to favorites" }).focus()
+    await user.keyboard("{Enter}")
+    expect(within(row()).getByRole("button", { name: "Remove from favorites" })).toHaveFocus()
+    expect(select).not.toHaveBeenCalled()
+    await user.keyboard("{Escape}")
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(screen.getByRole("textbox", { name: /Search characters/ })).toHaveFocus())
+    await user.keyboard("{ArrowDown}")
+    expect(fireEvent.keyDown(row(), { key: "Enter", which: 13, keyCode: 13 })).toBe(false)
+    expect(select).toHaveBeenCalledExactlyOnceWith("guide")
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it("moves through personas and returns to the trigger after selection", async () => {
+    const user = userEvent.setup()
+    mocks.useQuery.mockImplementation(({ queryKey }) => ({
+      data: queryKey[0] === "persona-profiles"
+        ? [{ id: "one", name: "First" }, { id: "two", name: "Second" }] : []
+    }))
+    render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={vi.fn()} />)
+    const trigger = screen.getByTestId("chat-character-select")
+    await user.click(trigger)
+    const search = await screen.findByRole("textbox", { name: /Search personas/ })
+    await waitFor(() => expect(search).toHaveFocus())
+    expect(screen.getByRole("button", { name: "Personas" })).toHaveAttribute("aria-pressed", "true")
+    await user.keyboard("{ArrowDown}")
+    expect(screen.getByRole("button", { name: /First/ })).toHaveFocus()
+    await user.keyboard("{ArrowUp}")
+    expect(search).toHaveFocus()
+    await user.keyboard("{ArrowDown}{ArrowDown}")
+    expect(screen.getByRole("button", { name: /Second/ })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(mocks.setSelectedAssistant).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "two" }))
+  })
+
+  it("opens the available catalog when the server only supports personas", async () => {
+    mocks.setCapabilities({ hasCharacters: false, hasPersona: true })
+    render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={vi.fn()}
+      openRequest={{ id: 1, tab: "character" }} />)
+    const search = await screen.findByRole("textbox", { name: /Search personas/ })
+    await waitFor(() => expect(search).toHaveFocus())
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+    fireEvent.keyDown(search, { key: "Tab", shiftKey: true })
+    expect(screen.getByTestId("chat-character-select")).toHaveFocus()
   })
 
   it("uses the shared background for an inactive persona option", async () => {

@@ -6,11 +6,12 @@ import { createContinueSavedReply, reportContinueRequestFailure, savedReplyActio
 import { captureChatDraftSource } from "./chat-draft-transition"
 import { bindActorSceneAfterLoad, captureActorSceneSend, type ActorSceneSend } from "./actor-scene-source"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
-import { describeChatRequestError, describeChatRequestScopeChange } from "@/utils/server-error-message"
+import { describeChatRequestError, describeChatRequestScopeChange, describeServerBranchFailure } from "@/utils/server-error-message"
 import type { GreetingSeed } from "@/utils/character-greetings"
 import {
   captureLocalMutationOwner,
   createSelectedForkAction,
+  getBranchImagesBase64,
   getCompareBranchBoundaryId,
   withDetachedHistoryResponse
 } from "@/hooks/chat/chat-action-utils"
@@ -3440,7 +3441,7 @@ export const useChatActions = ({
           message: t("error"),
           description: t(
             "playground:composer.compareMaxModels",
-            "You can compare up to {{limit}} models per turn.",
+            "You can compare up to {{limit}} models per message.",
             { limit: maxModels }
           )
         })
@@ -4751,7 +4752,7 @@ export const useChatActions = ({
               message: t("error"),
               description: t(
                 "playground:composer.compareMaxModelsTrimmed",
-                "Compare is limited to {{limit}} models per turn. Using the first {{limit}} selected models.",
+                "You selected more than {{limit}} models. Only the first {{limit}} will receive this message.",
                 { count: maxModels, limit: maxModels }
               )
             })
@@ -5484,6 +5485,7 @@ export const useChatActions = ({
     let expectedRestore = session.restoreRevision
     let expectedHistoryId = draft.historyId
     let expectedServerId = draft.serverChatId
+    let branchStage: "source" | "create" | "copy" = "source"
     let ownsPublication = false
     let retired = false
     let owner: ServicePromptSnapshot | undefined
@@ -5539,6 +5541,7 @@ export const useChatActions = ({
       state = normalizeConversationState(source?.state ?? sourceCompat.conversation_state ?? state)
       if (characterId === null || characterId === undefined) throw new Error("Cannot branch server chat without character_id")
       const base = (title || (serverChatTopic || "").trim() || "Extension chat").slice(0, 60)
+      branchStage = "create"
       const created = await tldwClient.createChat({
         title: `${base} [${serverChatId.slice(0, 8)}] · msg #${index + 1}`,
         parent_conversation_id: serverChatId,
@@ -5553,18 +5556,14 @@ export const useChatActions = ({
       const createdCompat = created as typeof created & { chat_id?: string; conversation_state?: string }
       const chatId = String(created?.id ?? createdCompat.chat_id ?? "")
       if (!chatId) throw new Error("Failed to create server branch chat")
+      branchStage = "copy"
       invalidateServerChatHistory()
       const copiedMessages: Message[] = []
       const copiedIds = new Map<string, string>()
       for (const original of prefix) {
         const role = original.role ?? (original.name === "System" ? "system" : original.isBot ? "assistant" : "user")
         const content = original.message || ""
-        const rawImages = (original.images ?? []).filter(
-          (img): img is string => typeof img === "string" && img.trim().length > 0
-        )
-        const imagesBase64 = rawImages.map((img) =>
-          img.includes(",") ? img.slice(img.indexOf(",") + 1) : img
-        )
+        const imagesBase64 = getBranchImagesBase64(original.images)
         const imageBase64 = imagesBase64[0] || ""
         if (!content.trim() && !imageBase64) continue
         const parentId = original.parentMessageId ? copiedIds.get(original.parentMessageId) : undefined
@@ -5661,9 +5660,9 @@ export const useChatActions = ({
       if (!publish(() => setHistory(snapshot))) return null
       return { chatId, historyId: branchHistoryId, messages: copiedMessages,
         actorSceneSend: Object.freeze({ ...originalScene, isCurrent, commandIsCurrent: isCurrent }), assertCurrent }
-    } catch {
+    } catch (error) {
       if (!isCurrent()) return null
-      notification.error({ message: "Branch failed", description: "Unable to create a branched server chat. Check your server connection and try again." })
+      notification.error(describeServerBranchFailure(branchStage, error, t))
       return null
     } finally {
       owner?.release()
@@ -6027,7 +6026,7 @@ export const useChatActions = ({
       historySelection,
       handler,
       historyId,
-      notification
+      open ? notification : undefined
     )(boundaryId, { model_id: modelId, cluster_id: clusterId })
   }
 

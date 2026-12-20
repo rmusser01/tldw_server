@@ -42,6 +42,7 @@ import {
   getChatReturnedResearchBannerState,
 } from "./research-run-status"
 import type { Character } from "@/types/character"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import {
   deriveAttachedResearchContext,
@@ -74,7 +75,7 @@ import {
   MacroRunDetailDrawer,
   PlaygroundMessageMacroAddon
 } from "./PlaygroundMessageMacroAddon"
-import { CompactionBoundaryRule } from "./CompactionBoundaryRule"
+import { CompactionBoundaryRule, useSummaryClearFeedback } from "./CompactionBoundaryRule"
 import type { ChatCompactionBoundary } from "@/types/chat-session-settings"
 
 type TimelineBlock =
@@ -257,7 +258,7 @@ export const PlaygroundChat = ({
   const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
-  ) ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  ) ? t("option:assistant.trackedPersonaUnavailable", "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat.") : null
   // Regenerate reuses the original request, which can't search the web (call 14): say so while web search is on.
   const webSearchRegenerateBlocked = webSearch
     ? t("playground:answerNotes.regenerateBlocked", "Turn web search off to regenerate. Regenerating can't search the web.")
@@ -359,6 +360,12 @@ export const PlaygroundChat = ({
   const compareModeActive = compareFeatureEnabled && compareMode
   const stableHistoryId =
     temporaryChat || historyId === "temp" ? null : historyId
+  const handleClearSummary = useSummaryClearFeedback(
+    JSON.stringify([historySelection?.view?.owner_key, historySelection?.view?.conversation_id,
+      historyId, serverChatId, temporaryChat]),
+    compactionBoundary?.boundaryMessageId,
+    onClearCompactionBoundary
+  )
   const researchActionScopeRef = React.useRef({ serverChatId, historyId, temporaryChat })
   researchActionScopeRef.current = { serverChatId, historyId, temporaryChat }
   const isResearchActionCurrent = React.useCallback(() => {
@@ -509,19 +516,18 @@ export const PlaygroundChat = ({
         )
       } catch (error) {
         if (!canAttach()) return
-        const detail =
-          error instanceof Error && error.message.trim()
-            ? error.message
-            : t(
-                "playground:research.attachFailedDetail",
-                "Could not load the research bundle. Try again."
-              )
         notification.error({
           message: t(
             "playground:research.attachFailed",
             "Couldn't attach research context"
           ),
-          description: detail
+          description: formatServerRequestErrorToast(
+            error,
+            t("common:requestError.researchResultsLoadFailed", {
+              defaultValue: "Could not load the research results."
+            }),
+            t
+          )
         })
       } finally {
         attachingResearchRunIdsRef.current.delete(runId)
@@ -1653,7 +1659,7 @@ export const PlaygroundChat = ({
         </React.Suspense>
         <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{
           label: t("playground:aria.chatTranscript", "Chat messages"),
-          busy: streaming || requestPending,
+          busy: streaming || isProcessing || requestPending,
           formatTurnLabel: (position, total) => t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
             current: position,
             total
@@ -1668,7 +1674,7 @@ export const PlaygroundChat = ({
                 summaryText={block.boundary.summaryText}
                 auxiliaryModel={block.boundary.auxiliaryModel}
                 createdAt={block.boundary.createdAt}
-                onClear={onClearCompactionBoundary}
+                onClear={handleClearSummary}
               />
             )
           }

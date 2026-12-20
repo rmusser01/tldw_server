@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
+import { AnnounceContext } from "@/hooks/useAnnounce"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -175,11 +176,42 @@ it("moves between Chat turns across a compaction summary without counting it as 
   fireEvent.keyDown(last, { altKey: true, key: "ArrowUp" })
   expect(first).toHaveFocus()
 
-  const summary = within(log).getByRole("region", { name: "Conversation compaction boundary" })
-  fireEvent.click(within(summary).getByRole("button", { name: /earlier turns compacted/ }))
+  const summary = within(log).getByRole("region", { name: "Chat summary" })
+  fireEvent.click(within(summary).getByRole("button", { name: "Summary of 1 earlier message" }))
   expect(within(summary).getByText("Earlier conversation summary")).toBeInTheDocument()
-  fireEvent.click(within(summary).getByRole("button", { name: "Clear" }))
+  fireEvent.click(within(summary).getByRole("button", { name: "Clear summary" }))
   expect(clearCompaction).toHaveBeenCalledOnce()
+})
+
+it.each([false, true])("only announces confirmed summary removal in the same chat (switch=%s)", (switchChat) => {
+  const announce = vi.fn()
+  const clear = vi.fn()
+  const boundary = { boundaryMessageId: "m-user", archivedCount: 1, summaryText: "Earlier" }
+  const chat = (visible: boolean) => (
+    <AnnounceContext.Provider value={announce}>
+      <PlaygroundChat compactionBoundary={visible ? boundary : null} onClearCompactionBoundary={clear} />
+    </AnnounceContext.Provider>
+  )
+  const { rerender } = render(chat(false))
+  rerender(chat(true))
+  const button = screen.getByRole("button", { name: "Clear summary" })
+  button.focus()
+  fireEvent.click(button)
+  expect(clear).toHaveBeenCalledOnce()
+  expect(announce).not.toHaveBeenCalled()
+  const previousId = useMessageOptionState.value.serverChatId
+  try {
+    if (switchChat) useMessageOptionState.value.serverChatId = "chat-2"
+    rerender(chat(false))
+    rerender(chat(false))
+    if (switchChat) expect(announce).not.toHaveBeenCalled()
+    else {
+      expect(screen.getByRole("log")).toHaveFocus()
+      expect(announce).toHaveBeenCalledExactlyOnceWith("Chat summary cleared.")
+    }
+  } finally {
+    useMessageOptionState.value.serverChatId = previousId
+  }
 })
 
 describe("PlaygroundChat search integration", () => {

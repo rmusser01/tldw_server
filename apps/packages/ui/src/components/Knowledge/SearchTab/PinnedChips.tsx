@@ -1,3 +1,4 @@
+import { toPlainPreview } from "@/utils/plain-text-preview"
 import React from "react"
 import { Button, Tooltip } from "antd"
 import { X } from "lucide-react"
@@ -43,7 +44,7 @@ export const PinnedChips: React.FC<PinnedChipsProps> = ({
           type="link"
           size="small"
           onClick={onClearAll}
-          className="text-xs text-text-muted hover:text-error p-0 h-auto"
+          className="text-xs text-text-muted hover:text-danger p-0 h-auto"
         >
           {t("sidepanel:rag.clearAll", "Clear all")}
         </Button>
@@ -53,19 +54,19 @@ export const PinnedChips: React.FC<PinnedChipsProps> = ({
         {visiblePins.map((pin) => (
           <Tooltip
             key={pin.id}
-            title={pin.snippet?.slice(0, 100) || pin.title}
+            title={toPlainPreview(pin.snippet, { maxLength: 100, multiline: true }) || pin.title}
             placement="top"
           >
             <div className="inline-flex items-center gap-1 px-2 py-1 text-xs bg-surface2 rounded-full max-w-[180px] group">
               <span className="truncate text-text">
                 {pin.title ||
-                  pin.snippet?.slice(0, 30) ||
+                  toPlainPreview(pin.snippet, { maxLength: 30, multiline: true }) ||
                   t("common:untitled", "Untitled")}
               </span>
               <button
                 type="button"
                 onClick={() => onUnpin(pin.id)}
-                className="flex-shrink-0 text-text-muted hover:text-error transition-colors"
+                className="flex-shrink-0 text-text-muted hover:text-danger transition-colors"
                 aria-label={t("sidepanel:rag.unpin", "Unpin {{title}}", {
                   title: pin.title || "item"
                 })}

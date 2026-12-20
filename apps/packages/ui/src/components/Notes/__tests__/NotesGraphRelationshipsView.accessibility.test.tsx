@@ -182,11 +182,15 @@ describe("NotesGraphRelationshipsView", () => {
     )
     const firstPageItems = screen.getAllByRole("listitem")
     expect(firstPageButtons).toHaveLength(100)
+    const nextPage = screen.getByRole("button", { name: "Next page" })
+    expect(nextPage).toHaveClass(
+      "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11", "text-control", "rounded-lg"
+    )
     expect(firstPageButtons[99]).not.toHaveAttribute("aria-posinset")
     expect(firstPageButtons[99]).not.toHaveAttribute("aria-setsize")
     expect(firstPageItems[99]).toHaveAttribute("aria-posinset", "100")
     expect(firstPageItems[99]).toHaveAttribute("aria-setsize", "101")
-    fireEvent.click(screen.getByRole("button", { name: "Next page" }))
+    fireEvent.click(nextPage)
     const secondPageItems = screen.getAllByRole("listitem")
     expect(secondPageItems).toHaveLength(3)
     expect(secondPageItems[0]).toHaveAttribute("aria-posinset", "101")
@@ -303,6 +307,7 @@ describe("NotesGraphRelationshipsView", () => {
     const acceptButton = screen.getByRole("button", {
       name: "Accept Suggested target"
     })
+    expect(acceptButton).toHaveClass("min-h-11", "sm:min-h-8", "text-control", "[overflow-wrap:anywhere]")
     acceptButton.focus()
     fireEvent.click(acceptButton)
 
@@ -618,7 +623,10 @@ describe("NotesGraphRelationshipsView", () => {
     expect(screen.getByText("chunk-v1")).toBeVisible()
     expect(screen.getByText("Source match")).toBeVisible()
     expect(screen.getByText("Target match")).toBeVisible()
-    fireEvent.click(screen.getByRole("button", { name: "Similar content" }))
+    const similar = screen.getByRole("button", { name: "Similar content" })
+    expect(similar).toHaveAccessibleDescription("Beta")
+    expect(similar).toHaveClass("min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11", "text-control")
+    fireEvent.click(similar)
     expect(onSelectEdge).toHaveBeenCalledWith("semantic:a:b")
     expect(
       screen.queryByRole("button", { name: "Create manual link" })
@@ -648,21 +656,25 @@ describe("NotesGraphRelationshipsView", () => {
     expect(convert).toHaveBeenCalledWith(semantic, convertButton)
 
     semanticOnly.unmount()
-    const detailsTab = document.createElement("button")
-    detailsTab.id = "notes-graph-details-tab"
-    document.body.append(detailsTab)
     render(
-      <NotesSemanticRelationshipDetails
-        edge={semantic}
-        manualLinkAuthorized
-        isOnline
-        hasManualRelationship={false}
-        onCreateManualLink={convert}
-      />
+      <>
+        <aside data-notes-graph-inspector="">
+          <button data-notes-graph-details-tab="">Other details</button>
+        </aside>
+        <aside data-notes-graph-inspector="">
+          <button data-notes-graph-details-tab="">Current details</button>
+          <NotesSemanticRelationshipDetails
+            edge={semantic}
+            manualLinkAuthorized
+            isOnline
+            hasManualRelationship={false}
+            onCreateManualLink={convert}
+          />
+        </aside>
+      </>
     )
     fireEvent.click(screen.getByRole("button", { name: "Create manual link" }))
-    await waitFor(() => expect(detailsTab).toHaveFocus())
-    detailsTab.remove()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Current details" })).toHaveFocus())
   })
 
   it("hides capped conversion for readers but permits writers with fresh graph authority", () => {

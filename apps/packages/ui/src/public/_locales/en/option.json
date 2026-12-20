@@ -1256,6 +1256,18 @@
   "notesSearch_requestErrors_restoreNote": {
     "message": "Could not restore the note."
   },
+  "notesSearch_requestErrors_missingNoteVersion": {
+    "message": "Could not check whether the note changed. Refresh Notes and try again."
+  },
+  "notesSearch_requestErrors_missingTrashVersion": {
+    "message": "Could not check whether the note changed. Refresh Trash and try again."
+  },
+  "notesSearch_requestErrors_restoreNoteConflict": {
+    "message": "The note changed. Refresh Trash before restoring it."
+  },
+  "notesSearch_requestErrors_restoreNoteUnconfirmed": {
+    "message": "Could not confirm whether the note was restored."
+  },
   "notesSearch_requestErrors_restoreNotes": {
     "message": "Could not finish restoring the notes."
   },
@@ -1406,8 +1418,35 @@
   "notesSearch_exportNoteSuccess": {
     "message": "Exported ({{size}})"
   },
+  "notesSearch_skipToInspector": {
+    "message": "Skip to note inspector"
+  },
+  "notesSearch_backToEditor": {
+    "message": "Back to editor"
+  },
   "notesSearch_exportRequestFailed": {
     "message": "Could not export notes."
+  },
+  "notesSearch_exportCancelled": {
+    "message": "Export cancelled"
+  },
+  "notesSearch_exportEmpty": {
+    "message": "No notes to export"
+  },
+  "notesSearch_exportSelectionEmpty": {
+    "message": "No selected notes to export"
+  },
+  "notesSearch_exportIncompleteCount": {
+    "message": "Exported {{count}} of {{total}} matching notes."
+  },
+  "notesSearch_exportIncomplete": {
+    "message": "The file contains {{count}} notes and may be incomplete."
+  },
+  "notesSearch_exportNarrowSearch": {
+    "message": "Narrow your search to export fewer notes at a time."
+  },
+  "notesSearch_exportTryAgain": {
+    "message": "Try exporting again."
   },
   "notesSearch_exportSuccess": {
     "message": "Exported {{count}} notes ({{size}})"
@@ -1436,8 +1475,14 @@
   "notesSearch_saveTitleRequired": {
     "message": "Add a title to save."
   },
+  "notesSearch_historyOtherLibrary": {
+    "message": "Other library"
+  },
+  "notesSearch_historyUnknownWarning": {
+    "message": "Notes could not interpret all the recorded warnings."
+  },
   "notesSearch_linkedConversation": {
-    "message": "Linked to conversation"
+    "message": "Linked to chat"
   },
   "notesSearch_linkedChatUnresolved": {
     "message": "Linked chat"
@@ -1449,7 +1494,7 @@
     "message": "Open the chat this note was saved from"
   },
   "notesSearch_bulkProgressDelete": {
-    "message": "Deleting {{done}}/{{total}}…"
+    "message": "Moving to Trash {{done}}/{{total}}…"
   },
   "notesSearch_bulkProgressAddTags": {
     "message": "Adding tags {{done}}/{{total}}…"
@@ -1458,10 +1503,31 @@
     "message": "Restoring {{done}}/{{total}}…"
   },
   "notesSearch_bulkFailedDelete": {
-    "message": "Delete failed for {{count}}:"
+    "message": "Moves to check ({{count}})"
   },
   "notesSearch_bulkFailedAddTags": {
-    "message": "Adding tags failed for {{count}}:"
+    "message": "Tag changes to check ({{count}})"
+  },
+  "notesSearch_bulkTrashUnconfirmed_one": {
+    "message": "Could not confirm the move to Trash for {{count}} note."
+  },
+  "notesSearch_bulkTrashUnconfirmed_other": {
+    "message": "Could not confirm the move to Trash for {{count}} notes."
+  },
+  "notesSearch_bulkTagsUnconfirmed": {
+    "message": "Could not confirm the tag changes for {{notes}}."
+  },
+  "notesSearch_bulkTagsConflict": {
+    "message": "Tags were not added to {{notes}} because the notes changed. Refresh Notes and try again."
+  },
+  "notesSearch_bulkTagsPartial": {
+    "message": "Some tags could not be attached to {{notes}}."
+  },
+  "notesSearch_bulkRestoreCheck": {
+    "message": "Restores to check ({{count}})"
+  },
+  "notesSearch_bulkRestoreConfirmed": {
+    "message": "Confirmed {{restored}} of {{total}} restores."
   },
   "notesSearch_bulkFailedRestore": {
     "message": "Restore failed for {{count}}:"
@@ -1491,7 +1557,7 @@
     "message": "The first {{count}} of {{total}} matching notes are selected."
   },
   "notesSearch_bulkSelectAllMatchingError": {
-    "message": "Could not select all matching notes. Try again."
+    "message": "Could not select all matching notes."
   },
   "notesSearch_bulkRestore": {
     "message": "Restore selected"
@@ -1539,22 +1605,22 @@
     "message": "Open the chat the focused note came from."
   },
   "notesSearch_linkedConversationIdLabel": {
-    "message": "Conversation ID"
+    "message": "Chat ID"
   },
   "notesSearch_linkedMessageIdLabel": {
     "message": "Message ID"
   },
   "notesSearch_openConversation": {
-    "message": "Open conversation"
+    "message": "Open linked chat"
   },
   "notesSearch_openConversationTooltip": {
-    "message": "Open linked conversation"
+    "message": "Open linked chat"
   },
   "notesSearch_openConversationError": {
     "message": "Could not open the linked chat."
   },
   "notesSearch_noLinkedConversation": {
-    "message": "No linked conversation to open."
+    "message": "No linked chat to open."
   },
   "notesSearch_exportMenuTrigger": {
     "message": "Export"
@@ -2709,13 +2775,13 @@
     "message": "Send"
   },
   "quickChatHelper_emptyState": {
-    "message": "Start a quick side chat to keep your main thread clean."
+    "message": "Ask a question here without adding it to your main chat."
   },
   "quickChatHelper_popOutButton": {
     "message": "Pop out"
   },
   "quickChatHelper_popOutDisabled": {
-    "message": "Pop-out is disabled when there are no messages. Start a conversation first."
+    "message": "Pop-out is disabled when there are no messages. Start a chat first."
   },
   "quickChatHelper_noModelWarning": {
     "message": "Select a model in the main chat or choose one here."
@@ -6384,7 +6450,7 @@
     "message": "Rings"
   },
   "notesSearch_graphScope": {
-    "message": "Graph scope"
+    "message": "Notes to show in the graph"
   },
   "notesSearch_graphScopeFocused": {
     "message": "Focused"
@@ -6445,6 +6511,9 @@
   },
   "notesSearch_graphPreviewHeading": {
     "message": "Note preview"
+  },
+  "notesSearch_manualLinkTargetPlaceholder": {
+    "message": "Select a note to link"
   },
   "notesSearch_graphPreviewUntitled": {
     "message": "Untitled note"
@@ -6810,16 +6879,49 @@
     "message": "Pages"
   },
   "assistant_trackedPersonaUnavailable": {
-    "message": "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat."
+    "message": "Persona chats are unavailable here. Use a persona as a reply style in a regular chat or choose a character to start a new chat."
   },
   "assistant_usePersonaOverlay": {
-    "message": "Use a persona prompt overlay"
+    "message": "Use a persona as a reply style"
   },
   "assistant_trackedModelsLoading": {
-    "message": "Loading models before tracked chat selection. Wait for discovery to finish, or retry in the model picker."
+    "message": "Loading models for the new chat. Wait for the models to load or try again in the model picker."
   },
   "notesSearch_controlsMoreBelow": {
     "message": "More filters below"
+  },
+  "notesSearch_markdownHelp_title": {
+    "message": "Markdown and LaTeX examples"
+  },
+  "notesSearch_markdownHelp_heading": {
+    "message": "Headings"
+  },
+  "notesSearch_markdownHelp_bullet": {
+    "message": "Bullet"
+  },
+  "notesSearch_markdownHelp_numbered": {
+    "message": "Numbered list"
+  },
+  "notesSearch_markdownHelp_item": {
+    "message": "Item"
+  },
+  "notesSearch_markdownHelp_checklist": {
+    "message": "Checklist"
+  },
+  "notesSearch_markdownHelp_task": {
+    "message": "Task"
+  },
+  "notesSearch_markdownHelp_noteLink": {
+    "message": "Note link"
+  },
+  "notesSearch_markdownHelp_noteTitle": {
+    "message": "Note title"
+  },
+  "notesSearch_markdownHelp_code": {
+    "message": "Inline code"
+  },
+  "notesSearch_markdownHelp_math": {
+    "message": "Inline math"
   },
   "notesSearch_editorDraftHint": {
     "message": "Start typing to create a note. Ctrl/Cmd+S saves it to your server. Type [[ to link another note."
@@ -6898,6 +7000,78 @@
   },
   "notesSearch_serverUnavailableDescription": {
     "message": "You can keep writing. Your edits are kept on this device and saved when the server is back."
+  },
+  "notesSearch_purgeNoteSuccess": {
+    "message": "Note permanently deleted."
+  },
+  "notesSearch_trashAlreadyEmpty": {
+    "message": "Trash is already empty."
+  },
+  "notesSearch_trashNoneDeleted": {
+    "message": "No notes were deleted."
+  },
+  "notesSearch_trashDeleted_one": {
+    "message": "Permanently deleted {{count}} note."
+  },
+  "notesSearch_trashDeleted_other": {
+    "message": "Permanently deleted {{count}} notes."
+  },
+  "notesSearch_trashSkipped_one": {
+    "message": "Skipped {{count}} changed note."
+  },
+  "notesSearch_trashSkipped_other": {
+    "message": "Skipped {{count}} changed notes."
+  },
+  "notesSearch_trashFailed_one": {
+    "message": "Could not delete {{count}} note."
+  },
+  "notesSearch_trashFailed_other": {
+    "message": "Could not delete {{count}} notes."
+  },
+  "notesSearch_trashWaiting_one": {
+    "message": "{{count}} deletion is waiting to sync."
+  },
+  "notesSearch_trashWaiting_other": {
+    "message": "{{count}} deletions are waiting to sync."
+  },
+  "notesSearch_trashPublished": {
+    "message": "Synced devices will delete their copies."
+  },
+  "notesSearch_trashSyncUnknown": {
+    "message": "Synced devices may take time to remove their copies."
+  },
+  "notesSearch_purgeNoteConfirmNamed": {
+    "message": "Delete “{{title}}” permanently?"
+  },
+  "notesSearch_purgeNoteConfirmTitle": {
+    "message": "Delete note permanently?"
+  },
+  "notesSearch_purgeNoteConfirmBody": {
+    "message": "This permanently deletes the note. Synced devices remove their copies too. This can't be undone."
+  },
+  "notesSearch_emptyTrashConfirmTitle": {
+    "message": "Empty Trash permanently?"
+  },
+  "notesSearch_emptyTrashConfirmFiltered": {
+    "message": "This permanently deletes every note in Trash, including notes hidden by this search. Synced devices remove their copies too. This can't be undone."
+  },
+  "notesSearch_emptyTrashConfirmBodyCount_one": {
+    "message": "The note in Trash is permanently deleted. Synced devices remove their copies too. This can't be undone."
+  },
+  "notesSearch_emptyTrashConfirmBodyCount_other": {
+    "message": "All {{count}} notes in Trash are permanently deleted. Synced devices remove their copies too. This can't be undone."
+  },
+  "notesSearch_emptyTrashAction": {
+    "message": "Empty Trash"
+  },
+  "notesSearch_emptyTrashActionCount": {
+    "message": "Empty Trash ({{count}})"
+  },
+  "notesSearch_deletePermanentlyAction": {
+    "message": "Delete permanently"
+  },
+  "notesSearch_restoreAction": {
+    "message": "Restore"
   },
   "notesSearch_movedToTrashNamed": {
     "message": "Moved \"{{title}}\" to Trash."
@@ -7388,6 +7562,9 @@
   "notesSearch_graphManualLinkCreated": {
     "message": "Manual link created."
   },
+  "notesSearch_graphManualLinkRemoved": {
+    "message": "Manual link removed."
+  },
   "notesSearch_graphManualLinkFailed": {
     "message": "The manual link could not be created. Try again."
   },
@@ -7408,6 +7585,9 @@
   },
   "notesSearch_tagMatchAll": {
     "message": "All these tags"
+  },
+  "notesSearch_tagAlreadyRequired": {
+    "message": "{{tags}} (already required by this view)"
   },
   "notesSearch_tagMatchAny": {
     "message": "Any of these tags"
@@ -7446,7 +7626,7 @@
     "message": "View"
   },
   "notesSearch_listModeGroupLabel": {
-    "message": "Notes or Trash"
+    "message": "Notes, Inbox or Trash"
   },
   "notesSearch_headerLabelWithView": {
     "message": "Notes · {{view}}"
@@ -7996,5 +8176,125 @@
   },
   "promptSelect_savedPrompts": {
     "message": "Saved prompts"
+  },
+  "header_renameChat": {
+    "message": "Rename chat"
+  },
+  "notesSearch_requestErrors_purgeNote": {
+    "message": "Could not confirm permanent deletion of the note."
+  },
+  "notesSearch_requestErrors_emptyTrash": {
+    "message": "Could not confirm whether Trash was emptied."
+  },
+  "notesSearch_requestErrors_purgeNoteConflict": {
+    "message": "The note changed. Refresh Trash before deleting it permanently."
+  },
+  "notesSearch_requestErrors_attachmentRenameUnconfirmed": {
+    "message": "Could not confirm the attachment was renamed."
+  },
+  "notesSearch_requestErrors_attachmentDeleteUnconfirmed": {
+    "message": "Could not confirm the attachment was deleted."
+  },
+  "notesSearch_requestErrors_attachmentRestoreUnconfirmed": {
+    "message": "Could not confirm the attachment was restored."
+  },
+  "notesSearch_requestErrors_loadMoreAttachments": {
+    "message": "Could not load more attachments."
+  },
+  "notesSearch_requestErrors_loadAttachments": {
+    "message": "Could not load attachments."
+  },
+  "notesSearch_requestErrors_compareNote": {
+    "message": "Could not load the server version for comparison."
+  },
+  "notesSearch_requestErrors_loadNotes": {
+    "message": "Could not load notes."
+  },
+  "notesSearch_requestErrors_noteSaveUnconfirmed": {
+    "message": "Could not confirm the note was saved."
+  },
+  "notesSearch_requestErrors_taskCreateUnconfirmed": {
+    "message": "Could not confirm the task was created."
+  },
+  "notesSearch_requestErrors_taskStatusUnconfirmed": {
+    "message": "Could not confirm the task status."
+  },
+  "notesSearch_requestErrors_taskUpdateUnconfirmed": {
+    "message": "Could not confirm the task update."
+  },
+  "notesSearch_requestErrors_taskDeleteUnconfirmed": {
+    "message": "Could not confirm the task was deleted."
+  },
+  "notesSearch_requestErrors_taskRelinkUnconfirmed": {
+    "message": "Could not confirm the task was linked again."
+  },
+  "notesSearch_requestErrors_taskRecheckUnconfirmed": {
+    "message": "Could not confirm the results of the task check."
+  },
+  "notesSearch_requestErrors_taskChoiceUnconfirmed": {
+    "message": "Could not confirm that your choice was applied."
+  },
+  "notesSearch_requestErrors_studioDiagramUnconfirmed": {
+    "message": "Could not confirm the diagram update."
+  },
+  "notesSearch_requestErrors_dismissActivityUnconfirmed": {
+    "message": "Could not confirm that the activity was dismissed."
+  },
+  "notesSearch_copiedMarkdown": {
+    "message": "Copied note as Markdown."
+  },
+  "notesSearch_copiedContent": {
+    "message": "Copied note content."
+  },
+  "notesSearch_copyMarkdownFailed": {
+    "message": "Couldn't copy the note. Choose Export → Markdown (.md) to save it with its title and tags."
+  },
+  "notesSearch_copyContentFailed": {
+    "message": "Couldn't copy the note. Select the text in the editor and use your browser's Copy command."
+  },
+  "notesSearch_editNoteTitle": {
+    "message": "Edit note title"
+  },
+  "notesSearch_notesStudioPreview": {
+    "message": "Studio preview"
+  },
+  "quickChatHelper_docsSearchFailed": {
+    "message": "Could not search the documentation."
+  },
+  "header_activeSessions": {
+    "message": "Active sessions"
+  },
+  "header_explainerDesc": {
+    "message": "Explore topics and sources through branching explanations"
+  },
+  "notesSearch_toolbarHeading1": {
+    "message": "Heading 1"
+  },
+  "notesSearch_toolbarHeading2": {
+    "message": "Heading 2"
+  },
+  "notesSearch_toolbarHeading3": {
+    "message": "Heading 3"
+  },
+  "notesSearch_toolbarNumberedTooltip": {
+    "message": "Numbered list"
+  },
+  "notesSearch_toolbarChecklistTooltip": {
+    "message": "Checklist"
+  },
+  "notesSearch_graphPermissionUnavailable": {
+    "message": "Notes graph is unavailable for this account. Ask an administrator for access."
+  },
+  "notesSearch_inboxHeaderLabelWithView": {
+    "message": "Inbox · {{view}}"
+  },
+  "notesSearch_moodboardRemoveNoteError": {
+    "message": "Could not remove the note from this collection."
+  },
+  "notesSearch_moodboardRulesUpdateError": {
+    "message": "Could not update collection rules."
+  },
+  "notesSearch_notebookMigrateError": {
+    "message": "Could not create a collection from this saved filter."
   }
 }

@@ -138,7 +138,7 @@ describe.each(["Quick Chat", "Page Help"])("%s workspace tutorial lookup", (laun
     expect(dialog.queryByText(hidden, { exact: true })).not.toBeInTheDocument()
 
     if (search === workspaceSearch) {
-      const start = dialog.getByRole("button", { name: "Start", exact: true })
+      const start = dialog.getByRole("button", { name: "Start" })
       start.focus()
       fireEvent.click(start)
       const intent = useTutorialStore.getState().activeRun?.focusReturn
@@ -580,6 +580,11 @@ const exitTour = async (opener: HTMLElement) => {
   await waitFor(() => expect(opener).toHaveFocus())
 }
 
+it("uses the larger touch target for the floating Quick Chat launcher", () => {
+  render(<QuickChatHelperButton variant="floating" showToggle={false} />)
+  expect(screen.getByTestId("quick-chat-helper-open-button")).toHaveClass("size-11")
+})
+
 it("warm actual Quick Helper transfers its original opener through removal and real Joyride Skip", async () => {
   render(
     <MemoryRouter initialEntries={["/chat"]}>
@@ -594,6 +599,7 @@ it("warm actual Quick Helper transfers its original opener through removal and r
   )
   geometry(screen.getByRole("button", { name: "Model target" }))
   const opener = screen.getByTestId("quick-chat-helper-open-button")
+  expect(opener).toHaveClass("size-10", "[@media(pointer:coarse)]:min-h-11")
   opener.focus()
   fireEvent.click(opener)
   const warm = await screen.findByRole("dialog")

@@ -64,7 +64,7 @@ const NotesGraphNotePreview: React.FC<NotesGraphNotePreviewProps> = ({
       {onOpenInEditor ? (
         <button
           type="button"
-          className="mt-2 min-h-9 border border-border bg-surface px-3 text-sm text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+          className="mt-2 min-h-10 max-w-full rounded-lg border border-border bg-surface px-3 text-body text-text [overflow-wrap:anywhere] [@media(pointer:coarse)]:min-h-11 hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
           onClick={() => onOpenInEditor(preview.noteId)}>
           {t("option:notesSearch.graphOpenInEditor", {
             defaultValue: "Open in editor"

@@ -209,7 +209,7 @@ export const QAQuickSettings: React.FC<QAQuickSettingsProps> = ({
       </div>
       <div className="grid grid-cols-1 gap-2 md:grid-cols-[11rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wide text-text-muted">
+          <span className="text-label uppercase tracking-wide text-text-muted">
             {t("sidepanel:qaSearch.answerProvider", "Answer provider")}
           </span>
           <Select
@@ -229,7 +229,7 @@ export const QAQuickSettings: React.FC<QAQuickSettingsProps> = ({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] uppercase tracking-wide text-text-muted">
+          <span className="text-label uppercase tracking-wide text-text-muted">
             {t("sidepanel:qaSearch.answerModel", "Answer model")}
           </span>
           <AutoComplete

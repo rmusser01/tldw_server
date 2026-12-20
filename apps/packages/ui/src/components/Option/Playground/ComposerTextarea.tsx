@@ -5,9 +5,9 @@ import {
   type SlashCommandItem
 } from "@/components/Sidepanel/Chat/SlashCommandMenu"
 import { MentionsDropdown, type TabMentionGroup } from "./MentionsDropdown"
-import { useComposerCombobox } from "@/hooks/useComposerCombobox"
+import { handleSuggestionKey, isComposerComposing, leftSuggestionArea, useComposerCombobox, useSuggestionSelection } from "@/hooks/useComposerCombobox"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
-import type { MentionPosition, TabInfo } from "@/hooks/useTabMentions"
+import type { MentionPosition, TabInfo, TabNotice } from "@/hooks/useTabMentions"
 import { useNoteMentions } from "./hooks/useNoteMentions"
 import { AttachedNoteChips, NoteMentionMenu } from "./NoteMentionMenu"
 
@@ -39,6 +39,7 @@ export type ComposerTextareaProps = {
   showSlashMenu: boolean
   slashCommands: SlashCommandItem[]
   slashActiveIndex: number
+  onSlashDismiss: () => void
   onSlashSelect: (cmd: SlashCommandItem) => void
   onSlashActiveIndexChange: (idx: number) => void
   slashEmptyLabel: string
@@ -49,7 +50,7 @@ export type ComposerTextareaProps = {
   onMentionSelect: (tab: TabInfo) => void
   onMentionsClose: () => void
   onMentionRefetch: () => Promise<void>
-  onMentionsOpen: () => Promise<void>
+  tabNotice?: TabNotice
   // Draft
   draftSaved: boolean
   /** Replaces the draft. Turns on the note picker: "@" on the web, /note everywhere (decision [4]). */
@@ -96,6 +97,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   showSlashMenu,
   slashCommands,
   slashActiveIndex,
+  onSlashDismiss,
   onSlashSelect,
   onSlashActiveIndexChange,
   slashEmptyLabel,
@@ -105,11 +107,12 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   onMentionSelect,
   onMentionsClose,
   onMentionRefetch,
-  onMentionsOpen,
+  tabNotice,
   draftSaved,
   onSetMessage
 }: ComposerTextareaProps) {
   const { t } = useTranslation(["sidepanel"])
+  const composing = React.useRef(false)
   // The slash menu is the textarea's listbox (AX-12).
   const slashCombobox = useComposerCombobox({
     open: showSlashMenu,
@@ -122,7 +125,7 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
     textareaRef,
     onSetMessage,
     // A collapsed paste shows other text than the draft, so the caret can't be mapped.
-    enabled: Boolean(capabilities?.hasNotes) && !isCollapsed && displayValue === value
+    enabled: Boolean(capabilities?.hasNotes) && !showSlashMenu && !isCollapsed && displayValue === value
   })
   const noteCombobox = useComposerCombobox({
     open: noteMentions.open,
@@ -135,16 +138,15 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
     () => groupedTabs.flatMap((group) => group.items),
     [groupedTabs]
   )
-  const [selectedTabIndex, setSelectedTabIndex] = React.useState(0)
-  const tabActiveIndex = selectedTabIndex < orderedTabs.length ? selectedTabIndex : 0
+  const [tabActiveIndex, setSelectedTabIndex] = useSuggestionSelection(
+    orderedTabs, tabMentionsOpen ? `${mentionPosition?.start}:${mentionPosition?.query}` : null,
+    { loading: tabNotice?.loading }
+  )
   const tabCombobox = useComposerCombobox({
     open: tabMentionsOpen,
     count: orderedTabs.length,
     activeIndex: tabActiveIndex
   })
-  React.useEffect(() => {
-    setSelectedTabIndex(0)
-  }, [tabMentionsOpen, orderedTabs])
 
   const closeTabMentions = () => {
     onMentionsClose()
@@ -154,37 +156,22 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
   const handleTabMentionKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (
       !tabMentionsOpen ||
-      event.nativeEvent.isComposing ||
-      event.keyCode === 229 ||
       event.shiftKey ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey
     ) return false
 
-    switch (event.key) {
-      case "ArrowDown":
-      case "ArrowUp": {
-        const count = orderedTabs.length
-        if (count === 0) return false
-        event.preventDefault()
-        const direction = event.key === "ArrowDown" ? 1 : -1
-        setSelectedTabIndex((tabActiveIndex + direction + count) % count)
-        return true
-      }
-      case "Enter": {
-        event.preventDefault()
-        const tab = orderedTabs[tabActiveIndex]
-        if (tab) onMentionSelect(tab)
-        return true
-      }
-      case "Escape":
-        event.preventDefault()
-        closeTabMentions()
-        return true
-      default:
-        return false
+    // Tab reaches Refresh and Close. A pending mention must not submit the draft.
+    if (event.key === "Tab") return false
+    if (event.key === "Enter" && !orderedTabs.length) {
+      event.preventDefault()
+      return true
     }
+    return handleSuggestionKey(event, {
+      items: orderedTabs, activeIndex: tabActiveIndex, setActiveIndex: setSelectedTabIndex,
+      select: onMentionSelect, dismiss: closeTabMentions
+    })
   }
 
   const suggestionInputProps = noteMentions.open
@@ -200,7 +187,12 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
 
   // A little tighter in short viewports (AX-04): the row must fit the dock.
   return (
-    <div className="relative min-w-0 px-1 pb-2 pt-1 [@media(max-height:500px)]:pb-1">
+    <div
+      className="relative min-w-0 px-1 pb-2 pt-1 [@media(max-height:500px)]:pb-1"
+      onBlur={event => {
+        // Tab can move through Refresh and Close before leaving the picker.
+        if (tabMentionsOpen && leftSuggestionArea(event)) onMentionsClose()
+      }}>
       <SlashCommandMenu
         open={showSlashMenu}
         commands={slashCommands}
@@ -224,12 +216,22 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
       <textarea
         id="textarea-message"
         data-testid="chat-input"
-        onCompositionStart={onCompositionStart}
-        onCompositionEnd={onCompositionEnd}
+        onCompositionStart={() => {
+          composing.current = true
+          noteMentions.cancelPick()
+          onCompositionStart()
+        }}
+        onCompositionEnd={() => {
+          composing.current = false
+          onCompositionEnd()
+        }}
         onMouseDown={onMouseDown}
         onMouseUp={onMouseUp}
         onKeyDown={(e) => {
           try {
+            // The picker runs before the form, and some IME keys lack a native flag.
+            if (composing.current || e.defaultPrevented) return
+            if (isComposerComposing(e)) return onKeyDown(e)
             if (noteMentions.handleKeyDown(e)) return
             if (handleTabMentionKeyDown(e)) return
             onKeyDown(e)
@@ -266,7 +268,9 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
           noteMentions.syncCaret()
         }}
         onBlur={(event) => {
+          composing.current = false
           formInputProps.onBlur?.(event)
+          if (showSlashMenu && leftSuggestionArea(event)) onSlashDismiss()
           noteMentions.clearCaret()
         }}
       />
@@ -281,12 +285,12 @@ export const ComposerTextarea = React.memo(function ComposerTextarea({
         onActiveIndexChange={setSelectedTabIndex}
         onClose={closeTabMentions}
         refetchTabs={onMentionRefetch}
-        onMentionsOpen={onMentionsOpen}
+        tabNotice={tabNotice}
       />
       {/* Draft saved indicator */}
       {draftSaved && (
         <span
-          className="absolute bottom-1 right-2 text-label text-text-muted transition-opacity pointer-events-none"
+          className="absolute bottom-1 right-2 text-caption text-text-muted transition-opacity pointer-events-none"
           role="status"
           aria-live="polite"
         >

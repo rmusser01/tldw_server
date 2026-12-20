@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -70,7 +71,7 @@ const renderView = (element: React.ReactElement) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }); clients.push(client)
   const wrap = (ui: React.ReactElement) => <I18nextProvider i18n={translations}><ConfigProvider theme={{ token: { motion: false } }}>
     <QueryClientProvider client={client}>{ui}</QueryClientProvider></ConfigProvider></I18nextProvider>
-  const view = render(wrap(element))
+  const view = render(wrap(element), { wrapper: LiveAnnouncer })
   return { ...view, rerender: (ui: React.ReactElement) => view.rerender(wrap(ui)) }
 }
 const list = (account: ReturnType<typeof owner>, extra: Record<string, unknown> = {}) =>
@@ -167,6 +168,7 @@ describe("actual Folders discovery retains its verified account and view", () =>
     await waitFor(() => expect(message.error).toHaveBeenCalledWith(
       "Could not open this chat. Your account does not have permission for this action."
     ))
+    expect(screen.getByTestId("live-announcer-assertive")).toHaveTextContent("Could not open this chat. Your account does not have permission for this action.")
     expect(io.select).not.toHaveBeenCalled()
     expect(accepted).not.toHaveBeenCalled()
     expect(row).toBeVisible()
@@ -366,16 +368,16 @@ describe("actual Folders discovery retains its verified account and view", () =>
   it("partial title failure keeps folder links readable and explicit Retry usable", async () => {
     io.getChat.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503 }))
     renderView(list(owner()))
-    expect(await screen.findByText("Some conversation details are unavailable. Folder links remain visible.")).toBeVisible()
-    expect(screen.getByText("Adventure")).toBeVisible(); expect(screen.getByText("Conversation owned-chat")).toBeVisible()
+    expect(await screen.findByText("Some chat details are unavailable. Folder links remain visible.")).toBeVisible()
+    expect(screen.getByText("Adventure")).toBeVisible(); expect(screen.getByText("Chat owned-chat")).toBeVisible()
     await userEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(await screen.findByText("Owned chat")).toBeVisible(); expect(io.getChat).toHaveBeenCalledTimes(2)
   })
   it("foreign workspace metadata is unavailable rather than accepted global selection", async () => {
     io.getChat.mockResolvedValue({ ...chat(), title: "Foreign workspace", scope_type: "workspace", workspace_id: "private-workspace" })
     const accepted = vi.fn(); renderView(list(owner(), { onConversationSelected: accepted }))
-    const target = await screen.findByText("Conversation owned-chat")
-    await waitFor(() => expect(screen.getByText("Some conversation details are unavailable. Folder links remain visible.")).toBeVisible())
+    const target = await screen.findByText("Chat owned-chat")
+    await waitFor(() => expect(screen.getByText("Some chat details are unavailable. Folder links remain visible.")).toBeVisible())
     await userEvent.click(target)
     await waitFor(() => expect(message.error).toHaveBeenCalledTimes(1))
     expect(screen.queryByText("Foreign workspace")).not.toBeInTheDocument(); expect(io.select).not.toHaveBeenCalled(); expect(accepted).not.toHaveBeenCalled()
@@ -403,6 +405,7 @@ describe("actual Folders discovery retains its verified account and view", () =>
     renderView(list(account)); const input = await openCreate(user)
     await user.type(input, "Quest"); await user.click(screen.getByRole("button", { name: "Create" }))
     await waitFor(() => expect(message.success).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent("Folder created successfully")
     expect(api.createFolder).toHaveBeenCalledWith("Quest", undefined, expect.objectContaining({ requestScope: account.requestScope }))
     expect(io.modalOpen).toBe(false); expect(useFolderStore.getState().folders.some(folder => folder.name === "Quest")).toBe(true)
   })

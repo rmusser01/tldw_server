@@ -174,7 +174,7 @@ vi.mock("@tanstack/react-query", () => ({
   })
 }))
 
-vi.mock("antd", () => {
+vi.mock("antd", async (importOriginal) => {
   const InputComponent = ({
     value,
     onChange,
@@ -282,6 +282,7 @@ vi.mock("antd", () => {
   ModalComponent.confirm = vi.fn()
 
   return {
+    ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
     Checkbox: ({ children }: { children: React.ReactNode }) => <label>{children}</label>,
     Dropdown: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     Input: InputComponent,
@@ -927,12 +928,42 @@ describe("PlaygroundForm pinned fallback", () => {
     )
 
     expect(screen.getByTestId("pinned-research-fallback-card")).toBeInTheDocument()
-    expect(screen.getByTestId("pinned-research-history-block")).toBeInTheDocument()
+    const history = screen.getByTestId("pinned-research-history-block")
+    expect(history).toHaveClass("text-caption", "[overflow-wrap:anywhere]")
+    expect(within(history).getByText("History 1")).not.toHaveClass("truncate")
+    expect(within(history).getByText("Battery recycling supply chain")).toHaveClass("text-caption")
     expect(
       within(screen.getByTestId("pinned-research-fallback-card")).getByText(
         "This thread keeps this research as its default context."
       )
     ).toBeInTheDocument()
+  })
+
+  it("shows a single confirmation where the user opened a shared research run", async () => {
+    const user = userEvent.setup()
+    const prepare = vi.fn()
+    const run = buildAttachedResearchContext()
+    render(
+      <PlaygroundForm
+        droppedFiles={[]}
+        attachedResearchContextPinned={run}
+        attachedResearchContextHistory={[run]}
+        onPrepareResearchFollowUp={prepare}
+      />
+    )
+
+    const pinned = within(screen.getByTestId("pinned-research-fallback-card"))
+    const history = within(screen.getByTestId("pinned-research-history-block"))
+    await user.click(pinned.getByRole("button", { name: "Follow up" }))
+    expect(history.queryByText("Prepare follow-up?")).toBeNull()
+    await user.click(pinned.getByRole("button", { name: "Cancel" }))
+    expect(prepare).not.toHaveBeenCalled()
+
+    await user.click(history.getByRole("button", { name: "Follow up" }))
+    expect(pinned.queryByText("Prepare follow-up?")).toBeNull()
+    await user.click(history.getByRole("button", { name: "Prepare follow-up" }))
+    expect(prepare).toHaveBeenCalledExactlyOnceWith({ run_id: run.run_id, query: run.query })
+    expect(screen.queryByText("Prepare follow-up?")).toBeNull()
   })
 
   it("restores and unpins from the pinned-only fallback card", async () => {
@@ -950,7 +981,10 @@ describe("PlaygroundForm pinned fallback", () => {
     )
 
     const card = screen.getByTestId("pinned-research-fallback-card")
-    await user.click(within(card).getByRole("button", { name: "Use now" }))
+    const restore = within(card).getByRole("button", { name: "Use now" })
+    expect(restore).toHaveClass("text-control", "min-h-7", "rounded-lg")
+    restore.focus()
+    await user.keyboard("{Enter}")
     await user.click(within(card).getByRole("button", { name: "Unpin" }))
 
     expect(onRestorePinnedResearchContext).toHaveBeenCalledTimes(1)

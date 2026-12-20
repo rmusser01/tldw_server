@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react"
 import { message } from "antd"
+import { flushSync } from "react-dom"
+import { ChatTranscriptNavigation } from "@/components/Common/ChatTranscriptNavigation"
 import { MessageSquare, Library, Info } from "lucide-react"
 import type {
   EffectiveWorkspaceAssistantDefault,
@@ -109,11 +111,13 @@ export const ChatWorkspaceConsole = ({
     title: source.title
   }))
 
-  return (
-    <div
-      data-testid="chat-workspace-console"
-      className="flex h-full min-h-0 w-full flex-col overflow-hidden border border-border bg-bg text-text [overflow-wrap:anywhere]"
-    >
+  const revealChat = () => {
+    // The skip link focuses the log synchronously. A hidden pane cannot take focus.
+    if (activePane !== "chat") flushSync(() => setActivePane("chat"))
+  }
+
+  const panels = (
+    <>
       {messageContext}
       <nav
         aria-label="Workspace panels"
@@ -130,7 +134,7 @@ export const ChatWorkspaceConsole = ({
             aria-pressed={activePane === id}
             aria-controls={`${paneId}-${id}`}
             onClick={() => setActivePane(id)}
-            className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus aria-pressed:bg-surface aria-pressed:font-semibold"
+            className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg px-1 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus aria-pressed:bg-surface aria-pressed:font-semibold"
           >
             <Icon size={16} className="shrink-0" aria-hidden="true" />
             {label}
@@ -221,6 +225,17 @@ export const ChatWorkspaceConsole = ({
         source={captureUnavailable ? null : browsedSource}
         onClose={onCloseBrowseSource ?? (() => undefined)}
       />
+    </>
+  )
+
+  return (
+    <div
+      data-testid="chat-workspace-console"
+      className="relative flex h-full min-h-0 w-full flex-col overflow-hidden border border-border bg-bg text-text [overflow-wrap:anywhere]"
+    >
+      <ChatTranscriptNavigation onSkip={revealChat}>
+        {panels}
+      </ChatTranscriptNavigation>
     </div>
   )
 }

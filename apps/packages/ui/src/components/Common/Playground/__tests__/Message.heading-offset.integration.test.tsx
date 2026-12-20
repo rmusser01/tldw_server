@@ -38,6 +38,53 @@ describe.each(["safe_markdown", "st_compat"] as const)("Transcript heading propa
     settings.set("chatRichTextMode", mode)
   })
 
+  it("keeps user and assistant Markdown sizes independent", async () => {
+    settings.set("useMarkdownForUserMessage", true)
+    settings.set("chatShowCharacterPortraits", false)
+    settings.set("chatUserTextSize", "lg")
+    settings.set("chatAssistantTextSize", "sm")
+    render(
+      <App>
+        <PlaygroundMessage {...messageProps} isBot={false} role="user" name="You"
+          message="**Question**" totalMessages={2} />
+        <PlaygroundMessage {...messageProps} message="**Reply**" currentMessageIndex={1} totalMessages={2} />
+      </App>
+    )
+    await act(async () => { await import("../../Markdown") })
+    const question = await screen.findByText("Question", { selector: "strong" })
+    const reply = await screen.findByText("Reply", { selector: "strong" })
+    expect(question.closest(".prose")).toHaveClass("text-xl")
+    expect(reply.closest(".prose")).toHaveClass("text-body")
+    expect(reply.closest(".prose")).not.toHaveClass("text-message")
+  })
+
+  it("keeps Workspace turn headings between the panel title and the authored outline", async () => {
+    settings.set("chatShowCharacterPortraits", false)
+    settings.set("useMarkdownForUserMessage", true)
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <App>
+          <h2>Workspace chat</h2>
+          <PlaygroundMessage {...messageProps} dynamicUISurface="workspace" headingOffset={1}
+            isBot={false} role="user" name="You" message="# Prompt" totalMessages={2} />
+          <PlaygroundMessage {...messageProps} dynamicUISurface="workspace" headingOffset={1}
+            hideEditAndRegenerate currentMessageIndex={1} totalMessages={2}
+            generationInfo={{ model: "tldw:example" }}
+            message={"## Answer\n\n#### Detail"} />
+        </App>
+      </ConfigProvider>
+    )
+    await act(async () => { await import("../../Markdown") })
+    expect(await screen.findByRole("heading", { level: 4, name: "Answer" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 4, name: "Prompt" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 5, name: "Detail" })).toBeVisible()
+    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(2)
+    for (const article of screen.getAllByTestId("chat-message")) {
+      expect(article).toHaveAttribute("tabindex", "-1")
+      expect(article).toHaveAttribute("data-transcript-message")
+    }
+  })
+
   for (const component of ["Message", "MessageContent"] as const) {
     const view = async (message: string, headingOffset?: number, greeting = false) => {
       render(

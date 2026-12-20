@@ -40,11 +40,11 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: { getLlmProviders: vi.fn(async () => ({ providers: {} })) }
 }))
 
-const renderPanel = () => {
+const renderPanel = (onOpenFullSettings?: () => void) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <ModelParamsPanel selectedModel="openai/gpt-4o" />
+      <ModelParamsPanel selectedModel="openai/gpt-4o" onOpenFullSettings={onOpenFullSettings} />
     </QueryClientProvider>
   )
   fireEvent.click(screen.getByRole("button", { name: "Model Parameters" }))
@@ -61,6 +61,15 @@ describe("ModelParamsPanel inherited defaults (XS-16)", () => {
     modelDefaults.value = {}
     useStoreChatModelSettings.getState().reset()
     useUiModeStore.setState({ mode: "pro" })
+  })
+
+  it("uses the theme hover color on the full settings action", () => {
+    const openSettings = vi.fn()
+    const panel = renderPanel(openSettings)
+    const more = within(panel).getByRole("button", { name: "More settings..." })
+    expect(more).toHaveClass("hover:text-text")
+    fireEvent.click(more)
+    expect(openSettings).toHaveBeenCalledOnce()
   })
 
   it.each([
@@ -141,14 +150,14 @@ describe("ModelParamsPanel inherited defaults (XS-16)", () => {
     ).toBeInTheDocument()
   })
 
-  it("gives the reset control at least a 24px target (WCAG 2.5.8)", () => {
+  it("gives the reset control a 28px compact target (WCAG 2.5.8)", () => {
     useStoreChatModelSettings.getState().updateSetting("temperature", 1.2)
     const panel = renderPanel()
     const reset = within(field(panel, "Temperature")).getByRole("button", {
       name: "Reset Temperature to default"
     })
-    // jsdom has no layout, so check the Tailwind size classes (6 = 24px).
-    expect(reset).toHaveClass("h-6", "w-6")
+    // jsdom has no layout, so check the Tailwind size classes (7 = 28px).
+    expect(reset).toHaveClass("size-7", "shrink-0")
   })
 
   it("clears Top K back to the provider default instead of inventing 40", () => {

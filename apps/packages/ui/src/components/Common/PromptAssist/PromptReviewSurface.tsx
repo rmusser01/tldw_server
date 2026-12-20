@@ -215,7 +215,7 @@ export function PromptReviewSurface({
                 "common:promptAssist.candidateLabel",
                 "Improved prompt candidate"
               )}
-              className="min-h-56 w-full resize-y rounded-md border border-border bg-bg p-3 text-sm leading-6"
+              className="min-h-56 w-full resize-y rounded-lg border border-border bg-bg p-3 text-sm leading-6"
               readOnly={isInspection}
               value={editedCandidate}
               onChange={(event) => {

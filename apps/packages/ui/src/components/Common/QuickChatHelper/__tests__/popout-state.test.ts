@@ -57,6 +57,25 @@ describe("quick chat popout state", () => {
     expect(parsed?.messages).toHaveLength(1)
   })
 
+  it("preserves the original model independently of the current selection", () => {
+    const message = { id: "1", role: "assistant", content: "Answer", timestamp: 1 }
+    const transfer = (model: unknown) => parseQuickChatPopoutState({
+      messages: [{ ...message, model }],
+      modelOverride: "other-model",
+      ownerId: "Alice"
+    }, "Alice")
+    expect(transfer("original")?.messages[0].model).toBe("original")
+    expect(transfer(null)?.messages[0].model).toBeNull()
+    expect(transfer({})).toBeNull()
+  })
+
+  it("rejects malformed recovery content in transferred messages", () => {
+    expect(parseQuickChatPopoutState({
+      messages: [{ id: "1", role: "assistant", content: "", timestamp: 1, failure: {} }],
+      ownerId: "Alice"
+    }, "Alice")).toBeNull()
+  })
+
   it("rejects invalid popout state payloads", () => {
     const parsed = parseQuickChatPopoutState(
       {

@@ -18,7 +18,7 @@ type Props = {
 }
 
 const baseButton =
-  "inline-flex items-center justify-center rounded-full border transition-colors"
+  "inline-flex items-center justify-center rounded-lg border transition-colors"
 
 const getThumbClass = (active: boolean, kind: "up" | "down") => {
   if (active) {

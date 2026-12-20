@@ -467,7 +467,7 @@ describe("Playground modal footers design-system migration", () => {
     )
 
     expect(
-      screen.getByText(/Set a chat-level context window override/)
+      screen.getByText(/Set the token limit for this chat/)
     ).toHaveClass("text-body")
     expect(
       screen.getByText("Effective context window: 4096 tokens").parentElement

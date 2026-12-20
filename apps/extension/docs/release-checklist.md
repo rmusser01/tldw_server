@@ -29,6 +29,7 @@ Use this checklist before cutting a new extension release.
 - Smoke-test core flows in Chrome, Firefox, and Edge:
   - Options / Settings screens.
   - Sidepanel chat and tools UI (including tool call log & approval banner).
+  - Run the [Chat screen reader smoke test](../../../Docs/Development/Chat_Screen_Reader_Smoke.md) in the side panel and record the speech and focus results.
   - OCR/TTS, media review, and RAG/knowledge features.
   - Command palette shortcuts and labels in multiple locales.
 - Confirm no obvious layout or localization regressions in non-English languages.

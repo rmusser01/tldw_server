@@ -2,7 +2,7 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
 import { Tooltip } from "antd"
-import { Star } from "lucide-react"
+import { usePickerFavoriteButton } from "./usePickerFavoriteButton"
 import { getProviderDisplayName } from "@/utils/provider-registry"
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { useStoreChatModelSettings } from "@/store/model"
@@ -67,12 +67,7 @@ export function useModelSelector({
   const scopedApiProvider = useStoreChatModelSettings(state => state.activeSettingsScope ? state.scopedSettingsByModelKey?.[state.activeSettingsScope]?.apiProvider : undefined)
 
   const [modelDropdownOpen, setModelDropdownOpen] = React.useState(false)
-  const favoriteFocusRef = React.useRef<{
-    key: string
-    button: HTMLButtonElement
-    menu: HTMLElement
-  } | null>(null)
-  React.useEffect(() => () => { favoriteFocusRef.current = null }, [modelDropdownOpen])
+  const renderFavorite = usePickerFavoriteButton(modelDropdownOpen)
   const [modelSearchQuery, setModelSearchQuery] = React.useState("")
   const [favoriteModels, setFavoriteModels, favoriteModelsMeta] = useStorage<string[]>(
     "favoriteChatModels",
@@ -573,7 +568,7 @@ export function useModelSelector({
             styles={{ root: { maxWidth: 280 } }}
           >
             <div
-              className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
+              className="flex min-w-0 flex-wrap items-center gap-2 text-body"
               data-testid="model-selector-option"
               data-model-key={modelKey}
               data-model-id={modelId}
@@ -582,13 +577,13 @@ export function useModelSelector({
               <ProviderIcons provider={providerRaw} className="h-3 w-3 text-text-subtle" />
               <span className="min-w-0 flex-1 basis-40 truncate" title={modelLabel}>{modelLabel}</span>
               {providerName ? (
-                <span className="min-w-0 max-w-[8rem] shrink truncate text-[11px] text-text-muted" title={providerName}>
+                <span className="min-w-0 max-w-[8rem] shrink truncate text-caption text-text-muted" title={providerName}>
                   {providerName}
                 </span>
               ) : null}
               {notSetUp ? (
                 <span
-                  className="rounded-full border border-border px-1.5 py-0.5 text-[10px] text-text-muted"
+                  className="rounded-full border border-border px-1.5 py-0.5 max-w-xs text-caption whitespace-normal [overflow-wrap:anywhere] text-text-muted"
                   title={t(
                     "playground:composer.modelNotSetUpTitle",
                     "This model's provider is not set up on your server yet."
@@ -598,50 +593,21 @@ export function useModelSelector({
                 </span>
               ) : null}
               {isRecommended && (
-                <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+                <span className="rounded-full bg-primary/10 px-1.5 py-0.5 max-w-xs text-caption whitespace-normal [overflow-wrap:anywhere] text-primary">
                   {t("playground:composer.recommended", "Recommended")}
                 </span>
               )}
               {capabilityBadges.slice(0, 5).map(cap => (
-                <span key={cap} className="rounded bg-surface2 px-1 py-0.5 text-[9px] text-text-muted">
+                <span key={cap} className="rounded bg-surface2 px-1 py-0.5 max-w-xs text-caption whitespace-normal [overflow-wrap:anywhere] text-text-muted">
                   {cap}
                 </span>
               ))}
-              <button
-                type="button"
-                ref={(button) => {
-                  const pending = favoriteFocusRef.current
-                  if (!button || !pending || pending.key !== modelKey || button === pending.button) return
-                  favoriteFocusRef.current = null
-                  if (modelDropdownOpen && pending.menu.isConnected && pending.menu.contains(button) &&
-                    (document.activeElement === document.body || document.activeElement === pending.button)) button.focus()
-                }}
-                className="shrink-0 rounded p-0.5 text-text-subtle transition hover:bg-surface2"
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape") event.stopPropagation()
-                }}
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                }}
-                onClick={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  const button = event.currentTarget
-                  const menu = button.closest<HTMLElement>('[role="menu"]')
-                  favoriteFocusRef.current = document.activeElement === button && menu
-                    ? { key: modelKey, button, menu } : null
-                  toggleFavoriteModel(model)
-                }}
-                aria-label={favoriteTitle}
-                title={favoriteTitle}
-              >
-                <Star
-                  className={`h-3.5 w-3.5 ${
-                    isFavorite ? "fill-warn text-warn" : "text-text-subtle"
-                  }`}
-                />
-              </button>
+              {renderFavorite({
+                itemKey: modelKey,
+                title: favoriteTitle,
+                isFavorite,
+                onToggle: () => toggleFavoriteModel(model)
+              })}
             </div>
           </Tooltip>
         ),
@@ -745,7 +711,7 @@ export function useModelSelector({
         type: "group" as const,
         key: `group-${key}`,
         label: (
-          <div className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
+          <div className="flex items-center gap-1.5 text-caption font-medium uppercase tracking-wider text-text-muted">
             <ProviderIcons provider={key} className="h-3 w-3" />
             <span>{getProviderDisplayName(key)}</span>
           </div>
@@ -763,7 +729,7 @@ export function useModelSelector({
     modelsError,
     onRetryModels,
     modelSortMode,
-    modelDropdownOpen,
+    renderFavorite,
     navigate,
     normalizedModelUsageByKey,
     recordModelUsage,

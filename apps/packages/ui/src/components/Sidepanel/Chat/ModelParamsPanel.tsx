@@ -451,7 +451,7 @@ const ModelParamsPanelBase: React.FC<ModelParamsPanelProps> = ({
             <button
               type="button"
               onClick={onOpenFullSettings}
-              className="text-xs text-primary hover:text-primary-hover underline"
+              className="text-xs text-primary hover:text-text underline"
               title={t("sidepanel:modelParams.moreSettings", "More settings...")}
             >
               {t("sidepanel:modelParams.moreSettings", "More settings...")}

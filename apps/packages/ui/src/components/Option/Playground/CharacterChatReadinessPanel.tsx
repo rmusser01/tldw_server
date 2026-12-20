@@ -26,7 +26,7 @@ const panelClass =
 const messageClass =
   "flex min-w-0 flex-1 basis-48 items-start gap-2 [overflow-wrap:anywhere]";
 const actionClass =
-  "inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-md border border-warn/40 bg-surface px-2 py-1 text-start text-caption font-medium text-text [overflow-wrap:anywhere] hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+  "inline-flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-lg border border-warn/40 bg-surface px-2 py-1 text-start text-caption font-medium text-text [overflow-wrap:anywhere] hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus";
 
 export const CharacterChatReadinessPanel = ({
   readiness,

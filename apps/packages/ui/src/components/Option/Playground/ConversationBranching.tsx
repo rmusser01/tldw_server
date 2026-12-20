@@ -1,6 +1,7 @@
 import React from "react"
 import { Tooltip, Popover, Modal, Radio } from "antd"
 import { useTranslation } from "react-i18next"
+import { toChatTurnPreview } from "@/utils/plain-text-preview"
 import {
   GitBranch,
   GitFork,
@@ -54,13 +55,9 @@ export const ConversationBranching: React.FC<Props> = ({
 
   const branchableMessages = React.useMemo(() => {
     return messages
-      .map((msg, index) => ({
-        ...msg,
-        index,
-        preview:
-          msg.message.slice(0, 100) + (msg.message.length > 100 ? "..." : "")
-      }))
+      .map((msg, index) => ({ ...msg, index }))
       .filter((msg) => msg.role === "user" || msg.isBot === false)
+      .map((msg) => ({ ...msg, preview: toChatTurnPreview(msg.message, msg.role, 100) }))
   }, [messages])
 
   const handleBranchFromMessage = (index: number) => {
@@ -78,12 +75,12 @@ export const ConversationBranching: React.FC<Props> = ({
   const renderBranchOptions = () => (
     <div className="space-y-3 text-xs">
       <div className="font-medium">
-        {t("playground:branching.title", "Branch Conversation")}
+        {t("playground:branching.title", "Branch chat")}
       </div>
       <p className="text-text-muted">
         {t(
           "playground:branching.description",
-          "Create a new conversation branch from any point in the chat history."
+          "Start a branch from any point in the chat history."
         )}
       </p>
       <div className="space-y-2">
@@ -126,7 +123,7 @@ export const ConversationBranching: React.FC<Props> = ({
         trigger="click"
         placement="bottomRight">
         <Tooltip
-          title={t("playground:branching.title", "Branch Conversation")}
+          title={t("playground:branching.title", "Branch chat")}
           placement="top">
           <button
             type="button"
@@ -143,7 +140,7 @@ export const ConversationBranching: React.FC<Props> = ({
       <Tooltip
         title={t(
           "playground:branching.hint",
-          "Create alternative conversation paths"
+          "Explore other paths in this chat"
         )}
         placement="top">
         <button
@@ -159,7 +156,7 @@ export const ConversationBranching: React.FC<Props> = ({
         title={
           <div className="flex items-center gap-2">
             <GitBranch className="h-5 w-5 text-primary" />
-            {t("playground:branching.modalTitle", "Branch Conversation")}
+            {t("playground:branching.modalTitle", "Branch chat")}
           </div>
         }
         open={branchModalOpen}
@@ -170,7 +167,7 @@ export const ConversationBranching: React.FC<Props> = ({
           <p className="text-sm text-text-muted">
             {t(
               "playground:branching.modalDescription",
-              "Select a message to create a new conversation branch. You can explore alternative responses or take the conversation in a different direction."
+              "Select a message to start a branch. You can explore other replies or take the chat in a different direction."
             )}
           </p>
 
@@ -299,7 +296,7 @@ export const QuickBranchButton: React.FC<QuickBranchButtonProps> = ({
       <button
         type="button"
         onClick={() => onBranch(messageIndex)}
-        className={`rounded p-1 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface2 hover:text-text ${className || ""}`}>
+        className={`rounded-lg p-1 text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface2 hover:text-text ${className || ""}`}>
         <GitFork className="h-3.5 w-3.5" />
       </button>
     </Tooltip>
@@ -332,7 +329,7 @@ export const BranchIndicator: React.FC<BranchIndicatorProps> = ({
       <button
         type="button"
         onClick={onClick}
-        className={`flex items-center gap-1 rounded bg-accent/10 px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
+        className={`flex items-center gap-1 rounded-lg bg-accent/10 px-1.5 py-0.5 text-caption font-medium text-accent hover:bg-accent/20 ${className || ""}`}>
         <GitBranch className="h-3 w-3" />
         {branchCount}
       </button>

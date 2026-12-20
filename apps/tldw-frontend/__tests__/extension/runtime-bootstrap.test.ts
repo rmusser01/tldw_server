@@ -107,6 +107,20 @@ const stubCookieRuntimeFetch = ({
 const navigatorLocksDescriptor = Object.getOwnPropertyDescriptor(window.navigator, "locks")
 
 describe("runtime-bootstrap chrome shim", () => {
+  it("leaves workspace trials unset unless explicitly configured", async () => {
+    setGlobal("chrome", undefined)
+    setGlobal("browser", undefined)
+    localStorage.setItem("ff_workspaceTitle", "true")
+    localStorage.setItem("ff_workspaceNewMenu", "false")
+    await importAndAwaitBootstrap()
+
+    expect(readStoredValue("ff_workspaceTitle")).toBe(true)
+    expect(readStoredValue("ff_workspaceNewMenu")).toBe(false)
+    for (const name of ["ListDensity", "SaveDetails", "FilterChips"]) {
+      expect(localStorage.getItem("ff_workspace" + name)).toBeNull()
+    }
+  })
+
   beforeEach(() => {
     vi.resetModules()
     localStorage.clear()

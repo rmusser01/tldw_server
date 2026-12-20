@@ -73,6 +73,7 @@ describe("ServerChatRow per-chat actions (CS-09)", () => {
     const user = userEvent.setup()
     const { onSelectChat } = renderRow()
     const trigger = screen.getByRole("button", { name: menuName })
+    expect(trigger).toHaveClass("size-10", "[@media(pointer:coarse)]:min-h-11")
     trigger.focus()
     await user.keyboard("{Enter}")
 

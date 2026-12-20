@@ -4,12 +4,12 @@ const feedback = {
   failed: {
     key: "editMessage.failed",
     fallback:
-      "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this conversation to check the saved message before saving again."
+      "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this chat to check the saved message before saving again."
   },
   changed: {
     key: "editMessage.changed",
     fallback:
-      "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this conversation to review the latest version."
+      "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this chat to review the latest version."
   },
   busy: {
     key: "editMessage.busy",
@@ -19,12 +19,12 @@ const feedback = {
   scope: {
     key: "editMessage.scope",
     fallback:
-      "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this conversation."
+      "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this chat."
   },
   unsupported: {
     key: "editMessage.unsupported",
     fallback:
-      "This conversation does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
+      "This chat does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
   },
   payload: {
     key: "editMessage.payload",
@@ -39,22 +39,22 @@ const feedback = {
   retired: {
     key: "editMessage.retired",
     fallback:
-      "The conversation or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
+      "The chat or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
   },
   setup: {
     key: "editMessage.setup",
     fallback:
-      "Your edited text is kept. Review the conversation setup, then try Save & Send again."
+      "Your edited text is kept. Review the chat setup, then try Save & Send again."
   },
   unavailable: {
     key: "editMessage.unavailable",
     fallback:
-      "The saved message is unavailable in this conversation. Your edited text is kept. Copy it, then cancel and reload this conversation to review its current messages."
+      "The saved message is unavailable in this chat. Your edited text is kept. Copy it, then cancel and reload this chat to review its current messages."
   },
   access: {
     key: "editMessage.access",
     fallback:
-      "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this conversation."
+      "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this chat."
   },
   temporary: {
     key: "editMessage.temporary",

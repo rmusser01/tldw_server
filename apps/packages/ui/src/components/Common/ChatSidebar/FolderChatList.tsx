@@ -1,6 +1,7 @@
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import React, { useEffect, useRef, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Empty, Skeleton, message, Modal, Input, Button } from "antd"
+import { Empty, Skeleton, Modal, Input, Button } from "antd"
 import { useQuery } from "@tanstack/react-query"
 import { useShallow } from "zustand/react/shallow"
 import { FolderPlus } from "lucide-react"
@@ -33,6 +34,7 @@ const isGlobalChat = (chat: ServerChatSummary, id: string) =>
 
 export function FolderChatList({ className, onConversationSelected, owner,
   verificationState = "pending", onRetryVerification, readOnly = false }: FolderChatListProps) {
+  const message = useAnnouncingMessage()
   const { t } = useTranslation(["common"])
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
   const checkConnection = useConnectionStore((state) => state.checkOnce)
@@ -167,7 +169,7 @@ export function FolderChatList({ className, onConversationSelected, owner,
     return folderConversationIds.map(id => {
       const title = byId.get(id)?.title
       return { id, title: title ? ((counts.get(title) || 0) > 1 ? `${title} · ${id}` : title)
-        : t("common:chatSidebar.folderConversationFallback", { defaultValue: "Conversation {{id}}", id }) }
+        : t("common:chatSidebar.folderConversationFallback", { defaultValue: "Chat {{id}}", id }) }
     })
   }, [folderConversationIds, currentTitles, t])
 
@@ -258,14 +260,14 @@ export function FolderChatList({ className, onConversationSelected, owner,
           if (!hasFreshSnapshot() || readOnlyNow.current || useStoreMessageOption.getState().temporaryChat) return
           createDialog.current = {}; createRequest.current = null; setIsCreating(false)
           setNewFolderModalOpen(true)
-        }} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-text-subtle hover:bg-surface hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50">
+        }} className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-text-subtle hover:bg-surface hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:opacity-50">
           <FolderPlus className="size-3.5" /><span>{t("common:newFolder")}</span>
         </button>
       </div>
       {readOnly || temporaryChat ? <p className="px-3 pb-2 text-xs text-text-subtle">{t("common:chatSidebar.folderReadOnly", "Temporary chat can preview history. Switch to History to organize it.")}</p> : null}
-      {titleQuery.isFetching ? <p role="status" className="px-3 pb-2 text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesLoading", "Loading conversation details…")}</p> : null}
+      {titleQuery.isFetching ? <p role="status" className="px-3 pb-2 text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesLoading", "Loading chat details…")}</p> : null}
       {titleQuery.isError || (currentTitles && currentTitles.unavailable.length > 0) ? <div className="space-y-2 px-3 pb-3">
-        <p role="status" className="text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesPartial", "Some conversation details are unavailable. Folder links remain visible.")}</p>
+        <p role="status" className="text-xs text-text-subtle">{t("common:chatSidebar.folderTitlesPartial", "Some chat details are unavailable. Folder links remain visible.")}</p>
         <Button size="small" onClick={() => { if (hasFreshSnapshot()) void titleQuery.refetch() }}>{t("common:retry")}</Button>
       </div> : null}
       {folders.some(folder => !folder.deleted) ? <FolderTree operation={operation}

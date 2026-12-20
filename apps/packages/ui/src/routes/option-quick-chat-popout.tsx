@@ -1,23 +1,21 @@
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useState } from "react"
 import { Select, Segmented } from "antd"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useQuickChatStore } from "@/store/quick-chat"
 import { useQuickChat } from "@/hooks/useQuickChat"
-import { QuickChatMessage as QuickChatMessageView } from "@/components/Common/QuickChatHelper/QuickChatMessage"
+import { QuickChatTranscript } from "@/components/Common/QuickChatHelper/QuickChatTranscript"
 import { QuickChatInput } from "@/components/Common/QuickChatHelper/QuickChatInput"
 import { AlertCircle } from "lucide-react"
 import { useChatModelsSelect } from "@/hooks/useChatModelsSelect"
 import { QuickChatGuidesPanel } from "@/components/Common/QuickChatHelper/QuickChatGuidesPanel"
 import { useQuickChatPopoutRestore } from "@/components/Common/QuickChatHelper/popout-state"
-import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 const QuickChatPopout: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const messagesEndRef = useRef<HTMLDivElement>(null)
   const [sourceRouteContext, setSourceRouteContext] = useState<string | null>(null)
   const { assistantMode, setAssistantMode } = useQuickChatStore()
 
@@ -47,13 +45,6 @@ const QuickChatPopout: React.FC = () => {
     setSourceRouteContext(parsedState.sourceRoute)
   })
 
-  // Scroll to bottom when messages change
-  useEffect(() => {
-    if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: smoothScrollBehavior() })
-    }
-  }, [messages])
-
   // Clear messages and cancel any active stream on window close
   useEffect(() => {
     const handleBeforeUnload = () => {
@@ -69,7 +60,7 @@ const QuickChatPopout: React.FC = () => {
   const title = t("option:quickChatHelper.title", "Quick Chat Helper")
   const emptyState = t(
     "option:quickChatHelper.emptyState",
-    "Start a quick side chat to keep your main thread clean."
+    "Ask a question here without adding it to your main chat."
   )
   let notFoundContent: string | undefined
   if (showModelsError) {
@@ -121,7 +112,7 @@ const QuickChatPopout: React.FC = () => {
     <div className="flex flex-col h-screen bg-bg">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-surface">
-        <h1 className="text-lg font-semibold text-text">
+        <h1 className="text-xl [overflow-wrap:anywhere] font-semibold text-text">
           {title}
         </h1>
       </div>
@@ -194,47 +185,32 @@ const QuickChatPopout: React.FC = () => {
           />
         </div>
       ) : (
-        <div
+        <QuickChatTranscript
           className="flex-1 overflow-y-auto px-4 py-3"
-          role="log"
-          aria-live="polite"
-          aria-label={t("common:chatMessages", "Chat messages")}>
-          {messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-text-muted text-center px-4">
-              <p className="text-sm">
-                {docsModeActive
-                  ? t(
-                      "option:quickChatHelper.docsEmptyState",
-                      "Ask what you want to achieve and I will search indexed docs to suggest tools and steps."
-                    )
-                  : emptyState}
-              </p>
-              {!hasModel && !docsModeActive && (
-                <div className="mt-3 flex items-center gap-2 text-warn text-xs">
-                  <AlertCircle className="h-4 w-4" />
-                  <span>
-                    {t(
-                      "option:quickChatHelper.noModelWarning",
-                      "Select a model in the main chat or choose one here."
-                    )}
-                  </span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <>
-              {messages.map((message, index) => (
-                <QuickChatMessageView
-                  key={message.id}
-                  message={message}
-                  isStreaming={isStreaming}
-                  isLast={index === messages.length - 1}
-                />
-              ))}
-              <div ref={messagesEndRef} />
-            </>
-          )}
-        </div>
+          messages={messages}
+          isStreaming={isStreaming}>
+          <div className="flex flex-col items-center justify-center h-full text-text-muted text-center px-4">
+            <p className="text-sm">
+              {docsModeActive
+                ? t(
+                    "option:quickChatHelper.docsEmptyState",
+                    "Ask what you want to achieve and I will search indexed docs to suggest tools and steps."
+                  )
+                : emptyState}
+            </p>
+            {!hasModel && !docsModeActive && (
+              <div className="mt-3 flex items-center gap-2 text-warn text-xs">
+                <AlertCircle className="h-4 w-4" />
+                <span>
+                  {t(
+                    "option:quickChatHelper.noModelWarning",
+                    "Select a model in the main chat or choose one here."
+                  )}
+                </span>
+              </div>
+            )}
+          </div>
+        </QuickChatTranscript>
       )}
 
       {/* Input area */}

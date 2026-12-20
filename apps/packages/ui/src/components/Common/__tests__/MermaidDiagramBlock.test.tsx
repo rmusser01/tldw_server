@@ -131,7 +131,29 @@ describe("MermaidDiagramBlock", () => {
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(source)
     })
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied"))
     expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining("<svg"))
+  })
+
+  it("keeps manual copy available until retry or a different source", async () => {
+    vi.useFakeTimers()
+    try {
+      writeText.mockRejectedValueOnce(new Error("denied"))
+      const { rerender } = render(<MermaidDiagramBlock source={source} />)
+      const button = screen.getByRole("button", { name: "Copy Mermaid source" })
+      button.focus()
+      await act(async () => { fireEvent.click(button) })
+      expect(button).toHaveFocus()
+      act(() => vi.advanceTimersByTime(10000))
+      expect(screen.getByRole("textbox", { name: "Mermaid source" })).toHaveValue(source)
+      await act(async () => { fireEvent.click(button) })
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
+      expect(screen.getByRole("status")).toHaveTextContent("Copied")
+      rerender(<MermaidDiagramBlock source="graph LR;C-->D" />)
+      expect(screen.getByRole("status")).toBeEmptyDOMElement()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("does not show copied state when clipboard API is unavailable", async () => {
@@ -151,6 +173,14 @@ describe("MermaidDiagramBlock", () => {
       await Promise.resolve()
     })
     expect(copyButton.querySelector(".text-success")).not.toBeInTheDocument()
+    const status = await screen.findByRole("status")
+    expect(status).toHaveTextContent("Couldn't copy")
+    expect(status).toHaveTextContent("Ctrl+C")
+    const manual = screen.getByRole("textbox", { name: "Mermaid source" }) as HTMLTextAreaElement
+    expect(manual).toHaveAttribute("readonly")
+    expect(manual).toHaveValue(source)
+    manual.focus()
+    expect([manual.selectionStart, manual.selectionEnd]).toEqual([0, source.length])
   })
 
   it("does not show copied state when clipboard write fails", async () => {
@@ -167,6 +197,14 @@ describe("MermaidDiagramBlock", () => {
       expect(writeText).toHaveBeenCalledWith(source)
     })
     expect(copyButton.querySelector(".text-success")).not.toBeInTheDocument()
+    const status = await screen.findByRole("status")
+    expect(status).toHaveTextContent("Couldn't copy")
+    expect(status).toHaveTextContent("Ctrl+C")
+    const manual = screen.getByRole("textbox", { name: "Mermaid source" }) as HTMLTextAreaElement
+    expect(manual).toHaveAttribute("readonly")
+    expect(manual).toHaveValue(source)
+    manual.focus()
+    expect([manual.selectionStart, manual.selectionEnd]).toEqual([0, source.length])
   })
 
   it("downloads only the generated SVG after render success", async () => {

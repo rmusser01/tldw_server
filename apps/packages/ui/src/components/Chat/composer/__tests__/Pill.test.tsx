@@ -7,12 +7,14 @@ describe("Pill", () => {
     const { container } = render(<Pill>hello</Pill>)
     expect(container.querySelector("span")?.textContent).toBe("hello")
     expect(container.querySelector("button")).toBeNull()
+    expect(container.firstElementChild).toHaveClass("rounded-pill")
   })
 
   it("renders as <button> when onClick is provided (default `as`)", () => {
     const onClick = vi.fn()
     render(<Pill onClick={onClick}>click me</Pill>)
     const btn = screen.getByRole("button", { name: "click me" })
+    expect(btn).toHaveClass("rounded-lg")
     fireEvent.click(btn)
     expect(onClick).toHaveBeenCalledOnce()
   })

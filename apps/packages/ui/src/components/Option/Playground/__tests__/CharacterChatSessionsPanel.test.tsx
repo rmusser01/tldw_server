@@ -138,8 +138,16 @@ describe("CharacterChatSessionsPanel", () => {
       }),
     );
 
+    const region = screen.getByRole("region", { name: "Character chats" });
+    expect(within(region).queryByRole("region")).toBeNull();
+    const toggle = within(region).getByRole("button", { name: "Collapse Character chats" });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(region).queryByRole("list")).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: "Expand Character chats" }));
+
     const currentCharacterList = screen.getByRole("list", {
-      name: "Recent sessions for Mira",
+      name: "Recent chats for Mira",
     });
     expect(
       within(currentCharacterList).getByText("Mira Act I"),
@@ -157,7 +165,7 @@ describe("CharacterChatSessionsPanel", () => {
       }),
     );
     const otherCharactersList = screen.getByRole("list", {
-      name: "Other character sessions",
+      name: "Other character chats",
     });
     expect(
       within(otherCharactersList).getByText("Rook Side Quest"),
@@ -201,7 +209,7 @@ describe("CharacterChatSessionsPanel", () => {
     );
 
     const currentCharacterList = screen.getByRole("list", {
-      name: "Recent sessions for Mira",
+      name: "Recent chats for Mira",
     });
     expect(
       within(currentCharacterList).getByText("Mira Assistant Identity"),
@@ -218,7 +226,7 @@ describe("CharacterChatSessionsPanel", () => {
     expect(screen.queryByText("Garden Helper")).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        "Some sessions in this page could not be verified for this character. Retry to refresh.",
+        "Some chats on this page could not be verified for this character. Retry to refresh.",
       ),
     ).toBeInTheDocument();
   });
@@ -283,10 +291,10 @@ describe("CharacterChatSessionsPanel", () => {
       />,
     );
     expect(
-      screen.getByText("Loading character sessions..."),
+      screen.getByText("Loading character chats..."),
     ).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Loading character sessions...",
+      "Loading character chats...",
     );
 
     historyHookMock.mockReturnValueOnce({
@@ -305,11 +313,11 @@ describe("CharacterChatSessionsPanel", () => {
       />,
     );
     expect(
-      screen.getByText("No conversations with this character yet."),
+      screen.getByText("No chats with this character yet."),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Recent character conversations stay separate from saved setups.",
+        "Recent character chats stay separate from saved setups.",
       ),
     ).toBeInTheDocument();
 
@@ -329,10 +337,10 @@ describe("CharacterChatSessionsPanel", () => {
       />,
     );
     expect(
-      screen.getByText("Unable to refresh character sessions right now."),
+      screen.getByText("Unable to refresh character chats right now."),
     ).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Unable to refresh character sessions right now.",
+      "Unable to refresh character chats right now.",
     );
   });
 
@@ -358,7 +366,7 @@ describe("CharacterChatSessionsPanel", () => {
     );
 
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Showing character sessions from the last successful refresh.",
+      "Showing character chats from the last successful refresh.",
     );
 
     historyHookMock.mockReturnValueOnce({
@@ -378,7 +386,7 @@ describe("CharacterChatSessionsPanel", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Character sessions could not be loaded.",
+      "Character chats could not be loaded.",
     );
   });
 
@@ -434,10 +442,10 @@ describe("CharacterChatSessionsPanel", () => {
     );
 
     expect(
-      screen.getByText("Character sessions could not be loaded."),
+      screen.getByText("Character chats could not be loaded."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 });

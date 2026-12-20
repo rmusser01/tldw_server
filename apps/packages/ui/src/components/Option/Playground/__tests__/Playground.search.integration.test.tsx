@@ -574,7 +574,7 @@ describe("Playground thread search integration", () => {
     const page = render(<Playground />)
     smartScrollState.value.containerRef.current!.append(target)
     fireEvent.keyDown(window, { key: "f", ctrlKey: true })
-    fireEvent.change(screen.getByPlaceholderText("Search messages in this conversation"), { target: { value: "beta" } })
+    fireEvent.change(screen.getByPlaceholderText("Search messages in this chat"), { target: { value: "beta" } })
     await waitFor(() => expect(reveal).toHaveBeenCalledWith(1))
     expect(smartScrollState.value.pauseAutoScroll).toHaveBeenCalled()
     expect(smartScrollState.value.pauseAutoScroll.mock.invocationCallOrder.at(-1)).toBeLessThan(reveal.mock.invocationCallOrder[0])
@@ -598,7 +598,7 @@ describe("Playground thread search integration", () => {
     try {
       smartScrollState.value.containerRef.current!.append(target)
       fireEvent.keyDown(window, { key: "f", ctrlKey: true })
-      fireEvent.change(screen.getByPlaceholderText("Search messages in this conversation"), {target: {value: "beta"}})
+      fireEvent.change(screen.getByPlaceholderText("Search messages in this chat"), {target: {value: "beta"}})
       await waitFor(() => expect(scroll).toHaveBeenCalledWith({block: "center", behavior: count > 100 ? "auto" : "smooth"}))
     } finally {
       page.unmount()
@@ -621,7 +621,7 @@ describe("Playground thread search integration", () => {
     try {
       smartScrollState.value.containerRef.current!.append(target)
       fireEvent.keyDown(window, { key: "f", ctrlKey: true })
-      fireEvent.change(screen.getByPlaceholderText("Search messages in this conversation"), {target: {value: "beta"}})
+      fireEvent.change(screen.getByPlaceholderText("Search messages in this chat"), {target: {value: "beta"}})
       await waitFor(() => expect(scroll).toHaveBeenCalledWith({block: "center", behavior: "auto"}))
     } finally {
       page.unmount()
@@ -643,7 +643,7 @@ describe("Playground thread search integration", () => {
     fireEvent.keyDown(window, { key: "f", ctrlKey: true })
 
     const input = screen.getByPlaceholderText(
-      "Search messages in this conversation"
+      "Search messages in this chat"
     ) as HTMLInputElement
     expect(input).toBeInTheDocument()
 
@@ -673,7 +673,7 @@ describe("Playground thread search integration", () => {
 
       fireEvent.keyDown(trigger, { key: "f", ctrlKey: true })
       const input = screen.getByPlaceholderText(
-        "Search messages in this conversation"
+        "Search messages in this chat"
       )
       await waitFor(() => expect(input).toHaveFocus())
 
@@ -684,7 +684,7 @@ describe("Playground thread search integration", () => {
       }
 
       expect(
-        screen.queryByPlaceholderText("Search messages in this conversation")
+        screen.queryByPlaceholderText("Search messages in this chat")
       ).not.toBeInTheDocument()
       await waitFor(() => expect(trigger).toHaveFocus())
     }
@@ -706,7 +706,7 @@ describe("Playground thread search integration", () => {
     expect(
       screen.queryByTestId("playground-shortcuts-help-panel")
     ).not.toBeInTheDocument()
-    expect(within(dialog).getByText("Search this conversation")).toBeVisible()
+    expect(within(dialog).getByText("Search this chat")).toBeVisible()
     fireEvent.keyDown(dialog, { key: "Escape" })
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
@@ -895,7 +895,7 @@ describe("Playground thread search integration", () => {
       expect(messageOptionState.value.setServerChatId).not.toHaveBeenCalledWith("unqualified-server-id")
       expect(messageOptionState.value.historyId).toBe("history-1")
       expect(messageOptionState.value.serverChatId).toBe("chat-1")
-      expect(screen.getByRole("status", { name: "Fragment review" })).toHaveTextContent("Conversation history")
+      expect(screen.getByRole("status", { name: "Fragment review" })).toHaveTextContent("Chat history")
     } finally {
       window.removeEventListener("tldw:set-composer-message", draftReceived)
       loadLocalConversationMock.mockReset().mockResolvedValue(undefined)

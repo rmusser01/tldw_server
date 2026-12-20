@@ -166,7 +166,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <button
           type="button"
           onClick={onResetToBalanced}
-          className="flex items-center gap-1 px-2 py-1 text-xs text-text-muted hover:text-text transition-colors rounded hover:bg-surface2"
+          className="flex items-center gap-1 px-2 py-1 text-xs text-text-muted hover:text-text transition-colors rounded-lg hover:bg-surface2"
           aria-label={t("sidepanel:rag.resetToDefaults", "Reset to defaults")}
         >
           <RotateCcw className="h-3 w-3" />

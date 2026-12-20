@@ -158,7 +158,7 @@ export const SettingField: React.FC<SettingFieldProps> = React.memo((props) => {
       <div className="flex flex-col gap-1">
         {renderField()}
         {helper && (
-          <span className="text-[11px] text-text-muted ml-10">{helper}</span>
+          <span className="text-caption text-text-muted ml-10">{helper}</span>
         )}
       </div>
     )
@@ -168,7 +168,7 @@ export const SettingField: React.FC<SettingFieldProps> = React.memo((props) => {
     <div className="flex flex-col gap-1">
       <span className="text-xs text-text">{label}</span>
       {renderField()}
-      {helper && <span className="text-[11px] text-text-muted">{helper}</span>}
+      {helper && <span className="text-caption text-text-muted">{helper}</span>}
     </div>
   )
 })

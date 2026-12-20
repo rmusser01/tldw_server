@@ -8,6 +8,9 @@
   "titles_sidepanel": {
     "message": "tldw"
   },
+  "chatTitleUpdated": {
+    "message": "Chat title updated."
+  },
   "dismiss": {
     "message": "Dismiss"
   },
@@ -107,6 +110,15 @@
   "share_form_btn_saving": {
     "message": "Generating Link..."
   },
+  "share_notification_createdAndCopied": {
+    "message": "Share link created and copied to clipboard."
+  },
+  "share_notification_copied": {
+    "message": "Share link copied to clipboard."
+  },
+  "share_notification_revoked": {
+    "message": "Share link revoked."
+  },
   "share_notification_successGenerate": {
     "message": "Link copied to clipboard"
   },
@@ -141,31 +153,31 @@
     "message": "Delete failed"
   },
   "deleteMessage_failed": {
-    "message": "We could not confirm deletion. Reload this conversation to check the saved message before trying again."
+    "message": "We could not confirm deletion. Reload this chat to check the saved message before trying again."
   },
   "deleteMessage_descendants": {
     "message": "This message has replies. Delete those replies first, including any other branches, then try again."
   },
   "deleteMessage_changed": {
-    "message": "The saved message has changed. Reload this conversation and review the latest message before deleting it."
+    "message": "The saved message has changed. Reload this chat and review the latest message before deleting it."
   },
   "deleteMessage_busy": {
     "message": "A reply is still in progress. Wait for it to finish before deleting a saved message."
   },
   "deleteMessage_scope": {
-    "message": "The server or signed-in account changed. Return to the intended server and account, then reload this conversation."
+    "message": "The server or signed-in account changed. Return to the intended server and account, then reload this chat."
   },
   "deleteMessage_unsupported": {
-    "message": "This conversation does not support deleting saved messages from this view yet."
+    "message": "This chat does not support deleting saved messages from this view yet."
   },
   "deleteMessage_sync": {
     "message": "Your sync setup does not support deleting saved messages from this view yet."
   },
   "deleteMessage_unavailable": {
-    "message": "This saved message is unavailable. Reload the conversation to review its current messages."
+    "message": "This saved message is unavailable. Reload the chat to review its current messages."
   },
   "deleteMessage_refreshFailed": {
-    "message": "The message was deleted, but this view or its saved copy could not be refreshed. Reload the conversation before continuing."
+    "message": "The message was deleted, but this view or its saved copy could not be refreshed. Reload the chat before continuing."
   },
   "continue": {
     "message": "Continue Response"
@@ -180,19 +192,19 @@
     "message": "Edit message"
   },
   "editMessage_failed": {
-    "message": "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this conversation to check the saved message before saving again."
+    "message": "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this chat to check the saved message before saving again."
   },
   "editMessage_changed": {
-    "message": "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this conversation to review the latest version."
+    "message": "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this chat to review the latest version."
   },
   "editMessage_busy": {
     "message": "A reply is still in progress. Your edited text is kept. Wait for it to finish, then save your edit."
   },
   "editMessage_scope": {
-    "message": "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this conversation."
+    "message": "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this chat."
   },
   "editMessage_unsupported": {
-    "message": "This conversation does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
+    "message": "This chat does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
   },
   "editMessage_payload": {
     "message": "Only non-empty plain-text messages can be saved here. Your edited text is kept. Copy it before cancelling."
@@ -201,16 +213,16 @@
     "message": "Your sync setup does not support editing saved messages yet. Your edited text is kept. Copy it before cancelling."
   },
   "editMessage_retired": {
-    "message": "The conversation or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
+    "message": "The chat or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
   },
   "editMessage_setup": {
-    "message": "Your edited text is kept. Review the conversation setup, then try Save & Send again."
+    "message": "Your edited text is kept. Review the chat setup, then try Save & Send again."
   },
   "editMessage_unavailable": {
-    "message": "The saved message is unavailable in this conversation. Your edited text is kept. Copy it, then cancel and reload this conversation to review its current messages."
+    "message": "The saved message is unavailable in this chat. Your edited text is kept. Copy it, then cancel and reload this chat to review its current messages."
   },
   "editMessage_access": {
-    "message": "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this conversation."
+    "message": "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this chat."
   },
   "editMessage_copy": {
     "message": "Copy edit"
@@ -342,13 +354,13 @@
     "message": "e.g. 0.7, 1.0"
   },
   "modelSettings_form_numCtx_label": {
-    "message": "Context Window Size (num_ctx)"
+    "message": "Context window size"
   },
   "modelSettings_form_numCtx_placeholder": {
-    "message": "Enter Context Window Size value (default: 2048)"
+    "message": "e.g. 4096"
   },
   "modelSettings_form_numPredict_label": {
-    "message": "Max Tokens (num_predict)"
+    "message": "Maximum reply tokens"
   },
   "modelSettings_form_numPredict_placeholder": {
     "message": "e.g. 2048, 4096"
@@ -432,13 +444,13 @@
     "message": "Enter number of layers to send to GPU(s)"
   },
   "modelSettings_form_systemPrompt_label": {
-    "message": "Conversation System Prompt"
+    "message": "Chat system prompt"
   },
   "modelSettings_form_systemPrompt_placeholder": {
     "message": "Enter System Prompt"
   },
   "modelSettings_form_systemPrompt_help": {
-    "message": "Applies persistently to this conversation and overrides the selected system prompt template until you reset it."
+    "message": "Applies persistently to this chat and overrides the selected system prompt template until you reset it."
   },
   "modelSettings_form_historyMessageLimit_label": {
     "message": "History message limit"
@@ -585,10 +597,10 @@
     "message": "Forked from chat {{chatId}}"
   },
   "serverChatsUnavailableNotConnected": {
-    "message": "Server chats are available once you connect to your tldw server."
+    "message": "Connect to your server to see your chats."
   },
   "serverChatsUnavailableServerError": {
-    "message": "Server chats unavailable right now. Check your server logs or try again."
+    "message": "Could not load server chats."
   },
   "date_pinned": {
     "message": "Pinned"
@@ -636,10 +648,10 @@
     "message": "Delete all older messages"
   },
   "historiesDeleted": {
-    "message": "{{count}} Histories Deleted"
+    "message": "Deleted {{count}} local chats."
   },
   "deleteHistoriesError": {
-    "message": "Error deleting histories"
+    "message": "Could not delete local chat history. Refresh the list and try again."
   },
   "pin": {
     "message": "Pin"
@@ -704,6 +716,72 @@
   "requestError_scopeChanged": {
     "message": "The active server or account changed. Reopen the page and try again."
   },
+  "requestError_macroCancelUnconfirmed": {
+    "message": "Could not confirm the cancellation."
+  },
+  "requestError_reviewMacroRun": {
+    "message": "Check the run details before trying again."
+  },
+  "requestError_lorebookExportFailed": {
+    "message": "Could not export the lorebook log."
+  },
+  "requestError_macroLoadFailed": {
+    "message": "Could not load the macro run."
+  },
+  "requestError_macroBranchFailed": {
+    "message": "This branch did not finish."
+  },
+  "requestError_macroRunFailed": {
+    "message": "The macro did not finish."
+  },
+  "requestError_macroModelRecovery": {
+    "message": "Check the model and provider before trying again."
+  },
+  "requestError_macroTokenRecovery": {
+    "message": "Try again with a shorter input."
+  },
+  "requestError_macroSetupRecovery": {
+    "message": "Check the steps in the macro before trying again."
+  },
+  "requestError_macroCancelRequested": {
+    "message": "Cancellation requested"
+  },
+  "requestError_macroCancelling": {
+    "message": "Requesting cancellation…"
+  },
+  "requestError_macroCancelled": {
+    "message": "Cancelled"
+  },
+  "requestError_macroNotFound": {
+    "message": "This run is no longer available."
+  },
+  "requestError_macroMergeRecovery": {
+    "message": "Review the individual branch results."
+  },
+  "requestError_workspaceScopeFailed": {
+    "message": "Could not verify the server and account."
+  },
+  "requestError_workspaceInterrupted": {
+    "message": "The reply was interrupted. Review the partial reply before trying again."
+  },
+  "requestError_workspaceModelsFailed": {
+    "message": "Could not load models."
+  },
+  "requestError_workspaceReloadModels": {
+    "message": "Reload models"
+  },
+  "requestError_workspaceNoModels": {
+    "message": "No models available."
+  },
+  "requestError_workspaceLoadingModels": {
+    "message": "Loading models"
+  },
+  "requestError_workspaceReviewHistory": {
+    "message": "Review the chat history above before sending."
+  },
+  "requestError_workspaceHistoryLoading": {
+    "message": "Wait for chat history to load before sending."
+  },
   "requestError_chatRequestFailed": {
     "message": "Could not complete the chat request."
   },
@@ -767,6 +845,27 @@
   "requestError_reopenChatForSave": {
     "message": "Reopen this chat and try again."
   },
+  "requestError_fileLimit": {
+    "message": "Choose up to 16 files totaling 32 MiB or less."
+  },
+  "requestError_invalidFile": {
+    "message": "Check each file’s name, type and size. Images must be nonempty and 5 MiB or less."
+  },
+  "requestError_fileMismatch": {
+    "message": "The download did not match the saved file. Reopen the chat and try again."
+  },
+  "requestError_originalsUnsupported": {
+    "message": "This server does not support saving original files in Chat."
+  },
+  "requestError_originalsPrepareFailed": {
+    "message": "Could not prepare the original files."
+  },
+  "requestError_originalsUnconfirmed": {
+    "message": "Could not confirm the files were saved."
+  },
+  "requestError_originalDownloadFailed": {
+    "message": "Could not download the original file."
+  },
   "requestError_reviewChatSave": {
     "message": "Check your chat history before trying again."
   },
@@ -818,6 +917,45 @@
   "requestError_chatDeleteSyncUnavailable": {
     "message": "Permanent deletion is unavailable while chat synchronization is active on this server."
   },
+  "requestError_settingsReviewFailed": {
+    "message": "Couldn't read the previous settings change."
+  },
+  "requestError_settingsReviewChanged": {
+    "message": "The previous change was updated elsewhere. Check the latest settings before reviewing it again."
+  },
+  "requestError_settingsApplyFailed": {
+    "message": "Couldn't confirm the chat changes."
+  },
+  "requestError_settingsRefreshFailed": {
+    "message": "Settings were applied, but the chat could not be refreshed."
+  },
+  "requestError_settingsReload": {
+    "message": "Reload this saved chat before changing its details."
+  },
+  "requestError_settingsLocalMemory": {
+    "message": "This server cannot change per-character memory here. Use a local chat for these edits."
+  },
+  "requestError_settingsConflict": {
+    "message": "This chat changed elsewhere. Cancel and reload before editing."
+  },
+  "requestError_settingsUnconfirmed": {
+    "message": "The server has not confirmed this change."
+  },
+  "requestError_settingsRejected": {
+    "message": "The server rejected the settings change. Check the settings before trying again."
+  },
+  "requestError_settingsUnsupported": {
+    "message": "The server has not confirmed this change. This chat cannot resend these settings. Review the saved setup or start a compatible chat."
+  },
+  "requestError_settingsDeviceFailed": {
+    "message": "Couldn't save the settings on this device. Check browser storage and review the saved settings before trying again."
+  },
+  "requestError_settingsTooLarge": {
+    "message": "These settings are too large. Shorten the text before trying again."
+  },
+  "requestError_settingsDetailsFailed": {
+    "message": "The server did not confirm the chat details. Reload before retrying."
+  },
   "requestError_reviewChatMetadata": {
     "message": "Refresh Chat history and check the saved chat before trying again."
   },
@@ -841,6 +979,15 @@
   },
   "requestError_chatTitleDeviceCopyFailed": {
     "message": "Chat title saved. The copy on this device could not be updated."
+  },
+  "requestError_selectedSourcesEmpty": {
+    "message": "I couldn't find supporting evidence in the selected sources. I did not send this as general chat. Try rephrasing your question or selecting different sources."
+  },
+  "requestError_selectedSourcesFailed": {
+    "message": "I couldn't retrieve evidence from the selected sources. I did not send this as general chat."
+  },
+  "requestError_checkSelectedSources": {
+    "message": "Check that the selected sources are ready, then try again."
   },
   "requestError_reviewShareLinks": {
     "message": "Refresh the share links and check what changed before trying again."
@@ -872,6 +1019,18 @@
   "requestError_reviewChatFolderCreate": {
     "message": "Check the folder list before trying again."
   },
+  "requestError_branchFailed": {
+    "message": "Could not create a branch"
+  },
+  "requestError_branchUnconfirmed": {
+    "message": "Could not confirm the new branch"
+  },
+  "requestError_reviewBranch": {
+    "message": "Check History before creating another branch."
+  },
+  "requestError_unsupportedComparisonBranch": {
+    "message": "This server does not support branching from compared answers."
+  },
   "requestError_checkChatAvailability": {
     "message": "Check whether the chat is still in History."
   },
@@ -895,6 +1054,18 @@
   },
   "requestError_contextSelectionUnconfirmed": {
     "message": "Could not confirm the context changes."
+  },
+  "requestError_personalContextLoadFailed": {
+    "message": "Could not load all Personal Context details."
+  },
+  "requestError_personalContextSettingUnconfirmed": {
+    "message": "Could not confirm the Personal Context setting."
+  },
+  "requestError_personalContextReviewUnconfirmed": {
+    "message": "Could not confirm the proposal review."
+  },
+  "requestError_reviewPersonalContext": {
+    "message": "Check Personal Context before trying again."
   },
   "requestError_reviewContextSelection": {
     "message": "Check the selected options before trying again."
@@ -932,6 +1103,30 @@
   "requestError_chatTagChangesUnconfirmed": {
     "message": "Could not confirm the tag updates."
   },
+  "requestError_noteSaveRejected": {
+    "message": "The server did not accept this note."
+  },
+  "requestError_draftSyncUnconfirmed": {
+    "message": "Could not confirm that this draft synced. Your edits are still on this device."
+  },
+  "requestError_draftSyncPartial": {
+    "message": "Synced {{saved}} of {{total}} offline drafts. The rest are still on this device."
+  },
+  "requestError_draftSourceHistoryUnavailable": {
+    "message": "Source history is unavailable. Try again when the server supports it."
+  },
+  "requestError_noteSaveScopeChanged": {
+    "message": "The active server or account changed. Copy your edits before reopening Notes."
+  },
+  "requestError_reviewNoteContent": {
+    "message": "Check the title and content before trying again."
+  },
+  "requestError_noteContentInvalid": {
+    "message": "Content is invalid. Check the note and try again."
+  },
+  "requestError_noteContentRejected": {
+    "message": "Note content was rejected. Check the note and try again."
+  },
   "requestError_reviewWikilinks": {
     "message": "Check the renamed note and its links before trying again."
   },
@@ -952,6 +1147,15 @@
   },
   "requestError_reloadNoteCollections": {
     "message": "Reload Collections before trying again."
+  },
+  "requestError_reviewTrashMoves": {
+    "message": "Check Notes and Trash before trying again."
+  },
+  "requestError_reviewNoteTags": {
+    "message": "Refresh Notes and check the tags before trying again."
+  },
+  "requestError_reviewNotesTrash": {
+    "message": "Refresh Trash and check which notes remain before trying again."
   },
   "requestError_reviewNoteCollectionChange": {
     "message": "Reload Collections and check what changed before trying again."
@@ -992,6 +1196,9 @@
   "requestError_checkDictationAvailability": {
     "message": "Check that your server supports dictation."
   },
+  "requestError_checkDictationNetwork": {
+    "message": "Check your network connection and try dictation again."
+  },
   "requestError_retryDictationSpeech": {
     "message": "Speak into the microphone and try again."
   },
@@ -1023,10 +1230,10 @@
     "message": "Voice chat stopped."
   },
   "requestError_voiceChatAutoSendUnavailable": {
-    "message": "Voice chat may miss when you stop speaking. If your turn doesn't send, type it in Chat."
+    "message": "Voice chat may miss when you stop speaking. If your message doesn't send, type it in Chat."
   },
   "requestError_voiceChatHistoryUnavailable": {
-    "message": "This voice turn may be missing from chat history. Copy anything you want to keep."
+    "message": "Your voice message or the reply may be missing from chat history. Copy anything you want to keep."
   },
   "requestError_voiceChatWarning": {
     "message": "Voice chat is still running. If it stops responding, start it again."
@@ -1048,6 +1255,12 @@
   },
   "requestError_connection": {
     "message": "Check the server connection and try again."
+  },
+  "requestError_reviewLatestQuestion": {
+    "message": "Review the saved question again in the latest version of this chat."
+  },
+  "requestError_checkRetryReply": {
+    "message": "Check the chat for a reply before trying again."
   },
   "requestError_retry": {
     "message": "Try again."
@@ -1176,25 +1389,64 @@
     "message": "Move to folder"
   },
   "timeline_title": {
-    "message": "Conversation Timeline"
+    "message": "Chat timeline"
+  },
+  "timeline_messages": {
+    "message": "Messages"
+  },
+  "timeline_transcript": {
+    "message": "Timeline messages"
+  },
+  "timeline_content": {
+    "message": "Message content"
+  },
+  "timeline_closeDetails": {
+    "message": "Close message details"
+  },
+  "timeline_alternative": {
+    "message": "Alternative reply"
+  },
+  "timeline_actions": {
+    "message": "Message actions"
+  },
+  "timeline_loading": {
+    "message": "Loading chat timeline…"
+  },
+  "timeline_loadFailed": {
+    "message": "Could not load the chat timeline"
+  },
+  "timeline_emptyTitle": {
+    "message": "No messages yet"
+  },
+  "timeline_emptyHint": {
+    "message": "Send a message in this chat to start the timeline."
   },
   "timeline_searchPlaceholder": {
-    "message": "Search messages... (space = AND)"
+    "message": "Search messages"
+  },
+  "timeline_searchModeLabel": {
+    "message": "Match messages by"
+  },
+  "timeline_searchLabel": {
+    "message": "Search messages"
+  },
+  "timeline_searchMatch": {
+    "message": "1 match"
   },
   "timeline_searchMatches": {
     "message": "matches"
   },
   "timeline_searchNoMatches": {
-    "message": "no matches"
+    "message": "No matches"
   },
   "timeline_searchMode_fragments": {
-    "message": "Fragments"
+    "message": "All terms"
   },
   "timeline_searchMode_substring": {
-    "message": "Substring"
+    "message": "Exact phrase"
   },
   "timeline_searchMode_regex": {
-    "message": "Regex"
+    "message": "Regular expression"
   },
   "timeline_layout_horizontal": {
     "message": "horizontal"
@@ -1304,6 +1556,9 @@
   "markdown_showRawContent": {
     "message": "Show raw content"
   },
+  "commandPalette_openChatChanges": {
+    "message": "View agent file changes"
+  },
   "commandPalette_goToChat": {
     "message": "Go to Chat"
   },
@@ -1338,10 +1593,10 @@
     "message": "Search the internet"
   },
   "commandPalette_ingestPage": {
-    "message": "Ingest Current Page"
+    "message": "Add files or links"
   },
   "commandPalette_ingestDesc": {
-    "message": "Save this page to your knowledge base"
+    "message": "Open Quick Ingest to choose what to add"
   },
   "commandPalette_switchModel": {
     "message": "Switch Model"
@@ -1436,6 +1691,15 @@
   "featureHints_modelSettings_description": {
     "message": "Fine-tune temperature, context length, and other model settings."
   },
+  "activeWorkspaceFilters": {
+    "message": "Active filters"
+  },
+  "removeWorkspaceFilter": {
+    "message": "Remove filter {{title}}"
+  },
+  "compactRows": {
+    "message": "Compact rows"
+  },
   "chatSidebar_title": {
     "message": "Chats"
   },
@@ -1477,6 +1741,9 @@
   },
   "chatSidebar_menuTitle": {
     "message": "Menu"
+  },
+  "chatSidebar_newMenu": {
+    "message": "New…"
   },
   "chatSidebar_newChat": {
     "message": "New Chat"
@@ -1752,7 +2019,7 @@
     "message": "Model"
   },
   "modelSettings_tabs_conversation": {
-    "message": "Conversation"
+    "message": "Chat"
   },
   "modelSettings_tabs_advanced": {
     "message": "Advanced"
@@ -1773,10 +2040,10 @@
     "message": "Remove {{name}}"
   },
   "error_imageArtifactsUnsupportedSummary": {
-    "message": "Your tldw server doesn't support image generation yet."
+    "message": "The server couldn't save the generated image."
   },
   "error_imageArtifactsUnsupportedHint": {
-    "message": "Update to a tldw_server2 build with file artifacts enabled, then try again."
+    "message": "Update your server to a version that supports image storage, then try again."
   },
   "error_imageBackendUnavailableSummary": {
     "message": "Image generation isn't available on your server."
@@ -2438,8 +2705,14 @@
   "chatSidebar_local_roles_tool": {
     "message": "Tool"
   },
+  "chatSidebar_recentConversations": {
+    "message": "Recent chats"
+  },
+  "chatSidebar_pinChat": {
+    "message": "Pin {{title}}"
+  },
   "chatSidebar_findConversations": {
-    "message": "Find conversations"
+    "message": "Find chats"
   },
   "chatSidebar_searchScope": {
     "message": "Search {{source}} history."
@@ -2460,10 +2733,10 @@
     "message": "Search commands"
   },
   "commandPalette_searchHistory": {
-    "message": "Find conversations"
+    "message": "Find chats"
   },
   "commandPalette_searchHistoryDesc": {
-    "message": "Focus conversation history search"
+    "message": "Search chat history"
   },
   "chatSidebar_discovery_allScope": {
     "message": "Search Server and On this device history."
@@ -2490,7 +2763,7 @@
     "message": "No matching chats on this Server page."
   },
   "chatSidebar_discovery_foreignScope": {
-    "message": "Some Server results were excluded because they belong to a different chat scope."
+    "message": "This list only shows chats outside workspaces. Some results are hidden."
   },
   "chatSidebar_discovery_page": {
     "message": "Page {{page}}"
@@ -2505,7 +2778,7 @@
     "message": "Workspace {{id}}"
   },
   "chatSidebar_local_cachedUnknownScope": {
-    "message": "Chat scope unknown"
+    "message": "Workspace unknown"
   },
   "chatSidebar_local_chatReference": {
     "message": "Chat {{id}}"
@@ -2526,7 +2799,7 @@
     "message": "Retry account verification"
   },
   "chatSidebar_folderConversationFallback": {
-    "message": "Conversation {{id}}"
+    "message": "Chat {{id}}"
   },
   "chatSidebar_folderAccountError": {
     "message": "Unable to verify this account."
@@ -2541,10 +2814,10 @@
     "message": "Temporary chat can preview history. Switch to History to organize it."
   },
   "chatSidebar_folderTitlesLoading": {
-    "message": "Loading conversation details…"
+    "message": "Loading chat details…"
   },
   "chatSidebar_folderTitlesPartial": {
-    "message": "Some conversation details are unavailable. Folder links remain visible."
+    "message": "Some chat details are unavailable. Folder links remain visible."
   },
   "chatSidebar_foldersEmpty": {
     "message": "No folders yet. Create a folder to organize your chats."
@@ -2553,17 +2826,17 @@
     "message": "Folder created successfully"
   },
   "temporaryChatDiscardConfirmation": {
-    "message": "Discard this Temporary conversation?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
+    "message": "Discard this Temporary chat?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
   },
   "chatSidebar_deletedDeviceCopyRetained": {
     "message": "Removed from server history. A cached copy remains on this device because it could not be removed."
   },
   "regenerateMessage": {
-    "settings": "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept.",
+    "settings": "Chat settings could not be verified. No new reply was requested. Reload this saved chat or try again. Your original exchange and draft are kept.",
     "context": "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept.",
-    "changed": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
+    "changed": "The saved message or chat changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
     "scope": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat.",
-    "unsupported": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat.",
+    "unsupported": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review chat and response settings or start a compatible saved chat.",
     "failed": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
   },
   "chatSidebar_navigation": {
@@ -2585,7 +2858,7 @@
     "message": "Switch normal / RAG chat mode"
   },
   "shortcuts_searchThread": {
-    "message": "Search this conversation"
+    "message": "Search this chat"
   },
   "shortcuts_navigateChatTurns": {
     "message": "Previous or next message (focus Chat messages)"
@@ -2626,6 +2899,9 @@
   },
   "table_label": {
     "message": "Table"
+  },
+  "table_unnamedColumn": {
+    "message": "Column {{number}}"
   },
   "table_labelWithColumns": {
     "message": "Table: {{columns}}"
@@ -2712,13 +2988,13 @@
     "message": "Toggle chat with current page"
   },
   "continueMessage_settings": {
-    "message": "Conversation settings could not be verified, so the reply was not continued. Reload this saved chat or try again; your original exchange and draft are kept."
+    "message": "Chat settings could not be verified, so the reply was not continued. Reload this saved chat or try again. Your original exchange and draft are kept."
   },
   "continueMessage_context": {
     "message": "The server could not continue this reply because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept."
   },
   "continueMessage_changed": {
-    "message": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the chat before continuing the reply."
+    "message": "The saved message or chat changed. Your original exchange and draft are kept. Reload the chat before continuing the reply."
   },
   "continueMessage_scope": {
     "message": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
@@ -2737,6 +3013,9 @@
   },
   "modelSelect_change": {
     "message": "Change model"
+  },
+  "modelSelect_results": {
+    "message": "Model results"
   },
   "modelSelect_choose": {
     "message": "Choose model"
@@ -2765,6 +3044,12 @@
   "copyFailed": {
     "message": "Couldn't copy"
   },
+  "copyMermaidSource": {
+    "message": "Copy Mermaid source"
+  },
+  "mermaidSource": {
+    "message": "Mermaid source"
+  },
   "copyFailedHint": {
     "message": "Select the text and copy it with Ctrl+C (⌘C on a Mac)."
   },
@@ -2775,19 +3060,19 @@
     "message": "Artifact actions"
   },
   "regenerateMessage_settings": {
-    "message": "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept."
+    "message": "Chat settings could not be verified. No new reply was requested. Reload this saved chat or try again. Your original exchange and draft are kept."
   },
   "regenerateMessage_context": {
     "message": "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept."
   },
   "regenerateMessage_changed": {
-    "message": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
+    "message": "The saved message or chat changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
   },
   "regenerateMessage_scope": {
     "message": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
   },
   "regenerateMessage_unsupported": {
-    "message": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat."
+    "message": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review chat and response settings or start a compatible saved chat."
   },
   "regenerateMessage_failed": {
     "message": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
@@ -2897,7 +3182,94 @@
   "modelSettings_conversation_editInInstructions": {
     "message": "Edit in Instructions"
   },
+  "modelSettings_scopePillConversation": {
+    "message": "This chat"
+  },
+  "modelSettings_scopePillModelDefault": {
+    "message": "Model default"
+  },
+  "modelSettings_scopePillDevice": {
+    "message": "Device preference"
+  },
+  "modelSettings_discardHelp": {
+    "message": "Staged settings will be discarded. Model choices and chat changes already applied remain in effect."
+  },
+  "modelSettings_conversationPendingHelp": {
+    "message": "Apply or cancel chat changes before saving model settings."
+  },
+  "modelSettings_scopeHelp": {
+    "message": "Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat."
+  },
   "modelSettings_scopeHelpChat": {
-    "message": "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat."
+    "message": "Temperature, top-p, top-k and penalties are saved with this chat. Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Select Save to use the new defaults and scene edits for future replies. API and model choices take effect immediately. Chat controls are saved separately for this chat."
+  },
+  "chatSidebar_filter_archived": {
+    "message": "Archived"
+  },
+  "table_copyCsvFailedHint": {
+    "message": "Use Download CSV to save the table."
+  },
+  "historiesDeleted_one": {
+    "message": "Deleted one local chat."
+  },
+  "historiesDeleted_other": {
+    "message": "Deleted {{count}} local chats."
+  },
+  "requestError_reviewRetryPrompt": {
+    "message": "Review the current model and instructions before trying again."
+  },
+  "requestError_syncDeviceRevoked": {
+    "message": "This device no longer has permission to sync. Check your Sync settings."
+  },
+  "requestError_syncDeviceNotRegistered": {
+    "message": "This device is not registered for sync. Check your Sync settings."
+  },
+  "requestError_syncSettingsChanged": {
+    "message": "Sync settings changed. Review them before trying again."
+  },
+  "requestError_syncDisabled": {
+    "message": "Sync is turned off. Review your Sync settings before trying again."
+  },
+  "requestError_syncConflictResolved": {
+    "message": "This conflict was already resolved. Refresh Chat and check the result."
+  },
+  "requestError_syncConflictMissing": {
+    "message": "This conflict is no longer available. Refresh Chat and check both copies."
+  },
+  "requestError_syncConflictUnconfirmed": {
+    "message": "Could not confirm which version was saved."
+  },
+  "requestError_reviewSyncCopies": {
+    "message": "Check both copies before trying again."
+  },
+  "requestError_researchResultsLoadFailed": {
+    "message": "Could not load the research results."
+  },
+  "requestError_reviewWorkspaces": {
+    "message": "Check your workspaces before trying again."
+  },
+  "requestError_reviewFleet": {
+    "message": "Check the subagent or worktree status before trying again."
+  },
+  "requestError_reviewTerminals": {
+    "message": "Check the terminal list before trying again."
+  },
+  "requestError_reviewNoteTasks": {
+    "message": "Check Tasks and the note before trying again."
+  },
+  "requestError_noteTaskChanged": {
+    "message": "The task changed. Refresh Tasks and check the note before trying again."
+  },
+  "requestError_reviewNoteAttachments": {
+    "message": "Check Active and Deleted before trying again."
+  },
+  "requestError_browseQuickChatGuides": {
+    "message": "Try again or switch to Browse Guides."
+  },
+  "error_friendlyLocalHistorySummary": {
+    "message": "Could not open this chat on this device. Refresh the chat list and try again."
+  },
+  "chatSidebar_chatFoldersUpdated": {
+    "message": "Chat folders updated."
   }
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Regression tests for #3106 (UX G05): "New chat" and "Clear conversation"
+ * Regression tests for #3106 (UX G05): "New chat" and "Clear chat"
  * must start a clean conversation. The CS-01 and CS-05 cases began as red-first
  * `it.fails` reproductions; the reset of the HistorySelection controller and
  * the persisted session on every New chat/Clear path turned them into `it`.
@@ -133,14 +133,14 @@ describe("Playground conversation reset (#3106)", { timeout: 60_000 }, () => {
 
   // CS-05 #3106 — PlaygroundForm.tsx:3468-3497 handleClearContext only calls setHistory([]) (L3487); messages and
   // the HistorySelection cursor stay, and normalChatMode.ts:848-886 rebuilds the request from that selection.
-  it("CS-05 (#3106): Clear conversation removes the messages and the next request carries no prior messages", async () => {
+  it("CS-05 (#3106): Clear chat removes the messages and the next request carries no prior messages", async () => {
     const server = createFakeTldwServer()
     const view = await renderPlayground({ server })
     await sendFromComposer(view, "Sensitive first question")
 
     await view.user.click(screen.getByTestId("composer-options-toggle"))
     await view.user.click(await screen.findByRole("button", { name: "More tools" }))
-    await view.user.click(await screen.findByText("Clear conversation"))
+    await view.user.click(await screen.findByText("Clear chat"))
     await view.user.click(await screen.findByRole("button", { name: "Confirm" }))
 
     await waitFor(
@@ -201,7 +201,7 @@ describe("Playground conversation reset (#3106)", { timeout: 60_000 }, () => {
     })
   })
 
-  it("CS-05 (#3106): Clear conversation on a saved server chat posts nothing to it and the next request carries no prior messages", async () => {
+  it("CS-05 (#3106): Clear chat on a saved server chat posts nothing to it and the next request carries no prior messages", async () => {
     const server = createFakeTldwServer()
     server.seedChat({
       id: "saved-chat",
@@ -219,7 +219,7 @@ describe("Playground conversation reset (#3106)", { timeout: 60_000 }, () => {
 
     await view.user.click(screen.getByTestId("composer-options-toggle"))
     await view.user.click(await screen.findByRole("button", { name: "More tools" }))
-    await view.user.click(await screen.findByText("Clear conversation"))
+    await view.user.click(await screen.findByText("Clear chat"))
     // antd confirm dialogs live outside the React tree, and jsdom never finishes
     // their leave animation, so an earlier test's dialog can linger: use the newest.
     const confirmButtons = await screen.findAllByRole("button", { name: "Confirm" })
