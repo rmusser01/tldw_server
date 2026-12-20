@@ -44,6 +44,7 @@ import {
   useRpgRefresh,
   useRpgWrite
 } from "./workspace-data"
+import { ContactBook, NpcCodex } from "./NpcCodex"
 import { CharacterChat, SessionJournal } from "./SessionJournal"
 import { SessionTools } from "./SessionTools"
 
@@ -482,88 +483,97 @@ function OwnerTable({
       ? actionChoices.safeParse(scene.opening_choices).data
       : undefined
   return (
-    <PlayColumns
-      navigation={
-        <>
-          {navigation}
-          {hosting && state && (
-            <fieldset className="min-w-0" disabled={stale}>
-              <PartyManager
-                session={session}
-                actors={state.actors}
-                readOnly={readOnly}
-              />
-            </fieldset>
-          )}
-        </>
-      }
-      tools={
-        <SessionTools
-          session={session}
-          readOnly={readOnly}
-          snapshot={snapshot}
+    <ContactBook state={hosting ? {} : (state ?? {})}>
+      <PlayColumns
+        navigation={
+          <>
+            {navigation}
+            {hosting && state && (
+              <fieldset className="min-w-0" disabled={stale}>
+                <PartyManager
+                  session={session}
+                  actors={state.actors}
+                  readOnly={readOnly}
+                />
+              </fieldset>
+            )}
+          </>
+        }
+        tools={
+          <SessionTools
+            session={session}
+            readOnly={readOnly}
+            snapshot={snapshot}
+          />
+        }
+      >
+        <SceneHeader
+          title={title}
+          caption={hosting ? "DM screen" : "Solo adventure"}
         />
-      }
-    >
-      <SceneHeader
-        title={title}
-        caption={hosting ? "DM screen" : "Solo adventure"}
-      />
-      {!hosting && state && (
-        <AdventureBriefing session={session} state={state} stale={stale} />
-      )}
-      {!hosting && state && !stale && (
-        <SoloDashboard state={state} readOnly={readOnly} />
-      )}
-      {hosting ? (
-        state && (
-          <HostConversation
+        {!hosting && state && (
+          <AdventureBriefing session={session} state={state} stale={stale} />
+        )}
+        {!hosting && state && !stale && (
+          <SoloDashboard state={state} readOnly={readOnly} />
+        )}
+        {hosting ? (
+          state && (
+            <HostConversation
+              session={session}
+              state={state}
+              readOnly={readOnly}
+              stale={stale}
+            />
+          )
+        ) : (
+          <CharacterChat
+            opening={opening}
+            suppressChoices={stale || !!session.pending_proposal_count}
+            session={session}
+            readOnly={readOnly}
+          />
+        )}
+        {!hosting && state && (
+          <SoloOracle
+            session={session}
+            rolls={state.rolls}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <fieldset className={panel} disabled={stale}>
+            <TabletopScene
+              session={session}
+              actors={state.actors}
+              board={state.board}
+              encounter={state.encounter}
+              readOnly={readOnly}
+            />
+          </fieldset>
+        )}
+        {!hosting && state && (
+          <CampaignJournal
             session={session}
             state={state}
-            readOnly={readOnly}
-            stale={stale}
+            readOnly={readOnly || stale}
           />
-        )
-      ) : (
-        <CharacterChat
-          opening={opening}
-          suppressChoices={stale || !!session.pending_proposal_count}
+        )}
+        {!hosting && state && (
+          <NpcCodex
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        <SessionJournal
+          opening={session.linked_chat_id ? undefined : opening}
           session={session}
           readOnly={readOnly}
+          hosting={hosting}
         />
-      )}
-      {!hosting && state && (
-        <SoloOracle
-          session={session}
-          rolls={state.rolls}
-          readOnly={readOnly || stale}
-        />
-      )}
-      {state && (
-        <fieldset className={panel} disabled={stale}>
-          <TabletopScene
-            session={session}
-            actors={state.actors}
-            board={state.board}
-            encounter={state.encounter}
-            readOnly={readOnly}
-          />
-        </fieldset>
-      )}
-      {!hosting && state && (
-        <CampaignJournal
-          session={session}
-          state={state}
-          readOnly={readOnly || stale}
-        />
-      )}
-      <SessionJournal
-        opening={session.linked_chat_id ? undefined : opening}
-        session={session}
-        readOnly={readOnly}
-        hosting={hosting}
-      />
-    </PlayColumns>
+      </PlayColumns>
+    </ContactBook>
   )
 }
 function SessionForm({

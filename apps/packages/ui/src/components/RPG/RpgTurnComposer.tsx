@@ -1,3 +1,4 @@
+import { ContactNames } from "./NpcCodex"
 import { rpg, type RpgEvent, type RpgSession } from "@/services/tldw/rpg"
 import { ActionChoices } from "./ActionChoices"
 import { newUuid } from "@/utils/uuid"
@@ -545,7 +546,11 @@ export function RpgTurnComposer({
             </p>
           )}
           {turn.roll && <Roll result={turn.roll} />}
-          {turn.reply && <p>{turn.reply}</p>}
+          {turn.reply && (
+            <p>
+              <ContactNames text={turn.reply} />
+            </p>
+          )}
           {turn.evidence &&
             (turn.evidence.length ? (
               <details className="text-xs text-text-muted">

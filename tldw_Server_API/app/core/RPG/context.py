@@ -15,9 +15,38 @@ class SessionContext:
     diagnostics: dict[str, object]
 
 
+def _known_contacts(snapshot: RPGSnapshotState) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Project only disclosed facts and edges for a player-facing GM response."""
+    fields = ("name", "title", "status", "summary", "description", "reputation")
+
+    def public(rows: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        return {
+            key: {k: row[k] for k in fields if isinstance(row.get(k), (str, int, float))}
+            for key, row in rows.items() if row.get("discovered", True) is True
+        }
+
+    factions = public(snapshot.factions)
+    contacts = public(snapshot.npcs)
+    for key, view in contacts.items():
+        npc = snapshot.npcs[key]
+        faction = npc.get("faction_id")
+        if isinstance(faction, str) and faction in factions:
+            view["faction_id"] = faction
+        ties = npc.get("ties")
+        if isinstance(ties, list):
+            view["ties"] = [
+                {"kind": tie["kind"], "target": tie["target"]}
+                for tie in ties if isinstance(tie, dict) and tie.get("known") is True
+                and tie.get("kind") in ("Ally", "Rival", "Owes")
+                and isinstance(tie.get("target"), str) and tie["target"] in contacts
+            ]
+    return contacts, factions
+
+
 def _ranked_state(snapshot: RPGSnapshotState, query: str | None) -> list[tuple[int, int, int, str, str]]:
     """Rank matching entities first, interleaving sections and breaking ties by stable ID."""
     terms = set(re.findall(r"\w+", (query or "").casefold()))
+    contacts, factions = _known_contacts(snapshot)
     groups = (
         ("actors", snapshot.actors),
         ("quests", snapshot.quests),
@@ -25,9 +54,9 @@ def _ranked_state(snapshot: RPGSnapshotState, query: str | None) -> list[tuple[i
         ("inventory", snapshot.inventory),
         ("clocks", snapshot.clocks),
         ("locations", snapshot.locations),
-        ("factions", snapshot.factions),
+        ("factions", factions),
         ("resources", snapshot.resources),
-        ("npcs", snapshot.npcs),
+        ("npcs", contacts),
         ("rulings", snapshot.unresolved_rulings),
     )
     rows = []
