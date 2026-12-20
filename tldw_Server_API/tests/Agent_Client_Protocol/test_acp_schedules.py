@@ -548,7 +548,10 @@ def test_add_acp_job_applies_explicit_concurrency_metadata(monkeypatch):
     assert captured_jobs[1]["max_instances"] == 1
     assert captured_jobs[1]["coalesce"] is True
     assert captured_jobs[1]["misfire_grace_time"] == 0
-    assert history_updates == [{"next_run_at": next_run.isoformat()}] * 2
+    assert history_updates == [
+        {"next_run_at": next_run.isoformat(), "expected": queue_schedule},
+        {"next_run_at": next_run.isoformat(), "expected": skip_schedule},
+    ]
 
 def test_create_with_message_list_prompt(scheduler):
     """ACP prompts can be a list of message dicts, not just a string."""
@@ -666,7 +669,7 @@ async def test_run_acp_schedule_records_skipped_disabled(monkeypatch):
 
     await svc._run_acp_schedule("acp-disabled", 1)
 
-    assert history_updates == [{"last_status": "skipped_disabled"}]
+    assert history_updates == [{"last_status": "skipped_disabled", "expected": disabled_schedule}]
 
 
 @pytest.mark.asyncio
@@ -716,7 +719,7 @@ async def test_run_acp_schedule_records_error_on_submit_failure(monkeypatch):
     await svc._run_acp_schedule("acp-submit-fails", 1)
 
     assert history_updates[0]["last_status"] == "pending"
-    assert history_updates[-1] == {"last_status": "error"}
+    assert history_updates[-1] == {"last_status": "error", "expected": enabled_schedule}
 
 
 @pytest.mark.asyncio

@@ -16,6 +16,7 @@ from tldw_Server_API.app.services.workflows_scheduler import (
     ensure_schedule_queue_worker,
     get_workflows_scheduler,
     resolve_schedule_submission_target,
+    schedule_tenant_id as _tenant_id_for_user,
 )
 import tldw_Server_API.app.core.Scheduler as _Scheduler
 import tldw_Server_API.app.services.workflows_scheduler as _workflows_scheduler
@@ -90,14 +91,6 @@ class ScheduleResponse(BaseModel):
     last_run_at: str | None
     next_run_at: str | None
     last_status: str | None
-
-
-def _tenant_id_for_user(current_user: User) -> str:
-    """Match Workflows routing for absent or blank tenant claims."""
-    tenant_id = getattr(current_user, "tenant_id", None)
-    if tenant_id is None:
-        return "default"
-    return str(tenant_id).strip() or "default"
 
 
 def _normalize_claim_values(raw: Any) -> list[str]:
@@ -262,7 +255,7 @@ async def get_schedule(
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
-    if not s:
+    if not s or s.tenant_id != _tenant_id_for_user(current_user):
         raise HTTPException(status_code=404, detail="Not found")
     is_admin = _is_scheduler_admin_user(current_user)
     if str(current_user.id) != s.user_id and not is_admin:
@@ -279,7 +272,7 @@ async def get_schedule(
             nxt = trigger.get_next_fire_time(None, now)
             if nxt is not None:
                 try:
-                    svc._get_db(int(s.user_id)).set_history(s.id, next_run_at=nxt.isoformat())  # type: ignore[attr-defined]
+                    svc._get_db(int(s.user_id)).set_history(s.id, expected=s, next_run_at=nxt.isoformat())  # type: ignore[attr-defined]
                 except Exception:
                     logger.debug("Failed to persist computed next_run_at")
                 # Refresh s to reflect persisted value
@@ -324,7 +317,7 @@ async def update_schedule(
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
-    if not s:
+    if not s or s.tenant_id != _tenant_id_for_user(current_user):
         raise HTTPException(status_code=404, detail="Not found")
     is_admin = _is_scheduler_admin_user(current_user)
     if str(current_user.id) != s.user_id and not is_admin:
@@ -357,7 +350,7 @@ async def update_schedule(
         update["coalesce"] = bool(body.coalesce)
     if body.require_online is not None:
         update["require_online"] = bool(body.require_online)
-    ok = svc.update(schedule_id, update)
+    ok = svc.update(schedule_id, update, expected=s)
     return {"ok": bool(ok)}
 
 
@@ -372,12 +365,12 @@ async def delete_schedule(
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
-    if not s:
+    if not s or s.tenant_id != _tenant_id_for_user(current_user):
         return {"ok": False}
     is_admin = _is_scheduler_admin_user(current_user)
     if str(current_user.id) != s.user_id and not is_admin:
         raise HTTPException(status_code=403, detail="Forbidden")
-    ok = svc.delete(schedule_id)
+    ok = svc.delete(schedule_id, expected=s)
     return {"ok": bool(ok)}
 
 
@@ -392,7 +385,7 @@ async def run_now(
 ):
     svc = _workflows_scheduler.get_workflows_scheduler()
     s = svc.get(schedule_id)
-    if not s:
+    if not s or s.tenant_id != _tenant_id_for_user(current_user):
         raise HTTPException(status_code=404, detail="Not found")
     is_admin = _is_scheduler_admin_user(current_user)
     if str(current_user.id) != s.user_id and not is_admin:

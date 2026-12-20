@@ -337,12 +337,19 @@ class WorkflowsSchedulerDB:
         with self.backend.transaction() as conn:
             self.backend.execute(sql, params, connection=conn)
 
-    def update_schedule(self, id: str, update: dict[str, Any]) -> bool:
+    def update_schedule(self, id: str, update: dict[str, Any], *, expected: WorkflowSchedule | None = None) -> bool:
+        """Keep authorized updates within the original schedule owner and tenant."""
         if not update:
             return False
         fields = []
         params: list[Any] = []
         for k, v in update.items():
+            if k not in {
+                "name", "cron", "timezone", "inputs", "run_mode", "validation_mode", "enabled",
+                "require_online", "concurrency_mode", "misfire_grace_sec", "coalesce", "jitter_sec",
+                "acp_config_json", "last_run_at", "next_run_at", "last_status", "workflow_id",
+            }:
+                raise ValueError("Unsupported schedule field")
             if k == "inputs":
                 fields.append("inputs_json = ?")
                 params.append(json.dumps(v or {}))
@@ -365,13 +372,24 @@ class WorkflowsSchedulerDB:
         set_clause = ", ".join(fields)
         update_schedule_sql_template = "UPDATE workflow_schedules SET {set_clause} WHERE id = ?"
         sql = update_schedule_sql_template.format_map(locals())  # nosec B608
+        if expected is not None:
+            sql += " AND tenant_id = ? AND user_id = ?"
+            params.extend((expected.tenant_id, expected.user_id))
         with self.backend.transaction() as conn:
             res = self.backend.execute(sql, tuple(params), connection=conn)
         return (getattr(res, "rowcount", 0) or 0) > 0
 
-    def delete_schedule(self, id: str) -> bool:
+    def delete_schedule(self, id: str, *, expected: WorkflowSchedule | None = None) -> bool:
+        """Delete only if the schedule still belongs to the authorized scope."""
         with self.backend.transaction() as conn:
-            res = self.backend.execute("DELETE FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
+            if expected is None:
+                res = self.backend.execute("DELETE FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
+            else:
+                res = self.backend.execute(
+                    "DELETE FROM workflow_schedules WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                    (id, expected.tenant_id, expected.user_id),
+                    connection=conn,
+                )
         return (getattr(res, "rowcount", 0) or 0) > 0
 
     def get_schedule(self, id: str) -> WorkflowSchedule | None:
@@ -460,7 +478,11 @@ class WorkflowsSchedulerDB:
         return out
 
     # Convenience helpers to mutate history
-    def set_history(self, id: str, *, last_run_at: str | None = None, next_run_at: str | None = None, last_status: str | None = None) -> None:
+    def set_history(
+        self, id: str, *, expected: WorkflowSchedule | None = None,
+        last_run_at: str | None = None, next_run_at: str | None = None, last_status: str | None = None,
+    ) -> None:
+        """Do not publish worker status to a schedule replaced under another scope."""
         update: dict[str, Any] = {}
         if last_run_at is not None:
             update["last_run_at"] = last_run_at
@@ -470,4 +492,4 @@ class WorkflowsSchedulerDB:
             update["last_status"] = last_status
         if not update:
             return
-        self.update_schedule(id, update)
+        self.update_schedule(id, update, expected=expected)

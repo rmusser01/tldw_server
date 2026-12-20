@@ -129,6 +129,14 @@ class InvalidScheduleTiming(ValueError):
     """The effective cron expression or time zone is invalid."""
 
 
+def schedule_tenant_id(current_user: Any) -> str:
+    """Match Workflows routing for absent or blank tenant claims."""
+    tenant_id = getattr(current_user, "tenant_id", None)
+    if tenant_id is None:
+        return "default"
+    return str(tenant_id).strip() or "default"
+
+
 def schedule_cron_trigger(cron: str, timezone: str | None) -> CronTrigger:
     """Build the trigger used to validate and run a recurring schedule."""
     zone = os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC") if timezone is None else timezone
@@ -427,7 +435,7 @@ class _WFRecurringScheduler:
             # Persist jitter metadata for watchlist schedules
             try:
                 if jitter_sec != schedule.jitter_sec:
-                    self._get_db(effective_uid).update_schedule(schedule.id, {"jitter_sec": jitter_sec})
+                    self._get_db(effective_uid).update_schedule(schedule.id, {"jitter_sec": jitter_sec}, expected=schedule)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to persist jitter for {schedule.id}: {e}")
 
@@ -479,8 +487,8 @@ class _WFRecurringScheduler:
             logger.warning(f"Failed to add ACP schedule job {schedule.id}: {e}")
 
     @staticmethod
-    def _cron_definition(schedule: WorkflowSchedule) -> tuple[str, str | None, bool]:
-        return schedule.cron, schedule.timezone, bool(schedule.acp_config_json)
+    def _cron_definition(schedule: WorkflowSchedule) -> tuple[str, str | None, bool, str]:
+        return schedule.cron, schedule.timezone, bool(schedule.acp_config_json), schedule.tenant_id
 
     def _register_cron_job(
         self, schedule: WorkflowSchedule, user_id: int, callback: Callable[..., Awaitable[None]],
@@ -515,23 +523,25 @@ class _WFRecurringScheduler:
                 with contextlib.suppress(ValueError):
                     stored_next = datetime.fromisoformat(stored_next)
             if next_run is not None and next_run != stored_next:
-                self._get_db(user_id).set_history(schedule.id, next_run_at=next_run.isoformat())
+                self._get_db(user_id).set_history(schedule.id, expected=schedule, next_run_at=next_run.isoformat())
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set next_run_at for {schedule.id}: {e}")
 
     async def _run_acp_schedule(
-        self, schedule_id: str, user_id: int, *, expected_cron: tuple[str, str | None, bool] | None = None
+        self, schedule_id: str, user_id: int, *, expected_cron: tuple[str, str | None, bool, str] | None = None
     ) -> None:
         """Execute an ACP schedule by submitting an ``acp_run`` task."""
         import json as _json
 
         db = self._get_db(user_id)
         s = db.get_schedule(schedule_id)
-        if not s or (expected_cron is not None and expected_cron != self._cron_definition(s)):
+        if not s or str(s.user_id) != str(user_id):
+            return
+        if expected_cron is not None and expected_cron != self._cron_definition(s):
             return
         if not s.enabled:
             try:
-                db.set_history(schedule_id, last_status="skipped_disabled")
+                db.set_history(schedule_id, expected=s, last_status="skipped_disabled")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
             return
@@ -539,7 +549,7 @@ class _WFRecurringScheduler:
         if await blocked_owners.owner_blocked_async(user_id):
             logger.debug("Workflows scheduler: ACP schedule {} skipped, owner {} is {}", schedule_id, user_id, blocked_owners.OWNER_BLOCKED_REASON)
             try:
-                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+                db.set_history(schedule_id, expected=s, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
             return
@@ -547,7 +557,7 @@ class _WFRecurringScheduler:
         # Record last_run_at and pending status
         try:
             from datetime import timezone as _tz
-            db.set_history(schedule_id, last_run_at=datetime.now(_tz.utc).isoformat(), last_status="pending")
+            db.set_history(schedule_id, expected=s, last_run_at=datetime.now(_tz.utc).isoformat(), last_status="pending")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set pending status for ACP schedule {schedule_id}: {e}")
 
@@ -588,18 +598,18 @@ class _WFRecurringScheduler:
             )
             logger.info(f"Scheduled acp_run submitted: task_id={task_id} schedule_id={s.id}")
             try:
-                db.set_history(schedule_id, last_status="queued")
+                db.set_history(schedule_id, expected=s, last_status="queued")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for ACP schedule {schedule_id}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled acp_run: {e}")
             try:
-                db.set_history(schedule_id, last_status="error")
+                db.set_history(schedule_id, expected=s, last_status="error")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e2:
                 logger.debug(f"Workflows scheduler: failed to set error status for ACP schedule {schedule_id}: {e2}")
 
     async def _run_schedule(
-        self, schedule_id: str, user_id: int | None = None, *, expected_cron: tuple[str, str | None, bool] | None = None
+        self, schedule_id: str, user_id: int | None = None, *, expected_cron: tuple[str, str | None, bool, str] | None = None
     ) -> None:
         # Fetch latest schedule in case it was modified
         # Backward compatibility: determine user_id from stored schedule when not provided
@@ -626,17 +636,26 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
             fallback_owner_id = 1
         owner_user_id = self._resolve_schedule_owner_id(s, fallback_user_id=fallback_owner_id)
+        if user_id is not None and owner_user_id != int(user_id):
+            return
+        # A shared database cannot identify the owner of a malformed legacy row.
+        if isinstance(db, WorkflowsSchedulerDB) and (
+            db.backend.config.backend_type == BackendType.POSTGRESQL
+            or os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
+            or os.getenv("WORKFLOWS_SCHEDULER_SQLITE_PATH")
+        ) and str(s.user_id) != str(owner_user_id):
+            return
         if await blocked_owners.owner_blocked_async(owner_user_id):
             logger.debug("Workflows scheduler: schedule {} skipped, owner {} is {}", schedule_id, owner_user_id, blocked_owners.OWNER_BLOCKED_REASON)
             try:
-                db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
+                db.set_history(schedule_id, expected=s, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for {schedule_id}: {e}")
             return
         # Record last_run_at and pending status
         try:
             from datetime import timezone
-            db.set_history(schedule_id, last_run_at=datetime.now(timezone.utc).isoformat(), last_status="pending")
+            db.set_history(schedule_id, expected=s, last_run_at=datetime.now(timezone.utc).isoformat(), last_status="pending")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set pending status for {schedule_id}: {e}")
         payload = build_schedule_payload(s)
@@ -649,9 +668,9 @@ class _WFRecurringScheduler:
                 if not sessions:
                     # mark skipped and compute next run time
                     try:
-                        db.set_history(schedule_id, last_status="skipped_offline", next_run_at=_next_run_iso(s))
+                        db.set_history(schedule_id, expected=s, last_status="skipped_offline", next_run_at=_next_run_iso(s))
                     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-                        db.set_history(schedule_id, last_status="skipped_offline")
+                        db.set_history(schedule_id, expected=s, last_status="skipped_offline")
                     return
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as _e:
             logger.debug(f"Presence gating check failed for schedule {schedule_id}: {_e}")
@@ -691,13 +710,13 @@ class _WFRecurringScheduler:
             )
             logger.info(f"Scheduled {handler_name} submitted: task_id={task_id} schedule_id={s.id}")
             try:
-                db.set_history(schedule_id, last_status="queued")
+                db.set_history(schedule_id, expected=s, last_status="queued")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set queued status for {schedule_id}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to submit scheduled workflow: {e}")
             try:
-                db.set_history(schedule_id, last_status="error")
+                db.set_history(schedule_id, expected=s, last_status="error")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set error status for {schedule_id}: {e}")
 
@@ -731,9 +750,8 @@ class _WFRecurringScheduler:
                 self._add_job(s, int(user_id))
         return sid
 
-    def update(self, schedule_id: str, update: dict[str, Any]) -> bool:
-        # Resolve correct DB by locating the schedule first
-        s = self.get(schedule_id)
+    def update(self, schedule_id: str, update: dict[str, Any], *, expected: WorkflowSchedule | None = None) -> bool:
+        s = expected or self.get(schedule_id)
         if not s:
             return False
         db = self._get_db(int(s.user_id))
@@ -745,9 +763,12 @@ class _WFRecurringScheduler:
         if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None}
-        ok = db.update_schedule(schedule_id, update)
+        ok = db.update_schedule(schedule_id, update, expected=s)
+        if not ok:
+            return False
+        original = s
         s = db.get_schedule(schedule_id)
-        if s:
+        if s and (s.tenant_id, s.user_id) == (original.tenant_id, original.user_id):
             if s.enabled:
                 if s.acp_config_json:
                     self._add_acp_job(s, int(s.user_id))
@@ -761,17 +782,16 @@ class _WFRecurringScheduler:
                     logger.debug(f"Workflows scheduler: failed to remove job {schedule_id}: {e}")
         return ok
 
-    def delete(self, schedule_id: str) -> bool:
-        s = self.get(schedule_id)
-        if not s:
+    def delete(self, schedule_id: str, *, expected: WorkflowSchedule | None = None) -> bool:
+        s = expected or self.get(schedule_id)
+        if not s or not self._get_db(int(s.user_id)).delete_schedule(schedule_id, expected=s):
             return False
         try:
             if self._aps:
                 self._aps.remove_job(schedule_id)
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to remove job {schedule_id}: {e}")
-        db = self._get_db(int(s.user_id))
-        return db.delete_schedule(schedule_id)
+        return True
 
     def get(self, schedule_id: str) -> WorkflowSchedule | None:
         # Check default DB first
