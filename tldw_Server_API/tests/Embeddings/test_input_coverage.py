@@ -241,3 +241,19 @@ async def test_raw_api_length_error_is_actionable_before_breaker_or_provider(mon
     from tldw_Server_API.app.api.v1.utils.embeddings_requests import _embedding_domain_error_to_http
     response = _embedding_domain_error_to_http(raised.value)
     assert response.status_code == 400 and raised.value.code == "input_too_long" and not raised.value.retryable
+
+
+@pytest.mark.asyncio
+async def test_local_preflight_uses_the_configured_model_when_id_is_absent(monkeypatch):
+    from tldw_Server_API.app.core.Embeddings import engine_execution
+
+    seen = []
+
+    def validate(texts, identifier, config, storage):
+        seen.append((identifier, config.model_name_or_path))
+
+    monkeypatch.setattr(embedding, "validate_hf_embedding_inputs", validate)
+    await engine_execution.validate_engine_inputs(
+        ["example"], "huggingface", None, {"model_name_or_path": "unit/model"}
+    )
+    assert seen == [("huggingface:unit/model", "unit/model")]

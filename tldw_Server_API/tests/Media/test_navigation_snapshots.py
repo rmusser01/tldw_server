@@ -227,7 +227,10 @@ async def test_authorized_readers_reuse_their_own_entries_and_invalidation_index
         pairs.append((owner, db, ident, text))
     assert pairs[0][2] == pairs[1][2]
     addresses = [
-        navigation._navigation_cache(db, SimpleNamespace(id=owner), ident, db.get_media_by_id(ident), False)
+        navigation._navigation_cache(
+            db, SimpleNamespace(id=owner), ident, db.get_media_by_id(ident), False,
+            cache_provider=navigation._cache.get_cache_client,
+        )
         for owner, db, ident, _ in pairs
     ]
     assert addresses[0].revision == addresses[1].revision

@@ -65,31 +65,34 @@ try:
     )
 
     EMBEDDINGS_AVAILABLE = True
-except (ImportError, *_EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
+except ((ImportError,) + _EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
     # A missing package raises ImportError. Do not raise here; allow the API to import and mark the embeddings service as unavailable.
     logger.error(f"Embeddings implementation unavailable: {e}")
     logger.error("Embeddings endpoints will respond 503 until dependencies are installed")
     EMBEDDINGS_AVAILABLE = False
 
-    def resolve_model_storage_base_dir(*_args, **_kwargs):
+    def resolve_model_storage_base_dir(
+        embedding_settings: dict[str, Any] | None = None, default: str | None = None,
+    ) -> str:
         return "./models/embedding_models_data/"
 
 
 async def validate_engine_inputs(
-    texts: list[str], provider: str, model_id: str, config: dict[str, Any]
+    texts: list[str], provider: str, model_id: str | None, config: dict[str, Any]
 ) -> None:
     """Reject local tokenizer overflow before dispatch or breaker accounting."""
     if provider != "huggingface" or config.get("api_url"):
         return
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import validate_hf_embedding_inputs
 
+    model_config = local_hf_model_config(config, model_id)
     await asyncio.to_thread(
-        validate_hf_embedding_inputs, texts, f"{provider}:{model_id}",
-        local_hf_model_config(config, model_id), resolve_model_storage_base_dir(),
+        validate_hf_embedding_inputs, texts, f"{provider}:{model_id or model_config.model_name_or_path}",
+        model_config, resolve_model_storage_base_dir(),
     )
 
 
-def local_hf_model_config(config: dict[str, Any], model_id: str) -> HFModelCfg:
+def local_hf_model_config(config: dict[str, Any], model_id: str | None) -> HFModelCfg:
     """Share local model settings between input budgeting and dispatch."""
     return HFModelCfg(
         provider="huggingface", model_name_or_path=config.get("model_name_or_path", model_id),
@@ -107,7 +110,7 @@ async def run_engine_embeddings(provider: str, request: Mapping[str, Any]) -> li
     metadata = request["metadata"]
     config = request["provider_config"]
 
-    # Build proper typed ModelCfg based on provider
+    model_cfg: HFModelCfg | OpenAIModelCfg | ONNXModelCfg | LocalAPICfg
     if provider == "huggingface":
         model_cfg = local_hf_model_config(config, model_id)
     elif provider == "openai":

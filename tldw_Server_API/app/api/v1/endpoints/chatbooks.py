@@ -948,15 +948,15 @@ async def import_chatbook(
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during import: path={temp_file}, user={user.id}, error={e}"
+                except FileNotFoundError:
+                    pass  # Already removed.
+                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to remove invalid import upload ({})", type(exc).__name__)
+                    _safe_increment_metric(
+                        "app_warning_events_total",
+                        labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
+                        error_context="chatbooks import_invalid_upload_cleanup_failed",
                     )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "import_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks import_invalid_upload_cleanup_failed",
-                )
                 raise HTTPException(status_code=400, detail=error)
 
         # Import chatbook
@@ -1152,15 +1152,15 @@ async def preview_chatbook(
                 try:
                     # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(
-                        f"Failed to remove invalid uploaded file during preview: path={temp_file}, user={user.id}, error={e}"
+                except FileNotFoundError:
+                    pass  # Already removed.
+                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Failed to remove invalid preview upload ({})", type(exc).__name__)
+                    _safe_increment_metric(
+                        "app_warning_events_total",
+                        labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
+                        error_context="chatbooks preview_invalid_upload_cleanup_failed",
                     )
-                _safe_increment_metric(
-                    "app_warning_events_total",
-                    labels={"component": "chatbooks", "event": "preview_invalid_upload_cleanup_failed"},
-                    error_context="chatbooks preview_invalid_upload_cleanup_failed",
-                )
                 raise HTTPException(status_code=400, detail=err or "Invalid archive")
 
         if source_format == ChatbookImportSourceFormat.OPENWEBUI_JSON:

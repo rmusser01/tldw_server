@@ -5,10 +5,10 @@ import contextlib
 import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from itertools import chain
-from tempfile import SpooledTemporaryFile
-from typing import Any, BinaryIO, Optional
+from typing import Any, BinaryIO, Callable, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
@@ -513,7 +513,7 @@ def _enqueue_study_suggestions_refresh(
             jm.admit_idempotent_operation(command)
     except IdempotentOperationUnavailableError:
         logger.warning("Jobs could not verify the existing study-suggestions refresh receipt")
-    except (*_JOB_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError):
+    except (_JOB_NONCRITICAL_EXCEPTIONS + (CharactersRAGDBError,)):
         logger.warning("Study-suggestions refresh enqueue skipped")
 
 
@@ -787,7 +787,7 @@ def _require_flashcards_admin(principal: AuthPrincipal) -> None:
         )
 
 
-def _get_flashcards_apkg_max_media_bytes() -> int:
+def _get_flashcards_apkg_max_media_bytes(asset_limit: Callable[[], int]) -> int:
     """Resolve the total APKG media cap for flashcard import/export."""
     raw_bytes = os.getenv("FLASHCARDS_APKG_MAX_MEDIA_BYTES")
     if raw_bytes is not None:
@@ -798,7 +798,7 @@ def _get_flashcards_apkg_max_media_bytes() -> int:
                 "Invalid FLASHCARDS_APKG_MAX_MEDIA_BYTES={!r}; falling back to derived default.",
                 raw_bytes,
             )
-    max_asset_bytes = get_max_flashcard_asset_bytes()
+    max_asset_bytes = asset_limit()
     return max(max_asset_bytes * 10, max_asset_bytes)
 
 
@@ -1934,7 +1934,7 @@ def import_flashcards_apkg(
     try:
         env_max_items = _int_env("FLASHCARDS_IMPORT_MAX_LINES", 10000)
         env_max_field_length = _int_env("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", 8192)
-        apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
+        apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes(get_max_flashcard_asset_bytes)
         if any(p is not None for p in (max_items, max_field_length)):
             _require_flashcards_admin(principal)
         effective_max_items = min(env_max_items, max_items) if max_items else env_max_items
@@ -1942,7 +1942,7 @@ def import_flashcards_apkg(
             min(env_max_field_length, max_field_length) if max_field_length else env_max_field_length
         )
 
-        with SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as spool:
+        with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b") as spool:
             media = APKGMediaPlan(spool, max_total_media_bytes=apkg_max_media_bytes)
             rows, errors = import_rows_from_apkg_file(
                 file.file,
@@ -2831,7 +2831,7 @@ def export_flashcards(
         # Prepare the entire snapshot on this sync worker. A slow or disconnected
         # reader then owns only the completed spool, and a late DB error is still HTTP 500.
         with contextlib.ExitStack() as files:
-            output = files.enter_context(SpooledTemporaryFile(max_size=1024 * 1024))
+            output = files.enter_context(tempfile.SpooledTemporaryFile(max_size=1024 * 1024))
             with chacha_operation(independent=True), contextlib.closing(db.flashcard_store.iter_flashcard_export_pages(
                 deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=include_workspace_items,
                 tag=tag, q=q,
@@ -2839,7 +2839,7 @@ def export_flashcards(
                 if export_format == "apkg":
                     write_apkg_from_rows(
                         output, chain.from_iterable(pages), include_reverse=bool(include_reverse),
-                        asset_loader=asset_loader, max_total_media_bytes=_get_flashcards_apkg_max_media_bytes(),
+                        asset_loader=asset_loader, max_total_media_bytes=_get_flashcards_apkg_max_media_bytes(get_max_flashcard_asset_bytes),
                     )
                     media_type, filename = "application/apkg", "flashcards.apkg"
                 elif export_format == "json":

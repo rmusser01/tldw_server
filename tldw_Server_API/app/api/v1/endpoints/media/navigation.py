@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePath
 from typing import Any
@@ -241,6 +242,7 @@ class _NavigationCache:
 
 def _navigation_cache(
     db: MediaNavigationDb, user: User, media_id: int, media: dict[str, Any], include_generated: bool,
+    *, cache_provider: Callable[[], _cache.CacheClient | None],
 ) -> _NavigationCache:
     """A cache is usable only when this request can identify both authority and source state."""
     revision = navigation_source_revision(db, media_id, media)
@@ -254,7 +256,7 @@ def _navigation_cache(
     except (DatabaseError, KeyError, TypeError, ValueError, AttributeError, OSError):
         logger.debug("Navigation revision unavailable; reading sources directly")
         return disabled
-    if _cache.get_cache_client() is None:
+    if cache_provider() is None:
         return disabled
     prefix = (
         f"cache:/api/v1/media/{media_id}:scope:{scope}:navigation:"
@@ -305,7 +307,7 @@ async def _navigation_snapshot(
     nodes = _materialize_navigation_nodes(raw)
     pages = sorted({page for node in nodes if node.target_type == "page"
                     and (page := _to_int(node.target_start)) is not None and page >= 1})
-    positions = {}
+    positions: dict[str, int] = {}
     for index, node in enumerate(nodes):
         positions.setdefault(node.id, index)
     snapshot = _NavigationSnapshot(
@@ -366,7 +368,7 @@ async def get_media_navigation(
 
     generated = bool(params.include_generated_fallback)
     media = load_navigation_document(media_id, media, db)
-    cache = _navigation_cache(db, current_user, media_id, media, generated)
+    cache = _navigation_cache(db, current_user, media_id, media, generated, cache_provider=_cache.get_cache_client)
     key = f"tree:{_digest(params.model_dump(mode='json'))}"
     payload = cache.read(key)
     if payload is not None:
@@ -443,7 +445,7 @@ async def get_media_navigation_content(
         )
 
     media = load_navigation_document(media_id, media, db)
-    cache = _navigation_cache(db, current_user, media_id, media, False)
+    cache = _navigation_cache(db, current_user, media_id, media, False, cache_provider=_cache.get_cache_client)
     key = f"content:{_digest([node_id, params.format, params.include_alternates, params.navigation_version])}"
     payload = cache.read(key)
     if payload is not None:

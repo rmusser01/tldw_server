@@ -79,7 +79,7 @@ import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-tele
 import { WorkspaceHeader } from "./WorkspaceHeader"
 import { WorkspaceBanner } from "./WorkspaceBanner"
 import { WorkspaceStatusBar } from "./WorkspaceStatusBar"
-import { ChatPane } from "./ChatPane"
+import { ChatPane, type WorkspaceDiscussArtifactDetail } from "./ChatPane"
 import { WorkspaceShortcutsModal } from "./WorkspaceShortcutsModal"
 import {
   TransferSourcesModal,
@@ -1262,6 +1262,11 @@ const ResearchWorkspaceBody: React.FC = () => {
   const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
   const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
   const workspaceScopeKey = serverWorkspace?.scopeKey
+  const [discussion, setDiscussion] = React.useState<{
+    workspaceId: typeof workspaceId
+    scopeKey: typeof workspaceScopeKey
+    detail: WorkspaceDiscussArtifactDetail
+  } | null>(null)
   const activeCitationPreviewRequest =
     citationPreviewRequest &&
     citationPreviewRequest.workspaceId === workspaceId &&
@@ -1270,6 +1275,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       : null
   React.useLayoutEffect(() => {
     setCitationPreviewRequest(null)
+    setDiscussion(null)
   }, [workspaceId, workspaceScopeKey])
   const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
   const activeDeepResearchReturnContext =
@@ -2717,6 +2723,19 @@ const ResearchWorkspaceBody: React.FC = () => {
   )
 
   React.useEffect(() => {
+    // Studio may be the first mobile tab, before Chat has mounted.
+    const discuss = (event: Event) => {
+      const { detail } = event as CustomEvent<WorkspaceDiscussArtifactDetail>
+      if (!detail || typeof detail.content !== "string" || !detail.content.trim() ||
+        typeof detail.artifactType !== "string" || typeof detail.title !== "string") return
+      setDiscussion({ workspaceId, scopeKey: workspaceScopeKey, detail })
+      focusWorkspacePane("chat")
+    }
+    window.addEventListener("research-workspace:discuss-artifact", discuss)
+    return () => window.removeEventListener("research-workspace:discuss-artifact", discuss)
+  }, [focusWorkspacePane, workspaceId, workspaceScopeKey])
+
+  React.useEffect(() => {
     if (initialRouteTabAppliedRef.current) return
     initialRouteTabAppliedRef.current = true
 
@@ -3844,7 +3863,9 @@ const ResearchWorkspaceBody: React.FC = () => {
       children: (
         <ChatPane
           onOpenNoteDraft={openCurrentNoteDraft}
-          onRequestChat={() => focusWorkspacePane("chat")}
+          discussion={discussion && discussion.workspaceId === workspaceId && discussion.scopeKey === workspaceScopeKey
+            ? discussion.detail : null}
+          onDiscussionConsumed={() => setDiscussion(null)}
           provenanceEnabled={provenanceEnabled}
           statusGuardrailsEnabled={statusGuardrailsEnabled}
           contentWidthMode={isMobile ? "full" : desktopChatContentWidthMode}

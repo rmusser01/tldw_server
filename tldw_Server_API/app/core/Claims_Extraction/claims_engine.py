@@ -827,7 +827,7 @@ def _spans_overlap(
 
 def _claims_local_nli_enabled() -> bool:
     try:
-        from tldw_Server_API.app.core.config import settings as _settings  # type: ignore
+        from tldw_Server_API.app.core.config import settings as _settings
     except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
         return False
     value = _settings.get("CLAIMS_ENABLE_LOCAL_NLI", False)
@@ -1009,7 +1009,8 @@ class _ClaimsProviderCall:
 
         try:
             with llm_call_context(records_itself=True):
-                return await _run_bounded_claims_analyze(invoke)
+                response: str = await _run_bounded_claims_analyze(invoke)
+                return response
         except TimeoutError:
             self.status = 500
             self.error = "TimeoutError"
@@ -1492,7 +1493,7 @@ class HybridClaimVerifier:
                 try:
                     import os
 
-                    from transformers import pipeline  # type: ignore
+                    from transformers import pipeline
 
                     model_name = (
                         self._nli_model_name
@@ -2436,10 +2437,11 @@ class ClaimsEngine:
         budget = job_budget
         if budget is None and not account_at_provider:
             try:
-                from tldw_Server_API.app.core.config import settings as _settings  # type: ignore
+                from tldw_Server_API.app.core.config import settings as _settings
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-                _settings = {}
-            budget = resolve_claims_job_budget(settings=_settings)
+                budget = resolve_claims_job_budget()
+            else:
+                budget = resolve_claims_job_budget(settings=_settings)
 
         from .citation_audit import NumberedEvidence
 
@@ -2608,8 +2610,9 @@ class ClaimsEngine:
             try:
                 from tldw_Server_API.app.core.config import settings as _settings
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-                _settings = {}
-            budget = resolve_claims_job_budget(settings=_settings)
+                budget = resolve_claims_job_budget()
+            else:
+                budget = resolve_claims_job_budget(settings=_settings)
 
         claims, extractor_mode = await self._extract_claims_by_mode(
             answer=answer,
@@ -2682,8 +2685,9 @@ class ClaimsEngine:
             try:
                 from tldw_Server_API.app.core.config import settings as _settings
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-                _settings = {}
-            budget = resolve_claims_job_budget(settings=_settings)
+                budget = resolve_claims_job_budget()
+            else:
+                budget = resolve_claims_job_budget(settings=_settings)
 
         if nli_model:
             self.verifier = HybridClaimVerifier(self._analyze, nli_model=nli_model)

@@ -721,7 +721,8 @@ def _run_pdf_vlm_analysis(
                     img_bytes = pix.tobytes("png")
                     check_pdf_job()
                     res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
-                    if isinstance(getattr(res, "extra", None), dict) and res.extra.get("complete") is False:
+                    extra = getattr(res, "extra", None)
+                    if isinstance(extra, dict) and extra.get("complete") is False:
                         vlm_summary["complete"] = False
 
                     page_dets = []

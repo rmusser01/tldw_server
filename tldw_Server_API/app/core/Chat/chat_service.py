@@ -217,7 +217,7 @@ from tldw_Server_API.app.core.Usage.pricing_catalog import (
     list_provider_models,
 )
 
-_CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+_CHAT_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     ChatAPIError,
     ChatBadRequestError,
     ChatConfigurationError,
@@ -2906,6 +2906,17 @@ async def _evaluate_chat_input(operation: Callable[[], Any], length: int) -> Any
             return await run_moderation_async(operation, metadata=metadata)
 
 
+def _first_user_text_for_guardian(request_data: Any) -> str | None:
+    """Select the first nonblank user string for the guardian notification check."""
+    if request_data and request_data.messages:
+        for message in request_data.messages:
+            if getattr(message, "role", None) == "user":
+                content = getattr(message, "content", None)
+                if isinstance(content, str) and content.strip():
+                    return content
+    return None
+
+
 async def moderate_input_messages(
     request_data: Any,
     request: Any,
@@ -2961,14 +2972,7 @@ async def moderate_input_messages(
             from tldw_Server_API.app.core.Moderation.supervised_policy import (
                 dispatch_guardian_notification,
             )
-            _first_text = None
-            if request_data and request_data.messages:
-                for _m in request_data.messages:
-                    if getattr(_m, "role", None) == "user":
-                        _mt = getattr(_m, "content", None)
-                        if isinstance(_mt, str) and _mt.strip():
-                            _first_text = _mt
-                            break
+            _first_text = _first_user_text_for_guardian(request_data)
             if _first_text:
                 _sup_result = await supervised_policy_engine.check_text_async(
                     _first_text,
@@ -4112,6 +4116,6 @@ async def execute_non_stream_call(**kwargs: Any) -> dict[str, Any]:
 
 
 # This export follows the helper definitions used to build history.
-from tldw_Server_API.app.core.Chat.history_context import (  # noqa: E402
+from tldw_Server_API.app.core.Chat.history_context import (
     build_context_and_messages as build_context_and_messages,
 )

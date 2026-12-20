@@ -23,7 +23,6 @@ from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
     media_analysis_provider,
     media_analysis_requested,
 )
-from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
 from tldw_Server_API.app.core.config import settings
@@ -72,6 +71,7 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
 )
 from tldw_Server_API.app.core.Usage.llm_quota_gate import check_user_async, user_to_check
 from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
 
 _MEDIA_DOMAIN = "media_ingest"
@@ -1009,7 +1009,6 @@ async def main(heavy: bool = False) -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.services.shutdown_post_worker_services import shutdown_owned_ocr
 
     await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)

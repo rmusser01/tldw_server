@@ -562,12 +562,12 @@ def start_llm_provider_override_refresh_service() -> asyncio.Task[None] | None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
+        return None
 
     with _OVERRIDE_LOCK:
         existing = _OVERRIDE_REFRESH_SERVICE_TASK
         if existing is not None and not existing.done():
-            return
+            return None
         task_epoch = _OVERRIDE_TASK_EPOCH
 
     async def _run() -> None:

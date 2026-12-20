@@ -107,6 +107,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_WRITE_RATE_LIMIT,
 )
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
+from tldw_Server_API.app.core.config_sections.workspaces import workspace_pty_enabled
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
 from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import ResearchQuickNoteCheckpointPending
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_artifact_catalog import list_workspace_artifact_revisions
@@ -2044,6 +2045,7 @@ def _collect_workspace_instructions(
         }
 
     items: list[dict[str, Any]] = []
+    resolved_root: Path | None
     try:
         resolved_root = Path(raw_path).resolve(strict=True)
         if not resolved_root.is_dir():
@@ -2098,8 +2100,7 @@ async def get_workspace_instructions(
     _ = current_user
     try:
         _require_workspace(db, workspace_id)
-        ws_store = getattr(db, "workspace_store", db)
-        roots = ws_store.list_workspace_project_roots(workspace_id)
+        roots = db.workspace_store.list_workspace_project_roots(workspace_id)
     except HTTPException:
         raise
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
@@ -3152,7 +3153,6 @@ async def unlink_workspace_note_version(
 
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
-import os as _os
 
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     HOST_PTY_UNAVAILABLE,
@@ -3176,12 +3176,7 @@ _PTY_UNSUPPORTED_CODE = "workspace_pty_unsupported_platform"
 
 def _is_workspace_pty_enabled() -> bool:
     """Host-local workspace PTY terminals require explicit server opt-in."""
-    raw = str(
-        _os.environ.get("WORKSPACE_PTY_ENABLED")
-        or _os.environ.get("TLDW_WORKSPACE_PTY_ENABLED")
-        or ""
-    ).strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return workspace_pty_enabled()
 
 
 def _is_user_admin_principal(current_user: Any) -> bool:
@@ -3255,8 +3250,7 @@ def _require_workspace_open(db: CharactersRAGDB, workspace_id: str) -> dict[str,
 
 
 def _resolve_workspace_root_path(db: CharactersRAGDB, workspace_id: str) -> Path:
-    ws_store = getattr(db, "workspace_store", db)
-    root = ws_store.get_workspace_primary_root(workspace_id)
+    root = db.workspace_store.get_workspace_primary_root(workspace_id)
     if not isinstance(root, dict):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -3745,13 +3739,12 @@ async def stream_workspace_terminal(
                 data = str(msg.get("data") or "")
                 try:
                     await run_in_threadpool(
-                        lambda: _PTY_MANAGER.write_input(
-                            terminal_id=terminal_id,
-                            user_id=int(user_id),
-                            workspace_id=workspace_id,
-                            data=data,
-                            caller_lane=server_caller_lane,
-                        )
+                        _PTY_MANAGER.write_input,
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        data=data,
+                        caller_lane=server_caller_lane,
                     )
                 except (PermissionError, RuntimeError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
@@ -3759,25 +3752,23 @@ async def stream_workspace_terminal(
                 cols_val = int(msg.get("cols") or 120)
                 rows_val = int(msg.get("rows") or 32)
                 updated = await run_in_threadpool(
-                    lambda: _PTY_MANAGER.resize(
-                        terminal_id=terminal_id,
-                        user_id=int(user_id),
-                        workspace_id=workspace_id,
-                        cols=cols_val,
-                        rows=rows_val,
-                    )
+                    _PTY_MANAGER.resize,
+                    terminal_id=terminal_id,
+                    user_id=int(user_id),
+                    workspace_id=workspace_id,
+                    cols=cols_val,
+                    rows=rows_val,
                 )
                 await websocket.send_json({"type": "state", "terminal": updated})
             elif msg_type == "signal":
                 sig_val = str(msg.get("signal") or "SIGINT")
                 try:
                     await run_in_threadpool(
-                        lambda: _PTY_MANAGER.send_signal(
-                            terminal_id=terminal_id,
-                            user_id=int(user_id),
-                            workspace_id=workspace_id,
-                            sig_name=sig_val,
-                        )
+                        _PTY_MANAGER.send_signal,
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        sig_name=sig_val,
                     )
                 except (ValueError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})

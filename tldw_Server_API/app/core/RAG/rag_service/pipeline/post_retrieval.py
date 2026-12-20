@@ -213,7 +213,7 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
         citation_start = time.time()
         try:
             if up.CitationGenerator:
-                state.generator = up.CitationGenerator()
+                citation_generator = up.CitationGenerator()
                 # Map style string to enum if available
                 style_map = {
                     "apa": getattr(up.CitationStyle, "APA", None),
@@ -226,8 +226,8 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
                     iter([v for v in style_map.values() if v is not None]), None
                 )
 
-                if rcfg.citations.enable_evidence_chains and hasattr(state.generator, "generate_citations_with_chains"):
-                    dual, chain_result = await state.generator.generate_citations_with_chains(
+                if rcfg.citations.enable_evidence_chains and hasattr(citation_generator, "generate_citations_with_chains"):
+                    dual, chain_result = await citation_generator.generate_citations_with_chains(
                         documents=state.result.documents,
                         query=state.query,
                         generated_answer=state.result.generated_answer,
@@ -249,7 +249,7 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
                     if chain_result:
                         evidence_chain_result = chain_result
                 else:
-                    dual = await state.generator.generate_citations(
+                    dual = await citation_generator.generate_citations(
                         documents=state.result.documents,
                         query=state.query,
                         style=(

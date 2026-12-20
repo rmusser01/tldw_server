@@ -87,13 +87,13 @@ class GraphNode(BaseModel):
     id: str = Field(..., description="Opaque node identifier (e.g., note UUID or typed id)")
     type: Literal["note", "tag", "source"] = Field(..., description="Node entity type")
     label: str = Field(..., description="Human-readable label for rendering")
-    created_at: datetime | None = Field(None, description="Creation timestamp (where applicable)")
-    deleted: bool | None = Field(None, description="Soft-deleted status (applies to notes; clients should dim/mark)")
-    degree: int | None = Field(None, ge=0, description="Degree in the returned subgraph")
-    tag_count: int | None = Field(None, ge=0, description="Number of tags on a note (if computed)")
-    primary_source_id: str | None = Field(None, description="Primary source id for notes (when available)")
+    created_at: datetime | None = Field(default=None, description="Creation timestamp (where applicable)")
+    deleted: bool | None = Field(default=None, description="Soft-deleted status (applies to notes; clients should dim/mark)")
+    degree: int | None = Field(default=None, ge=0, description="Degree in the returned subgraph")
+    tag_count: int | None = Field(default=None, ge=0, description="Number of tags on a note (if computed)")
+    primary_source_id: str | None = Field(default=None, description="Primary source id for notes (when available)")
     has_note_links: bool | None = Field(
-        None,
+        default=None,
         description=(
             "Notes only, with include_link_status=true: whether the note has a manual link or a [[link]], "
             "either way, with another live note anywhere in the library (semantic similarity does not "
@@ -223,7 +223,7 @@ class GraphEdge(BaseModel):
     type: EdgeType = Field(..., description="Edge type")
     directed: bool = Field(..., description="Whether the edge is directed")
     weight: float | None = Field(1.0, ge=0.0, description="Optional weight; defaults to 1.0")
-    label: str | None = Field(None, description="Optional label for the edge")
+    label: str | None = Field(default=None, description="Optional label for the edge")
     evidence: SemanticEdgeEvidence | None = None
     evidence_omitted: Literal["response_byte_cap"] | None = None
 

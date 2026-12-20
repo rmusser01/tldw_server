@@ -409,15 +409,17 @@ describe("public article capture through actual scoped direct transport", () => 
   })
 
   it.each([
-    {
-      path: "/api/v1/media/71/versions",
-      body: { content: "Edited capture", prompt: "", analysis_content: "" }
-    },
-    {
-      path: "/api/v1/workspaces/ws/sources",
-      body: { id: "source-71", media_id: 71, title: "Article", source_type: "html" }
-    }
-  ] as const)("dispatches canonical POST $path with the captured principal", async ({ path, body }) => {
+    ["/api/v1/media/71/versions", { content: "Edited capture", prompt: "", analysis_content: "" }],
+    [
+      "/api/v1/workspaces/ws/sources",
+      {
+        id: "web-clipper:925871f6-30fa-470b-a2c4-2272051f2373",
+        media_id: 71,
+        title: "Story",
+        source_type: "web_clip"
+      }
+    ]
+  ] as const)("dispatches a canonical write to %s with the captured principal", async (path, body) => {
     await bgRequest({
       ...requestScopeFields(options().requestScope),
       path,
@@ -442,6 +444,7 @@ describe("public article capture through actual scoped direct transport", () => 
     ["/api/v1/media/71/versions/-1", "GET"],
     ["/api/v1/media/71/versions/advanced", "GET"],
     ["/api/v1/media/71/versions/7/metadata", "GET"],
+    ["/api/v1/workspaces/ws/sources", "DELETE"],
     ["/api/v1/workspaces/ws/sources", "PUT"],
     ["/api/v1/workspaces/ws/sources/src/preview", "PUT"],
     ["/api/v1/workspaces/ws/sources/src", "GET"],

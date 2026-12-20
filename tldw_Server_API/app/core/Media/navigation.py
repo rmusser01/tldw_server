@@ -298,9 +298,6 @@ class MediaNavigationDb(MediaDbLike, Protocol):
 
     backend_type: Any
 
-    def execute_query(self, query: str, params: Any = None) -> Any:
-        """Execute a SQL query against the backing content store."""
-
     def get_media_by_id(
         self,
         media_id: int,

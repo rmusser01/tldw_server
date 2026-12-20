@@ -453,7 +453,9 @@ def test_late_chat_override_policy_change_blocks_provider_dispatch(
     validation_complete = threading.Event()
     release_validation = threading.Event()
     dispatch_calls: list[str] = []
-    original_validate = chat_endpoint.validate_provider_override
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import validate_provider_override
+
+    original_validate = validate_provider_override
 
     def gated_validate(provider: str, model: str | None, **kwargs: Any):
         decision = original_validate(provider, model, **kwargs)

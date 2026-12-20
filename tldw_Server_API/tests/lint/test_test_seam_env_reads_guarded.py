@@ -59,8 +59,6 @@ ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
             "api/v1/endpoints/admin/__init__.py",
             "api/v1/endpoints/prompt_studio/prompt_studio_evaluations.py",
             "api/v1/utils/embeddings_requests.py",
-            # Loopback also requires both test flags, the HTTP development flag and a non-production runtime.
-            "core/Admin_Webhooks/config.py",
             "core/AuthNZ/database.py",
             "core/AuthNZ/key_resolution.py",
             "core/AuthNZ/migrations.py",
