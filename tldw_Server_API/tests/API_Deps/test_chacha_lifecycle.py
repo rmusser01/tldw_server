@@ -217,6 +217,21 @@ async def test_late_seed_exception_observed_and_next_attempt_recovers(runtime, m
     """A late error is retrieved once, and cannot turn a timed-out attempt into a success."""
     db = _SlowDatabase()
 
+    original_finish = db.default_character_state.finish
+    allow_cleanup = threading.Event()
+    cleaned = threading.Event()
+
+    def delayed_finish(worker, character_id):
+        if worker.done() and character_id is None:
+            # asyncio can observe completion before the worker releases the seed slot.
+            allow_cleanup.wait(5)
+            original_finish(worker, character_id)
+            cleaned.set()
+        else:
+            original_finish(worker, character_id)
+
+    monkeypatch.setattr(db.default_character_state, "finish", delayed_finish)
+
     def fail_after_gate(_db):
         db.open()
         raise RuntimeError("late seed failure")
@@ -238,14 +253,19 @@ async def test_late_seed_exception_observed_and_next_attempt_recovers(runtime, m
             await runtime._drain_tasks()
         db.release.set()
         await runtime._drain_futures()
-        await asyncio.sleep(0)
+        assert db.default_character_state.character_id is None
+        assert not cleaned.is_set()
+        allow_cleanup.set()
+        assert await asyncio.to_thread(cleaned.wait, 1)
         monkeypatch.setattr(provider, "_ensure_default_character_owned", lambda _db: 13)
         provider._schedule_default_character_ensure(db, 11)
         await runtime._drain_tasks()
         assert runtime.health_snapshot()["default_char_failures"] == 1
         assert runtime.health_snapshot()["default_char_ensures"] == 1
+        assert db.default_character_state.character_id == 13
         assert not reported
     finally:
+        allow_cleanup.set()
         db.release.set()
         loop.set_exception_handler(handler)
 

@@ -26,12 +26,16 @@ def test_postgres_initializer_serializes_v58_before_policy_install() -> None:
     calls = ladder.ladder_calls(ladder.postgres_init_function())
     order = ladder.names(calls)
 
-    assert calls[order.index("_get_schema_version_postgres")].kwargs == {"lock": True}
+    # The v99 predecessor check reads under the advisory lock, before the row lock.
+    # The last version read driving the v58 ladder must still take the row lock.
     assert "_migrate_from_v57_to_v58_postgres" in order
     assert "_ensure_chacha_rls_postgres" in order
     migration = order.index("_migrate_from_v57_to_v58_postgres")
     policy = order.index("_ensure_chacha_rls_postgres")
-    assert migration < policy
+    predecessor = order.index("verify_postgres_predecessor")
+    assert order.index("postgres_schema_migration") < predecessor < migration < policy
+    reads = [call for call in calls[predecessor + 1:migration] if call.name == "_get_schema_version_postgres"]
+    assert reads and reads[-1].kwargs == {"lock": True}
 
 
 def test_postgres_v58_schema_uses_owner_and_live_query_indexes() -> None:

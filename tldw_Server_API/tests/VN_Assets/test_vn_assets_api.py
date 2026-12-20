@@ -1529,6 +1529,13 @@ def test_cast_pack_manifest_reports_each_missing_actor(
     manifest = client.get(f"{url}/{response.json()['id']}/manifest", headers=auth_headers)
     assert manifest.status_code == 200
     assert manifest.json()["member_keys"] == ["lead", "guest"]
-    assert {row["slot_key"] for row in manifest.json()["missing_required"]} == {
-        "sprite.lead.neutral", "sprite.guest.neutral",
+    missing = manifest.json()["missing_required"]
+    assert len(missing) == 5
+    assert {row["reason"] for row in missing} == {"no_approved_item"}
+    assert {row["slot_key"]: row.get("member_key") for row in missing} == {
+        "sprite.lead.neutral": "lead",
+        "sprite.guest.neutral": "guest",
+        f"background.{character_id}.interior": None,
+        f"background.{character_id}.exterior": None,
+        f"cg.{character_id}.opening": None,
     }
