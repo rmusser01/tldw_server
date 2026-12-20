@@ -5,6 +5,7 @@ from tldw_Server_API.app.api.v1.endpoints import feedback as feedback_endpoint
 from tldw_Server_API.app.api.v1.schemas.feedback_schemas import ExplicitFeedbackRequest
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+from tldw_Server_API.app.core.RAG.rag_service import analytics_system
 
 
 pytestmark = pytest.mark.unit
@@ -109,7 +110,7 @@ async def test_submit_explicit_feedback_sanitizes_duplicate_merge_failure_log(mo
 
     logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_duplicate)
-    monkeypatch.setattr(feedback_endpoint, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
+    monkeypatch.setattr(analytics_system, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FeedbackSystemStub)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -141,7 +142,7 @@ async def test_submit_explicit_feedback_sanitizes_finalize_merge_failure_log(mon
     logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(feedback_endpoint, "_reserve_idempotency_record", _reserve_new)
     monkeypatch.setattr(feedback_endpoint, "_finalize_idempotency_record", _finalize_pending_merge)
-    monkeypatch.setattr(feedback_endpoint, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
+    monkeypatch.setattr(analytics_system, "UserFeedbackStore", lambda _db: _FailingUserFeedback())
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.analytics_system.UnifiedFeedbackSystem", _FeedbackSystemStub)
 
     with pytest.raises(HTTPException) as exc_info:
