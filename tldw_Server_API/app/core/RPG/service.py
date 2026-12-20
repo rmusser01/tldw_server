@@ -385,6 +385,12 @@ class RPGService:
             raise RPGConflictError("events_required")
 
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
+        # The owner submits a draft generated outside the linked chat. Treat it
+        # as a model proposal even though the submitting account is the owner.
+        if any(str(e.get("event_type", "")).strip() == "npc.intent" for e in events):
+            if len(events) != 1 or source_type != "user" or participant_id is not None or chat_reply is not None:
+                raise RPGValidationError("standalone_npc_intent_required")
+            source_type = "model"
         source_actor_id = f"user:{participant_id}" if participant_id else self._source_actor_id(source_type)
         if chat_reply is not None:
             source_actor_id = f"reply:{chat_reply[1]}"

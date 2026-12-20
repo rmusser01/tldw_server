@@ -1408,3 +1408,30 @@ def test_equipment_modifier_applies_only_while_worn():
                  "ladder_target": 2, "actor_id": "a", "attribute": "Sail"}
         result = client.post(base + "/checks", headers=_headers(**{"Idempotency-Key": f"check-{seq}"}), json=check)
         assert result.json()["result"]["roll"]["modifier"] == expected
+
+
+def test_npc_intent_requires_the_proposal_review_route():
+    """Submitting a generated draft cannot commit it through the regular owner writes."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "npc-intent")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    events = [
+        {"event_type": "npc.upserted", "event_payload": {"npc_id": "a", "name": "Ada"}},
+        {"event_type": "npc.configured", "event_payload": {
+            "npc_id": "a", "goal": "Wait", "voice": "Calm", "actions": ["speak"], "memory": "", "max_tokens": 90,
+        }},
+    ]
+    saved = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "npc-setup"}),
+                        json={"expected_last_event_sequence": 0, "events": events})
+    assert saved.status_code == 200, saved.text
+    action = {"npc_id": "a", "action": "speak", "text": "Hello"}
+    result = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": "npc-intent"}),
+                         json={"expected_last_event_sequence": 2,
+                               "events": [{"event_type": "npc.intent", "event_payload": action}]})
+    assert result.status_code == 200, result.text
+    assert result.json()["committed_events"] == []
+    pid = result.json()["proposal"]["id"]
+    applied = client.post(f"{base}/proposals/{pid}/apply", headers=_headers(**{"Idempotency-Key": "npc-approve"}),
+                          json={"expected_last_event_sequence": 2})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["committed_events"][0]["event_payload"] == action

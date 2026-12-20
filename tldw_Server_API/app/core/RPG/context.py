@@ -30,6 +30,9 @@ def _known_contacts(snapshot: RPGSnapshotState) -> tuple[dict[str, Any], dict[st
     contacts = public(snapshot.npcs)
     for key, view in contacts.items():
         npc = snapshot.npcs[key]
+        intent = snapshot.npc_profiles.get(key, {}).get("last_intent")
+        if intent:
+            view["last_intent"] = intent
         faction = npc.get("faction_id")
         if isinstance(faction, str) and faction in factions:
             view["faction_id"] = faction

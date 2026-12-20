@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.RPG.equipment import EQUIPMENT, check_legacy_item,
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.events import validate_event_envelope
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
+from tldw_Server_API.app.core.RPG.npc_agent import reduce_npc
 from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS, reduce_progress
 from tldw_Server_API.app.core.RPG.tabletop import reduce_board
 
@@ -68,6 +69,8 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any], *, replay: b
             snapshot,
             actors=_merged_mapping(snapshot.actors, payload["actor_id"], payload),
         )
+    if event_type in {"npc.configured", "npc.intent"}:
+        return reduce_npc(snapshot, event_type, payload)
     if event_type == "npc.upserted":
         return replace(snapshot, npcs=_merged_mapping(snapshot.npcs, payload["npc_id"], payload))
     if event_type == "adventure.published":

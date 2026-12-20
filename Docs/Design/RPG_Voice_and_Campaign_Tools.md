@@ -32,6 +32,10 @@ Narration uses one authenticated speech request per entry. The browser combines 
 
 Give a discovered NPC bounded goals, memories and a voice. Send only permitted facts and the owner's explicit direction to a selected model. Accept a bounded set of structured intentions, enforce actor scope and request limits, and require a separate GM review before any proposed change can affect history. Invalid replies and stale state must fail safely.
 
+Save an owner's `npc.configured` profile with one to three permitted actions (speak, act or wait), a goal, a speaking style, up to 700 characters of approved memory and 64–512 output tokens. Generation is a single non-streaming call. Only the selected name, explicit profile fields and direction enter this request. There is no tool call, linked history or automatic retry. The account's provider controls still apply.
+
+A reviewed draft is submitted alone as `npc.intent` and recorded as a model proposal even when auto-commit is enabled. Only the GM approval path applies the bounded statement or attempted action. The saved profile is outside the linked GM context. An approved intent is visible to the GM while the contact is disclosed. Accepting it gives the NPC no authority to update other actors, spend resources or roll dice.
+
 ## 22. Model and usage controls
 
 Keep campaign choices separate from account defaults. Identify the models used for narration, extraction, illustration and audio. Count actual requests with explicit units and optional spending controls. Keep provider authorization and pricing on the existing services. Distinguish estimated spending from billed cost. Leave budgets disabled by default and keep non-generating actions available at the limit.

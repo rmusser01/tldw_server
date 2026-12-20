@@ -14,6 +14,8 @@ def decide_authority(
     event_type: str,
     authority_settings: dict[str, object],
 ) -> AuthorityDecision:
+    if event_type == "npc.intent":
+        return AuthorityDecision(action="proposal", reason="npc_requires_gm_review")
     if source_type == "user":
         return AuthorityDecision(action="commit", reason="user_direct_commit")
     if source_type == "system":

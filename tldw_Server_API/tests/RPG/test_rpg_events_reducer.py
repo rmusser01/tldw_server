@@ -87,6 +87,8 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "location.upserted",
             "note.added",
             "npc.upserted",
+            "npc.configured",
+            "npc.intent",
             "quest.upserted",
             "calendar.configured",
             "calendar.scheduled",

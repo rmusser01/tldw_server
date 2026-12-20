@@ -38,6 +38,8 @@ _REQUIRED_EVENT_IDS = {
     "location.upserted": "location_id",
     "note.added": "note_id",
     "npc.upserted": "npc_id",
+    "npc.configured": "npc_id",
+    "npc.intent": "npc_id",
     "quest.upserted": "quest_id",
     "recap.accepted": "recap_id",
     "roll.recorded": "roll_id",
@@ -100,6 +102,10 @@ def validate_event_envelope(event: Mapping[str, Any]) -> dict[str, Any]:
     if source_type not in RPG_SOURCE_TYPES:
         raise ValueError("source_type is invalid")
 
+    if event_type == "npc.configured" and source_type != "user":
+        raise RPGValidationError("npc_profile_requires_owner")
+    if event_type == "npc.intent" and source_type != "model":
+        raise RPGValidationError("npc_intent_requires_review")
     if event_type in EQUIPMENT and source_type != "user":
         raise RPGValidationError("equipment_requires_owner")
     if event_type.startswith("adventure.") and source_type != "user":

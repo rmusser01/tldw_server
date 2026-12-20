@@ -47,6 +47,7 @@ import {
 import { AdventureLibrary } from "./AdventureLibrary"
 import { MilestoneCards } from "./MilestoneCards"
 import { CampaignExport } from "./CampaignExport"
+import { NpcDecisions } from "./NpcDecisions"
 import { WorldAtlas } from "./WorldAtlas"
 import { TacticalActions } from "./TacticalActions"
 import { Inventory } from "./Inventory"
@@ -590,6 +591,7 @@ function OwnerTable({
             >
               <MilestoneCards session={session} state={state} />
               <CampaignExport session={session} state={state} />
+              <NpcDecisions session={session} state={state} />
             </React.Fragment>
           )}
         {state && (
