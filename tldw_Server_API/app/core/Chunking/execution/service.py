@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from builtins import BaseExceptionGroup
 from collections.abc import Generator
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
+from types import TracebackType
 from typing import Any
 
 from ..base import ChunkResult
@@ -13,8 +15,25 @@ from .models import ExecutionContext, ExecutionHooks
 from .preparation import prepare_execution
 from .strategy import prepare_strategy
 
-# Keep each suppress tuple nested, as in the facade baseline: expanding it
-# changes ExceptionGroup handling. Narrow arg-type ignores preserve that policy.
+
+class _CounterErrors:
+    """Suppress individual noncritical hook errors, never split grouped failures."""
+
+    def __enter__(self) -> None:
+        pass
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool:
+        if isinstance(exc, BaseExceptionGroup):
+            # Preserve the facade's nested suppress tuple contract (TASK-15416),
+            # including the original group as the implicit exception context.
+            message = "expected a function, exception type or tuple of exception types"
+            raise TypeError(message)
+        return isinstance(exc, _CHUNKER_NONCRITICAL_EXCEPTIONS)
 
 
 class ChunkExecutionService:
@@ -122,20 +141,20 @@ class ChunkExecutionService:
             )
             cached_result: list[str] | None = self.context._cache.get(cache_key)
             if cached_result is not None:
-                with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
+                with _CounterErrors():
                     self.hooks.increment_counter(
                         "chunker_cache_get_total", labels={"result": "hit", "reason": cache_reason}
                     )
                 self.hooks.get_logger().debug("Returning cached result")
                 return cached_result
             else:
-                with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
+                with _CounterErrors():
                     self.hooks.increment_counter(
                         "chunker_cache_get_total", labels={"result": "miss", "reason": cache_reason}
                     )
         else:
             # cache disabled or not allowed by policy
-            with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
+            with _CounterErrors():
                 self.hooks.increment_counter(
                     "chunker_cache_get_total", labels={"result": "skip", "reason": cache_reason}
                 )
@@ -163,20 +182,20 @@ class ChunkExecutionService:
             if self.context._cache is not None and len(chunks) > 0 and cache_allowed and cache_key is not None:
                 try:
                     self.context._cache.put(cache_key, chunks)
-                    with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
+                    with _CounterErrors():
                         self.hooks.increment_counter(
                             "chunker_cache_put_total",
                             labels={"result": "stored", "reason": cache_reason or "allowed"},
                         )
                 except _CHUNKER_NONCRITICAL_EXCEPTIONS:
                     # Defensive: never fail chunking due to cache policy
-                    with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
+                    with _CounterErrors():
                         self.hooks.increment_counter(
                             "chunker_cache_put_total",
                             labels={"result": "error", "reason": cache_reason or "allowed"},
                         )
             elif self.context._cache is not None and len(chunks) > 0:
-                with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
+                with _CounterErrors():
                     self.hooks.increment_counter(
                         "chunker_cache_put_total", labels={"result": "skipped", "reason": cache_reason}
                     )

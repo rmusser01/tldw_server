@@ -104,17 +104,21 @@ def test_counter_failures_do_not_replace_real_chunks() -> None:
     assert context._cache.value == ["strategy text"]
 
 
-def test_grouped_counter_failure_retains_baseline_error() -> None:
+@pytest.mark.parametrize("cause", [ValueError("counter sentinel"), ArithmeticError("unexpected metric error")])
+def test_grouped_counter_failure_retains_baseline_error(cause: Exception) -> None:
     context = FakeExecutionContext()
     service = make_service(context)
+    group = ExceptionGroup("grouped metric failure", [cause])
 
     def fail(*_args: Any, **_kwargs: Any) -> None:
-        raise ExceptionGroup("grouped metric failure", [ValueError("counter sentinel")])
+        raise group
 
     models = importlib.import_module(f"{PACKAGE}.models")
     service.hooks = models.ExecutionHooks(get_logger=service.hooks.get_logger, increment_counter=fail)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError) as caught:
         service.chunk_text("source")
+    if caught.value.__context__ is not group or caught.value.__cause__ is not None:
+        pytest.fail("The original metric group must remain the implicit exception context")
     assert context.strategy.calls == []
 
 
