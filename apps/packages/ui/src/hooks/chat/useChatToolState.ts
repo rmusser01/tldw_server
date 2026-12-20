@@ -6,9 +6,10 @@ import { useStoreMessageOption } from "@/store/option"
 import {
   applyChatToolValues,
   captureChatToolValues,
-  CHAT_TOOL_MODEL_KEYS,
   CHAT_STYLE_KEYS,
+  CHAT_TOOL_MODEL_KEYS,
   type ChatToolValues,
+  chatToolValuesFrom,
   legacyChatToolValues,
   newChatArrival
 } from "@/utils/chat-tool-state"
@@ -32,54 +33,89 @@ const readLegacyValues = async (historyId: string) => {
   return legacyChatToolValues(lastUsed, libraryContent)
 }
 
+/** Keep edits made while the record was loading, leaving untouched fields to the stored chat. */
+const mergePendingEdits = (stored: ChatToolValues, initial: ChatToolValues): ChatToolValues => {
+  const live = captureChatToolValues()
+  const changes: Partial<ChatToolValues> = {}
+  if (live.webSearch !== initial.webSearch) changes.webSearch = live.webSearch
+  if (live.toolChoice !== initial.toolChoice) changes.toolChoice = live.toolChoice
+  // The prompt text and its selection belong together.
+  if (
+    live.instructions.systemPrompt !== initial.instructions.systemPrompt ||
+    live.instructions.templateId !== initial.instructions.templateId ||
+    live.instructions.selectedSystemPrompt !== initial.instructions.selectedSystemPrompt
+  ) changes.instructions = live.instructions
+  for (const key of CHAT_STYLE_KEYS) {
+    if (live.style[key] === initial.style[key]) continue
+    changes.style ??= { ...stored.style }
+    changes.style[key] = live.style[key]
+  }
+  return Object.keys(changes).length ? { ...stored, ...changes } : stored
+}
+
+const READ_ATTEMPTS = 3
+
+/** Retries a failed read (100 ms, then 200 ms) while the chat is still open. */
+const readWithRetry = async <T>(read: () => Promise<T>, stillHere: () => boolean): Promise<T> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt === READ_ATTEMPTS || !stillHere()) throw error
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt))
+      if (!stillHere()) throw error
+    }
+  }
+}
+
 /**
  * The one owner of each chat's web search, model tools, instructions and style in /chat.
  * Mount once (Playground). It loads a chat's record when the chat opens and saves every change.
  */
-export function useChatToolState(): void {
+export function useChatToolState(): boolean {
+  const [failedChat, setFailedChat] = React.useState<string | null>(null)
   const historyId = useStoreMessageOption((state) => state.historyId)
   // The chat whose record finished loading; saves go only there.
   const loadedRef = React.useRef<string | null>(null)
 
   React.useLayoutEffect(() => {
     loadedRef.current = null
+    setFailedChat(null)
     if (!isSavedChat(historyId)) return
     // Decided now: the draft system's record says how this chat arrived.
     const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
-    // Never expose the previous chat's instructions while reading a new one.
-    if (arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
-    const initial = captureChatToolValues()
     let cancelled = false
     const stillHere = () => !cancelled && useStoreMessageOption.getState().historyId === historyId
+    // Isolate the opening chat before paint. Never clear it again during retries.
+    if (arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+    const initial = captureChatToolValues()
+    const restore = (stored: ChatToolValues) => {
+      const values = mergePendingEdits(stored, initial)
+      applyChatToolValues(values)
+      return values
+    }
     void (async () => {
       try {
-        const saved = await getChatToolState(historyId)
+        const saved = await readWithRetry(() => getChatToolState(historyId), stillHere)
         if (!stillHere()) return
-        const values: ChatToolValues = saved ?? (arrival === "created" ? initial : await readLegacyValues(historyId))
-        if (!stillHere()) return
-
-        // Overlay edits made during the read, without replacing untouched fields.
-        const live = captureChatToolValues()
-        const merged = { ...values, style: { ...values.style } }
-        if (live.webSearch !== initial.webSearch) merged.webSearch = live.webSearch
-        if (live.toolChoice !== initial.toolChoice) merged.toolChoice = live.toolChoice
-        const prompt = live.instructions
-        if (prompt.systemPrompt !== initial.instructions.systemPrompt ||
-          prompt.templateId !== initial.instructions.templateId ||
-          prompt.selectedSystemPrompt !== initial.instructions.selectedSystemPrompt) {
-          merged.instructions = prompt
+        let needsSave = !saved
+        if (saved) {
+          const stored = chatToolValuesFrom(saved)
+          needsSave = restore(stored) !== stored
+        } else if (arrival === "opened") {
+          const legacy = await readWithRetry(() => readLegacyValues(historyId), stillHere)
+          if (!stillHere()) return
+          restore(legacy)
         }
-        for (const key of CHAT_STYLE_KEYS) {
-          if (live.style[key] !== initial.style[key]) merged.style[key] = live.style[key]
-        }
-        if (saved || arrival === "opened") applyChatToolValues(merged)
+        // A newly created chat keeps the draft's live values. Once the read
+        // succeeds, accept edits even while the first write is outstanding.
         if (!stillHere()) return
         loadedRef.current = historyId
-        if (!saved || JSON.stringify(merged) !== JSON.stringify(values)) {
-          await saveLiveValues(historyId).catch(reportSaveFailure)
-        }
+        if (needsSave) void saveLiveValues(historyId).catch(reportSaveFailure)
       } catch (error) {
-        // Keep the isolated values and any local edits; never cache a failed read.
+        if (!stillHere()) return
+        // Saves stay off: writing what is shown now could overwrite the chat's real values.
+        setFailedChat(historyId)
         console.warn("Chat tool state could not be loaded", error)
       }
     })()
@@ -103,6 +139,8 @@ export function useChatToolState(): void {
         save()
     })
     const stopModel = useStoreChatModelSettings.subscribe((state, previous) => {
+      // /chat taking or releasing its keys changes the live values without anyone editing them.
+      if (state.chatLevelKeys !== previous.chatLevelKeys) return
       if (CHAT_TOOL_MODEL_KEYS.some((key) => state[key] !== previous[key])) save()
     })
     return () => {
@@ -110,4 +148,6 @@ export function useChatToolState(): void {
       stopModel()
     }
   }, [])
+
+  return failedChat !== null && failedChat === historyId
 }

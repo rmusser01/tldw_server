@@ -29,7 +29,7 @@ import time
 from contextlib import nullcontext
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union, overload
 
 from loguru import logger
 
@@ -472,7 +472,7 @@ class DocumentGeneratorService:
                 )
 
                 logger.info(f"Generated {document_type.value} in {generation_time_ms}ms")
-                if return_record:
+                if return_record and isinstance(record, dict):
                     return record
 
             return result
@@ -542,6 +542,20 @@ class DocumentGeneratorService:
         if content is None:
             raise ChatAPIError("LLM returned empty document content.")
         return content
+
+    @overload
+    def _save_generated_document(
+        self, conversation_id: str | int | None, document_type: DocumentType, title: str, content: str,
+        provider: str, model: str, generation_time_ms: int, token_count: int | None = None, *,
+        metadata: dict[str, Any] | None = None, return_record: Literal[False] = False,
+    ) -> int: ...
+
+    @overload
+    def _save_generated_document(
+        self, conversation_id: str | int | None, document_type: DocumentType, title: str, content: str,
+        provider: str, model: str, generation_time_ms: int, token_count: int | None = None, *,
+        metadata: dict[str, Any] | None = None, return_record: bool,
+    ) -> int | dict[str, Any]: ...
 
     def _save_generated_document(
         self,

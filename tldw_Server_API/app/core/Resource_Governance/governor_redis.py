@@ -29,6 +29,7 @@ from .governor import (
     _DailyCapReservation,
 )
 from .metrics_rg import _labels, ensure_rg_metrics_registered, rg_metrics_entity_label_enabled
+from .operation_replay import callback_key, check_replay, reservation_identity
 from .policy_eval import (
     clamp_token_units,
     effective_policy,
@@ -236,6 +237,21 @@ class _PendingAdmission:
     daily_caps: dict[str, _DailyCapReservation] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _RedisReservation:
+    """Effective policy and exact members shared by lease admission, rollback and publication."""
+
+    request: RGRequest
+    decision: RGDecision
+    policy_id: str
+    policy: dict[str, Any]
+    entity_scope: str
+    entity_value: str
+    handle_id: str
+    now: float
+    members: dict[str, dict[tuple[str, str], list[str]]]
+
+
 class _ReserveClaimLost(Exception):
     """A different worker owns this operation's publication."""
 
@@ -252,7 +268,7 @@ class RedisResourceGovernor(ResourceGovernor):
       - For requests: uses ZSET per (policy/category/scope/entity) with window=60s.
       - For tokens: uses fixed-window INCRBY + TTL of 60s as initial implementation.
       - Concurrency: per-lease ZSET storing expiry timestamps; purge on access.
-      - Idempotency: stored as 'rg:op:{op_id}' → JSON with {type, handle_id} and TTL.
+      - Idempotency: hashed, scoped operation keys with expiring JSON receipts.
       - Handles: stored as 'rg:handle:{handle_id}' → JSON with policy/entity/categories/exp.
     """
 
@@ -615,10 +631,6 @@ class RedisResourceGovernor(ResourceGovernor):
             s, v = entity.split(":", 1)
             return s.strip() or "entity", v.strip()
         return "entity", entity
-
-    @staticmethod
-    def _op_key(phase: str, op_id: str) -> str:
-        return f"{phase}:{op_id}"
 
     def _scope_pairs(self, policy: dict[str, Any], entity_scope: str, entity_value: str) -> list[tuple[str, str]]:
         return scope_pairs(policy, entity_scope, entity_value)
@@ -1368,23 +1380,30 @@ class RedisResourceGovernor(ResourceGovernor):
         await self._undo_daily_admission(attempt.daily_caps, *self._parse_entity(req.entity))
 
     @staticmethod
-    async def _cached_reservation(client: Any, key: str) -> tuple[RGDecision, str | None] | None:
-        cached = await client.get(key)
+    async def _cached_reservation(client: Any, key: str, fingerprint: str) -> tuple[RGDecision, str | None] | None:
+        read_receipt = getattr(client, "get", None)
+        if read_receipt is None:
+            # A degraded client still needs the configured per-category fallback.
+            return None
+        cached = await read_receipt(key)
         if cached:
             record = json.loads(cached)
+            check_replay(record["fingerprint"], fingerprint)
             return RGDecision(**record["decision"]), record.get("handle_id")
         return None
 
     async def reserve(self, req: RGRequest, op_id: str | None = None) -> tuple[RGDecision, str | None]:
         client = await self._client_get()
         if op_id:
-            receipt_key = self._keys.op(self._op_key("reserve", op_id))
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                cached = await self._cached_reservation(client, receipt_key)
+            scope, fingerprint = reservation_identity(req, op_id)
+            receipt_key = self._keys.op(scope)
+            # A conflicting replay must propagate, even when the receipt is already cached.
+            with contextlib.suppress(*_REDIS_ERRORS, OSError):
+                cached = await self._cached_reservation(client, receipt_key, fingerprint)
                 if cached:
                     return cached
             if await self._is_real_redis():
-                claim = f"{self._keys.ns}:reserve-claim:{op_id}"
+                claim = f"{self._keys.ns}:reserve-claim:{scope}"
                 token = uuid.uuid4().hex
                 while True:
                     try:
@@ -1394,7 +1413,7 @@ class RedisResourceGovernor(ResourceGovernor):
                             await asyncio.sleep(0.05)
                             continue
                         try:
-                            cached = await self._cached_reservation(client, receipt_key)
+                            cached = await self._cached_reservation(client, receipt_key, fingerprint)
                             if cached:
                                 return cached
                             return await self._reserve_as_owner(req, op_id, client, (claim, token, receipt_key))
@@ -1426,12 +1445,16 @@ class RedisResourceGovernor(ResourceGovernor):
     async def _complete_reserve(
         self, req: RGRequest, op_id: str | None, client: Any, claim: tuple[str, str, str] | None,
     ) -> tuple[RGDecision, str | None]:
+        identity = reservation_identity(req, op_id) if op_id else None
         attempt = _PendingAdmission()
         published = False
         try:
             decision, handle = await self._reserve_once(req, op_id, attempt)
-            if op_id and handle not in self._fallback_handles:
-                receipt = json.dumps({"type": "reserve", "decision": decision.__dict__, "handle_id": handle})
+            if identity and handle not in self._fallback_handles:
+                scope, fingerprint = identity
+                receipt = json.dumps({
+                    "type": "reserve", "fingerprint": fingerprint, "decision": decision.__dict__, "handle_id": handle,
+                })
                 if claim:
                     key, token, receipt_key = claim
                     # Once this short fenced transaction starts, finish it before handling
@@ -1449,19 +1472,15 @@ class RedisResourceGovernor(ResourceGovernor):
                         log_redis_failure(self._keys.ns, exc)
                 else:
                     with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                        await client.set(self._keys.op(self._op_key("reserve", op_id)), receipt, ex=86400)
+                        await client.set(self._keys.op(scope), receipt, ex=86400)
             published = True
             return decision, handle
         finally:
             if not published:
                 await self._discard_pending(client, req, attempt)
 
-    async def _reserve_once(self, req: RGRequest, op_id: str | None, attempt: _PendingAdmission) -> tuple[RGDecision, str | None]:
-        # Use native logic for both real Redis and in-memory stub.
-        self._maybe_evict_idle(self._time())
-        client = await self._client_get()
-        policy_id = req.tags.get("policy_id") or "default"
-
+    async def _early_window_denial(self, req: RGRequest, policy_id: str) -> RGDecision | None:
+        """Bootstrap test windows and enforce active request floors before checking capacity."""
         # Best-effort, test-only cleanup of prior window state when FakeTime≈0
         try:
             now0 = self._time()
@@ -1550,7 +1569,7 @@ class RedisResourceGovernor(ResourceGovernor):
                                     )
                                 except _RG_NONCRITICAL_EXCEPTIONS:
                                     pass
-                            return decision_e, None
+                            return decision_e
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 logger.debug(
                     "RG early guard state: policy_id={pid} entity={ent} now={now} deny_until={du} backoff_until={bu}",
@@ -1628,10 +1647,403 @@ class RedisResourceGovernor(ResourceGovernor):
                                 )
                     except _RG_NONCRITICAL_EXCEPTIONS:
                         pass
-                return decision_e, None
+                return decision_e
         except _RG_NONCRITICAL_EXCEPTIONS:
             # best-effort guard; fall through to normal path
             pass
+        return None
+
+    async def _record_reserve_denial(self, req: RGRequest, policy_id: str, dec: RGDecision) -> None:
+        """Record request denial metrics and retain the corresponding backoff floor."""
+        cats_bm = (dec.details or {}).get("categories") or {}
+        has_requests_denial = any(
+            (name == "requests") and (not bool((info or {}).get("allowed"))) for name, info in cats_bm.items()
+        )
+        if has_requests_denial and ("requests" in req.categories):
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                logger.debug("RG reserve denied at pre-add check: decision={d}", d=dec.__dict__)
+            # Emit denial metrics redundantly to ensure visibility for tests
+            reg = self._reg()
+            if reg:
+                try:
+                    entity_scope_b, _ = self._parse_entity(req.entity)
+                    for cat_name, cat_info in cats_bm.items():
+                        if not bool(cat_info.get("allowed")):
+                            reg.increment(
+                                "rg_denials_total",
+                                1,
+                                _labels(category=cat_name, scope=entity_scope_b, reason="insufficient_capacity", policy_id=dec.details.get("policy_id") or policy_id),
+                            )
+                except _RG_NONCRITICAL_EXCEPTIONS:
+                    pass
+            # Establish backoff for denied categories
+            try:
+                now_b = self._time()
+                policy_id_b = dec.details.get("policy_id") or policy_id
+                for cat_name, cat_info in cats_bm.items():
+                    try:
+                        if not bool(cat_info.get("allowed") is False):
+                            continue
+                        ra_b = int(cat_info.get("retry_after") or 0)
+                        if ra_b <= 0:
+                            continue
+                        # Memory backoff. Requests floors are keyed by the (limit,
+                        # window) in effect so a reloaded rate is never blocked by a
+                        # stale floor (spec §4 / Review Focus 5).
+                        if cat_name == "requests":
+                            try:
+                                pol_b = self._get_policy(policy_id_b)
+                                rpm_b, win = requests_window(pol_b)
+                            except _RG_NONCRITICAL_EXCEPTIONS:
+                                rpm_b = 0
+                                win = 60
+                            key_b = (self._keys.ns, policy_id_b, req.entity, cat_name, rpm_b, win)
+                        else:
+                            key_b = (self._keys.ns, policy_id_b, req.entity, cat_name)
+                        self._stub_backoff_until[key_b] = now_b + float(ra_b)
+                        # Requests-specific deny-until floor
+                        if cat_name == "requests":
+                            # ra_b >= 1 here: a slot that frees within the second is not a full window.
+                            floor_s = ra_b
+                            self._requests_deny_until[(self._keys.ns, policy_id_b, req.entity, rpm_b, win)] = now_b + float(floor_s)
+                            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                                logger.debug(
+                                    "RG set deny-until: policy_id={pid} entity={ent} now={now} floor_s={floor} deny_until={du}",
+                                    pid=policy_id_b,
+                                    ent=req.entity,
+                                    now=now_b,
+                                    floor=floor_s,
+                                    du=self._requests_deny_until.get((self._keys.ns, policy_id_b, req.entity, rpm_b, win)),
+                                )
+                        # Redis TTL backoff (best-effort)
+                        try:
+                            client_b = await self._client_get()
+                            await client_b.set(self._keys.backoff(policy_id_b, cat_name, req.entity), "1", ex=int(ra_b))
+                        except _RG_NONCRITICAL_EXCEPTIONS:
+                            pass
+                    except _RG_NONCRITICAL_EXCEPTIONS:
+                        continue
+            except _RG_NONCRITICAL_EXCEPTIONS:
+                pass
+
+    async def _rollback_window_admission(
+        self, reservation: _RedisReservation, daily_req: RGRequest, op_id: str | None,
+        *, fallback_to_memory: bool, denial_retry_after: int,
+    ) -> tuple[RGDecision, str | None]:
+        """Undo provisional window writes and apply the configured outage policy."""
+        req = reservation.request
+        policy_id, pol = reservation.policy_id, reservation.policy
+        added_members = reservation.members
+        # Rollback any added members
+        for category, scopes in added_members.items():
+            for (sc, ev), mems in scopes.items():
+                key = self._keys.win(policy_id, category, sc, ev)
+                await self._zrem_members(key=key, members=mems)
+        if fallback_to_memory and self._stub_delegate is not None:
+            # Redis rejected the window write: this worker's memory governor counts the request.
+            dec_f, handle_f = await self._stub_delegate.reserve(daily_req, op_id=op_id)
+            if handle_f:
+                self._fallback_handles.add(handle_f)
+            return dec_f, handle_f
+        try:
+            # Establish deny-until/backoff using the computed retry_after for stability
+            now_df = self._time()
+            policy_id_df = policy_id
+            # Use category-specific RA if available; fall back to overall denial_retry_after
+            ra_df = int(denial_retry_after or 0)
+            # Requests-specific deny floor, keyed by the (limit, window) in effect
+            # (spec §4 / Review Focus 5: a raised limit applies without a restart).
+            if "requests" in req.categories:
+                rpm_df, win_df = requests_window(pol)
+                # No computed retry_after: fall back to the full window. A computed one
+                # (>= 1) is used as is; a slot freeing within the second is not a window.
+                if ra_df <= 0:
+                    ra_df = win_df
+                floor_df = ra_df
+                self._requests_deny_until[(self._keys.ns, policy_id_df, req.entity, rpm_df, win_df)] = now_df + float(floor_df)
+                self._stub_backoff_until[(self._keys.ns, policy_id_df, req.entity, "requests", rpm_df, win_df)] = now_df + float(ra_df)
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            pass
+        # Build a denial decision reflecting max retry_after across attempted keys
+        per_category: dict[str, Any] = {}
+        # Populate categories from request, overriding requests/tokens to denied
+        for category, _cfg in req.categories.items():
+            if category in ("requests", "tokens"):
+                lim = _rate_window(pol, category)[0]
+                per_category[category] = {"allowed": False, "limit": lim, "retry_after": int(denial_retry_after or 1)}
+            elif category in ("streams", "jobs"):
+                ttl_sec = int((pol.get(category) or {}).get("ttl_sec") or 60)
+                lim = int((pol.get(category) or {}).get("max_concurrent") or 0)
+                per_category[category] = {"allowed": True, "limit": lim, "retry_after": 0, "ttl_sec": ttl_sec}
+            else:
+                per_category[category] = {"allowed": True, "retry_after": 0}
+        denial_decision = RGDecision(
+            allowed=False,
+            retry_after=int(denial_retry_after or 1),
+            details={"policy_id": policy_id, "categories": per_category},
+        )
+        # Emit metrics for this denial path across all categories present
+        reg = self._reg()
+        if reg:
+            try:
+                ent_scope_df, _ = self._parse_entity(req.entity)
+                for cat_name, cat_info in per_category.items():
+                    reg.increment(
+                        "rg_decisions_total",
+                        1,
+                        _labels(
+                            category=cat_name,
+                            scope=ent_scope_df,
+                            backend="redis",
+                            result=("allow" if bool(cat_info.get("allowed")) else "deny"),
+                            policy_id=policy_id,
+                        ),
+                    )
+                    if not bool(cat_info.get("allowed")):
+                        reg.increment(
+                            "rg_denials_total",
+                            1,
+                            _labels(category=cat_name, scope=ent_scope_df, reason="insufficient_capacity", policy_id=policy_id),
+                        )
+            except _RG_NONCRITICAL_EXCEPTIONS:
+                pass
+        return denial_decision, None
+
+    async def _acquire_reservation_leases(
+        self, reservation: _RedisReservation, client: Any, *, live_reserved: bool,
+        native_error: BaseException | None, denial_retry_after: int,
+    ) -> RGDecision | None:
+        """Mirror real leases or acquire local leases, rolling back on a concurrency denial."""
+        req, dec = reservation.request, reservation.decision
+        policy_id, pol = reservation.policy_id, reservation.policy
+        entity_scope, entity_value = reservation.entity_scope, reservation.entity_value
+        handle_id, now = reservation.handle_id, reservation.now
+        added_members = reservation.members
+        # Real Redis has already acquired every live key. Mirror those leases locally
+        # and count any leases that the stub or an unavailable backend must hold here.
+        concurrency_members: dict[str, dict[tuple[str, str], list[str]]] = {}
+        concurrency_failed = False
+        concurrency_failed_category: str | None = None
+        async with self._concurrency_lock:
+            for category, cfg in req.categories.items():
+                if category not in ("streams", "jobs"):
+                    continue
+                units = int((cfg or {}).get("units") or 0)
+                if units <= 0:
+                    continue
+                limit, ttl_sec, pairs = lease_limits(pol, category, cfg or {}, entity_scope, entity_value)
+                if limit <= 0:
+                    # Missing max_concurrent is unbounded; mirror memory's semantics (spec §4).
+                    continue
+
+                if live_reserved:
+                    planned = added_members[category]
+                else:
+                    planned = {
+                        (sc, ev): [f"{handle_id}:{sc}:{ev}:{i}" for i in range(units)] for sc, ev in pairs
+                    }
+                    active_by_scope: dict[tuple[str, str], int] = {}
+                    for sc, ev in pairs:
+                        key = self._keys.lease(policy_id, category, sc, ev)
+                        active_stub = self._stub_lease_purge_and_count(key=key, now=now)
+                        active_real = 0
+                        try:
+                            await client.zremrangebyscore(key, float("-inf"), now)
+                            active_real = int(await client.zcard(key))
+                        except _RG_NONCRITICAL_EXCEPTIONS:
+                            active_real = 0
+                        active_by_scope[(sc, ev)] = max(active_stub, active_real)
+                    if any((active + units) > limit for active in active_by_scope.values()):
+                        concurrency_failed = True
+                        concurrency_failed_category = category
+                        for sc, ev in pairs:
+                            active = int(active_by_scope.get((sc, ev), 0) or 0)
+                            if (active + units) <= limit:
+                                continue
+                            key = self._keys.lease(policy_id, category, sc, ev)
+                            denial_retry_after = max(
+                                denial_retry_after,
+                                await self._concurrency_retry_after_for_deficit(
+                                    key=key,
+                                    active=active,
+                                    limit=limit,
+                                    units=units,
+                                    ttl_sec=ttl_sec,
+                                    now=now,
+                                    client=client,
+                                ),
+                            )
+                        break
+                    expires_at = now + max(1, int(ttl_sec))
+                    for (sc, ev), members in planned.items():
+                        key = self._keys.lease(policy_id, category, sc, ev)
+                        bucket = self._stub_leases.setdefault(key, {})
+                        for mem in members:
+                            bucket[mem] = float(expires_at)
+                        try:
+                            if native_error is None:
+                                await client.zadd(key, {mem: float(expires_at) for mem in members})
+                        except _RG_NONCRITICAL_EXCEPTIONS as exc:
+                            # Redis rejects the write (OOM, READONLY): only this worker counts the lease.
+                            log_redis_failure(self._keys.ns, exc)
+
+                expires_at = now + max(1, int(ttl_sec))
+                for (sc, ev), members in planned.items():
+                    key = self._keys.lease(policy_id, category, sc, ev)
+                    bucket = self._stub_leases.setdefault(key, {})
+                    for mem in members:
+                        bucket[mem] = float(expires_at)
+                    concurrency_members.setdefault(category, {})[(sc, ev)] = list(members)
+                    reg = self._reg()
+                    if reg:
+                        try:
+                            active = self._stub_lease_purge_and_count(key=key, now=now)
+                            reg.set_gauge(
+                                "rg_concurrency_active",
+                                float(active),
+                                _labels(category=category, scope=sc, policy_id=policy_id),
+                            )
+                        except _RG_NONCRITICAL_EXCEPTIONS:
+                            pass
+
+        if concurrency_failed:
+            for category, scopes in concurrency_members.items():
+                for (sc, ev), members in scopes.items():
+                    key = self._keys.lease(policy_id, category, sc, ev)
+                    bucket = self._stub_leases.get(key, {})
+                    for member in members:
+                        bucket.pop(member, None)
+                    await self._zrem_members(key=key, members=members)
+            for category, scopes in added_members.items():
+                for (sc, ev), mems in scopes.items():
+                    key = self._keys.win(policy_id, category, sc, ev)
+                    await self._zrem_members(key=key, members=mems)
+            per_category = dict((dec.details or {}).get("categories") or {})
+            failed = concurrency_failed_category or "streams"
+            failed_limit, failed_ttl, _pairs = lease_limits(pol, failed, req.categories.get(failed) or {}, entity_scope, entity_value)
+            failed_info = dict(per_category.get(failed) or {})
+            failed_info.update({
+                "allowed": False,
+                "limit": failed_limit,
+                "retry_after": int(denial_retry_after or failed_ttl or 1),
+                "ttl_sec": failed_ttl,
+            })
+            per_category[failed] = failed_info
+            denial_decision = RGDecision(
+                allowed=False,
+                retry_after=int(failed_info.get("retry_after") or 1),
+                details={"policy_id": policy_id, "categories": per_category},
+            )
+            return denial_decision
+
+        for cat, scopes in concurrency_members.items():
+            added_members.setdefault(cat, {}).update(scopes)
+        return None
+
+    async def _publish_reservation_handle(self, reservation: _RedisReservation, client: Any) -> None:
+        """Publish settlement amounts and update acceptance windows after all caps pass."""
+        req, added_members = reservation.request, reservation.members
+        policy_id, pol = reservation.policy_id, reservation.policy
+        handle_id, now = reservation.handle_id, reservation.now
+        # Persist handle
+        try:
+            # Persist actual reserved amounts per category (in request units, e.g. tokens)
+            # based on members added; commit() computes refunds against these.
+            reserved_by_cat: dict[str, int] = {}
+            for cat, scopes in added_members.items():
+                counts = [len(mems) for mems in scopes.values()]
+                req_units = int((req.categories.get(cat) or {}).get("units") or 0)
+                quantum = _window_members(cat, int((pol.get(cat) or {}).get("per_min") or 0))[0]
+                reserved_by_cat[cat] = min(req_units, min(counts) * quantum) if counts else req_units
+            await client.hset(
+                self._keys.handle(handle_id),
+                mapping={
+                    "entity": req.entity,
+                    "policy_id": policy_id,
+                    "categories": json.dumps(reserved_by_cat),
+                    "created_at": str(now),
+                    "members": json.dumps({
+                        cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()
+                    }),
+                },
+            )
+            await client.expire(self._keys.handle(handle_id), 86400)
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            pass
+        # Best-effort: ensure a success-path decision metric per category, in case
+        # upstream callers rely on reserve() to emit decisions (in addition to check()).
+        reg = self._reg()
+        if reg:
+            try:
+                ent_scope_s, _ = self._parse_entity(req.entity)
+                for category in req.categories:
+                    reg.increment(
+                        "rg_decisions_total",
+                        1,
+                        _labels(
+                            category=category,
+                            scope=ent_scope_s,
+                            backend="redis",
+                            result="allow",
+                            policy_id=policy_id,
+                        ),
+                    )
+            except _RG_NONCRITICAL_EXCEPTIONS:
+                pass
+        # Harden burst behavior tracking (gated for tests)
+        try:
+            if self._accept_window_enabled() and "requests" in req.categories:
+                limit_req, window_req = requests_window(pol)
+                if limit_req > 0:
+                    key_aw = (policy_id, req.entity)
+                    end, lim, cnt, win = self._requests_accept_window.get((self._keys.ns,) + key_aw, (now + window_req, limit_req, 0, window_req))
+                    if now >= float(end) or (lim, win) != (limit_req, window_req):
+                        end, lim, cnt, win = now + window_req, limit_req, 0, window_req
+                    cnt += 1
+                    self._requests_accept_window[(self._keys.ns,) + key_aw] = (end, lim, cnt, win)
+                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                        logger.debug(
+                            "RG accept-window track: policy_id={pid} entity={ent} end={end} cnt={cnt} limit={lim}",
+                            pid=policy_id,
+                            ent=req.entity,
+                            end=end,
+                            cnt=cnt,
+                            lim=lim,
+                        )
+                    if cnt >= limit_req:
+                        floor_until = float(end)
+                        # Keyed by limit_req (spec §4 / Review Focus 5): a raised limit
+                        # applies without a restart instead of hitting a stale floor.
+                        deny_key = (self._keys.ns,) + key_aw + (limit_req, window_req)
+                        self._requests_deny_until[deny_key] = max(self._requests_deny_until.get(deny_key, 0.0), floor_until)
+                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                            logger.debug(
+                                "RG accept-window floor set: policy_id={pid} entity={ent} end={end} cnt={cnt} floor_until={fu}",
+                                pid=policy_id,
+                                ent=req.entity,
+                                end=end,
+                                cnt=cnt,
+                                fu=floor_until,
+                            )
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            pass
+        # Also keep local map for best-effort release in tests / single-process
+        self._local_handles[handle_id] = {
+            "entity": req.entity,
+            "policy_id": policy_id,
+            "categories": {cat: int(cnt) for cat, cnt in (reserved_by_cat if 'reserved_by_cat' in locals() else {}).items()},
+            "members": {cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()},
+        }
+
+    async def _reserve_once(self, req: RGRequest, op_id: str | None, attempt: _PendingAdmission) -> tuple[RGDecision, str | None]:
+        # Use native logic for both real Redis and in-memory stub.
+        self._maybe_evict_idle(self._time())
+        client = await self._client_get()
+        policy_id = req.tags.get("policy_id") or "default"
+
+        early_denial = await self._early_window_denial(req, policy_id)
+        if early_denial is not None:
+            return early_denial, None
         # Best-effort pre-reserve purge of expired leases for this policy to make
         # unique ns/policy deletions effective in tests.
         with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
@@ -1644,76 +2056,7 @@ class RedisResourceGovernor(ResourceGovernor):
                 self._fallback_handles.add(handle_f)
             return dec_f, handle_f
         if not dec.allowed:
-            cats_bm = (dec.details or {}).get("categories") or {}
-            has_requests_denial = any(
-                (name == "requests") and (not bool((info or {}).get("allowed"))) for name, info in cats_bm.items()
-            )
-            if has_requests_denial and ("requests" in req.categories):
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    logger.debug("RG reserve denied at pre-add check: decision={d}", d=dec.__dict__)
-                # Emit denial metrics redundantly to ensure visibility for tests
-                reg = self._reg()
-                if reg:
-                    try:
-                        entity_scope_b, _ = self._parse_entity(req.entity)
-                        for cat_name, cat_info in cats_bm.items():
-                            if not bool(cat_info.get("allowed")):
-                                reg.increment(
-                                    "rg_denials_total",
-                                    1,
-                                    _labels(category=cat_name, scope=entity_scope_b, reason="insufficient_capacity", policy_id=dec.details.get("policy_id") or policy_id),
-                                )
-                    except _RG_NONCRITICAL_EXCEPTIONS:
-                        pass
-                # Establish backoff for denied categories
-                try:
-                    now_b = self._time()
-                    policy_id_b = dec.details.get("policy_id") or policy_id
-                    for cat_name, cat_info in cats_bm.items():
-                        try:
-                            if not bool(cat_info.get("allowed") is False):
-                                continue
-                            ra_b = int(cat_info.get("retry_after") or 0)
-                            if ra_b <= 0:
-                                continue
-                            # Memory backoff. Requests floors are keyed by the (limit,
-                            # window) in effect so a reloaded rate is never blocked by a
-                            # stale floor (spec §4 / Review Focus 5).
-                            if cat_name == "requests":
-                                try:
-                                    pol_b = self._get_policy(policy_id_b)
-                                    rpm_b, win = requests_window(pol_b)
-                                except _RG_NONCRITICAL_EXCEPTIONS:
-                                    rpm_b = 0
-                                    win = 60
-                                key_b = (self._keys.ns, policy_id_b, req.entity, cat_name, rpm_b, win)
-                            else:
-                                key_b = (self._keys.ns, policy_id_b, req.entity, cat_name)
-                            self._stub_backoff_until[key_b] = now_b + float(ra_b)
-                            # Requests-specific deny-until floor
-                            if cat_name == "requests":
-                                # ra_b >= 1 here: a slot that frees within the second is not a full window.
-                                floor_s = ra_b
-                                self._requests_deny_until[(self._keys.ns, policy_id_b, req.entity, rpm_b, win)] = now_b + float(floor_s)
-                                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                                    logger.debug(
-                                        "RG set deny-until: policy_id={pid} entity={ent} now={now} floor_s={floor} deny_until={du}",
-                                        pid=policy_id_b,
-                                        ent=req.entity,
-                                        now=now_b,
-                                        floor=floor_s,
-                                        du=self._requests_deny_until.get((self._keys.ns, policy_id_b, req.entity, rpm_b, win)),
-                                    )
-                            # Redis TTL backoff (best-effort)
-                            try:
-                                client_b = await self._client_get()
-                                await client_b.set(self._keys.backoff(policy_id_b, cat_name, req.entity), "1", ex=int(ra_b))
-                            except _RG_NONCRITICAL_EXCEPTIONS:
-                                pass
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            continue
-                except _RG_NONCRITICAL_EXCEPTIONS:
-                    pass
+            await self._record_reserve_denial(req, policy_id, dec)
             return dec, None
 
         # If any concurrency category (streams/jobs) is denied, short-circuit and
@@ -1908,207 +2251,23 @@ class RedisResourceGovernor(ResourceGovernor):
                         if not fallback_to_memory:
                             break
 
+        reservation = _RedisReservation(
+            request=req, decision=dec, policy_id=policy_id, policy=pol,
+            entity_scope=entity_scope, entity_value=entity_value,
+            handle_id=handle_id, now=now, members=added_members,
+        )
         if add_failed:
-            # Rollback any added members
-            for category, scopes in added_members.items():
-                for (sc, ev), mems in scopes.items():
-                    key = self._keys.win(policy_id, category, sc, ev)
-                    await self._zrem_members(key=key, members=mems)
-            if fallback_to_memory and self._stub_delegate is not None:
-                # Redis rejected the window write: this worker's memory governor counts the request.
-                dec_f, handle_f = await self._stub_delegate.reserve(daily_req, op_id=op_id)
-                if handle_f:
-                    self._fallback_handles.add(handle_f)
-                return dec_f, handle_f
-            try:
-                # Establish deny-until/backoff using the computed retry_after for stability
-                now_df = self._time()
-                policy_id_df = policy_id
-                # Use category-specific RA if available; fall back to overall denial_retry_after
-                ra_df = int(denial_retry_after or 0)
-                # Requests-specific deny floor, keyed by the (limit, window) in effect
-                # (spec §4 / Review Focus 5: a raised limit applies without a restart).
-                if "requests" in req.categories:
-                    rpm_df, win_df = requests_window(pol)
-                    # No computed retry_after: fall back to the full window. A computed one
-                    # (>= 1) is used as is; a slot freeing within the second is not a window.
-                    if ra_df <= 0:
-                        ra_df = win_df
-                    floor_df = ra_df
-                    self._requests_deny_until[(self._keys.ns, policy_id_df, req.entity, rpm_df, win_df)] = now_df + float(floor_df)
-                    self._stub_backoff_until[(self._keys.ns, policy_id_df, req.entity, "requests", rpm_df, win_df)] = now_df + float(ra_df)
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                pass
-            # Build a denial decision reflecting max retry_after across attempted keys
-            try:
-                base_cats = dict((dec.details or {}).get("categories") or {})
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                base_cats = {}
-            per_category: dict[str, Any] = {}
-            # Populate categories from request, overriding requests/tokens to denied
-            for category, _cfg in req.categories.items():
-                if category in ("requests", "tokens"):
-                    lim = _rate_window(pol, category)[0]
-                    per_category[category] = {"allowed": False, "limit": lim, "retry_after": int(denial_retry_after or 1)}
-                elif category in ("streams", "jobs"):
-                    ttl_sec = int((pol.get(category) or {}).get("ttl_sec") or 60)
-                    lim = int((pol.get(category) or {}).get("max_concurrent") or 0)
-                    per_category[category] = {"allowed": True, "limit": lim, "retry_after": 0, "ttl_sec": ttl_sec}
-                else:
-                    per_category[category] = {"allowed": True, "retry_after": 0}
-            denial_decision = RGDecision(
-                allowed=False,
-                retry_after=int(denial_retry_after or 1),
-                details={"policy_id": policy_id, "categories": per_category},
+            return await self._rollback_window_admission(
+                reservation, daily_req, op_id, fallback_to_memory=fallback_to_memory,
+                denial_retry_after=denial_retry_after,
             )
-            # Emit metrics for this denial path across all categories present
-            reg = self._reg()
-            if reg:
-                try:
-                    ent_scope_df, _ = self._parse_entity(req.entity)
-                    for cat_name, cat_info in per_category.items():
-                        reg.increment(
-                            "rg_decisions_total",
-                            1,
-                            _labels(
-                                category=cat_name,
-                                scope=ent_scope_df,
-                                backend="redis",
-                                result=("allow" if bool(cat_info.get("allowed")) else "deny"),
-                                policy_id=policy_id,
-                            ),
-                        )
-                        if not bool(cat_info.get("allowed")):
-                            reg.increment(
-                                "rg_denials_total",
-                                1,
-                                _labels(category=cat_name, scope=ent_scope_df, reason="insufficient_capacity", policy_id=policy_id),
-                            )
-                except _RG_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return denial_decision, None
 
-        # Real Redis has already acquired every live key. Mirror those leases locally
-        # and count any leases that the stub or an unavailable backend must hold here.
-        concurrency_members: dict[str, dict[tuple[str, str], list[str]]] = {}
-        concurrency_failed = False
-        concurrency_failed_category: str | None = None
-        async with self._concurrency_lock:
-            for category, cfg in req.categories.items():
-                if category not in ("streams", "jobs"):
-                    continue
-                units = int((cfg or {}).get("units") or 0)
-                if units <= 0:
-                    continue
-                # Named "pairs", not "scope_pairs": that name would shadow the
-                # policy_eval.scope_pairs import for the rest of this function.
-                limit, ttl_sec, pairs = lease_limits(pol, category, cfg or {}, entity_scope, entity_value)
-                if limit <= 0:
-                    # Missing max_concurrent is unbounded; mirror memory's semantics (spec §4).
-                    continue
-
-                if live_reserved:
-                    planned = added_members[category]
-                else:
-                    planned = {
-                        (sc, ev): [f"{handle_id}:{sc}:{ev}:{i}" for i in range(units)] for sc, ev in pairs
-                    }
-                    active_by_scope: dict[tuple[str, str], int] = {}
-                    for sc, ev in pairs:
-                        key = self._keys.lease(policy_id, category, sc, ev)
-                        active_stub = self._stub_lease_purge_and_count(key=key, now=now)
-                        active_real = 0
-                        try:
-                            await client.zremrangebyscore(key, float("-inf"), now)
-                            active_real = int(await client.zcard(key))
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            active_real = 0
-                        active_by_scope[(sc, ev)] = max(active_stub, active_real)
-                    if any((active + units) > limit for active in active_by_scope.values()):
-                        concurrency_failed = True
-                        concurrency_failed_category = category
-                        for sc, ev in pairs:
-                            active = int(active_by_scope.get((sc, ev), 0) or 0)
-                            if (active + units) <= limit:
-                                continue
-                            key = self._keys.lease(policy_id, category, sc, ev)
-                            denial_retry_after = max(
-                                denial_retry_after,
-                                await self._concurrency_retry_after_for_deficit(
-                                    key=key,
-                                    active=active,
-                                    limit=limit,
-                                    units=units,
-                                    ttl_sec=ttl_sec,
-                                    now=now,
-                                    client=client,
-                                ),
-                            )
-                        break
-                    expires_at = now + max(1, int(ttl_sec))
-                    for (sc, ev), members in planned.items():
-                        key = self._keys.lease(policy_id, category, sc, ev)
-                        bucket = self._stub_leases.setdefault(key, {})
-                        for mem in members:
-                            bucket[mem] = float(expires_at)
-                        try:
-                            if native_error is None:
-                                await client.zadd(key, {mem: float(expires_at) for mem in members})
-                        except _RG_NONCRITICAL_EXCEPTIONS as exc:
-                            # Redis rejects the write (OOM, READONLY): only this worker counts the lease.
-                            log_redis_failure(self._keys.ns, exc)
-
-                expires_at = now + max(1, int(ttl_sec))
-                for (sc, ev), members in planned.items():
-                    key = self._keys.lease(policy_id, category, sc, ev)
-                    bucket = self._stub_leases.setdefault(key, {})
-                    for mem in members:
-                        bucket[mem] = float(expires_at)
-                    concurrency_members.setdefault(category, {})[(sc, ev)] = list(members)
-                    reg = self._reg()
-                    if reg:
-                        try:
-                            active = self._stub_lease_purge_and_count(key=key, now=now)
-                            reg.set_gauge(
-                                "rg_concurrency_active",
-                                float(active),
-                                _labels(category=category, scope=sc, policy_id=policy_id),
-                            )
-                        except _RG_NONCRITICAL_EXCEPTIONS:
-                            pass
-
-        if concurrency_failed:
-            for category, scopes in concurrency_members.items():
-                for (sc, ev), members in scopes.items():
-                    key = self._keys.lease(policy_id, category, sc, ev)
-                    bucket = self._stub_leases.get(key, {})
-                    for member in members:
-                        bucket.pop(member, None)
-                    await self._zrem_members(key=key, members=members)
-            for category, scopes in added_members.items():
-                for (sc, ev), mems in scopes.items():
-                    key = self._keys.win(policy_id, category, sc, ev)
-                    await self._zrem_members(key=key, members=mems)
-            per_category = dict((dec.details or {}).get("categories") or {})
-            failed = concurrency_failed_category or "streams"
-            failed_limit, failed_ttl, _pairs = lease_limits(pol, failed, req.categories.get(failed) or {}, entity_scope, entity_value)
-            failed_info = dict(per_category.get(failed) or {})
-            failed_info.update({
-                "allowed": False,
-                "limit": failed_limit,
-                "retry_after": int(denial_retry_after or failed_ttl or 1),
-                "ttl_sec": failed_ttl,
-            })
-            per_category[failed] = failed_info
-            denial_decision = RGDecision(
-                allowed=False,
-                retry_after=int(failed_info.get("retry_after") or 1),
-                details={"policy_id": policy_id, "categories": per_category},
-            )
-            return denial_decision, None
-
-        for cat, scopes in concurrency_members.items():
-            added_members.setdefault(cat, {}).update(scopes)
+        lease_denial = await self._acquire_reservation_leases(
+            reservation, client, live_reserved=live_reserved, native_error=native_error,
+            denial_retry_after=denial_retry_after,
+        )
+        if lease_denial is not None:
+            return lease_denial, None
 
         if not live_reserved:
             daily_granted = False
@@ -2133,96 +2292,7 @@ class RedisResourceGovernor(ResourceGovernor):
             if daily_denial is not None:
                 return daily_denial, None
 
-        # Persist handle
-        try:
-            # Persist actual reserved amounts per category (in request units, e.g. tokens)
-            # based on members added; commit() computes refunds against these.
-            reserved_by_cat: dict[str, int] = {}
-            for cat, scopes in added_members.items():
-                counts = [len(mems) for mems in scopes.values()]
-                req_units = int((req.categories.get(cat) or {}).get("units") or 0)
-                quantum = _window_members(cat, int((pol.get(cat) or {}).get("per_min") or 0))[0]
-                reserved_by_cat[cat] = min(req_units, min(counts) * quantum) if counts else req_units
-            await client.hset(
-                self._keys.handle(handle_id),
-                mapping={
-                    "entity": req.entity,
-                    "policy_id": policy_id,
-                    "categories": json.dumps(reserved_by_cat),
-                    "created_at": str(now),
-                    "members": json.dumps({
-                        cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()
-                    }),
-                },
-            )
-            await client.expire(self._keys.handle(handle_id), 86400)
-        except _RG_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Best-effort: ensure a success-path decision metric per category, in case
-        # upstream callers rely on reserve() to emit decisions (in addition to check()).
-        reg = self._reg()
-        if reg:
-            try:
-                ent_scope_s, _ = self._parse_entity(req.entity)
-                for category in req.categories:
-                    reg.increment(
-                        "rg_decisions_total",
-                        1,
-                        _labels(
-                            category=category,
-                            scope=ent_scope_s,
-                            backend="redis",
-                            result="allow",
-                            policy_id=policy_id,
-                        ),
-                    )
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                pass
-        # Harden burst behavior tracking (gated for tests)
-        try:
-            if self._accept_window_enabled() and "requests" in req.categories:
-                limit_req, window_req = requests_window(pol)
-                if limit_req > 0:
-                    key_aw = (policy_id, req.entity)
-                    end, lim, cnt, win = self._requests_accept_window.get((self._keys.ns,) + key_aw, (now + window_req, limit_req, 0, window_req))
-                    if now >= float(end) or (lim, win) != (limit_req, window_req):
-                        end, lim, cnt, win = now + window_req, limit_req, 0, window_req
-                    cnt += 1
-                    self._requests_accept_window[(self._keys.ns,) + key_aw] = (end, lim, cnt, win)
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                        logger.debug(
-                            "RG accept-window track: policy_id={pid} entity={ent} end={end} cnt={cnt} limit={lim}",
-                            pid=policy_id,
-                            ent=req.entity,
-                            end=end,
-                            cnt=cnt,
-                            lim=lim,
-                        )
-                    if cnt >= limit_req:
-                        floor_until = float(end)
-                        # Keyed by limit_req (spec §4 / Review Focus 5): a raised limit
-                        # applies without a restart instead of hitting a stale floor.
-                        deny_key = (self._keys.ns,) + key_aw + (limit_req, window_req)
-                        self._requests_deny_until[deny_key] = max(self._requests_deny_until.get(deny_key, 0.0), floor_until)
-                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                            logger.debug(
-                                "RG accept-window floor set: policy_id={pid} entity={ent} end={end} cnt={cnt} floor_until={fu}",
-                                pid=policy_id,
-                                ent=req.entity,
-                                end=end,
-                                cnt=cnt,
-                                fu=floor_until,
-                            )
-        except _RG_NONCRITICAL_EXCEPTIONS:
-            pass
-        # Also keep local map for best-effort release in tests / single-process
-        self._local_handles[handle_id] = {
-            "entity": req.entity,
-            "policy_id": policy_id,
-            "categories": {cat: int(cnt) for cat, cnt in (reserved_by_cat if 'reserved_by_cat' in locals() else {}).items()},
-            "members": {cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()},
-        }
-
+        await self._publish_reservation_handle(reservation, client)
         return dec, handle_id
 
     async def commit(self, handle_id: str, actuals: dict[str, int] | None = None, op_id: str | None = None) -> None:
@@ -2236,7 +2306,7 @@ class RedisResourceGovernor(ResourceGovernor):
             return
         # Use native logic for both real Redis and in-memory stub.
         client = await self._client_get()
-        commit_op_key = self._op_key("commit", op_id) if op_id else None
+        commit_op_key = callback_key("commit", handle_id, op_id) if op_id else None
         if commit_op_key:
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 prev = await client.get(self._keys.op(commit_op_key))
@@ -2411,7 +2481,7 @@ class RedisResourceGovernor(ResourceGovernor):
             return
         # Use native logic for both real Redis and in-memory stub.
         client = await self._client_get()
-        refund_op_key = self._op_key("refund", op_id) if op_id else None
+        refund_op_key = callback_key("refund", handle_id, op_id) if op_id else None
         if refund_op_key:
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 prev = await client.get(self._keys.op(refund_op_key))

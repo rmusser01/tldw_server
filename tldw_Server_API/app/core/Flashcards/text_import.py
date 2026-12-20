@@ -23,13 +23,14 @@ def iter_import_lines(text: str, start: int = 0) -> Iterator[str]:
 
 
 def _after_space(text: str, pos: int) -> int:
-    return _JSON_SPACE.match(text, pos).end()
+    whitespace = _JSON_SPACE.match(text, pos)
+    return whitespace.end() if whitespace is not None else pos
 
 
 def _array_items(text: str, start: int, limit: int) -> tuple[list[Any], int | None]:
     """Decode array entries individually. A missing end offset means truncation."""
     pos = _after_space(text, start + 1)
-    items = []
+    items: list[Any] = []
     if text[pos:pos + 1] == "]":
         return items, pos + 1
     while True:
@@ -53,7 +54,7 @@ def _first_json_value(text: str, pos: int, limit: int) -> tuple[Any, int | None]
         return _array_items(text, pos, limit)
     if text[pos] != "{":
         return _JSON_DECODER.raw_decode(text, pos)
-    obj = {}
+    obj: dict[str, Any] = {}
     pos = _after_space(text, pos + 1)
     if text[pos:pos + 1] == "}":
         return obj, pos + 1
@@ -66,9 +67,10 @@ def _first_json_value(text: str, pos: int, limit: int) -> tuple[Any, int | None]
             raise ValueError("Expected a colon after an object key")
         pos = _after_space(text, pos + 1)
         if key == "items" and text[pos:pos + 1] == "[":
-            obj[key], pos = _array_items(text, pos, limit)
-            if pos is None:
+            obj[key], end = _array_items(text, pos, limit)
+            if end is None:
                 return obj, None
+            pos = end
         else:
             obj[key], pos = _JSON_DECODER.raw_decode(text, pos)
         pos = _after_space(text, pos)
@@ -89,7 +91,7 @@ def parse_json_import(text: str, limit: int, *, jsonl: bool = False) -> tuple[li
     newline = _JSON_NEWLINE.search(text, start)
     following = _NONSPACE.search(text, newline.end()) if newline else None
     line_batch = following is not None and text[following.start()] not in ",}]:"
-    if line_batch and text[start] in "[{":
+    if line_batch and newline is not None and text[start] in "[{":
         line_batch = text[start:newline.start()].rstrip().endswith(("}", "]"))
     if not line_batch:
         first, end = _first_json_value(text, start, limit)

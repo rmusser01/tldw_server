@@ -293,7 +293,7 @@ class OneDriveConnector(BaseConnector):
                 # Graph can repeat an item across pages. Its final occurrence wins.
                 records[ident] = item
             link = page.get("@odata.nextLink") or page.get("@odata.deltaLink")
-            if not link or link in seen_links:
+            if not isinstance(link, str) or not link or link in seen_links:
                 raise ValueError("OneDrive catalog requires a valid continuation or terminal delta link")
             if not page.get("@odata.nextLink"):
                 break
