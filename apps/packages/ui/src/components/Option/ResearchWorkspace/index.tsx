@@ -1335,7 +1335,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   )
   const storeHydrated = useWorkspaceStore((s) => s.storeHydrated)
   const isStoreHydrated = storeHydrated !== false
-  const sourceStatusFailureRef = React.useRef(new Map<string, number>())
+  const sourceStatusFailureRef = React.useRef(new Map<string, { mediaId: number; count: number }>())
   const workspaceStatusRequestSeqRef = React.useRef(0)
   const workspaceStatusInFlightRef = React.useRef(false)
   const sourceLayoutWitness = React.useRef<SourceLayoutWitness | null>(null)
@@ -1393,11 +1393,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   const workspaceStatusProjectionRef = React.useRef<{
     workspaceId: string | null
     fallbackReady: boolean
-    projectedIds: Set<string>
+    matches?: ReturnType<typeof matchWorkspaceSourceStatuses>
   }>({
     workspaceId: null,
-    fallbackReady: false,
-    projectedIds: new Set()
+    fallbackReady: false
   })
   const lastStatusViewSignatureRef = React.useRef<string | null>(null)
   const {
@@ -1454,6 +1453,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceServerReconcileRequestSeqRef.current += 1
     workspaceServerReconcileSignatureRef.current = null
     sourceStatusFailureRef.current.clear()
+    workspaceStatusProjectionRef.current = { workspaceId: null, fallbackReady: false }
     setServerWorkspaceIdentity(null)
     sourceLayoutWitness.current = null
   }, [workspaceView, workspaceScopeKey])
@@ -2192,8 +2192,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       workspaceStatusInFlightRef.current = false
       workspaceStatusProjectionRef.current = {
         workspaceId: null,
-        fallbackReady: false,
-        projectedIds: new Set()
+        fallbackReady: false
       }
       setWorkspaceSourceStatus(null)
       setWorkspaceCapabilities(null)
@@ -2210,8 +2209,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       workspaceStatusInFlightRef.current = false
       workspaceStatusProjectionRef.current = {
         workspaceId: null,
-        fallbackReady: false,
-        projectedIds: new Set()
+        fallbackReady: false
       }
       setWorkspaceSourceStatus(null)
       setWorkspaceCapabilities(null)
@@ -2229,8 +2227,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       workspaceStatusInFlightRef.current = false
       workspaceStatusProjectionRef.current = {
         workspaceId,
-        fallbackReady: true,
-        projectedIds: new Set()
+        fallbackReady: true
       }
       setWorkspaceStatusProjectionReadyVersion((version) => version + 1)
       setWorkspaceSourceStatus(null)
@@ -2248,8 +2245,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     ) {
       workspaceStatusProjectionRef.current = {
         workspaceId: activeWorkspaceId,
-        fallbackReady: false,
-        projectedIds: new Set()
+        fallbackReady: false
       }
     }
     workspaceStatusRequestSeqRef.current += 1
@@ -2291,7 +2287,7 @@ const ResearchWorkspaceBody: React.FC = () => {
         workspaceStatusProjectionRef.current = {
           workspaceId: activeWorkspaceId,
           fallbackReady: true,
-          projectedIds: new Set(matches.keys())
+          matches
         }
         setWorkspaceStatusProjectionReadyVersion((version) => version + 1)
         return
@@ -3764,7 +3760,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             const projection = workspaceStatusProjectionRef.current
             return isCurrent() &&
               (projection.workspaceId !== workspaceId ||
-                (projection.fallbackReady && !projection.projectedIds.has(id))) &&
+                (projection.fallbackReady && projection.matches?.get(id)?.media_id !== mediaId)) &&
               useWorkspaceStore.getState().sources.some(source =>
                 source.id === id && source.mediaId === mediaId && isWorkspaceSourceActive(source))
           }
@@ -3789,9 +3785,9 @@ const ResearchWorkspaceBody: React.FC = () => {
           } catch (error) {
             if (!canApplyFallback()) return
 
-            const nextFailureCount =
-              (sourceStatusFailureRef.current.get(id) || 0) + 1
-            sourceStatusFailureRef.current.set(id, nextFailureCount)
+            const previous = sourceStatusFailureRef.current.get(id)
+            const nextFailureCount = previous?.mediaId === mediaId ? previous.count + 1 : 1
+            sourceStatusFailureRef.current.set(id, { mediaId, count: nextFailureCount })
 
             const { transient, message } = isTransientSourceStatusError(error)
             if (!transient && nextFailureCount >= 2) {

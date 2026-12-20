@@ -699,6 +699,46 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     expect(mockGetMediaDetails).not.toHaveBeenCalled()
   })
 
+  it("allows fallback for replacement Media while its projection is pending", async () => {
+    const source = { id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const, addedAt: new Date() }
+    testState.sources = [source]
+    const view = render(<ResearchWorkspace />)
+    await waitForProjection()
+    await settle()
+    expect(testState.setSourceStatusById).toHaveBeenCalledOnce()
+    testState.setSourceStatusById.mockClear()
+
+    mockGetWorkspaceSourcesStatus.mockReturnValue(new Promise(() => {}))
+    mockGetMediaDetails.mockResolvedValue({ vector_processing_status: "completed" })
+    testState.sources = [{ ...source, mediaId: 909, status: "processing" }]
+    view.rerender(<ResearchWorkspace />)
+    await settle()
+    expect(mockGetMediaDetails).toHaveBeenCalledWith(909, expect.anything())
+    expect(testState.setSourceStatusById).toHaveBeenCalledWith(source.id, "ready")
+  })
+
+  it("counts only replacement Media failures toward its terminal error", async () => {
+    const source = { id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const, addedAt: new Date() }
+    testState.sources = [source]
+    mockGetWorkspaceSourcesStatus.mockResolvedValue(makeStatusPayload({ sources: [] }))
+    const view = render(<ResearchWorkspace />)
+    await waitForProjection()
+    await settle()
+
+    mockGetWorkspaceSourcesStatus.mockReturnValue(new Promise(() => {}))
+    mockGetMediaDetails.mockRejectedValue(Object.assign(new Error("Malformed metadata"), { status: 400 }))
+    for (const mediaId of [808, 909]) {
+      testState.sources = [{ ...source, mediaId, status: "processing" }]
+      view.rerender(<ResearchWorkspace />)
+      await settle()
+      expect(mockGetMediaDetails).toHaveBeenLastCalledWith(mediaId, expect.anything())
+      expect(testState.setSourceStatusById).not.toHaveBeenCalled()
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(mockGetMediaDetails.mock.calls.map(([id]) => id)).toEqual([808, 909, 909])
+    expect(testState.setSourceStatusById).toHaveBeenCalledExactlyOnceWith(source.id, "error", "Malformed metadata")
+  })
+
   it("keeps the 5 s projection and readiness cadence while a source is processing", async () => {
     testState.sources = [
       {
