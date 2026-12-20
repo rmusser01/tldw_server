@@ -377,7 +377,7 @@ def search_web_4chan(
                 "message": message,
             }
         )
-        logging.warning(f"4chan board '{board_name}' {phase} failed: {message}")
+        logging.warning(f"4chan {phase} request failed")
 
     for board in boards:
         catalog_url = f"https://a.4cdn.org/{board}/catalog.json"

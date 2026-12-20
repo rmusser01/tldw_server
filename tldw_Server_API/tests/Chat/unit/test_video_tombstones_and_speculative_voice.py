@@ -218,7 +218,7 @@ def test_speculative_voice_rollout_gating_authority_exclusion_and_single_winner_
 
 def test_video_generation_url_scheme_validation_and_size_bounds(monkeypatch) -> None:
     import base64
-    from tldw_Server_API.app.api.v1.endpoints import chat_videos as chat_videos_ep
+    from tldw_Server_API.app.core.Chat import video_generation_store
 
     client = _make_client()
 
@@ -250,7 +250,7 @@ def test_video_generation_url_scheme_validation_and_size_bounds(monkeypatch) -> 
     assert ok_rel.status_code == 200
 
     # Decoded payload size cap is enforced cleanly (422)
-    monkeypatch.setattr(chat_videos_ep, "MAX_VIDEO_MEDIA_BYTES", 16)
+    monkeypatch.setattr(video_generation_store, "MAX_VIDEO_MEDIA_BYTES", 16)
     oversized = client.post(
         "/api/v1/videos/generations",
         json={
