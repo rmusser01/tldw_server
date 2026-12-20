@@ -384,6 +384,13 @@ class VoiceCommandRouter:
             raise
         except Exception as e:
             logger.error(f"Error processing voice command: {e}")
+            if claimed:
+                try:
+                    await run_quiescent_operation(
+                        self.session_manager.release_cancelled_turn(session, db, expected_activity)
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve error response if storage went offline
+                    logger.warning("Could not release failed voice turn ({})", type(exc).__name__)
             await self.session_manager.update_state(
                 session.session_id, VoiceSessionState.ERROR
             )

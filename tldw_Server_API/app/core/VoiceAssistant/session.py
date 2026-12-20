@@ -224,8 +224,10 @@ class VoiceSessionManager:
         if db is not None:
             session = await asyncio.to_thread(chacha_operation()(get_voice_session), db, session_id)
             if not session or session.user_id != user_id or not session.pending_intent:
+                await self.set_pending_intent(session_id, None)
                 return True
             if session.last_activity < datetime.utcnow() - timedelta(seconds=self.SESSION_TIMEOUT):
+                await self.set_pending_intent(session_id, None)
                 return True
             if not await asyncio.to_thread(
                 chacha_operation()(db.transition_voice_session),
@@ -233,6 +235,8 @@ class VoiceSessionManager:
                 previous=VoiceSessionState.AWAITING_CONFIRMATION.value, target=VoiceSessionState.IDLE.value,
             ):
                 return False
+            await self.set_pending_intent(session_id, None)
+            return True
         return await self.set_pending_intent(session_id, None)
 
     async def end_session(self, session_id: str) -> bool:

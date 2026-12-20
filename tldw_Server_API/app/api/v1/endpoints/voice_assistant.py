@@ -1200,11 +1200,20 @@ async def websocket_voice_assistant(websocket: WebSocket):
                     # Cancel current operation
                     audio_buffer.clear()
                     discard_until_boundary = False
-                    if session_id and not await session_manager.cancel_pending(session_id, user_id, db):
-                        await websocket.send_json(
-                            WSErrorMessage(error="Voice session changed during cancellation", recoverable=True).model_dump()
-                        )
-                        continue
+                    if session_id:
+                        try:
+                            cancelled = await session_manager.cancel_pending(session_id, user_id, db)
+                        except Exception as exc:  # noqa: BLE001 - keep WebSocket session responsive on storage errors
+                            logger.warning("Voice cancellation failed ({})", type(exc).__name__)
+                            await websocket.send_json(
+                                WSErrorMessage(error="Could not cancel voice operation", recoverable=True).model_dump()
+                            )
+                            continue
+                        if not cancelled:
+                            await websocket.send_json(
+                                WSErrorMessage(error="Voice session changed during cancellation", recoverable=True).model_dump()
+                            )
+                            continue
                     await websocket.send_json(
                         WSStateChangeMessage(
                             state=VoiceAssistantState.IDLE,

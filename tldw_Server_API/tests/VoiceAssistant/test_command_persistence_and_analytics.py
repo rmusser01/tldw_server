@@ -460,3 +460,34 @@ async def test_cancelled_confirmation_releases_only_its_own_unfinished_turn(voic
     assert cached is None or (cached.pending_intent is None and cached.state.value == "idle")
     assert (await command(client, "yes", session_id))["success"]
     assert executed.count("turquoise") == (1 if phase == "action" else 0)
+
+
+async def test_unexpected_exception_after_claim_releases_processing_state(voice):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    router._execute_llm_chat.side_effect = RuntimeError("boom after claim")
+    result = await command(client, "yes", session_id)
+    assert not result["success"]
+    stored = db_helpers.get_voice_session(db, session_id)
+    assert stored is not None and stored.state.value == "idle"
+    assert stored.pending_intent is None
+
+
+async def test_cancel_pending_succeeds_without_local_cache_and_guards_ws_db_errors(voice, ws_voice, monkeypatch):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    fresh_manager = VoiceSessionManager()
+    try:
+        assert await fresh_manager.cancel_pending(session_id, 1, db) is True
+        assert db_helpers.get_voice_session(db, session_id).pending_intent is None
+    finally:
+        await fresh_manager.stop()
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.VoiceAssistant.session.get_voice_session",
+        Mock(side_effect=RuntimeError("db down")),
+    )
+    frames = await socket_frames({"type": "config", "session_id": session_id}, {"type": "cancel"})
+    assert any(frame["type"] == "error" and frame.get("recoverable") for frame in frames)
