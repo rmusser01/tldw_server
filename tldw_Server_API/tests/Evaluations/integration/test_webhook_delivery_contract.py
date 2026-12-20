@@ -11,8 +11,9 @@ import pytest
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import WebhookTestResponse
 from tldw_Server_API.app.core.Evaluations import webhook_manager, webhook_transport
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent
-from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookResponse, WebhookTarget
+from tldw_Server_API.app.core.Evaluations.webhook_transport import WebhookTarget
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
+from tldw_Server_API.app.core.Utils import egress
 from tldw_Server_API.tests.Evaluations.integration.test_webhook_multi_user_api import (
     multi_user_webhook_client as multi_user_webhook_client,
 )
@@ -21,9 +22,24 @@ from tldw_Server_API.tests.Evaluations.integration.test_webhook_registration_quo
 pytestmark = pytest.mark.integration
 PATH = "/api/v1/evaluations/webhooks"
 URL = "https://delivery.invalid/events"
-TARGET = WebhookTarget(URL, ("192.0.2.1",))
+TARGET = WebhookTarget(URL, ("93.184.216.34",))
 EVENT = WebhookEvent.EVALUATION_COMPLETED
 REGISTRATION = {"url": URL, "events": [EVENT.value]}
+
+
+@pytest.fixture
+def delivery_dns(monkeypatch):
+    """Supply only DNS answers. The configured egress policy and validator still run."""
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "delivery.invalid")
+    lookups = []
+
+    def resolve(host, **kwargs):
+        assert host == "delivery.invalid"
+        lookups.append(host)
+        return TARGET.addresses
+
+    monkeypatch.setattr(egress, "resolve_host_ips", resolve)
+    return lookups
 
 
 def bind_stream(monkeypatch, fetch):
@@ -59,17 +75,14 @@ def bind_manager(monkeypatch, manager):
     )
 
 
-def test_registered_delivery_settings_and_persisted_outcomes(managers, multi_user_webhook_client, monkeypatch):
+def test_registered_delivery_settings_and_persisted_outcomes(
+    managers, multi_user_webhook_client, monkeypatch, delivery_dns
+):
     manager, _ = managers
     client = multi_user_webhook_client
     bind_manager(monkeypatch, manager)
-    monkeypatch.setattr(
-        webhook_manager.webhook_validator,
-        "validate_webhook_url",
-        AsyncMock(return_value=SimpleNamespace(valid=True, security_score=1, warnings=[], metadata={})),
-    )
-    resolve = AsyncMock(return_value=TARGET)
-    monkeypatch.setattr(webhook_manager.webhook_validator, "resolve_safe_delivery_target_async", resolve)
+    fetch = AsyncMock()
+    bind_stream(monkeypatch, fetch)
     sleep = AsyncMock()
     monkeypatch.setattr(webhook_manager.asyncio, "sleep", sleep)
     total = failed = 0
@@ -80,7 +93,16 @@ def test_registered_delivery_settings_and_persisted_outcomes(managers, multi_use
         ({"retry_count": 10, "timeout_seconds": 300}, [204], True),
         ({}, [502, 502, 502, 502], False),
     ]:
+        probe = streamed_reply(204, "")
+        fetch.reset_mock()
+        fetch.side_effect = [probe]
+        delivery_dns.clear()
         response = client.post(PATH, json={**REGISTRATION, **settings})
+        assert delivery_dns == ["delivery.invalid"], response.text
+        fetch.assert_awaited_once()
+        assert fetch.await_args.kwargs["method"] == "HEAD"
+        assert fetch.await_args.kwargs["accepted_resolved_ips"] == TARGET.addresses
+        probe.aclose.assert_awaited_once()
         assert response.status_code == 200, response.text
         registered = response.json()
         retries = settings.get("retry_count", 3)
@@ -92,10 +114,12 @@ def test_registered_delivery_settings_and_persisted_outcomes(managers, multi_use
             else code
             for code in outcomes
         ]
-        fetch = AsyncMock(side_effect=responses)
-        bind_stream(monkeypatch, fetch)
+        fetch.reset_mock()
+        fetch.side_effect = responses
+        delivery_dns.clear()
         sleep.reset_mock()
         asyncio.run(manager.send_webhook("user_1", EVENT, "example", {}))
+        assert delivery_dns == ["delivery.invalid"]
         assert fetch.await_count == len(outcomes)
         assert sleep.await_count == len(outcomes) - 1
         for call in fetch.await_args_list:
@@ -126,7 +150,6 @@ def test_registered_delivery_settings_and_persisted_outcomes(managers, multi_use
         (listed,) = client.get(PATH).json()
         assert (listed["failure_count"], listed["retry_count"], listed["timeout_seconds"]) == (failed, retries, timeout)
         assert listed["last_triggered"] is not None
-    assert resolve.await_count == total
     assert client.delete(PATH, params={"url": URL}).json() == {"status": "unregistered", "url": URL}
     assert client.delete(PATH, params={"url": URL}).json() == {"status": "unregistered", "url": URL}
 
@@ -196,15 +219,18 @@ def test_registration_rejects_out_of_range_settings(multi_user_webhook_client, b
     assert multi_user_webhook_client.post(PATH, json={**REGISTRATION, **bad}).status_code == 422
 
 
-def test_native_ping_sanitizes_unexpected_transport_errors(managers, multi_user_webhook_client, monkeypatch):
+def test_native_ping_sanitizes_unexpected_transport_errors(
+    managers, multi_user_webhook_client, monkeypatch, delivery_dns
+):
     manager, _ = managers
     asyncio.run(manager.register_webhook(user_id="user_1", url=URL, events=[EVENT], skip_validation=True))
     bind_manager(monkeypatch, manager)
-    monkeypatch.setattr(
-        webhook_manager.webhook_validator, "validate_webhook_url", AsyncMock(return_value=SimpleNamespace(valid=True, target=TARGET))
-    )
-    monkeypatch.setattr(webhook_manager, "send_webhook_request", AsyncMock(side_effect=NetworkError("private endpoint detail")))
+    fetch = AsyncMock(side_effect=NetworkError("private endpoint detail"))
+    monkeypatch.setattr(webhook_manager, "send_webhook_request", fetch)
     response = multi_user_webhook_client.post(PATH + "/test", json={"url": URL})
+    assert delivery_dns == ["delivery.invalid"]
+    fetch.assert_awaited_once()
+    assert fetch.await_args.args[0] == TARGET
     assert response.status_code == 200
     assert response.json() == {
         "success": False,
@@ -227,7 +253,7 @@ def test_permission_store_errors_keep_the_registration_diagnostic(managers, mult
     assert response.json() == {"detail": "Failed to register webhook: Connection failed. Please try again later"}
 
 
-def test_stored_budget_is_bounded_and_final_transport_failure_is_counted(managers, monkeypatch):
+def test_stored_budget_is_bounded_and_final_transport_failure_is_counted(managers, monkeypatch, delivery_dns):
     manager, _ = managers
     registered = asyncio.run(
         manager.register_webhook(
@@ -244,17 +270,16 @@ def test_stored_budget_is_bounded_and_final_transport_failure_is_counted(manager
         "UPDATE webhook_registrations SET retry_count=20, timeout_seconds=900 WHERE id=?",
         (registered["webhook_id"],),
     )
-    monkeypatch.setattr(
-        webhook_manager.webhook_validator, "resolve_safe_delivery_target_async", AsyncMock(return_value=TARGET)
-    )
+    manager.retry_delays = [0]
     fetch = AsyncMock(side_effect=NetworkError("temporary failure"))
     monkeypatch.setattr(webhook_manager, "send_webhook_request", fetch)
-    monkeypatch.setattr(webhook_manager.asyncio, "sleep", AsyncMock())
     asyncio.run(manager.send_webhook("owner", EVENT, "example", {}))
     row = manager.db_adapter.fetch_one(
         "SELECT * FROM webhook_deliveries WHERE webhook_id=?", (registered["webhook_id"],)
     )
+    assert delivery_dns == ["delivery.invalid"]
     assert fetch.await_count == 11
+    assert all(call.args[0] == TARGET for call in fetch.await_args_list)
     assert all(call.kwargs["timeout"] == 300 for call in fetch.await_args_list)
     assert (bool(row["delivered"]), row["retry_count"], row["status_code"], row["error_message"]) == (
         False,
@@ -340,7 +365,7 @@ def test_acknowledged_post_is_counted_when_response_cleanup_fails(managers, monk
     assert status["statistics"]["successful_deliveries"] == 1
 
 
-def test_legacy_sqlite_timeout_uses_the_configured_default(tmp_path, monkeypatch):
+def test_legacy_sqlite_timeout_uses_the_configured_default(tmp_path, monkeypatch, delivery_dns):
     manager = webhook_manager.WebhookManager(db_path=str(tmp_path / "legacy.sqlite"))
     try:
         manager.timeout = 45
@@ -354,14 +379,15 @@ def test_legacy_sqlite_timeout_uses_the_configured_default(tmp_path, monkeypatch
             )
         )
         manager.db_adapter.update("UPDATE webhook_registrations SET timeout_seconds=?", ("invalid",))
-        monkeypatch.setattr(
-            webhook_manager.webhook_validator, "resolve_safe_delivery_target_async", AsyncMock(return_value=TARGET)
-        )
-        fetch = AsyncMock(return_value=WebhookResponse(200, "ok"))
-        monkeypatch.setattr(webhook_manager, "send_webhook_request", fetch)
+        reply = streamed_reply(200, "ok")
+        fetch = AsyncMock(return_value=reply)
+        bind_stream(monkeypatch, fetch)
         asyncio.run(manager.send_webhook("owner", EVENT, "legacy-evaluation", {}))
         fetch.assert_awaited_once()
+        assert delivery_dns == ["delivery.invalid"]
+        assert fetch.await_args.kwargs["accepted_resolved_ips"] == TARGET.addresses
         assert fetch.await_args.kwargs["timeout"] == 45
+        reply.aclose.assert_awaited_once()
         (status,) = asyncio.run(manager.get_webhook_status("owner"))
         assert (status["retry_count"], status["timeout_seconds"]) == (0, 45)
     finally:
