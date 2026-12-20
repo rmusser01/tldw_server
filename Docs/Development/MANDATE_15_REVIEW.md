@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [comparison and summary review](PDF_COMPARISON_ROLES_REVIEW.md) reports three fresh passes per writer, with separate counts for completeness, citation support and length. The linked bank includes five new comparison and summary pairs.
+
 The [named row and comparison review](PDF_NAMED_ROWS_REVIEW.md) pairs three passes per writer with a separate five-document panel. Check comparison length alongside completeness and passage support. Record reports with no answer as misses and exclude them from word counts.
 
 The [summary evidence and comparison length review](PDF_SUMMARY_FOCUS_REVIEW.md) records three passes per model, two separate follow-up checks and the live table results. Keep the first responses and any later prompt experiments in different run directories.
