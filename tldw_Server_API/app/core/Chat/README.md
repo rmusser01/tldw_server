@@ -101,6 +101,12 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 
 ---
 
+## Streaming response storage
+
+The client receives all indexed choices. Only choice zero supplies the saved assistant message, reasoning and tool calls. If a provider omits indexes, the first choice in the frame is primary. Moderation holds pending text separately for each choice.
+
+`streaming_max_response_size_bytes` counts UTF-8 text and tool or legacy function payloads, including repeated names, IDs, types and retained signatures. Exceeding that budget or the per-call argument limit ends the stream with an error. The server does not save or run an incomplete call.
+
 ## Provider & Resiliency Layer
 - Handlers live in `tldw_Server_API.app.core.LLM_Calls.*`; adapter registry is the primary entry point.
 - Parameter translation/validation is enforced by the adapter capability registry.
