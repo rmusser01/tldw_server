@@ -62,12 +62,11 @@ async def test_single_user_fallback_is_the_configured_owner(monkeypatch, service
 async def test_evaluation_uses_owner_storage_and_filters_run_reads(storage, request, monkeypatch, owner_storage):
     backend = request.getfixturevalue("pg_restricted_backend") if storage == "postgres" else None
     monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: backend)
-    for metric in ("relevance", "completeness", "clarity", "accuracy"):
-        monkeypatch.setattr(
-            unified.ResponseQualityEvaluator,
-            f"_evaluate_{metric}",
-            AsyncMock(return_value=(metric, {"score": 0.84})),
-        )
+    monkeypatch.setattr(
+        unified.ResponseQualityEvaluator,
+        "_judge",
+        AsyncMock(side_effect=lambda check, *args, **kwargs: (check.key, {"score": 0.84})),
+    )
 
     owner = {"user_id": "27", "inputs": {"user_id": "1"}}
     result = await adapter.run_evaluations_adapter(
@@ -197,3 +196,31 @@ async def test_blank_action_does_not_initiate_paid_evaluation(service):
     result = await adapter.run_evaluations_adapter({"action": "  ", "response": "text"}, {"user_id": "7"})
     assert result == {"error": "missing_action"}
     service.initialize.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_response_quality_unavailable_preserves_metadata_without_crashing(service):
+    unavailable_details = {
+        "status": "unavailable",
+        "overall_quality": None,
+        "metrics": {},
+        "unavailable_metrics": ["relevance", "completeness", "clarity", "accuracy"],
+    }
+    service.evaluate_response_quality.return_value = {
+        "evaluation_id": "eval-unavail-1",
+        "evaluation_time": 0.12,
+        "results": unavailable_details,
+    }
+    result = await adapter.run_evaluations_adapter(
+        {"action": "response_quality", "response": "text", "threshold": 0.8},
+        {"user_id": "7"},
+    )
+    assert "error" not in result
+    assert result["evaluation_id"] == "eval-unavail-1"
+    assert result["status"] == "unavailable"
+    assert result["score"] is None
+    assert result["passed"] is False
+    assert result["unavailable_metrics"] == ["relevance", "completeness", "clarity", "accuracy"]
+    assert result["details"] == unavailable_details
+

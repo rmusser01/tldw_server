@@ -318,3 +318,37 @@ def test_parallel_batch_history_matches_ordered_report(cli, tmp_path):
     with closing(sqlite3.connect(database)) as conn:
         ids = {key for (key,) in conn.execute("SELECT evaluation_id FROM internal_evaluations")}
     assert len(ids) == 6 and ids == {row["evaluation_id"] for row in rows}
+
+
+@pytest.mark.parametrize("failure_mode", ["provider_error", "out_of_range"])
+def test_quality_cli_fails_and_does_not_save_on_unavailable_or_invalid_ratings(
+    cli, tmp_path, monkeypatch, failure_mode
+):
+    from tldw_Server_API.app.core.Evaluations.circuit_breaker import LLMCircuitBreaker
+
+    invoke, _, rendered, database = cli
+    monkeypatch.setattr(response_quality_evaluator, "llm_circuit_breaker", LLMCircuitBreaker())
+
+    def failing_analyze(*args, **kwargs):
+        if failure_mode == "provider_error":
+            raise RuntimeError("upstream provider down")
+        return "99"
+
+    monkeypatch.setattr(response_quality_evaluator, "analyze", failing_analyze)
+    direct = invoke([*COMMANDS["quality"], "--provider", "ollama", "--model", "local-judge", "--save", "--format", "json"])
+    assert direct.exit_code != 0
+    assert "Response quality provider evaluation failed" in direct.output
+    assert not rendered
+    if database.exists():
+        with closing(sqlite3.connect(database)) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM internal_evaluations").fetchone() == (0,)
+
+    source, output = tmp_path / "quality_batch.json", tmp_path / "quality_batch_out.json"
+    source.write_text(json.dumps([{"type": "quality", "text": "Question", "response": "Answer", "save": False}]))
+    batch = invoke(
+        ["batch", str(source), "--provider", "ollama", "--model", "local-judge", "--output", str(output)],
+    )
+    assert batch.exit_code != 0
+    (row,) = json.loads(output.read_text())
+    assert row["status"] == "failed" and row["evaluation_index"] == 1
+
