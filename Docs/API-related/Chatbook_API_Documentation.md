@@ -753,7 +753,9 @@ Removes a completed or cancelled import job.
 **Endpoint**: `POST /api/v1/chatbooks/cleanup`
 
 **Description**: Remove expired export files to free storage.
-Scheduled cleanup runs via the Chatbooks worker; use this endpoint to trigger a manual sweep.
+The Chatbooks worker runs scheduled sweeps. Use this endpoint to run one immediately.
+
+A sweep expires each eligible download before removing its archive. If removal fails, a later sweep retries the file while the download stays expired. A blocked file does not prevent cleanup of later jobs. `deleted_count` counts only files removed during this sweep. Files already absent or still used by a live export do not increase the count.
 
 **Response**:
 ```json

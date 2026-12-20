@@ -16,7 +16,7 @@ from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 
 try:
-    import bleach  # type: ignore
+    import bleach
 except ImportError:  # pragma: no cover - optional dependency fallback
     bleach = None
 import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
@@ -179,7 +179,7 @@ _READING_NONCRITICAL_EXCEPTIONS = (
 )
 
 try:
-    import psycopg  # type: ignore
+    import psycopg
 
     _READING_DB_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
         DatabaseError,
@@ -224,10 +224,11 @@ def _derive_processing_status(row: ContentItemRow, metadata: dict[str, object]) 
 def _to_reading_item(row) -> ReadingItem:
     metadata = _parse_metadata(row)
     fetch_error = metadata.get("last_fetch_error") or metadata.get("fetch_error")
+    media_uuid = metadata.get("media_uuid")
     return ReadingItem(
         id=int(row.id),
         media_id=row.media_id,
-        media_uuid=metadata.get("media_uuid") if metadata else None,
+        media_uuid=media_uuid if isinstance(media_uuid, str) else None,
         title=row.title or "Untitled",
         url=row.url or row.canonical_url,
         canonical_url=row.canonical_url,

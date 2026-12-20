@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypedDict
 from uuid import UUID, uuid4
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
@@ -710,6 +710,14 @@ def finalize_generation_link(
         )
 
 
+class _GenerationReservationKey(TypedDict):
+    snapshot_id: int
+    target_service: str
+    target_type: str
+    selection_fingerprint: str
+    expected_target_id: str
+
+
 def release_generation_link_reservation(
     note_db: CharactersRAGDB,
     *,
@@ -720,7 +728,7 @@ def release_generation_link_reservation(
     expected_target_id: str,
 ) -> None:
     """Restore the previous target or retire an empty claim if this attempt still owns it."""
-    key = {
+    key: _GenerationReservationKey = {
         "snapshot_id": snapshot_id,
         "target_service": target_service,
         "target_type": target_type,

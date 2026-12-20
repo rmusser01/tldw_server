@@ -2,7 +2,6 @@
 # Description: Dia TTS adapter implementation for ultra-realistic dialogue generation
 #
 # Imports
-import asyncio
 import contextlib
 import importlib
 import os

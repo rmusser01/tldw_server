@@ -54,7 +54,8 @@ class DocumentVersionsRepository:
         query = "SELECT uuid FROM Media WHERE id=? AND deleted=0 AND is_trash=0 AND system_operation_id IS NULL"
         if self.session.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        return self.session._fetchone_with_connection(conn, query, (media_id,))
+        parent: dict[str, Any] | None = self.session._fetchone_with_connection(conn, query, (media_id,))
+        return parent
 
     @contextmanager
     def active_version_for_update(
@@ -95,7 +96,7 @@ class DocumentVersionsRepository:
 
                 media_info = self._lock_active_parent(conn, media_id)
                 if not media_info:
-                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
+                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")
                 media_uuid = media_info["uuid"]
 
                 next_version_row = _fetchone(

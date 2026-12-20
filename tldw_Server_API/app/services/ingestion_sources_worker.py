@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
+from tldw_Server_API.app.core.config_sections.jobs import jobs_lease_max_seconds
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
@@ -541,7 +542,7 @@ async def _apply_snapshot_changes(
 
 
 async def _owned_archive_snapshot(db, source_id: int, snapshot_id: int) -> dict[str, Any]:
-    row = await get_source_snapshot_by_id(db, snapshot_id=snapshot_id)
+    row: dict[str, Any] | None = await get_source_snapshot_by_id(db, snapshot_id=snapshot_id)
     if not row or row["source_id"] != source_id or row["snapshot_kind"] != "archive_snapshot":
         raise ValueError("Archive snapshot does not belong to this source.")
     return row
@@ -726,7 +727,7 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
     pool = await get_db_pool()
     attempt = SourceAttempt(jm, jid, job["uuid"], lease_id, worker_id, source_id)
     ack = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id, "enforce": True}
-    max_seconds = max(1, int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"))
+    max_seconds = max(1, jobs_lease_max_seconds())
     interval = min(_RENEW_INTERVAL, max_seconds / 4)
     try:
         async with attempt.renewable(seconds=_LEASE_SECONDS, interval=interval):
