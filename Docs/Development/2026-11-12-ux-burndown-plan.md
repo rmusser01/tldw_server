@@ -1118,7 +1118,7 @@ existing drift.
 | 10 | Backend landed (#4529, 2026-12-11). Frontend (10C–10E) waits for the #3132 drafts [30]. Scope in `2026-11-12-ux-burndown/wave10-notes-scope.md` |
 | 11 | Planned: after Wave 12 and the side-panel drafts (see "Waves 12–17") |
 | 12 | Landed (#5050, 2026-12-13). Log in `2026-11-12-ux-burndown/wave12-log.md`. A fix from the review after landing follows in its own PR |
-| 12b | TASK-16909: selected turns and saved context [37, 45, 48–50]. [Sources design](../Design/2026-12-xx-cm04-sources-at-server-settlement.md) awaits owner review. |
+| 12b | TASK-16911: selected turns and saved context [37, 45, 48–50]. [Sources design](../Design/2026-12-xx-cm04-sources-at-server-settlement.md) awaits owner review. |
 | 12c | Next: other writers [51–57], scoped in `2026-11-12-ux-burndown/wave12b-12c-scope.md`. |
 | 13 | Landed (#4765, 2026-12-12). Log in `2026-11-12-ux-burndown/wave13-log.md` |
 | 14 | Landed (#4812, 2026-12-13). Log in `2026-11-12-ux-burndown/wave14-log.md` |

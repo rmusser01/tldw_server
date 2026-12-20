@@ -1,5 +1,5 @@
 ---
-id: TASK-16909
+id: TASK-16911
 title: 'Wave 12b: settle selected Chat history for Sync owners'
 status: Done
 ---
@@ -25,6 +25,7 @@ Implemented decisions 37, 45 and 48-50 from Docs/Development/2026-11-12-ux-burnd
 Red/green: captured Sync refusal, document-link omission and late attachment at drain, dropped or duplicated system instructions, Continue using a diagnostic prefix and string metadata. Reviewed fixes. 25 API/guard tests, 10 action/document cases and 52 final prompt tests passed; separate 53-case prompt and truncation check included both stores. Counts overlap. 200 Vitest tests passed. OpenAPI fingerprint and drift check passed. Shared lint, strict boundary and cycle checks passed. Standalone package-wide TypeScript check failed on dependencies and unrelated test diagnostics; all seven changed TS files passed a focused compiler check. Initial WebUI check could not resolve sibling Playwright imports. Initial mypy diff reported optional IDs and untyped settlement. Remaining verification in progress.
 Final verification: the seven-module integration run (started before the final prompt and missing-ID changes) completed with 325 passed, 8 failed, 0 skips. All eight had the wrong test expectation for user text parts, corrected to the actual structured content. All eight matched passing IDs in the 52-case prompt run. The 50 two-device, 91 completion-save, 13 PostgreSQL contract and 63 drain tests passed in the broad run. Added missing-ID rollback (red before guard), typed settlement, then 12 focused transaction cases passed on SQLite and restricted PostgreSQL including streaming, order, rollback and truncation. Across overlapping reports 373 distinct pytest IDs passed, not a single fresh integrated run. No real provider or browser acceptance performed.
 WebUI tsc passed after aligning cached Playwright and Axe packages with the lockfile in this isolated worktree; the intermediate mixed-version check failed. No tracked dependency changes. mypy ratchet passed (11 files, no new findings), Ruff ratchet and syntax passed. Bandit raw exit 1: test assertions B101 plus two inherited B608 in conversation_store.py, no new production findings, no scanner errors. Rechecked changed Python files after the metadata and ID guards. No full-repo or hosted qualification. Remaining follow-up: source design owner review, Wave 12c and integration after #5915.
+Renumbered before publication because #5916 holds TASK-16909. No application or test changes. Fresh publication checks at 7d56be634e9: all 75 selected backend tests passed, including restricted PostgreSQL and SQLite; 198 tests passed across all three changed Vitest files.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

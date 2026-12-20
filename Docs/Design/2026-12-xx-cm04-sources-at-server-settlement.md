@@ -1,6 +1,6 @@
 # CM-04 (3): Sources at server settlement
 
-**For owner review, 2026-12-19.** TASK-16909, [Wave 12b-C](../Development/2026-11-12-ux-burndown/wave12b-12c-scope.md).
+**For owner review, 2026-12-19.** TASK-16911, [Wave 12b-C](../Development/2026-11-12-ux-burndown/wave12b-12c-scope.md).
 [Decision 45](../Development/2026-11-12-ux-burndown-plan.md) calls for this note, not implementation.
 **Owner approval required before work:** should saved replies retain ordered source
 labels, excerpts and site origins, even though a web link would reopen only the
