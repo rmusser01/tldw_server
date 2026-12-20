@@ -1,5 +1,5 @@
 ---
-id: TASK-16901
+id: TASK-16903
 title: Show progress and retry for Notes Graph expansion (#3131 N29)
 status: Done
 labels:
@@ -26,6 +26,7 @@ Connect the graph expansion control to the actual cursor request so a failed pag
 ADR required: no. This uses the existing cursor commands and graph limits without changing server contracts.
 Four regression cases failed initially for missing pending status, scope feedback, error handling and retry guidance. In apps/packages/ui, node_modules/.bin/vitest run --maxWorkers=1 useNotesGraphWorkspace.test NotesGraphWorkspace.nl11.list-pick-filters passed all 48 tests. Playwright Chromium using a local graph fixture confirmed a disabled Expand button and loading notice during a delayed page, two retained items after failure, then three items after retry with exactly two cursor requests. Extension compile, task ID and four task format checks passed. No Python changes for Bandit. Existing server limits remain in effect.
 Shared UI lint, strict TypeScript and ratchet, full WebUI typecheck and end-of-file-fixer passed.
+Renumbered #5907 to avoid the existing Watchlists parent and its subtasks in #5906. Rechecked the current expansion query key, retry cursor and stale authority guard.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
