@@ -1,5 +1,5 @@
 ---
-id: TASK-16905
+id: TASK-16906
 title: Copy a wikilink from a Notes list row (#3131 Q8)
 status: Done
 labels:
@@ -26,6 +26,7 @@ Let readers copy a note reference without opening the target or changing a draft
 ADR required: no. Reuse the existing wikilink syntax and clipboard feedback without changing note storage or server behavior.
 Two red tests reproduced the missing action and formatter. From apps/packages/ui, node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=60000 NotesListPanel.ax03.keyboard-roving /Notes/__tests__/wikilinks.test.ts NotesListPanel.target-size NotesListPanel.stage17.large-list NotesListPanel.nl04.rows passed 46 tests in five files. Playwright Chromium /notes with mock config, API and clipboard verified UUID copy, legacy L shortcut, retained focus, refused write feedback and unchanged draft after two startup timeouts. Shared UI lint, strict tsc and ratchet, full frontend typecheck, extension compile, backlog ID check and four format tests passed. No Python edits for Bandit. Legacy title links follow existing name resolution and can be ambiguous for duplicate titles.
 PR #5911 shares its original task ID with the earlier Notes Graph expansion PR #5907. Renumbered this task only to preserve both records.
+PR #5912 published TASK-16905 during local verification. The UI code is identical to the revision that passed all 106 list and wikilink tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
