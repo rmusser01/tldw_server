@@ -109,7 +109,6 @@ POST /api/v1/discord/interactions
 POST /api/v1/guardian/wizard/invites/accept/register
 POST /api/v1/mcp/auth/refresh
 POST /api/v1/mcp/auth/token
-POST /api/v1/mcp/catalog/test-connection
 POST /api/v1/prototype-promotions
 POST /api/v1/prototype-sessions
 POST /api/v1/setup/assistant
