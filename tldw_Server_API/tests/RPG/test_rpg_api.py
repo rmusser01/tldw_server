@@ -1309,3 +1309,78 @@ def test_world_time_commits_deadlines_once_with_quest_state():
     assert state["quests"]["late"]["status"] == "failed"
     assert state["quests"]["done"]["status"] == "completed"
     assert send("no-reward", 6, [event("quest.step.completed", quest_id="late", step=0)]).status_code == 400
+
+
+def test_adventure_publication_only_accepts_a_reviewed_source(monkeypatch):
+    """Preview has no writes and publication pins both section and media version."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "adventure")
+    base = f"/api/v1/rpg/sessions/{sid}"
+
+    class Source:
+        content = "Scene: Jetty\nNPC: Fin"
+
+        def get_media_by_id(self, mid, **kwargs):
+            return {"id": mid, "content": self.content} if self.content else None
+
+    monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_media_db_for_user, Source)
+    data = client.get(base + "/adventure/preview?media_id=9", headers=_headers())
+    assert data.status_code == 200, data.text
+    assert not client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["adventure"]
+    headers = _headers(**{"Idempotency-Key": "publish"})
+    body = {
+        "media_id": 9,
+        "revision": data.json()["revision"],
+        "expected_last_event_sequence": 0,
+        "sections": [{"index": 0, "visibility": "table"}],
+    }
+    response = client.post(base + "/adventure", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    for text, expected in [("Scene: Edited", 409), ("", 404)]:
+        Source.content = text
+        retry = client.post(base + "/adventure", headers=headers, json=body)
+        assert retry.status_code == 200, retry.text
+        assert retry.json() == response.json()
+        changed = {**body, "sections": [{"index": 0, "visibility": "private"}]}
+        assert client.post(base + "/adventure", headers=headers, json=changed).status_code == 409
+        fresh = _headers(**{"Idempotency-Key": "new-import"})
+        assert client.post(base + "/adventure", headers=fresh, json=body).status_code == expected
+    saved = client.get(base + "/snapshot", headers=_headers()).json()
+    assert len(saved["snapshot"]["adventure"]) == 1
+    assert saved["last_event_sequence"] == 1
+    forged = {
+        "event_type": "adventure.published",
+        "event_payload": response.json()["committed_events"][0]["event_payload"],
+    }
+    response = client.post(
+        base + "/events",
+        headers=_headers(**{"Idempotency-Key": "fake-import"}),
+        json={"expected_last_event_sequence": 1, "events": [forged]},
+    )
+    assert response.status_code in {400, 422}
+
+
+def test_tactical_action_requires_valid_encounter_and_rejects_client_results():
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "tactical")
+    url = f"/api/v1/rpg/sessions/{sid}/combat"
+    headers = _headers(**{"Idempotency-Key": "tactical-move"})
+    body = {"expected_last_event_sequence": 0, "action": "move", "actor_id": "a", "x": 1, "y": 0}
+    assert client.post(url, headers=headers, json={**body, "success": True}).status_code == 422
+    assert client.post(url, headers=headers, json=body).status_code == 400
+
+
+def test_owned_checkpoint_api_requires_exclusive_source():
+    client = TestClient(app)
+    cid, sid = _create_campaign_and_session(client, "alternative")
+    endpoint = f"/api/v1/rpg/campaigns/{cid}/sessions"
+    headers = _headers(**{"Idempotency-Key": "snapshot-branch"})
+    branch = {"session_id": sid, "expected_snapshot_version": 0}
+    body = {"title": "Different path", "adapter_key": "fate", "branch_from": branch}
+    assert client.post(endpoint, json={**body, "continue_from": branch}, headers=headers).status_code == 422
+    created = client.post(endpoint, json=body, headers=headers)
+    assert created.status_code == 201, created.text
+    child = created.json()["id"]
+    assert child != sid
+    response = client.get(f"/api/v1/rpg/sessions/{child}/snapshot?version=0", headers=_headers())
+    assert response.json()["diagnostics"]["branched_from"]["session_id"] == sid

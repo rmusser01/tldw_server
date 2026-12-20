@@ -947,8 +947,10 @@ class _MissingMediaRulesRetriever:
         query: str,
         refs: list[RulesPackRef],
         max_results: int,
+        excluded_media_ids: frozenset[int] = frozenset(),
     ) -> Any:
-        del owner_user_id, query, refs, max_results
+        """Reject attached sources consistently, even with adventure exclusions."""
+        del owner_user_id, query, refs, max_results, excluded_media_ids
         raise _MissingMediaRulesAccessError("Media DB path not available in context")
 
 

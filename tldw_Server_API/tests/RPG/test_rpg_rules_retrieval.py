@@ -396,3 +396,27 @@ async def test_retrieval_uses_stable_snippet_ids():
     result = await retriever.retrieve(owner_user_id=42, query="rules", refs=[_ref("media_item", 12)], max_results=2)
 
     assert result.items[0].citation.snippet_id == "media:12:chunk:4"  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_adventure_excluded_before_collection_retrieval():
+    executor = FakeRetrievalExecutor()
+    retriever = RulesRetrievalAdapter(
+        source_validator=FakeSourceValidator(
+            {
+                "media_collection:5": RulesPackSourceValidation(
+                    ref_id="media_collection:5", readable=True, display_name="Mixed", ready_media_ids=[11, 12]
+                )
+            }
+        ),
+        rag_retriever=object(),
+        retrieval_executor=executor,
+    )
+    await retriever.retrieve(
+        owner_user_id=42,
+        query="secret",
+        refs=[_ref("media_collection", 5)],
+        max_results=3,
+        excluded_media_ids=frozenset({11}),
+    )
+    assert executor.calls[0]["allowed_media_ids"] == [12]

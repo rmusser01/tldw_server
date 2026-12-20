@@ -35,7 +35,21 @@ export type SceneBoard = {
   terrain: string[]
   tokens: BoardToken[]
 }
+export type Atlas = {
+  atlas_id: string
+  terrain: string[]
+  position: { x: number; y: number }
+  cost: number
+  marks: Record<
+    string,
+    { x: number; y: number; label: string; note: string; public?: boolean }
+  >
+  route: { x: number; y: number }[]
+}
 export type PartyView = {
+  tactical?: boolean
+  atlas?: Atlas
+  adventure?: { kind: string; line: number; text: string }[]
   board?: SceneBoard | null
   owner_id: number
   session_id: number
@@ -87,6 +101,16 @@ export type RpgProposal = {
   rationale: string | null
 }
 export type RpgSnapshot = {
+  diagnostics?: {
+    continued_from?: { session_id: number; snapshot_version: number }
+    branched_from?: {
+      session_id: number
+      snapshot_version: number
+      last_event_sequence: number
+      linked_chat_id_at_checkpoint?: string | number | null
+      linked_chat_id_at_branch?: string | number | null
+    }
+  }
   snapshot_version: number
   last_event_sequence: number
   snapshot: Record<string, unknown>
@@ -133,6 +157,27 @@ function write<T>(
 }
 
 export const rpg = {
+  previewAdventure: (sid: number, source: number, signal: AbortSignal) =>
+    read<{
+      revision: string
+      sections: { index: number; kind: string; text: string; line: number }[]
+    }>(
+      `/api/v1/rpg/sessions/${sid}/adventure/preview?media_id=${source}`,
+      signal
+    ),
+  publishAdventure: (
+    key: string,
+    session: RpgSession,
+    media_id: number,
+    revision: string,
+    sections: { index: number; visibility: string }[]
+  ) =>
+    write(`/api/v1/rpg/sessions/${session.id}/adventure`, key, {
+      media_id,
+      revision,
+      sections,
+      expected_last_event_sequence: session.last_event_sequence
+    }),
   party: (id: number, signal: AbortSignal) =>
     read<PartyRoster>(`/api/v1/rpg/sessions/${id}/party`, signal),
   grant: (
@@ -217,7 +262,8 @@ export const rpg = {
     key: string,
     campaign: RpgCampaign,
     title: string,
-    source?: RpgSession
+    source?: RpgSession,
+    branchVersion?: number
   ) =>
     write<RpgSessionSummary>(
       `/api/v1/rpg/campaigns/${campaign.id}/sessions`,
@@ -227,9 +273,10 @@ export const rpg = {
         adapter_key: source?.adapter_key ?? campaign.default_adapter_key,
         ...(source
           ? {
-              continue_from: {
+              [branchVersion === undefined ? "continue_from" : "branch_from"]: {
                 session_id: source.id,
-                expected_snapshot_version: source.current_snapshot_version
+                expected_snapshot_version:
+                  branchVersion ?? source.current_snapshot_version
               }
             }
           : {})
@@ -276,6 +323,12 @@ export const rpg = {
       expected_last_event_sequence: session.last_event_sequence,
       events: [event]
     }),
+  combat: (key: string, session: RpgSession, intent: Record<string, unknown>) =>
+    write<Record<string, unknown>>(
+      `/api/v1/rpg/sessions/${session.id}/combat`,
+      key,
+      { ...intent, expected_last_event_sequence: session.last_event_sequence }
+    ),
   roll: (
     key: string,
     session: RpgSession,

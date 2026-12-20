@@ -67,6 +67,8 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+from tldw_Server_API.app.core.RPG import adventure
+from tldw_Server_API.app.core.RPG.combat import CombatAction
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, RollResponse
 from tldw_Server_API.app.core.RPG.party import PartyService
@@ -284,7 +286,9 @@ def create_session(
 
     try:
         source = request.continue_from
+        branch = request.branch_from
         session = service.create_session(
+            branch_from=(branch.session_id, branch.expected_snapshot_version) if branch else None,
             continue_from=(source.session_id, source.expected_snapshot_version) if source else None,
             campaign_id=campaign_id,
             title=request.title,
@@ -897,6 +901,20 @@ def propose_chat_events(
         raise _map_error(exc) from exc
 
 
+@router.post("/sessions/{session_id}/combat", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
+def resolve_combat(
+    session_id: int,
+    request: CombatAction,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=256),
+    service: RPGService = Depends(_service),
+) -> dict[str, Any]:
+    """Resolve a GM-directed tactical action against the current turn."""
+    try:
+        return service.resolve_combat(session_id, request, idempotency_key)
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
 @router.post(
     "/sessions/{session_id}/rolls",
     response_model=RollResponse,
@@ -1042,3 +1060,36 @@ def move_player_token(
                           request.x, request.y, request.expected_last_event_sequence, idempotency_key)
     except Exception as exc:
         raise _map_error(exc, shared=True) from exc
+
+
+@router.get("/sessions/{session_id}/adventure/preview", dependencies=_read_dependencies(RPG_SESSIONS_READ, MEDIA_READ))
+def preview_adventure(
+    session_id: int,
+    media_id: int = Query(gt=0),
+    service: RPGService = Depends(_service),
+    media_db: Any = Depends(get_media_db_for_user),
+) -> dict[str, Any]:
+    """Read an owned document without changing the selected session."""
+    try:
+        service.get_session_detail(session_id)
+        return adventure.preview(media_db, service.owner_user_id, media_id)
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/sessions/{session_id}/adventure", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE, MEDIA_READ))
+def publish_adventure(
+    session_id: int,
+    request: adventure.Review,
+    idempotency_key: str = Header(alias="Idempotency-Key"),
+    service: RPGService = Depends(_service),
+    media_db: Any = Depends(get_media_db_for_user),
+) -> RPGRecordEventsResponse:
+    """Publish reviewed passages from the same source edition in one transaction."""
+    try:
+        result = service.publish_adventure(session_id, media_db, request, idempotency_key)
+        return RPGRecordEventsResponse(
+            committed_events=[_event_payload(e) for e in result.committed_events], proposal=None
+        )
+    except Exception as exc:
+        raise _map_error(exc) from exc

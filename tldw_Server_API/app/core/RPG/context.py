@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from tldw_Server_API.app.core.RPG.adventure import visible_passages
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
 from tldw_Server_API.app.core.RPG.rules.content_packs import RuleLookupItem
 
@@ -49,6 +50,7 @@ def _ranked_state(snapshot: RPGSnapshotState, query: str | None) -> list[tuple[i
     contacts, factions = _known_contacts(snapshot)
     groups = (
         ("actors", snapshot.actors),
+        ("adventure", {str(i): row for i, row in enumerate(visible_passages(snapshot, "table"), 1)}),
         ("quests", snapshot.quests),
         ("objectives", snapshot.quest_plans),
         ("journal", snapshot.journal),

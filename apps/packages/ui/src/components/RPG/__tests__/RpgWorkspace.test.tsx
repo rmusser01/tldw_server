@@ -194,6 +194,15 @@ function setup({ empty = false, adapter = "fate" } = {}) {
         }
       case "/sessions/2/snapshot":
         return {
+          diagnostics: {
+            branched_from: {
+              session_id: 18,
+              snapshot_version: 2,
+              last_event_sequence: 9,
+              linked_chat_id_at_checkpoint: "chat-before",
+              linked_chat_id_at_branch: "chat-after"
+            }
+          },
           snapshot_version: 3,
           last_event_sequence: 4,
           snapshot: {
@@ -296,6 +305,67 @@ beforeEach(() => {
 afterEach(() => notifyManager.setScheduler(defaultScheduler))
 
 describe("RPG session workspace", () => {
+  it("keeps raw adventure data out of the sidebar and journal", async () => {
+    const { mount } = setup()
+    const respond = request.getMockImplementation()!
+    const sections = {
+      "7-0": {
+        line: 1,
+        text: "GM private clue",
+        kind: "npc",
+        visibility: "private",
+        media_id: 7,
+        revision: "opaque-revision"
+      }
+    }
+    const atlas = {
+      terrain: ["..", ".."],
+      cost: 0,
+      position: { x: 0, y: 0 },
+      atlas_id: "Lost Coast",
+      marks: {},
+      route: []
+    }
+    request.mockImplementation(async (input) => {
+      if (input.path.includes("/snapshot?"))
+        return {
+          snapshot_version: 3,
+          last_event_sequence: 4,
+          snapshot: {
+            adventure: sections,
+            atlas,
+            quests: { q: { title: "Look for the ferry" } }
+          }
+        }
+      if (input.path.includes("/events?"))
+        return {
+          items: [
+            {
+              sequence_number: 4,
+              id: 4,
+              source_type: "user",
+              event_type: "adventure.published",
+              event_payload: { source_id: "7", sections }
+            }
+          ]
+        }
+      return respond(input)
+    })
+    await mount()
+    await screen.findByText(/npc · Media/)
+    expect(screen.getByText("GM private clue")).not.toBeVisible()
+    expect(screen.queryByText(/opaque-revision/)).toBeNull()
+    expect(
+      within(screen.getByLabelText("Session tools")).getByText(
+        "Look for the ferry"
+      )
+    ).toBeVisible()
+    expect(screen.getByText("Lost Coast")).toBeVisible()
+    expect(
+      await screen.findByText("Adventure published · 1 section")
+    ).toBeVisible()
+  })
+
   it("fetches only the new history after saving a note", async () => {
     const { mount, user } = setup()
     const respond = request.getMockImplementation()!
@@ -689,6 +759,66 @@ describe("RPG session workspace", () => {
       expect(screen.queryByText("Follow the tide")).toBeNull()
     }
   )
+  it("resets adventure controls on a session switch without sibling key collisions", async () => {
+    const { mount, user } = setup()
+    const respond = request.getMockImplementation()!
+    request.mockImplementation(async (input) => {
+      if (input.path.includes("/campaigns/9/sessions?"))
+        return results([session, { ...session, id: 33, title: "New arrival" }])
+      if (input.path.includes("/sessions/33/snapshot"))
+        return { snapshot_version: 3, last_event_sequence: 0, snapshot: {} }
+      return respond(input)
+    })
+    const errors = vi.spyOn(console, "error")
+    try {
+      await mount()
+      await user.type(await screen.findByLabelText("Media ID"), "420")
+      await user.selectOptions(screen.getByLabelText("Session"), "33")
+      await waitFor(() =>
+        expect(screen.getByLabelText("Media ID")).toHaveValue(null)
+      )
+      expect(
+        errors.mock.calls.some(([message]) =>
+          String(message).includes("same key")
+        )
+      ).toBe(false)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it("reads original checkpoint provenance only when requested", async () => {
+    const { mount, user } = setup()
+    await mount()
+    await user.click(await button("Session origin"))
+    expect(
+      await screen.findByText(/session 18 · snapshot 2 · event 9/i)
+    ).toBeVisible()
+    expect(screen.getByText(/chat-before/)).toBeVisible()
+    expect(screen.getByText(/chat-after/)).toBeVisible()
+  })
+
+  it("opts into a historical branch without continuing at the head", async () => {
+    const { mount, writes, user } = setup()
+    await mount()
+    await user.click(await button("Continue in new session"))
+    await user.click(await screen.findByLabelText("Branch from a checkpoint"))
+    const version = await screen.findByLabelText("Checkpoint version")
+    await user.clear(version)
+    await user.type(version, "1")
+    await user.type(
+      await screen.findByLabelText("Session title"),
+      "Other path{Enter}"
+    )
+    await waitFor(() =>
+      expect(writes[0]?.body).toEqual({
+        title: "Other path",
+        adapter_key: "fate",
+        branch_from: { session_id: 2, expected_snapshot_version: 1 }
+      })
+    )
+  })
+
   it("continues from the displayed snapshot version, independently of the event cursor", async () => {
     const { mount, writes, user } = setup()
     await mount()

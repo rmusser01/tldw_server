@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, cast
 
@@ -376,6 +376,7 @@ class RPGRepository:
         request_payload_hash: str,
         source_type: str,
         continue_from: tuple[int, int] | None = None,
+        branch_from: tuple[int, int] | None = None,
     ) -> RPGSession:
         self._validate_source_type(source_type)
         operation_scope = f"campaign:{campaign_id}:sessions"
@@ -397,18 +398,32 @@ class RPGRepository:
             campaign = self._get_campaign_with_conn(conn, owner_user_id, campaign_id)
             initial = RPGSnapshotState(custom_rules=campaign.settings.get("custom_rules"))
             diagnostics: dict[str, Any] = {"initial": True}
-            if continue_from is not None:
-                parent_id, version = continue_from
+            if branch_from is not None and (continue_from is not None or source_type != "user" or linked_chat_id is not None):
+                raise RPGValidationError("invalid_branch_request")
+            selected = branch_from if branch_from is not None else continue_from
+            if selected is not None:
+                parent_id, version = selected
                 parent = self._get_session_with_conn(conn, owner_user_id, parent_id)
                 if parent.campaign_id != campaign_id:
                     raise RPGNotFoundError("rpg_session_not_found")
                 if (parent.adapter_key, parent.adapter_version) != (adapter_key, adapter_version):
                     raise RPGConflictError("continuation_adapter_mismatch")
-                if parent.current_snapshot_version != version:
+                if branch_from is None and parent.current_snapshot_version != version:
                     raise RPGConflictError("stale_snapshot_version")
                 checkpoint = self._snapshot_by_version_with_conn(conn, owner_user_id, parent_id, version)
-                initial = RPGSnapshotState(**checkpoint.snapshot_json).for_continuation()
-                diagnostics["continued_from"] = {"session_id": parent_id, "snapshot_version": version}
+                prior = RPGSnapshotState(**checkpoint.snapshot_json)
+                initial = prior.for_continuation()
+                origin = {"session_id": parent_id, "snapshot_version": version}
+                if branch_from is None:
+                    diagnostics["continued_from"] = origin
+                else:
+                    initial = replace(initial, rolls=prior.rolls)
+                    diagnostics["branched_from"] = {
+                        **origin,
+                        "last_event_sequence": checkpoint.last_event_sequence,
+                        "linked_chat_id_at_checkpoint": checkpoint.diagnostics_json.get("linked_chat_id_at_checkpoint"),
+                        "linked_chat_id_at_branch": parent.linked_chat_id,
+                    }
             session_id = self._insert_with_id(
                 conn,
                 """
@@ -1179,6 +1194,7 @@ class RPGRepository:
                 last_sequence = events[-1].sequence_number if events else session.last_event_sequence
                 diagnostics = {
                     "rebuilt": True,
+                    "linked_chat_id_at_checkpoint": session.linked_chat_id,
                     "event_count": len(events),
                     "previous_snapshot_version": session.current_snapshot_version,
                 }
@@ -1201,10 +1217,10 @@ class RPGRepository:
                     SET last_event_sequence = CASE WHEN last_event_sequence < ? THEN ? ELSE last_event_sequence END,
                         current_snapshot_version = ?,
                         version = version + 1, updated_at = ?
-                    WHERE id = ? AND owner_user_id = ? AND current_snapshot_version = ?
+                    WHERE id = ? AND owner_user_id = ? AND current_snapshot_version = ? AND version = ?
                     """,
                     (last_sequence, last_sequence, next_version, now, session_id, owner_user_id,
-                     session.current_snapshot_version),
+                     session.current_snapshot_version, session.version),
                 )
                 if cursor.rowcount != 1:
                     raise RPGConflictError("stale_session_cursor")
@@ -1339,6 +1355,20 @@ class RPGRepository:
             )
             return result
 
+    def committed_user_events(
+        self, owner_user_id: int, session_id: int, idempotency_key: str,
+    ) -> list[RPGSessionEvent] | None:
+        """Read an owner write receipt before resolving mutable command inputs."""
+        with self.db.transaction() as conn:
+            receipt = self._find_idempotency_record(
+                conn, owner_user_id=owner_user_id, session_id=session_id, source_type="user",
+                operation_scope=f"session:{session_id}:events", idempotency_key=idempotency_key,
+            )
+            if receipt is None:
+                return None
+            ids = self._from_json(self._row_value(receipt, "event_ids_json"))
+            return self._events_by_ids(conn, owner_user_id, [int(event_id) for event_id in ids])
+
     def commit_events_and_snapshot(
         self,
         owner_user_id: int,
@@ -1435,7 +1465,7 @@ class RPGRepository:
                         RPG_REDUCER_VERSION,
                         RPG_SNAPSHOT_SCHEMA_VERSION,
                         self._to_json(snapshot),
-                        self._to_json(diagnostics),
+                        self._to_json({**diagnostics, "linked_chat_id_at_checkpoint": session.linked_chat_id}),
                         now,
                     ),
                 )

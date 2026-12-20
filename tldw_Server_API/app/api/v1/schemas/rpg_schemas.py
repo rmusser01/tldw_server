@@ -50,6 +50,14 @@ class RPGSessionCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     adapter_key: str = Field(min_length=1, max_length=80)
     continue_from: RPGContinuation | None = None
+    branch_from: RPGContinuation | None = None
+
+    @model_validator(mode="after")
+    def one_checkpoint(self) -> RPGSessionCreateRequest:
+        """Only a branch may intentionally restore a historical snapshot."""
+        if self.continue_from and self.branch_from:
+            raise ValueError("choose_one_checkpoint")
+        return self
 
 
 class RPGSessionResponse(BaseModel):

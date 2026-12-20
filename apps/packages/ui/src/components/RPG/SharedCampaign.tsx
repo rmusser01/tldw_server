@@ -8,6 +8,8 @@ import {
   type PartyRoster,
   type PartyView
 } from "@/services/tldw/rpg"
+import { KnownAtlas } from "./WorldAtlas"
+import { SharedExcerpts } from "./AdventureLibrary"
 import { TableConversation, PublicMessage } from "./TableConversation"
 import { PlayColumns, SceneHeader } from "./PlayLayout"
 import { record } from "./Roll"
@@ -368,6 +370,10 @@ function SharedView({
         title={view.board?.name || "Shared table"}
         caption={view.role === "player" ? "Player" : "Spectator"}
       />
+      {!query.isError && !!view.adventure?.length && (
+        <SharedExcerpts sections={view.adventure} />
+      )}
+      {!query.isError && view.atlas && <KnownAtlas atlas={view.atlas} />}
       <TableConversation messages={view.messages} nameOf={nameOf}>
         {view.role === "player" && assigned.length > 0 && (
           <PublicMessage

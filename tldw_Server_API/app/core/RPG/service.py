@@ -13,7 +13,9 @@ from tldw_Server_API.app.core.DB_Management.RPG_DB import (
     SessionUpdateResult,
     SnapshotRebuildResult,
 )
+from tldw_Server_API.app.core.RPG import adventure
 from tldw_Server_API.app.core.RPG.authority import decide_authority
+from tldw_Server_API.app.core.RPG.combat import CombatAction, resolve_action
 from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
 from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
@@ -126,8 +128,11 @@ class RPGService:
         active_rules_pack_refs: list[dict[str, Any]] | None = None,
         *,
         continue_from: tuple[int, int] | None = None,
+        branch_from: tuple[int, int] | None = None,
     ) -> RPGSession:
-        """Start fresh or copy a pinned (session ID, snapshot version) checkpoint."""
+        """Start fresh, continue at the head or branch at an immutable checkpoint."""
+        if continue_from is not None and branch_from is not None:
+            raise RPGValidationError("choose_one_checkpoint")
         self._require_idempotency_key(idempotency_key)
         adapter = self.adapter_registry.get(adapter_key)
         authority_settings = {"model_auto_commit": False, "mcp_auto_commit": False}
@@ -143,6 +148,7 @@ class RPGService:
                 "authority_settings": authority_settings,
                 "active_rules_pack_refs": active_refs_request,
                 # Preserve hashes for requests made before continuation existed.
+                **({"branch_from": branch_from} if branch_from is not None else {}),
                 **({"continue_from": continue_from} if continue_from is not None else {}),
             }
         )
@@ -165,6 +171,7 @@ class RPGService:
             authority_settings=authority_settings,
             linked_chat_id=None,
             continue_from=continue_from,
+            branch_from=branch_from,
             active_rules_pack_refs=active_refs,
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
@@ -267,6 +274,57 @@ class RPGService:
             source_type=source_type,
         )
 
+    def publish_adventure(
+        self, session_id: int, media_db: Any, review: adventure.Review, idempotency_key: str,
+    ) -> RecordEventsResult:
+        """Recover an exact retry from its immutable edition, even after Media changes."""
+        self._require_idempotency_key(idempotency_key)
+        self.get_session_detail(session_id)
+        prior = self.repo.committed_user_events(self.owner_user_id, session_id, idempotency_key)
+        if prior is not None:
+            if len(prior) != 1 or prior[0].event_type != "adventure.published":
+                raise RPGConflictError("idempotency_key_conflict")
+            event = prior[0]
+            sections = event.event_payload["sections"]
+            expected = {
+                f"{review.media_id}-{choice.index}": (review.revision, choice.visibility)
+                for choice in review.sections
+            }
+            recorded = {key: (row["revision"], row["visibility"]) for key, row in sections.items()}
+            if (
+                event.sequence_number != review.expected_last_event_sequence + 1
+                or len(expected) != len(review.sections)
+                or expected != recorded
+            ):
+                raise RPGConflictError("idempotency_key_conflict")
+            return RecordEventsResult(committed_events=prior, proposal=None)
+
+        return self.record_events(
+            session_id, [adventure.publish(media_db, self.owner_user_id, review)], "user",
+            review.expected_last_event_sequence, idempotency_key, internal_command="adventure.published",
+        )
+
+    def resolve_combat(
+        self, session_id: int, command: CombatAction, idempotency_key: str, *, roller: DiceRoller | None = None,
+    ) -> dict[str, Any]:
+        """Lock the turn and persist a single resolution with its retry receipt."""
+        self._require_idempotency_key(idempotency_key)
+
+        def resolve(session: RPGSession) -> dict[str, Any]:
+            state = self.get_snapshot(session.id, session.current_snapshot_version).snapshot
+            action = resolve_action(state, command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller())
+            result = self.record_events(
+                session.id, [{"event_type": "combat.resolved", "event_payload": action}],
+                "user", command.expected_last_event_sequence, f"combat:{action['action_id']}",
+                internal_command="combat.resolved",
+            )
+            return {"event_id": result.committed_events[0].id, **action}
+
+        return self.repo.resolve_roll_once(
+            self.owner_user_id, session_id, "user", idempotency_key,
+            canonical_request_hash({"combat": command.model_dump()}), command.expected_last_event_sequence, resolve,
+        )
+
     def resolve_roll(
         self, session_id: int, command: RollRequest | CheckRequest, source_type: str,
         idempotency_key: str, *, roller: DiceRoller | None = None,
@@ -315,6 +373,7 @@ class RPGService:
         idempotency_key: str,
         *,
         chat_reply: tuple[str, str] | None = None,
+        internal_command: str | None = None,
         participant_id: int | None = None,
         validate_new: Callable[[RPGSnapshotState], None] | None = None,
     ) -> RecordEventsResult:
@@ -337,6 +396,8 @@ class RPGService:
             for event in events
         ]
         for offset, event in enumerate(normalized, start=1):
+            if event["event_type"] in {"adventure.published", "combat.resolved"} and event["event_type"] != internal_command:
+                raise RPGValidationError("dedicated_command_required")
             if event["event_type"] == "journal.upserted":
                 event["event_payload"] = journal_payload(
                     event["event_payload"], session_id, expected_last_event_sequence + offset,
@@ -770,6 +831,9 @@ class RPGService:
             adapter_key="custom" if pinned else session.adapter_key,
             query=query,
             linked_rules_pack_refs=session.active_rules_pack_refs,
+            excluded_media_ids=frozenset(
+                item["media_id"] for item in self.get_snapshot(session_id).snapshot.adventure.values()
+            ),
             mode=mode,  # type: ignore[arg-type]
             answer_options=answer_options,
         )

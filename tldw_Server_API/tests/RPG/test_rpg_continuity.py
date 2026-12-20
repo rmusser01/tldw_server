@@ -91,3 +91,53 @@ def test_invalid_sources_do_not_create_sessions() -> None:
     with pytest.raises(RPGConflictError, match="idempotency"):
         service.create_session(campaign.id, "Original", "fate", "source", continue_from=(source.id, 0))
     assert service.list_sessions(campaign_id=campaign.id)[1] == 1
+
+
+def test_branch_preserves_checkpoint_rolls_but_never_party_access_or_later_events():
+    """Branching can select history without weakening current-head continuation."""
+    from tldw_Server_API.app.core.RPG.dice import DiceRoller
+    from tldw_Server_API.app.core.RPG.mechanics import RollRequest
+    from tldw_Server_API.app.core.RPG.party import PartyService
+
+    repo = RPGRepository.initialized(CharactersRAGDB(":memory:", "branch"))
+    gm = RPGService(repo=repo, owner_user_id=1)
+    campaign = gm.create_campaign("Port", None, "fate", "campaign")
+    source = gm.create_session(campaign.id, "Harbor", "fate", "session")
+    party = PartyService(gm)
+    party.grant(source.id, 2, "spectator", [], party.roster(source.id)["version"], "invite")
+    gm.resolve_roll(
+        source.id,
+        RollRequest(expression="1d6", expected_last_event_sequence=0),
+        "user",
+        "die",
+        roller=DiceRoller(injected_values=[4]),
+    )
+    checkpoint = gm.get_snapshot(source.id)
+    gm.record_events(
+        source.id, [{"event_type": "quest.upserted", "event_payload": {"quest_id": "future"}}], "user", 1, "later"
+    )
+
+    def branch():
+        return gm.create_session(campaign.id, "Alternate", "fate", "fork", branch_from=(source.id, 1))
+
+    child = branch()
+    assert child.id != source.id and child.linked_chat_id is None
+    initial = gm.get_snapshot(child.id)
+    assert initial.snapshot_version == initial.last_event_sequence == 0
+    assert initial.snapshot.rolls == checkpoint.snapshot.rolls and initial.snapshot.rolls[0]["result"]["total"] == 4
+    assert initial.diagnostics["branched_from"]["last_event_sequence"] == 1
+    assert not initial.snapshot.quests
+    assert gm.rebuild_snapshot(child.id, idempotency_key="rebuild").snapshot.snapshot_json == asdict(initial.snapshot)
+    assert branch().id == child.id and "future" in gm.get_snapshot(source.id).snapshot.quests
+    with pytest.raises(RPGNotFoundError):
+        party.view(child.id, 2)
+    with pytest.raises(RPGNotFoundError):
+        RPGService(repo=repo, owner_user_id=2).create_session(
+            campaign.id, "Copy", "fate", "stolen", branch_from=(source.id, 1)
+        )
+    with pytest.raises(RPGNotFoundError):
+        gm.create_session(campaign.id, "Copy", "fate", "missing", branch_from=(source.id, 99))
+    with pytest.raises(RPGConflictError):
+        gm.create_session(campaign.id, "Alternate", "fate", "fork", branch_from=(source.id, 0))
+    with pytest.raises(RPGConflictError):
+        gm.create_session(campaign.id, "Alternate", "fate", "stale", continue_from=(source.id, 1))

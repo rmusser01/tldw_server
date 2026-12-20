@@ -44,6 +44,9 @@ import {
   useRpgRefresh,
   useRpgWrite
 } from "./workspace-data"
+import { AdventureLibrary } from "./AdventureLibrary"
+import { WorldAtlas } from "./WorldAtlas"
+import { TacticalActions } from "./TacticalActions"
 import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
@@ -369,7 +372,8 @@ function Sessions({
               {session.custom_rules?.name ?? session.adapter_key} · Snapshot{" "}
               {session.current_snapshot_version} · {session.last_event_sequence}{" "}
               events
-            </p>{" "}
+            </p>
+            <SessionOrigin key={session.id} id={session.id} />
             {!archived && (
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -561,6 +565,27 @@ function OwnerTable({
             readOnly={readOnly || stale}
           />
         )}
+        {state && (
+          <AdventureLibrary
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <WorldAtlas
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <TacticalActions
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
         {!hosting && state && (
           <NpcCodex
             session={session}
@@ -592,6 +617,56 @@ function OwnerTable({
     </ContactBook>
   )
 }
+function SessionOrigin({ id }: { id: number }) {
+  const [open, toggle] = useState(false)
+  const source = useRpgRead(
+    ["snapshot", id, 0],
+    (signal) => rpg.snapshot(id, 0, signal),
+    open
+  )
+  const origin = source.data?.diagnostics?.branched_from
+  const continued = source.data?.diagnostics?.continued_from
+  return (
+    <div className="text-sm break-words">
+      <Button
+        variant="ghost"
+        aria-expanded={open}
+        onClick={() => toggle(!open)}
+      >
+        Session origin
+      </Button>
+      {open &&
+        (source.isError ? (
+          <p role="alert">Unable to read the original checkpoint.</p>
+        ) : !source.data ? (
+          <p>Reading checkpoint…</p>
+        ) : origin ? (
+          <div>
+            <p>
+              Branched from session {origin.session_id} · snapshot{" "}
+              {origin.snapshot_version} · event {origin.last_event_sequence}
+            </p>
+            <p>
+              Chat at checkpoint ·{" "}
+              {origin.linked_chat_id_at_checkpoint ?? "No recorded link"}
+            </p>
+            <p>
+              Source chat at branching ·{" "}
+              {origin.linked_chat_id_at_branch ?? "None"}
+            </p>
+          </div>
+        ) : continued ? (
+          <p>
+            Continued from session {continued.session_id} · snapshot{" "}
+            {continued.snapshot_version}
+          </p>
+        ) : (
+          <p>Started independently.</p>
+        ))}
+    </div>
+  )
+}
+
 function SessionForm({
   mode,
   campaign,
@@ -610,12 +685,21 @@ function SessionForm({
   created: (row: RpgSessionSummary) => void
 }) {
   const [title, setTitle] = useState("")
+  const [branch, setBranch] = useState(false)
+  const [version, setVersion] = useState(
+    String(source?.current_snapshot_version ?? 0)
+  )
+  const invalidVersion =
+    branch &&
+    (!/^\d+$/.test(version) ||
+      Number(version) > (source?.current_snapshot_version ?? 0))
   const write = useRpgWrite({
     preserveRetryOnRefresh: !!source,
     refreshOnSuccess: "lists"
   })
   // Until the original save is reconciled, keep its checkpoint and retry key.
   const newer =
+    !branch &&
     !write.busy &&
     source &&
     latest?.id === source.id &&
@@ -625,9 +709,16 @@ function SessionForm({
       className={panel + " mx-auto max-w-lg sm:p-6"}
       onSubmit={(e) => {
         e.preventDefault()
-        if (title.trim() && !newer)
+        if (title.trim() && !newer && !invalidVersion)
           write.save(
-            (key) => rpg.createSession(key, campaign, title.trim(), source),
+            (key) =>
+              rpg.createSession(
+                key,
+                campaign,
+                title.trim(),
+                source,
+                branch ? Number(version) : undefined
+              ),
             created
           )
       }}
@@ -635,12 +726,44 @@ function SessionForm({
       <h2 className={heading}>
         {source ? "Continue the story" : "Start a session"}
       </h2>
+      {source && (
+        <fieldset disabled={write.busy} className="space-y-2">
+          <label>
+            <input
+              type="checkbox"
+              checked={branch}
+              onChange={(e) => {
+                write.clearError()
+                setBranch(e.target.checked)
+              }}
+            />{" "}
+            Branch from a checkpoint
+          </label>
+          {branch && (
+            <label>
+              Checkpoint version
+              <input
+                className={field}
+                type="number"
+                min={0}
+                max={source.current_snapshot_version}
+                step={1}
+                required
+                value={version}
+                onChange={(e) => setVersion(e.target.value)}
+              />
+            </label>
+          )}
+        </fieldset>
+      )}
       <p className="text-text-muted">
-        {source
-          ? `Bring the party and world from “${source.title}” at snapshot ${source.current_snapshot_version}. Notes, rolls, pending changes, linked chat and party access stay behind.`
-          : mode === "host"
-            ? "Start with an empty party. Add characters and grant each player access to this session."
-            : "Start fresh with an empty journal and game state."}
+        {source && branch
+          ? `Choose snapshot 0 through ${source.current_snapshot_version} of “${source.title}”. The new session keeps the world and rolls. It starts private, without session notes, pending changes, table messages or a live chat. The original stays unchanged.`
+          : source
+            ? `Bring the party and world from “${source.title}” at snapshot ${source.current_snapshot_version}. Notes, rolls, pending changes, linked chat and party access stay behind.`
+            : mode === "host"
+              ? "Start with an empty party. Add characters and grant each player access to this session."
+              : "Start fresh with an empty journal and game state."}
       </p>
       <label className="block font-medium">
         Session title
@@ -680,7 +803,7 @@ function SessionForm({
         <Button
           type="submit"
           variant="primary"
-          disabled={!title.trim() || write.busy || !!newer}
+          disabled={!title.trim() || write.busy || !!newer || invalidVersion}
         >
           Create session
         </Button>
