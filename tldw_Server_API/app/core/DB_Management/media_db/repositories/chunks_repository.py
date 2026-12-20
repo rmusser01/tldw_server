@@ -1,12 +1,41 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike, media_read_transaction
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+
+_MAX_CHUNKS = 1024
+_MAX_CHUNK_BYTES = 32 * 1024
+_MAX_TOTAL_BYTES = 4 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class VectorChunk:
+    """Stored chunk identity, exact text and nullable character offsets."""
+
+    id: int
+    text: str
+    start: int | None
+    end: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class VectorSnapshot:
+    """One owner's active Media revision and complete ordered embedding input."""
+
+    media_id: int
+    media_uuid: str
+    revision: int
+    input_revision: str
+    chunks: tuple[VectorChunk, ...]
 
 
 class ChunksRepository:
@@ -18,6 +47,86 @@ class ChunksRepository:
     @classmethod
     def from_legacy_db(cls, db: MediaDbLike) -> ChunksRepository:
         return cls(session=db)
+
+    def read_vector_snapshot(self, media_id: int) -> VectorSnapshot:
+        """Read all live chunks together, including those already indexed."""
+        db = self.session
+        scope = get_scope()
+        owner = scope.user_id if scope else None
+        if (
+            isinstance(media_id, bool)
+            or not isinstance(media_id, int)
+            or media_id <= 0
+            or not isinstance(owner, int)
+            or isinstance(owner, bool)
+            or owner <= 0
+            or str(owner) != db.client_id
+        ):
+            raise InputError("Expected a positive media ID and matching owner scope.")
+
+        if db.backend_type.name == "POSTGRESQL":
+            # A shared READ COMMITTED transaction could mix pages. Establish the
+            # verified RLS scope on a dedicated checkout before taking a snapshot.
+            backend = db.backend  # type: ignore[attr-defined]  # Native PostgreSQL sessions expose the scoped backend.
+            with backend.transaction() as conn:
+                backend.apply_and_verify_scope(conn, fallback_user_id=db.client_id)
+                db._execute_with_connection(conn, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                return self._read_vector_input(conn, media_id, owner)
+        with media_read_transaction(db) as conn:
+            return self._read_vector_input(conn, media_id, owner)
+
+    def _read_vector_input(self, conn: Any, media_id: int, owner: int) -> VectorSnapshot:
+        """Bound each projection in SQL; never materialize an oversized text in Python."""
+        db = self.session
+        parent = db._fetchone_with_connection(
+            conn,
+            "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 AND is_trash = 0 "
+            "AND system_operation_id IS NULL AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?",
+            (media_id, str(owner)),
+        )
+        if not parent or not parent["uuid"] or parent["version"] <= 0:
+            raise InputError("Active owned media unavailable.")
+        media_uuid, revision = parent["uuid"], parent["version"]
+        digest = hashlib.sha256(json.dumps(["media-vector-v1", owner, media_id, media_uuid, revision]).encode())
+        size = (
+            "octet_length(chunk_text)" if db.backend_type.name == "POSTGRESQL" else "length(CAST(chunk_text AS BLOB))"
+        )
+        # Only the fixed backend byte-length expression varies; all values are bound.
+        query = (
+            "SELECT id, uuid, chunk_index, start_char, end_char, "  # nosec B608
+            f"CASE WHEN {size} <= ? THEN chunk_text END AS bounded_text "
+            "FROM UnvectorizedMediaChunks WHERE media_id = ? AND deleted = 0 "
+            "ORDER BY chunk_index, id LIMIT ? OFFSET ?"
+        )
+        chunks: list[VectorChunk] = []
+        remaining = _MAX_TOTAL_BYTES
+        while True:
+            # Allow a sentinel row at either ceiling, but not another page of text.
+            page_size = min(128, _MAX_CHUNKS + 1 - len(chunks), max(1, remaining // _MAX_CHUNK_BYTES))
+            rows = db._fetchall_with_connection(
+                conn,
+                query,
+                (min(_MAX_CHUNK_BYTES, remaining), media_id, page_size, len(chunks)),
+            )
+            for row in rows:
+                text = row["bounded_text"]
+                if len(chunks) == _MAX_CHUNKS or text is None:
+                    raise InputError("Vector snapshot exceeds chunk count or UTF-8 byte limit.")
+                if not text.strip():
+                    raise InputError("Vector snapshot contains an empty chunk.")
+                byte_count = len(text.encode("utf-8"))
+                if byte_count > min(_MAX_CHUNK_BYTES, remaining):
+                    raise InputError("Vector snapshot exceeds UTF-8 byte limit.")
+                remaining -= byte_count
+                chunk = VectorChunk(row["id"], text, row["start_char"], row["end_char"])
+                chunks.append(chunk)
+                mapping = [row["chunk_index"], chunk.id, row["uuid"], chunk.start, chunk.end, chunk.text]
+                digest.update(json.dumps(mapping, ensure_ascii=False).encode("utf-8"))
+            if len(rows) < page_size:
+                break
+        if not chunks:
+            raise InputError("Vector snapshot requires stored chunks.")
+        return VectorSnapshot(media_id, media_uuid, revision, digest.hexdigest(), tuple(chunks))
 
     def add(
         self,

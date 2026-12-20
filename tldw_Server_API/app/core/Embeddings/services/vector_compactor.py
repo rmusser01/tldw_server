@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -30,16 +31,13 @@ try:
 except (ImportError, ModuleNotFoundError):  # pragma: no cover
     ChromaError = None  # type: ignore
 
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as publication
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import list_media_vector_tombstones, managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaDatabaseFileNotFound
-from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
-    delete_media_vector_ids,
-    media_embedding_collection,
-)
 
 _PAGE_SIZE = 128
 
@@ -107,39 +105,47 @@ class _CompactionPass:
     touched: set[str] = field(default_factory=set)
     attempted: bool = False
 
-    def remove(self, name: str, media_ids: list[int]) -> None:
+    def remove_legacy(self, name: str, media_id: int) -> None:
         """Drain pages at offset zero and detect silent or partial deletes."""
-        where = {"media_id": {"$in": [str(mid) for mid in media_ids]}}
+        where = {"media_id": str(media_id)}
         try:
             collection = self.manager.get_existing_collection_strict(name)
             while ids := collection.get(where=where, include=[], limit=_PAGE_SIZE)["ids"]:
                 self.attempted = True
-                delete_media_vector_ids(collection, ids)
+                publication.delete_media_vector_ids(collection, ids)
                 if collection.get(ids=ids, include=[])["ids"]:
                     raise RuntimeError("Vector deletion incomplete")
                 self.touched.add(name)
         except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Compactor failed in collection {} ({}), retrying next pass", name, type(exc).__name__)
 
-    def run(self, db: Any) -> int:
+    def run(self, db: Any, user_id: str, config: dict[str, Any]) -> int:
         """Recheck eligibility under the same storage lock used by publication."""
-        user_id = self.manager.user_id
-        shared = media_embedding_collection(user_id)
+        shared = publication.media_embedding_collection(user_id)
+        names = set()
         try:
-            names = {getattr(c, "name", c) for c in self.manager.list_collections()}
+            if self.manager is not None:
+                names = {getattr(c, "name", c) for c in self.manager.list_collections()}
         except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Compactor catalog unavailable ({}), retrying legacy stores next pass", type(exc).__name__)
-            names = {shared}  # Strict lookup cannot provision a missing shared collection.
         after_id = 0
         while True:
-            with self.manager.storage_access():
+            # For absent stores existing_media_writer already holds the guard.
+            with self.manager.storage_access() if self.manager is not None else nullcontext():
                 ids = list_media_vector_tombstones(db, owner_id=int(user_id), after_id=after_id, limit=_PAGE_SIZE)
-                if ids and shared in names:
-                    self.remove(shared, ids)
                 for mid in ids:
+                    try:
+                        if self.manager is None:
+                            publication.fence_absent_media(user_id, config, mid, sweep=True)
+                        elif publication.delete_media_generation(self.manager, mid, sweep=True):
+                            self.attempted = True
+                            self.touched.add(shared)
+                    except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
+                        self.attempted = True
+                        logger.warning("Compactor failed in collection {} ({}), retrying next pass", shared, type(exc).__name__)
                     legacy = f"user_{user_id}_media_{mid}"
                     if legacy in names:
-                        self.remove(legacy, [mid])
+                        self.remove_legacy(legacy, mid)
             if len(ids) < _PAGE_SIZE:
                 return len(self.touched)
             after_id = ids[-1]
@@ -160,19 +166,14 @@ def _compact_owner(user_id: str, db_path: str) -> int:
     ) as db:
         if not list_media_vector_tombstones(db, owner_id=int(user_id), after_id=0, limit=1):
             return 0
-        manager = ChromaDBManager.open_existing_for_update(user_id, _user_embedding_config())
-        if manager is None:
-            return 0
-        work = _CompactionPass(manager)
-        try:
-            return work.run(db)
-        finally:
+        config = _user_embedding_config()
+        with ChromaDBManager.existing_media_writer(user_id, config) as manager:
+            work = _CompactionPass(manager)
             try:
-                manager.close()
-            except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Compactor manager close failed ({})", type(exc).__name__)
-            if work.attempted:
-                invalidate_rag_caches(None, namespaces=[user_id])
+                return work.run(db, user_id, config)
+            finally:
+                if work.attempted:
+                    invalidate_rag_caches(None, namespaces=[user_id])
 
 
 def _compact_once(user_id: str, db_path: str | None) -> int:

@@ -1,11 +1,172 @@
+from collections.abc import Iterator
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
 import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
-from tldw_Server_API.app.core.Embeddings import media_embeddings
+from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
+from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.Embeddings import media_embeddings
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def snapshot_source(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[MediaDatabase, int]]:
+    """Use the same non-admin owner on both real Media backends."""
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    with scoped_context(user_id=401):
+        db = MediaDatabase(str(tmp_path / "vectors.sqlite"), client_id="401", backend=backend)
+        try:
+            media_id, _, _ = db.add_media_with_keywords(
+                title="Vector source",
+                media_type="document",
+                content="first last",
+                owner_user_id=401,
+            )
+            yield db, media_id
+        finally:
+            db.close_connection()
+
+
+def test_vector_snapshot_full_order_and_revision(snapshot_source: tuple[MediaDatabase, int]) -> None:
+    db, media_id = snapshot_source
+    db.process_unvectorized_chunks(
+        media_id,
+        [
+            {"chunk_text": "last", "chunk_index": 1},
+            {"chunk_text": "first", "chunk_index": 0, "start_char": 0, "end_char": 5, "is_processed": True},
+        ],
+    )
+    snapshot = media_api.read_vector_snapshot(db, media_id)
+    parent = db.get_media_by_id(media_id)
+    rows = db.execute_query(
+        "SELECT id FROM UnvectorizedMediaChunks WHERE media_id = ? ORDER BY chunk_index", (media_id,)
+    ).fetchall()
+    assert isinstance(snapshot, media_api.VectorSnapshot)  # nosec B101
+    assert (snapshot.media_id, snapshot.media_uuid, snapshot.revision) == (media_id, parent["uuid"], parent["version"])  # nosec B101
+    assert snapshot.chunks == (  # nosec B101
+        media_api.VectorChunk(rows[0]["id"], "first", 0, 5),
+        media_api.VectorChunk(rows[1]["id"], "last", None, None),
+    )
+    assert snapshot == media_api.read_vector_snapshot(db, media_id)  # nosec B101
+    with pytest.raises(FrozenInstanceError):
+        snapshot.chunks[0].text = "changed"  # type: ignore[misc]  # Verify runtime immutability.
+    with pytest.raises(FrozenInstanceError):
+        snapshot.chunks = ()  # type: ignore[misc]  # Verify runtime immutability.
+
+    db.execute_query(
+        "UPDATE UnvectorizedMediaChunks SET start_char = 1, version = version + 1 WHERE id = ?",
+        (rows[0]["id"],),
+        commit=True,
+    )
+    moved = media_api.read_vector_snapshot(db, media_id)
+    assert moved.input_revision != snapshot.input_revision  # nosec B101
+    db.execute_query(
+        "UPDATE UnvectorizedMediaChunks SET chunk_text = ?, version = version + 1 WHERE id = ?",
+        ("other", rows[0]["id"]),
+        commit=True,
+    )
+    edited = media_api.read_vector_snapshot(db, media_id)
+    assert edited.input_revision != moved.input_revision  # nosec B101
+    db.execute_query(
+        "UPDATE Media SET content = ?, version = version + 1 WHERE id = ?",
+        ("other last", media_id),
+        commit=True,
+    )
+    revised = media_api.read_vector_snapshot(db, media_id)
+    assert revised.revision > edited.revision  # nosec B101
+    assert revised.input_revision != edited.input_revision  # nosec B101
+    assert db.mark_as_trash(media_id)  # nosec B101
+    with pytest.raises(InputError):
+        media_api.read_vector_snapshot(db, media_id)
+    assert db.restore_from_trash(media_id)  # nosec B101
+    restored = media_api.read_vector_snapshot(db, media_id)
+    assert restored.chunks == edited.chunks  # nosec B101
+    assert restored.revision > revised.revision  # nosec B101
+    assert restored.input_revision != revised.input_revision  # nosec B101
+    assert db.soft_delete_media(media_id)  # nosec B101
+    with pytest.raises(InputError):
+        media_api.read_vector_snapshot(db, media_id)
+
+
+def test_vector_snapshot_owner_and_active_only(snapshot_source: tuple[MediaDatabase, int]) -> None:
+    db, media_id = snapshot_source
+    db.process_unvectorized_chunks(media_id, [{"chunk_text": "first", "chunk_index": 0}])
+    db.execute_query(
+        "UPDATE Media SET owner_user_id = NULL, version = version + 1 WHERE id = ?", (media_id,), commit=True
+    )
+    assert media_api.read_vector_snapshot(db, media_id).media_id == media_id  # nosec B101
+    with scoped_context(user_id=402, is_admin=True), pytest.raises(InputError):
+        media_api.read_vector_snapshot(db, media_id)
+    with scoped_context(user_id=401, is_admin=True):
+        db.execute_query(
+            "UPDATE Media SET owner_user_id = 402, version = version + 1 WHERE id = ?", (media_id,), commit=True
+        )
+        with pytest.raises(InputError):
+            media_api.read_vector_snapshot(db, media_id)
+
+
+def test_vector_snapshot_concurrent_edit(
+    snapshot_source: tuple[MediaDatabase, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A committed edit between pages must never produce a mixed snapshot."""
+    db, media_id = snapshot_source
+    db.process_unvectorized_chunks(media_id, [{"chunk_text": "old", "chunk_index": i} for i in range(129)])
+    before = media_api.read_vector_snapshot(db, media_id)
+    fetch = db._fetchall_with_connection
+    page_sizes = []
+
+    def interleave(conn, query, params=None):
+        page = fetch(conn, query, params)
+        if "UnvectorizedMediaChunks" in query:
+            page_sizes.append(len(page))
+            if len(page_sizes) == 1:
+                with db.backend.transaction() as writer:
+                    db._execute_with_connection(
+                        writer,
+                        "UPDATE UnvectorizedMediaChunks SET chunk_text = ?, version = version + 1 WHERE media_id = ?",
+                        ("new", media_id),
+                    )
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_fetchall_with_connection", interleave)
+        assert media_api.read_vector_snapshot(db, media_id) == before  # nosec B101
+    assert max(page_sizes) <= 128  # nosec B101
+    assert {chunk.text for chunk in media_api.read_vector_snapshot(db, media_id).chunks} == {"new"}  # nosec B101
+
+
+@pytest.mark.parametrize("boundary", ["count", "chunk", "total"])
+def test_vector_snapshot_utf8_limits(snapshot_source: tuple[MediaDatabase, int], boundary: str) -> None:
+    db, media_id = snapshot_source
+    count = {"count": 1024, "chunk": 1, "total": 128}[boundary]
+    text = "x" if boundary == "count" else "\u00e9" * 16384
+    db.process_unvectorized_chunks(media_id, [{"chunk_text": text, "chunk_index": i} for i in range(count)])
+    assert len(media_api.read_vector_snapshot(db, media_id).chunks) == count  # nosec B101
+    if boundary == "chunk":
+        db.execute_query(
+            "UPDATE UnvectorizedMediaChunks SET chunk_text = ?, version = version + 1 WHERE media_id = ?",
+            (text + "x", media_id),
+            commit=True,
+        )
+    else:
+        db.process_unvectorized_chunks(media_id, [{"chunk_text": "x", "chunk_index": count}])
+    with pytest.raises(InputError, match="limit"):
+        media_api.read_vector_snapshot(db, media_id)
+
+
+def test_vector_snapshot_requires_nonempty_input(snapshot_source: tuple[MediaDatabase, int]) -> None:
+    db, media_id = snapshot_source
+    with pytest.raises(InputError):
+        media_api.read_vector_snapshot(db, media_id)
+    db.process_unvectorized_chunks(media_id, [{"chunk_text": "   ", "chunk_index": 0}])
+    with pytest.raises(InputError):
+        media_api.read_vector_snapshot(db, media_id)
 
 
 def test_user_embedding_config_prefers_resolved_test_db_base(monkeypatch, tmp_path):

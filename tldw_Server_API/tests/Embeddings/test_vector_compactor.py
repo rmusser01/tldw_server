@@ -1,5 +1,6 @@
 """Compaction against managed Media tombstones and the staged Chroma layout."""
 
+import asyncio
 import json
 from contextlib import closing, contextmanager
 from functools import partial
@@ -7,9 +8,12 @@ from functools import partial
 import pytest
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.endpoints import media_embeddings as routes
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
+from tldw_Server_API.app.core.Embeddings import media_embeddings, provider_runtime
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
 from tldw_Server_API.app.core.Embeddings.services import vector_compactor as vc
@@ -78,6 +82,116 @@ async def _store(mid):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("sweep", [False, True], ids=["explicit", "compactor"])
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "absent"])
+async def test_delete_fences_suspended_publication(monkeypatch, sweep, existing):
+    """Finish a deletion between generation reservation and the provider response."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    with _media() as db:
+        mid = _add(db, "suspended")
+        sibling = _add(db, "kept")
+    if existing:
+        with closing(_manager()) as manager:
+            assert manager.is_persistent
+            _seed(manager, _SHARED, [mid, sibling])
+    path = DatabasePaths.resolve_user_chroma_directory(_OWNER)
+    config = media_embeddings._user_embedding_config()
+    observed = []
+
+    async def delayed_provider(texts, **kwargs):
+        if sweep:
+            with _media() as db:
+                assert db.soft_delete_media(mid)
+            observed.append(await vc.compact_once(_OWNER))
+        else:
+            await asyncio.to_thread(routes._delete_stored_embeddings, mid, _OWNER)
+        observed.append(path.exists())
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", delayed_provider)
+    monkeypatch.setattr(
+        media_embeddings, "chunk_media_content",
+        lambda *_: [{"text": "late", "index": 0, "start": 0, "end": 4}],
+    )
+    result = await media_embeddings.generate_embeddings_for_media(
+        mid, {"media_item": {}, "content": "late"}, "fixture", "openai", 10, 0, _OWNER
+    )
+    assert observed == ([int(existing)] if sweep else []) + [existing]
+    assert result.get("superseded") and result["embedding_count"] == 0
+    if existing:
+        with closing(_manager()) as manager:
+            assert manager.get_collection(_SHARED).get()["ids"] == [f"row-{sibling}"]
+    if sweep:
+        later = journal.reserve_media_generation(_OWNER, config)
+        assert await vc.compact_once(_OWNER) == 0
+        with journal.media_status_current(_OWNER, config, mid, later) as superseded:
+            assert superseded is None
+
+
+@pytest.mark.integration
+async def test_alternate_write_retires_only_affected_proof_and_cache_then_reset_clears_all(monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorProvenance
+    from tldw_Server_API.app.core.RAG.rag_service import cache_invalidation
+
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    config = media_embeddings._user_embedding_config()
+    with closing(_manager()) as manager:
+        for mid in (1, 2):
+            generation = journal.reserve_media_generation(_OWNER, config)
+            manager.publish_media_vectors(
+                mid, generation, texts=["old"], embeddings=[[1.0, 0.0]], model="fixture",
+                metadatas=[{
+                    "media_id": str(mid), "chunk_id": "42", "chunk_index": 0,
+                    "embedding_model": "fixture", "embedding_provider": "local",
+                }],
+                provenance=VectorProvenance(f"stable-{mid}", "rev", "space", f"job-{mid}", 1, ("42",), "local"),
+            )
+    assert set(journal.read_proofs(_OWNER, [1, 2], config=config)) == {1, 2}
+    invalidated = []
+
+    def record(current_user, *, namespaces, media_id=None):
+        invalidated.append((namespaces, media_id))
+
+    monkeypatch.setattr(cache_invalidation, "invalidate_rag_caches", record)
+    with closing(_manager()) as manager:
+        manager.store_in_chroma(_SHARED, ["new"], [[0.0, 1.0]], ["media_1_chunk_0"], [{"media_id": "1"}])
+    assert set(journal.read_proofs(_OWNER, [1, 2], config=config)) == {2}
+    assert invalidated == [([_OWNER], 1)]
+    with closing(_manager()) as manager:
+        manager.reset_chroma_collection(_SHARED)
+    assert not journal.read_proofs(_OWNER, [1, 2], config=config)
+    assert invalidated[-1] == ([_OWNER], None)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mutation", ["store", "delete_ids", "reset", "drop"])
+async def test_canonical_mutations_require_invalidation_before_writing(monkeypatch, mutation):
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    seen = []
+
+    def unavailable(manager, media_ids=None):
+        seen.append((manager.user_id, media_ids))
+        raise RuntimeError("proof unavailable")
+
+    with closing(_manager()) as manager:
+        assert manager.is_persistent
+        key = "media_1_chunk_0"
+        manager.store_in_chroma(_SHARED, ["prior"], [[1.0, 0.0]], [key], [{"media_id": "1"}])
+        monkeypatch.setattr(journal, "invalidate_media_proofs", unavailable, raising=False)
+        with pytest.raises(RuntimeError, match="proof unavailable"):
+            if mutation == "store":
+                manager.store_in_chroma(_SHARED, ["changed"], [[0.0, 1.0]], [key], [{"media_id": "2"}])
+            elif mutation == "delete_ids":
+                manager.delete_from_collection([key], _SHARED)
+            elif mutation == "reset":
+                manager.reset_chroma_collection(_SHARED)
+            else:
+                manager.delete_collection(_SHARED)
+        assert seen == [(_OWNER, {"store": {1, 2}, "delete_ids": {1}}.get(mutation))]
+        assert manager.get_collection(_SHARED).get()["documents"] == ["prior"]
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("stub", ["0", "1"], ids=["native", "memory"])
 async def test_compact_once_deletes_vectors(monkeypatch, stub):
     monkeypatch.setenv("CHROMADB_FORCE_STUB", stub)
@@ -128,11 +242,18 @@ async def test_partial_failure_is_reported_and_retried(monkeypatch, failure):
         shared = _seed(manager, _SHARED, ids)
         legacy = _seed(manager, f"user_71_media_{ids[0]}", [ids[0]])
         original = shared.delete
+        failed = set()
 
         def fail(**kwargs):
+            # Fail only the forward delete for each generation, never its undo.
+            keys = tuple(kwargs["ids"])
+            if keys in failed:
+                return original(**kwargs)
+            failed.add(keys)
             if failure == "exception":
                 raise RuntimeError("simulated failure")
-            original(ids=[f"row-{ids[0]}"])
+            # Simulate a native delete returning without removing the requested ID.
+            return None
 
         warnings = []
         sink = logger.add(warnings.append, level="WARNING")
@@ -143,7 +264,7 @@ async def test_partial_failure_is_reported_and_retried(monkeypatch, failure):
         finally:
             logger.remove(sink)
         assert any(_SHARED in line for line in warnings)
-        assert shared.count() > 0 and legacy.count() == 0
+        assert shared.count() == 2 and legacy.count() == 0
         assert await vc.compact_once(_OWNER) == 1
         assert shared.count() == 0
         assert await vc.compact_once(_OWNER) == 0
@@ -204,6 +325,14 @@ async def test_managed_pages_bound_work_and_count_shared_collection_once(monkeyp
 
     closed = []
     deletions = []
+    pages = []
+    read = vc.list_media_vector_tombstones
+
+    def tracked_page(*args, **kwargs):
+        page = read(*args, **kwargs)
+        if kwargs["limit"] != 1:
+            pages.append(page)
+        return page
 
     @contextmanager
     def tracked_database(**options):
@@ -215,6 +344,7 @@ async def test_managed_pages_bound_work_and_count_shared_collection_once(monkeyp
         closed.append(options["db_path"])
 
     monkeypatch.setattr(vc, "managed_media_database", tracked_database)
+    monkeypatch.setattr(vc, "list_media_vector_tombstones", tracked_page)
     monkeypatch.setattr(vc, "_PAGE_SIZE", 2, raising=False)
     with closing(_manager()) as manager:
         shared = _seed(manager, _SHARED, ids)
@@ -227,7 +357,9 @@ async def test_managed_pages_bound_work_and_count_shared_collection_once(monkeyp
         monkeypatch.setattr(shared, "delete", remove)
         assert await vc.compact_once(_OWNER) == 1
         assert shared.count() == 0
-        assert [len(batch) for batch in deletions] == [2, 2, 1]
+        assert pages == [ids[:2], ids[2:4], ids[4:]]
+        # Database reads are paged, but each Media item commits its own tombstone.
+        assert deletions == [[f"row-{mid}"] for mid in ids]
         assert closed and set(closed) == {str(DatabasePaths.get_media_db_path(_OWNER))}
 
 
@@ -243,20 +375,28 @@ async def test_ambiguous_write_invalidates_cache_even_if_count_is_zero(monkeypat
         shared = _seed(manager, _SHARED, [mid])
         original = shared.delete
 
+        acknowledged = False
+
         def lost_ack(**kwargs):
+            nonlocal acknowledged
             original(**kwargs)
-            raise RuntimeError("delete applied but acknowledgement lost")
+            if not acknowledged:
+                acknowledged = True
+                raise RuntimeError("delete applied but acknowledgement lost")
 
         def record(current_user, namespaces, **kwargs):
             invalidated.extend(namespaces)
 
         monkeypatch.setattr(cache_invalidation, "invalidate_rag_caches", record)
-        monkeypatch.setattr(shared, "delete", lost_ack)
-        assert await vc.compact_once(_OWNER) == 0
+        with monkeypatch.context() as patch:
+            patch.setattr(shared, "delete", lost_ack)
+            assert await vc.compact_once(_OWNER) == 0
+        assert shared.count() == 1  # The uncommitted delete was rolled back.
+        assert invalidated == [_OWNER]
+        assert await vc.compact_once(_OWNER) == 1
         assert shared.count() == 0
-        assert invalidated == [_OWNER]
         assert await vc.compact_once(_OWNER) == 0
-        assert invalidated == [_OWNER]
+        assert invalidated == [_OWNER, _OWNER]
 
 
 @pytest.mark.unit

@@ -18,8 +18,8 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. Stage 1 **Complete**; later stages **Not Started**.
-  Only Task 1 is authorized. Update using backlog-py and record each checkpoint,
+- TASK-12020.45. Stage 1 **Complete**; Stage 2 **In Progress**; later stages **Not Started**.
+  Tasks 1 and 2 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
 - Paths below: A = `tldw_Server_API/app`, T = `tldw_Server_API/tests`,
@@ -115,21 +115,24 @@ follow-up are recorded in TASK-12020.45.
 **Files:** A/core/DB_Management/media_vector_publication.py, new
 A/core/DB_Management/media_vector_proof.py, A/core/DB_Management/media_db/{api,repositories/chunks_repository}.py,
 A/core/Embeddings/{ChromaDB_Library,media_embeddings,services/vector_compactor}.py,
-A/api/v1/endpoints/media_embeddings.py.
+A/api/v1/endpoints/media_embeddings.py. Include the mutation paths of
+A/core/RAG/rag_service/vector_stores/chromadb_adapter.py and their tests
+in T/Embeddings/test_chromadb_delete_by_filter.py: Media trash uses this
+adapter too. Query changes remain in Task 3.
 
-- [ ] Extend T/Embeddings/test_media_generation_replacement.py,
+- [x] Extend T/Embeddings/test_media_generation_replacement.py,
   test_media_embeddings_storage_scope.py and test_vector_compactor.py.
   Fault-inject wrong metadata on a new tail ID, missing/extra/wrong text,
   nonfinite/zero vectors, same count but altered contents, stale generations,
   interrupted undo and death on either side of the journal commit.
-- [ ] Run red against actual persistent Chroma. Include legacy journal
+- [x] Run red against actual persistent Chroma. Include legacy journal
   fixtures and an owner with no index; strict reads must not create it.
-- [ ] Add `read_vector_snapshot(db, media_id: int) -> VectorSnapshot`
+- [x] Add `read_vector_snapshot(db, media_id: int) -> VectorSnapshot`
   with stable media identity, monotonic source revision, ordered full
   chunk mapping and bounded content. Enforce byte/count limits at read.
   Version the journal migration under the storage session; first recover
   old pending writes using their existing format, block on uncertainty.
-- [ ] Implement `read_proofs(owner, media_ids) -> dict[int, VectorProof]`,
+- [x] Implement `read_proofs(owner, media_ids) -> dict[int, VectorProof]`,
   `verify_generation(candidate, collection) -> VectorProof` and
   `reconcile_generation(attempt) -> PublicationOutcome`. Store the spec's
   proof and attempted IDs; keep abandoned generation fences distinct
@@ -142,7 +145,7 @@ A/api/v1/endpoints/media_embeddings.py.
   and cache invalidation. Check all alternate canonical writes invalidate
   stale proof. Test deletion while a provider call is suspended, repeated
   cleanup, reset, restored/edited source and interrupted settlement.
-- [ ] Run green with T/ChromaDB/unit/test_storage_session.py and native
+- [x] Run green with T/ChromaDB/unit/test_storage_session.py and native
   PostgreSQL snapshot/ownership tests. Inspect proof after process restart.
 - [ ] Commit: `Verify and fence complete Media vector generations`.
 
@@ -232,8 +235,11 @@ only where strict route enforcement needs extension.
 - [ ] Implement `execute_vector_attempt(attempt: ResourceAttempt) -> PublicationOutcome`.
   Preflight lower deployment/model limits, renew leases, record dispatch,
   use strict bounded batches, revalidate before each call and the cutoff,
-  and invoke Task 2 with the winning Media generation. No waiting on
-  provider I/O inside DB locks. Reconcile expired publishing via the
+  and invoke Task 2 with the winning Media generation. Test the status
+  projection against the resulting proof: the legacy mark_media_as_processed
+  helper increments Media.version, which is part of the input revision.
+  Do not let projecting a successful generation invalidate its own proof.
+  No provider I/O inside DB locks. Reconcile expired publishing via the
   journal and abandoned-generation fence, not by repeating embeddings.
 - [ ] Run green with T/PrivilegeCatalog/test_privilege_catalog_loader.py,
   T/Jobs/test_worker_sdk.py and T/Services/test_shutdown_media_ingest_jobs_workers.py.

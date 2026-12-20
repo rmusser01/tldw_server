@@ -31,6 +31,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories import (
     hash_media_clone_snapshot as _hash_media_clone_snapshot,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunks_repository import (
+    ChunksRepository,
+    VectorChunk,
+    VectorSnapshot,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_repository import (
     MediaLookupRepository,
     bounded_media_page_size,
@@ -389,6 +394,11 @@ def get_media_source_projection(
         max_chars=max_chars,
         owner_user_id=owner_user_id,
     )
+
+
+def read_vector_snapshot(db: MediaDbLike, media_id: int) -> VectorSnapshot:
+    """Return the scoped owner's bounded, revision-bound stored embedding input."""
+    return ChunksRepository(unwrap_media_database_like(db)).read_vector_snapshot(media_id)
 
 
 def has_unvectorized_chunks(
@@ -1669,6 +1679,9 @@ __all__ = [
     "OperationOwnedMediaPublicationState",
     "OperationOwnedMediaReference",
     "OperationOwnedMediaResult",
+    "VectorChunk",
+    "VectorSnapshot",
+    "read_vector_snapshot",
     "confirm_operation_owned_clone_media",
     "create_media_database",
     "create_document_version",
