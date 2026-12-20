@@ -874,7 +874,7 @@ def first_work_started(route: str, monkeypatch: pytest.MonkeyPatch) -> list[str]
 
         async def first_work_async(websocket: WebSocket, **kwargs: object) -> bool:
             started.append(route)
-            allowed = await guard(websocket, **kwargs)  # type: ignore[arg-type]
+            allowed = await guard(websocket, **kwargs)  # type: ignore[arg-type]  # Forward keyword arguments unchanged to the actual work-start guard.
             if allowed:
                 # Acknowledge the real work boundary before the control disconnects.
                 await websocket.send_json({"type": "matrix_work_started"})
@@ -922,7 +922,7 @@ def test_first_work_control_waits_for_delayed_real_auth(
     async def delayed_verify(*args: object, **kwargs: object) -> websocket_principal.AuthPrincipal:
         auth_waiting.set()
         await release_auth.wait()
-        return await verify(*args, **kwargs)  # type: ignore[arg-type]
+        return await verify(*args, **kwargs)  # type: ignore[arg-type]  # The delay wrapper passes the original verifier arguments through unchanged.
 
     receive = _receive
 
@@ -931,7 +931,7 @@ def test_first_work_control_waits_for_delayed_real_auth(
         # Silence while the real verifier is pending is not evidence of admission.
         if timeout == ADMITTED_AFTER_S:
             return None
-        ws.portal.call(release_auth.set)  # type: ignore[attr-defined]
+        ws.portal.call(release_auth.set)  # type: ignore[attr-defined]  # The test client supplies the portal for waking the async verifier.
         return receive(ws, timeout)
 
     monkeypatch.setattr(websocket_principal, "verify_ws_credential", delayed_verify)

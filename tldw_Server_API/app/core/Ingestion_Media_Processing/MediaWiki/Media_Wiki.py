@@ -46,7 +46,7 @@ try:  # Optional embeddings dependencies
     )
 except (ImportError, AttributeError):  # pragma: no cover - embeddings optional
     ChromaDBManager = None  # type: ignore
-    create_embeddings_batch_blocking = None  # type: ignore
+    create_embeddings_batch_blocking = None  # type: ignore[assignment]  # Embeddings are an optional dependency.
 #
 #######################################################################################################################
 #
@@ -661,6 +661,8 @@ def _store_mediawiki_chunks_in_vector_db(
     try:
         texts = [str(ch.get("text")) for _, ch in indexed_chunks]
         model_id = embedding_config.get("default_model_id")
+        if not isinstance(model_id, str):
+            return False, "Missing default embedding model ID."
         model_cfg = embedding_config["models"][model_id]
         provider = model_id.split(":", 1)[0]
         try:
@@ -841,7 +843,7 @@ def process_single_item(
                 for ch in chunks
             )
             if not has_vector_text:
-                processed_data["message"] += " No chunk text available for embeddings; skipped vector storage."
+                processed_data["message"] = f"{processed_data['message']} No chunk text available for embeddings; skipped vector storage."
             else:
                 success, message = _store_mediawiki_chunks_in_vector_db(
                     chunks=chunks,
@@ -856,7 +858,7 @@ def process_single_item(
                     chroma_manager=chroma_manager,
                 )
                 if success:
-                    processed_data["message"] += f" {message}"
+                    processed_data["message"] = f"{processed_data['message']} {message}"
                 else:
                     vector_store_error = message
                     logging.warning(
@@ -864,18 +866,18 @@ def process_single_item(
                         title,
                         message,
                     )
-                    processed_data["message"] += f" Skipped vector storage ({message})."
+                    processed_data["message"] = f"{processed_data['message']} Skipped vector storage ({message})."
         elif store_to_vector_db and not media_id:
             logging.warning(
                 f"Cannot store to vector DB for '{title}': media_id is missing (store_to_db may be False or failed).")
-            processed_data["message"] += " Skipped vector storage (media_id missing)."
+            processed_data["message"] = f"{processed_data['message']} Skipped vector storage (media_id missing)."
 
         if media_id or not store_to_db:
             processed_data["status"] = "Warning" if vector_store_error else "Success"
         else:
             processed_data["status"] = "Error"
         if media_id is None and store_to_db:  # If we intended to store but failed
-            processed_data["message"] = processed_data.get("message", "") + " Failed to store media item to primary DB."
+            processed_data["message"] = f"{processed_data['message']} Failed to store media item to primary DB."
 
         logging.info(f"Successfully processed item '{title}' (Status: {processed_data['status']})")
         return processed_data

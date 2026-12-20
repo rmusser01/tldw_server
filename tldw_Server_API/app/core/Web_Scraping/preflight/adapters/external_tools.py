@@ -235,12 +235,13 @@ class GuardedExternalToolProbe:
             return await self._process_factory(*argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
 
         def reclaim() -> None:
-            if spawn_task is None:
+            pending_spawn = spawn_task
+            if pending_spawn is None:
                 return
 
             async def cleanup_late_process() -> None:
                 try:
-                    process = await asyncio.shield(spawn_task)
+                    process = await asyncio.shield(pending_spawn)
                 except (Exception, asyncio.CancelledError):  # noqa: BLE001 - spawn failure has no live process
                     return
                 await self._cleanup_process(_ProcessCleanupHandle(process))
