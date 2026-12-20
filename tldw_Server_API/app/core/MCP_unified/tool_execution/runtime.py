@@ -321,9 +321,7 @@ class ToolExecutionRuntime:
                 )
                 admission = "unavailable"
             if admission == "unavailable" and policy.rate_limit_fail_closed is True:
-                raise ExpectedToolFailure(
-                    ExpectedToolFailureReason.RATE_LIMIT_UNAVAILABLE,
-                ) from None
+                raise ExpectedToolFailure(ExpectedToolFailureReason.RATE_LIMIT_UNAVAILABLE) from None
 
         async def _run_failure_observers(
             error: Exception,

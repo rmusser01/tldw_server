@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from io import BufferedIOBase
 from pathlib import Path
-from typing import BinaryIO
 
 from .ChaChaNotes_DB import CharactersRAGDB
 from .notes_deletion_home import require_existing_product_owner, require_owner_notes_reads
@@ -59,7 +59,7 @@ def finish_export(product, path: Path, started: str | None) -> None:
             )
 
 
-def verify_download(product, archive: BinaryIO) -> bool:
+def verify_download(product, archive: BufferedIOBase) -> bool:
     """Verify the already-open file descriptor that will be served. Unverified archives stay private."""
     current = epoch(product)
     if current is None:

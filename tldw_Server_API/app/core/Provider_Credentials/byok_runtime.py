@@ -30,7 +30,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseError as AuthNZDatabaseError,
 )
-from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_memberships_for_user
+from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_active_scope_memberships_for_user
 from tldw_Server_API.app.core.AuthNZ.repos.provider_scope_result import (
     ProviderScopeResult,
     ProviderScopeStatus,
@@ -43,6 +43,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
 )
 from tldw_Server_API.app.core.exceptions import (
     EgressPolicyError,
+    MembershipReadError,
     NetworkError,
     RetryExhaustedError,
     raise_detached_error,
@@ -2760,13 +2761,13 @@ async def resolve_byok_credentials(
 
     if team_ids is None or org_ids is None:
         try:
-            memberships = await list_memberships_for_user(int(user_id))
+            memberships = await list_active_scope_memberships_for_user(int(user_id))
             if team_ids is None:
                 team_ids = [m.get("team_id") for m in memberships if m.get("team_id") is not None]
             if org_ids is None:
                 org_ids = sorted({m.get("org_id") for m in memberships if m.get("org_id") is not None})
         except Exception as exc:
-            if not _is_credential_store_unavailable(exc):
+            if not isinstance(exc, MembershipReadError) and not _is_credential_store_unavailable(exc):
                 raise
             logger.debug("BYOK membership lookup failed for user_id={}", user_id)
             raise_detached_error(
