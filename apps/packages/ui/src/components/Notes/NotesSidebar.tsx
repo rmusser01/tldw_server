@@ -643,73 +643,73 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               {listMode === 'active' ? (
                 <div className="space-y-2">
                   <div className="flex items-center gap-1">
-                  <div className="w-full min-w-0">
-                    <Input
-                      allowClear
-                      placeholder={t('option:notesSearch.placeholder', {
-                        defaultValue: 'Search notes... (use quotes for exact match)'
-                      })}
-                      prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" aria-hidden="true" />)}
-                      value={queryInput}
-                      aria-label={t('option:notesSearch.searchInputAriaLabel', {
-                        defaultValue: 'Search notes'
-                      })}
-                      onChange={(e) => {
-                        setQueryInput(e.target.value)
-                      }}
-                      onPressEnter={() => {
-                        clearSearchQueryTimeout()
-                        setQuery(queryInput)
-                        setPage(1)
-                      }}
-                      onKeyDown={(event) => {
-                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
-                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
-                          if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
-                          return
-                        }
-                        if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey) return
-                        // First Escape clears the search; the next one moves to the results (AX-03).
-                        if (queryInput.length > 0) {
-                          event.preventDefault()
-                          event.stopPropagation()
+                    <div className="w-full min-w-0">
+                      <Input
+                        allowClear
+                        placeholder={t('option:notesSearch.placeholder', {
+                          defaultValue: 'Search notes... (use quotes for exact match)'
+                        })}
+                        prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" aria-hidden="true" />)}
+                        value={queryInput}
+                        aria-label={t('option:notesSearch.searchInputAriaLabel', {
+                          defaultValue: 'Search notes'
+                        })}
+                        onChange={(e) => {
+                          setQueryInput(e.target.value)
+                        }}
+                        onPressEnter={() => {
                           clearSearchQueryTimeout()
-                          setQueryInput('')
-                          setQuery('')
+                          setQuery(queryInput)
                           setPage(1)
-                          return
-                        }
-                        // In the mobile dialog an empty-search Escape closes the list instead.
-                        if (offCanvas.isModal) return
-                        const aside = offCanvas.asideRef.current
-                        if (focusActiveNotesListRow(aside)) event.preventDefault()
-                      }}
-                      ref={searchInputRef}
-                      {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
-                    />
-                  </div>
-                  <Button
-                    type="text"
-                    htmlType="button"
-                    onClick={toggleFilterSort}
-                    className={`relative flex shrink-0 items-center justify-center ${isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}`}
-                    icon={(<FilterSortIcon className="w-4 h-4" aria-hidden="true" />)}
-                    aria-label={t('option:notesSearch.filterSortToggle', {
-                      defaultValue: 'Filter and sort'
-                    })}
-                    aria-expanded={filterSortOpen}
-                    aria-controls="notes-filter-sort-panel"
-                    data-testid="notes-filter-sort-toggle"
-                  >
-                    {activeFilterCount > 0 && (
-                      <span
-                        className="ml-0.5 inline-flex items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary"
-                        data-testid="notes-filter-sort-badge"
-                      >
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </Button>
+                        }}
+                        onKeyDown={(event) => {
+                          // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
+                          if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                            if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
+                            return
+                          }
+                          if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey) return
+                          // First Escape clears the search; the next one moves to the results (AX-03).
+                          if (queryInput.length > 0) {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            clearSearchQueryTimeout()
+                            setQueryInput('')
+                            setQuery('')
+                            setPage(1)
+                            return
+                          }
+                          // In the mobile dialog an empty-search Escape closes the list instead.
+                          if (offCanvas.isModal) return
+                          const aside = offCanvas.asideRef.current
+                          if (focusActiveNotesListRow(aside)) event.preventDefault()
+                        }}
+                        ref={searchInputRef}
+                        {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
+                      />
+                    </div>
+                    <Button
+                      type="text"
+                      htmlType="button"
+                      onClick={toggleFilterSort}
+                      className={`relative flex shrink-0 items-center justify-center ${isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}`}
+                      icon={(<FilterSortIcon className="w-4 h-4" aria-hidden="true" />)}
+                      aria-label={t('option:notesSearch.filterSortToggle', {
+                        defaultValue: 'Filter and sort'
+                      })}
+                      aria-expanded={filterSortOpen}
+                      aria-controls="notes-filter-sort-panel"
+                      data-testid="notes-filter-sort-toggle"
+                    >
+                      {activeFilterCount > 0 && (
+                        <span
+                          className="ml-0.5 inline-flex items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary"
+                          data-testid="notes-filter-sort-badge"
+                        >
+                          {activeFilterCount}
+                        </span>
+                      )}
+                    </Button>
                   </div>
                   <div
                     id="notes-filter-sort-panel"
@@ -717,289 +717,289 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     className="space-y-2 rounded border border-border bg-surface2 p-2"
                     data-testid="notes-filter-sort-panel"
                   >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-caption text-text-muted">
-                      {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
-                    </span>
-                    <Select
-                      value={sortOption}
-                      onChange={(value) => {
-                        setSortOption(value as NotesSortOption)
-                        setPage(1)
-                      }}
-                      className="min-w-0 flex-1"
-                      size="small"
-                      data-testid="notes-sort-select"
-                      aria-label={t('option:notesSearch.sortAriaLabel', {
-                        defaultValue: 'Sort notes'
-                      })}
-                      options={buildNotesSortOptions(t, {
-                        bestMatchAvailable: Boolean(sortBestMatchAvailable)
-                      })}
-                    />
-                  </div>
-                <CollapsibleSection
-                  title={t('option:notesSearch.organizeSectionTitle', {
-                    defaultValue: 'Saved filters'
-                  })}
-                  titleAccessory={
-                    <Tooltip
-                      title={t('option:notesSearch.organizeHelpTooltip', {
-                        defaultValue: 'Saved filters group notes by tags. To group notes by hand, choose the Collection view.'
-                      })}
-                    >
-                      {renderHelpButton(
-                        t('option:notesSearch.organizeHelpLabel', {
-                          defaultValue: 'Saved filters help'
-                        })
-                      )}
-                    </Tooltip>
-                  }
-                  defaultOpen={false}
-                  storageKey="organize"
-                  testId="notes-section-organize"
-                >
-                {listMode === 'active' && (
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-caption text-text-muted">
+                        {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
+                      </span>
                       <Select
-                        className="min-w-0 flex-1"
-                        size="small"
-                        aria-label={t('option:notesSearch.notebookSelectAriaLabel', {
-                          defaultValue: 'Saved filter'
-                        })}
-                        value={selectedNotebookId ?? undefined}
+                        value={sortOption}
                         onChange={(value) => {
-                          if (value == null) {
-                            setSelectedNotebookId(null)
-                            setPage(1)
-                            return
-                          }
-                          const parsed = Number(value)
-                          if (!Number.isFinite(parsed)) {
-                            setSelectedNotebookId(null)
-                            return
-                          }
-                          setSelectedNotebookId(Math.floor(parsed))
+                          setSortOption(value as NotesSortOption)
                           setPage(1)
                         }}
-                        allowClear
-                        placeholder={t('option:notesSearch.notebookAllOption', {
-                          defaultValue: 'All saved filters'
+                        className="min-w-0 flex-1"
+                        size="small"
+                        data-testid="notes-sort-select"
+                        aria-label={t('option:notesSearch.sortAriaLabel', {
+                          defaultValue: 'Sort notes'
                         })}
-                        options={notebookOptions.map((notebook) => ({
-                          value: notebook.id,
-                          label: `${notebook.name} (${notebook.keywords.length})`
-                        }))}
-                        data-testid="notes-notebook-select"
+                        options={buildNotesSortOptions(t, {
+                          bestMatchAvailable: Boolean(sortBestMatchAvailable)
+                        })}
                       />
-                      <Button
-                        size="small"
-                        onClick={createNotebookFromCurrentKeywords}
-                        disabled={keywordTokens.length === 0}
-                        data-testid="notes-save-notebook"
-                      >
-                        {t('option:notesSearch.notebookSaveAction', {
-                          defaultValue: 'Save'
-                        })}
-                      </Button>
-                      <Button
-                        size="small"
-                        danger
-                        onClick={() => {
-                          void removeSelectedNotebook()
-                        }}
-                        disabled={selectedNotebookId == null}
-                        data-testid="notes-remove-notebook"
-                      >
-                        {t('option:notesSearch.notebookRemoveAction', {
-                          defaultValue: 'Remove'
-                        })}
-                      </Button>
                     </div>
-                    {selectedNotebook && migrateSelectedNotebookToMoodboard ? (
-                      <Button
-                        size="small"
-                        type="link"
-                        className="!h-auto !px-0 text-xs"
-                        onClick={() => {
-                          void migrateSelectedNotebookToMoodboard()
-                        }}
-                        data-testid="notes-notebook-migrate-collection"
-                      >
-                        {t('option:notesSearch.notebookMigrateToCollection', {
-                          defaultValue: 'Convert to smart collection'
-                        })}
-                      </Button>
-                    ) : null}
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
-                      data-testid="notes-notebook-helper-text"
-                    >
-                      {selectedNotebook
-                        ? selectedNotebook.keywords.length === 0
-                          ? t('option:notesSearch.notebookHelperSelectedNoTags', {
-                              defaultValue: 'This saved filter has no tags, so it does not narrow the list.'
-                            })
-                          : t('option:notesSearch.notebookHelperSelectedAllTags', {
-                              // A saved filter always matches all of its tags (decision 19).
-                              defaultValue: 'Shows notes that have all of its tags: {{tags}}.',
-                              tags: selectedNotebook.keywords.join(', ')
-                            })
-                        : t('option:notesSearch.notebookHelperDefaultAllTags', {
-                            defaultValue:
-                              'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
-                          })}
-                    </Typography.Text>
-                    {selectedNotebook?.droppedKeywords?.length ? (
-                      // An older filter trimmed to the search's 20 tags on load (W7-4).
-                      <Typography.Text
-                        type="secondary"
-                        className="block text-caption text-text-muted"
-                        data-testid="notes-notebook-trimmed-notice"
-                      >
-                        {t('option:notesSearch.notebookTrimmedNotice', {
-                          defaultValue:
-                            'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}. Left out: {{tags}}.',
-                          total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywords.length,
-                          max: NOTES_MAX_FILTER_TOKENS,
-                          tags: selectedNotebook.droppedKeywords.join(', ')
-                        })}
-                      </Typography.Text>
-                    ) : null}
-                  </div>
-                )}
-                </CollapsibleSection>
-                    <div className="space-y-2" data-testid="notes-section-filters">
-                    {/* Inbox is the one way to list captured notes (NL-12). */}
-                    <div className="flex items-center justify-end gap-2">
-                      <Popover
-                        trigger="click"
-                        content={searchTipsContent}
-                        placement="bottomRight"
-                        onOpenChange={(open) => {
-                          if (!open) setSearchTipsQuery('')
-                        }}
-                        title={t('option:notesSearch.searchTipsTitle', {
-                          defaultValue: 'Search tips'
-                        })}
-                      >
-                        <Button
-                          size="small"
-                          type="link"
-                          className="!px-0 text-xs"
-                          data-testid="notes-search-tips-button"
-                        >
-                          {t('option:notesSearch.searchTipsAction', {
-                            defaultValue: 'Search tips'
-                          })}
-                        </Button>
-                      </Popover>
-                    </div>
-                    <div>
-                      <NotesTagFilterSelect
-                        value={keywordTokens}
-                        options={keywordOptions}
-                        renderOptionLabel={(keyword) =>
-                          renderKeywordLabelWithFrequency(keyword, {
-                            includeCount: true,
-                            testIdPrefix: 'notes-keyword-filter-option-label'
-                          })
-                        }
-                        onSearch={handleKeywordFilterSearch}
-                        onChange={handleKeywordFilterChange}
-                        maxCount={keywordTokens.length + tagLimit.room}
-                      />
-                      <NotesTagLimitNotice limit={tagLimit} />
-                    </div>
-                    {tagMatchApplies && onTagMatchChange ? (
-                      <div
-                        role="group"
-                        aria-labelledby="notes-tag-match-label"
-                        className="flex flex-wrap items-center gap-1 text-xs"
-                        data-testid="notes-tag-match"
-                      >
-                        <span id="notes-tag-match-label" className="text-text-muted">
-                          {t('option:notesSearch.tagMatchLabel', { defaultValue: 'Show notes with' })}
-                        </span>
-                        {([
-                          ['all', t('option:notesSearch.tagMatchAll', { defaultValue: 'All these tags' })],
-                          ['any', t('option:notesSearch.tagMatchAny', { defaultValue: 'Any of these tags' })]
-                        ] as const).map(([value, label]) => (
-                          <Button
-                            key={value}
-                            size="small"
-                            type={tagMatch === value ? 'primary' : 'default'}
-                            aria-pressed={tagMatch === value}
-                            onClick={() => onTagMatchChange(value)}
-                            className="text-xs"
-                            data-testid={`notes-tag-match-${value}`}
-                          >
-                            {label}
-                          </Button>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="inline-flex items-center gap-1">
-                        <Button
-                          size="small"
-                          onClick={openKeywordPicker}
-                          disabled={!isOnline}
-                          className="text-xs"
-                        >
-                          {t('option:notesSearch.keywordsBrowse', {
-                            defaultValue: 'Browse tags'
-                          })}
-                        </Button>
+                    <CollapsibleSection
+                      title={t('option:notesSearch.organizeSectionTitle', {
+                        defaultValue: 'Saved filters'
+                      })}
+                      titleAccessory={
                         <Tooltip
-                          title={t('option:notesSearch.tagsHelpTooltip', {
-                            defaultValue: 'Tags help you organize and filter notes. Add tags in the editor, then filter here.'
+                          title={t('option:notesSearch.organizeHelpTooltip', {
+                            defaultValue: 'Saved filters group notes by tags. To group notes by hand, choose the Collection view.'
                           })}
                         >
                           {renderHelpButton(
-                            t('option:notesSearch.tagsHelpLabel', {
-                              defaultValue: 'Tags help'
+                            t('option:notesSearch.organizeHelpLabel', {
+                              defaultValue: 'Saved filters help'
                             })
                           )}
                         </Tooltip>
-                      </div>
-                      {availableKeywords.length > 0 && (
-                        <Typography.Text
-                          type="secondary"
-                          className="text-caption text-text-muted"
-                        >
-                          {t('option:notesSearch.keywordsBrowseCount', {
-                            defaultValue: '{{count}} available',
-                            count: availableKeywords.length
-                          })}
-                        </Typography.Text>
-                      )}
-                    </div>
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
-                      data-testid="notes-in-note-search-guidance"
+                      }
+                      defaultOpen={false}
+                      storageKey="organize"
+                      testId="notes-section-organize"
                     >
-                      {t('option:notesSearch.inNoteSearchGuidance', {
-                        defaultValue: 'For in-note search, use browser Ctrl/Cmd+F.'
-                      })}
-                    </Typography.Text>
-                    {hasActiveFilters && (
-                      <Button
-                        size="small"
-                        onClick={handleClearFilters}
-                        className="w-full text-xs"
-                        aria-label={t('option:notesSearch.clearAria', {
-                          defaultValue: 'Clear active note filters'
-                        })}
+                      {listMode === 'active' && (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <Select
+                              className="min-w-0 flex-1"
+                              size="small"
+                              aria-label={t('option:notesSearch.notebookSelectAriaLabel', {
+                                defaultValue: 'Saved filter'
+                              })}
+                              value={selectedNotebookId ?? undefined}
+                              onChange={(value) => {
+                                if (value == null) {
+                                  setSelectedNotebookId(null)
+                                  setPage(1)
+                                  return
+                                }
+                                const parsed = Number(value)
+                                if (!Number.isFinite(parsed)) {
+                                  setSelectedNotebookId(null)
+                                  return
+                                }
+                                setSelectedNotebookId(Math.floor(parsed))
+                                setPage(1)
+                              }}
+                              allowClear
+                              placeholder={t('option:notesSearch.notebookAllOption', {
+                                defaultValue: 'All saved filters'
+                              })}
+                              options={notebookOptions.map((notebook) => ({
+                                value: notebook.id,
+                                label: `${notebook.name} (${notebook.keywords.length})`
+                              }))}
+                              data-testid="notes-notebook-select"
+                            />
+                            <Button
+                              size="small"
+                              onClick={createNotebookFromCurrentKeywords}
+                              disabled={keywordTokens.length === 0}
+                              data-testid="notes-save-notebook"
+                            >
+                              {t('option:notesSearch.notebookSaveAction', {
+                                defaultValue: 'Save'
+                              })}
+                            </Button>
+                            <Button
+                              size="small"
+                              danger
+                              onClick={() => {
+                                void removeSelectedNotebook()
+                              }}
+                              disabled={selectedNotebookId == null}
+                              data-testid="notes-remove-notebook"
+                            >
+                              {t('option:notesSearch.notebookRemoveAction', {
+                                defaultValue: 'Remove'
+                              })}
+                            </Button>
+                          </div>
+                          {selectedNotebook && migrateSelectedNotebookToMoodboard ? (
+                            <Button
+                              size="small"
+                              type="link"
+                              className="!h-auto !px-0 text-xs"
+                              onClick={() => {
+                                void migrateSelectedNotebookToMoodboard()
+                              }}
+                              data-testid="notes-notebook-migrate-collection"
+                            >
+                              {t('option:notesSearch.notebookMigrateToCollection', {
+                                defaultValue: 'Convert to smart collection'
+                              })}
+                            </Button>
+                          ) : null}
+                          <Typography.Text
+                            type="secondary"
+                            className="block text-caption text-text-muted"
+                            data-testid="notes-notebook-helper-text"
+                          >
+                            {selectedNotebook
+                              ? selectedNotebook.keywords.length === 0
+                                ? t('option:notesSearch.notebookHelperSelectedNoTags', {
+                                    defaultValue: 'This saved filter has no tags, so it does not narrow the list.'
+                                  })
+                                : t('option:notesSearch.notebookHelperSelectedAllTags', {
+                                    // A saved filter always matches all of its tags (decision 19).
+                                    defaultValue: 'Shows notes that have all of its tags: {{tags}}.',
+                                    tags: selectedNotebook.keywords.join(', ')
+                                  })
+                              : t('option:notesSearch.notebookHelperDefaultAllTags', {
+                                  defaultValue:
+                                    'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
+                                })}
+                          </Typography.Text>
+                          {selectedNotebook?.droppedKeywords?.length ? (
+                            // An older filter trimmed to the search's 20 tags on load (W7-4).
+                            <Typography.Text
+                              type="secondary"
+                              className="block text-caption text-text-muted"
+                              data-testid="notes-notebook-trimmed-notice"
+                            >
+                              {t('option:notesSearch.notebookTrimmedNotice', {
+                                defaultValue:
+                                  'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}. Left out: {{tags}}.',
+                                total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywords.length,
+                                max: NOTES_MAX_FILTER_TOKENS,
+                                tags: selectedNotebook.droppedKeywords.join(', ')
+                              })}
+                            </Typography.Text>
+                          ) : null}
+                        </div>
+                      )}
+                    </CollapsibleSection>
+                    <div className="space-y-2" data-testid="notes-section-filters">
+                      {/* Inbox is the one way to list captured notes (NL-12). */}
+                      <div className="flex items-center justify-end gap-2">
+                        <Popover
+                          trigger="click"
+                          content={searchTipsContent}
+                          placement="bottomRight"
+                          onOpenChange={(open) => {
+                            if (!open) setSearchTipsQuery('')
+                          }}
+                          title={t('option:notesSearch.searchTipsTitle', {
+                            defaultValue: 'Search tips'
+                          })}
+                        >
+                          <Button
+                            size="small"
+                            type="link"
+                            className="!px-0 text-xs"
+                            data-testid="notes-search-tips-button"
+                          >
+                            {t('option:notesSearch.searchTipsAction', {
+                              defaultValue: 'Search tips'
+                            })}
+                          </Button>
+                        </Popover>
+                      </div>
+                      <div>
+                        <NotesTagFilterSelect
+                          value={keywordTokens}
+                          options={keywordOptions}
+                          renderOptionLabel={(keyword) =>
+                            renderKeywordLabelWithFrequency(keyword, {
+                              includeCount: true,
+                              testIdPrefix: 'notes-keyword-filter-option-label'
+                            })
+                          }
+                          onSearch={handleKeywordFilterSearch}
+                          onChange={handleKeywordFilterChange}
+                          maxCount={keywordTokens.length + tagLimit.room}
+                        />
+                        <NotesTagLimitNotice limit={tagLimit} />
+                      </div>
+                      {tagMatchApplies && onTagMatchChange ? (
+                        <div
+                          role="group"
+                          aria-labelledby="notes-tag-match-label"
+                          className="flex flex-wrap items-center gap-1 text-xs"
+                          data-testid="notes-tag-match"
+                        >
+                          <span id="notes-tag-match-label" className="text-text-muted">
+                            {t('option:notesSearch.tagMatchLabel', { defaultValue: 'Show notes with' })}
+                          </span>
+                          {([
+                            ['all', t('option:notesSearch.tagMatchAll', { defaultValue: 'All these tags' })],
+                            ['any', t('option:notesSearch.tagMatchAny', { defaultValue: 'Any of these tags' })]
+                          ] as const).map(([value, label]) => (
+                            <Button
+                              key={value}
+                              size="small"
+                              type={tagMatch === value ? 'primary' : 'default'}
+                              aria-pressed={tagMatch === value}
+                              onClick={() => onTagMatchChange(value)}
+                              className="text-xs"
+                              data-testid={`notes-tag-match-${value}`}
+                            >
+                              {label}
+                            </Button>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            size="small"
+                            onClick={openKeywordPicker}
+                            disabled={!isOnline}
+                            className="text-xs"
+                          >
+                            {t('option:notesSearch.keywordsBrowse', {
+                              defaultValue: 'Browse tags'
+                            })}
+                          </Button>
+                          <Tooltip
+                            title={t('option:notesSearch.tagsHelpTooltip', {
+                              defaultValue: 'Tags help you organize and filter notes. Add tags in the editor, then filter here.'
+                            })}
+                          >
+                            {renderHelpButton(
+                              t('option:notesSearch.tagsHelpLabel', {
+                                defaultValue: 'Tags help'
+                              })
+                            )}
+                          </Tooltip>
+                        </div>
+                        {availableKeywords.length > 0 && (
+                          <Typography.Text
+                            type="secondary"
+                            className="text-caption text-text-muted"
+                          >
+                            {t('option:notesSearch.keywordsBrowseCount', {
+                              defaultValue: '{{count}} available',
+                              count: availableKeywords.length
+                            })}
+                          </Typography.Text>
+                        )}
+                      </div>
+                      <Typography.Text
+                        type="secondary"
+                        className="block text-caption text-text-muted"
+                        data-testid="notes-in-note-search-guidance"
                       >
-                        {t('option:notesSearch.clear', {
-                          defaultValue: 'Clear search & filters'
+                        {t('option:notesSearch.inNoteSearchGuidance', {
+                          defaultValue: 'For in-note search, use browser Ctrl/Cmd+F.'
                         })}
-                      </Button>
-                    )}
+                      </Typography.Text>
+                      {hasActiveFilters && (
+                        <Button
+                          size="small"
+                          onClick={handleClearFilters}
+                          className="w-full text-xs"
+                          aria-label={t('option:notesSearch.clearAria', {
+                            defaultValue: 'Clear active note filters'
+                          })}
+                        >
+                          {t('option:notesSearch.clear', {
+                            defaultValue: 'Clear search & filters'
+                          })}
+                        </Button>
+                      )}
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-caption text-text-muted">
@@ -1025,33 +1025,33 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       />
                     </div>
                   </div>
-                    {activeFilterSummary && (
-                      <div
-                        className="rounded border border-border bg-surface2 px-2 py-1.5"
-                        role="status"
-                        aria-live="polite"
-                        aria-label={t('option:notesSearch.activeFilterSummaryAria', {
-                          defaultValue: 'Active filter summary'
-                        })}
-                        data-testid="notes-active-filter-summary"
-                      >
-                        <div className="text-caption font-medium text-text">
-                          {hasListError
-                            ? t('option:notesSearch.headerRefreshFailed', {
-                                defaultValue: 'Refresh failed'
-                              })
-                            : activeFilterSummary.countText}
-                        </div>
-                        {activeFilterSummary.detailsText ? (
-                          <div
-                            className="mt-1 text-caption text-text-muted"
-                            data-testid="notes-active-filter-summary-details"
-                          >
-                            {activeFilterSummary.detailsText}
-                          </div>
-                        ) : null}
+                  {activeFilterSummary && (
+                    <div
+                      className="rounded border border-border bg-surface2 px-2 py-1.5"
+                      role="status"
+                      aria-live="polite"
+                      aria-label={t('option:notesSearch.activeFilterSummaryAria', {
+                        defaultValue: 'Active filter summary'
+                      })}
+                      data-testid="notes-active-filter-summary"
+                    >
+                      <div className="text-caption font-medium text-text">
+                        {hasListError
+                          ? t('option:notesSearch.headerRefreshFailed', {
+                              defaultValue: 'Refresh failed'
+                            })
+                          : activeFilterSummary.countText}
                       </div>
-                    )}
+                      {activeFilterSummary.detailsText ? (
+                        <div
+                          className="mt-1 text-caption text-text-muted"
+                          data-testid="notes-active-filter-summary-details"
+                        >
+                          {activeFilterSummary.detailsText}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ) : setTrashQuery ? (
                 <div className="space-y-2">
@@ -1079,20 +1079,20 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 </div>
               ) : null}
               {/* Notes or Trash, then the view: two choices, kept apart (NL-12). */}
-                <NotesViewControls
-                  scope={listMode === 'trash' ? 'trash' : inboxScope ? 'inbox' : 'notes'}
-                  listViewMode={listViewMode}
-                  isMobileViewport={isMobileViewport}
-                  onScopeChange={(scope) => {
-                    if (scope === 'trash') void switchListMode('trash')
-                    else switchScope(scope)
-                  }}
-                  onViewModeChange={(mode) => {
-                    // The Inbox filters List, Timeline and Graph only (R2-ORG-01).
-                    if (inboxScope && (mode === 'moodboard' || mode === 'tasks')) setInboxScope?.(false)
-                    switchViewMode(mode)
-                  }}
-                />
+              <NotesViewControls
+                scope={listMode === 'trash' ? 'trash' : inboxScope ? 'inbox' : 'notes'}
+                listViewMode={listViewMode}
+                isMobileViewport={isMobileViewport}
+                onScopeChange={(scope) => {
+                  if (scope === 'trash') void switchListMode('trash')
+                  else switchScope(scope)
+                }}
+                onViewModeChange={(mode) => {
+                  // The Inbox filters List, Timeline and Graph only (R2-ORG-01).
+                  if (inboxScope && (mode === 'moodboard' || mode === 'tasks')) setInboxScope?.(false)
+                  switchViewMode(mode)
+                }}
+              />
 
               {listMode === 'active' ? (
                 <>
