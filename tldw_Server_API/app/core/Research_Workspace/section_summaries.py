@@ -410,6 +410,14 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
             "Keep all parts of a joint condition or omit the optional consequence. "
             "Use short sentences. Keep the checklist private."
         )
+        if not any("|" in row["text"] for row in passages):
+            checks.append(
+                "For prose, aim for 15–25 words per claim. Use short actor names from the source "
+                "and direct verbs. Describe the differences directly. Avoid restating the question. "
+                "Drop background, secondary duties and unrequested predictions. Keep all required conditions "
+                "and the mechanism on each side. If the draft exceeds 150 words, compress each claim "
+                "before copying it into the summary. Allow extra words only to preserve requested facts."
+            )
     return "\n\n" + "\n".join(checks)
 
 

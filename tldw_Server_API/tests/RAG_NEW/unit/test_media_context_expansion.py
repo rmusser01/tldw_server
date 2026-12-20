@@ -1257,3 +1257,40 @@ def test_named_row_preserves_its_header_and_whole_cells_under_shared_budget(budg
     if slots > 1 and 200 <= budget < len(table):
         assert any("|Northern islands|35|" in table[lo:hi] for lo, hi in spans)
     assert table[slice(*spans[0])].startswith(head)
+
+@pytest.mark.parametrize("mode", ["long_first", "short_first", "duplicate", "separate", "short_only"])
+def test_nested_table_titles_disambiguate_by_query_span(mode):
+    """A literal suffix of a longer named table is not a second request."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_targets
+
+    suffix = "Station Maintenance Costs"
+    full = "Coastal Railway " + suffix
+    template = "## **{} – Budget**\n\n|Location|Quarter|\n|---|---|\n|Depot|{}|"
+    short, long = template.format(suffix, 14), template.format(full, 87)
+    text = "\n\n".join([short, long] if mode == "short_first" else [long, short])
+    if mode == "duplicate":
+        text += "\n\n" + template.format(full, 4)
+    query = f"Use the {full} table for the depot."
+    if mode == "separate":
+        query += f" Also compare the {suffix} table."
+    if mode == "short_only":
+        query = f"From the {suffix} table, find the depot."
+    spans = _table_targets(query, text, [{"start_char": 0, "end_char": len(text)}], 600, 2)
+    expected = [] if mode in {"duplicate", "separate"} else [short if mode == "short_only" else long]
+    assert [text[a:b] for a, b in spans] == expected
+
+@pytest.mark.parametrize("request_text", ["Compare basic fares.", "Compare bookings.", "Compare basic fares and peak fares."])
+def test_caption_words_do_not_count_as_group_requests(request_text):
+    """A table named after several groups should not select groups just by its title."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _table_targets
+
+    title = "Peak Fares and Basic Fares"
+    head = f"## **{title} – Rail**\n\n|Station|2025|\n|---|---|\n|**Peak fares**||\n"
+    last = "|**Basic fares**||\n|Meadow|39|"
+    text = head + "|Other station|47|\n" * 42 + last
+    query = f"From the {title} table, {request_text}"
+    spans = _table_targets(query, text, [{"start_char": 0, "end_char": len(text)}], 400, 2)
+    slices = [text[a:b] for a, b in spans]
+    assert (last in slices) == (request_text == "Compare basic fares.")
+    assert slices[0].startswith(head)
+    assert sum(map(len, slices)) <= 400

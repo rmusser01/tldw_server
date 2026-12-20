@@ -287,3 +287,25 @@ def test_comparison_shortens_language_only_after_mapping_the_requested_claims(de
         assert "restore the missing fact" in prompt
         assert "Look for an observed example later" not in prompt
         assert "two sentences per side" not in prompt
+
+@pytest.mark.parametrize("detail,tabular,compact", [
+    ("", False, True),
+    (" in detail", False, False),
+    (" in 12 sentences", False, False),
+    ("", True, False),
+])
+def test_narrative_comparisons_budget_each_claim_without_limiting_tables(detail, tabular, compact):
+    """Leave room for precise scope and avoid forcing tabular values into terse prose."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    query = "Compare how the buyer and the broker approve orders" + detail + "."
+    passages = [{"id": "P1", "text": "The broker must review orders only if both firms agree."}]
+    if tabular:
+        passages.append({"id": "P2", "text": "|Firm|Volume|\n|---|---|\n|A|4|"})
+    closing = focused_coverage_check(query, passages)
+    assert ("words per claim" in closing) is compact
+    if compact:
+        assert "required conditions" in closing
+        assert "short actor names" in closing
+        assert "unrequested predictions" in closing
+        assert "joint condition" in closing

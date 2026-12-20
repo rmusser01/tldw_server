@@ -105,24 +105,27 @@ _FIGURE_TABLE = re.compile(r"\btable for (?:figure|fig\.)[ \t]+(\d{1,5}[a-z]?)\b
 _TABLE_HINT = re.compile(r"(?:#{1,6} +)?(?:<u>)?\[[^\n|]{1,240}\](?:</u>)?\n{1,2}")
 
 
-def _caption_matches(query: str, caption: str, figures: list[str]) -> bool:
+def _caption_mentions(query: str, caption: str, figures: list[str]) -> list[tuple[int, int]]:
     """Require a figure link or an exact descriptive title, never a partial term hit."""
     if figures:
         ref = _FIGURE_TABLE.search(caption)
-        return bool(ref and ref[1].casefold() == figures[0].casefold())
+        return [(0, 0)] if ref and ref[1].casefold() == figures[0].casefold() else []
     inline = caption.startswith("|")
     if inline:
         title = re.sub(r"<br>|[*_]", "", caption.strip("|")).strip(" \t:")
     else:
         title = re.split(r"\s+[–—-]\s+|:", caption, maxsplit=1)[0].strip(" \t#*_\n")
     if len(_context_terms(title)) < 3:
-        return False
+        return []
     pattern = re.escape(title)
     if inline:
         # A dash in a first-cell heading can delimit the subject and its scope.
         pattern = r"(?:[–—]|\s+for\s+(?:the\s+)?)".join(map(re.escape, re.split(r"\s*[–—]\s*", title)))
-    return bool(re.search(r"\b" + pattern + r"\s+(?:table|for)\b", query, re.I)
-                or re.search(r"\b(?:in|from|using)\s+(?:the\s+)?" + pattern + r"\s*[:,]", query, re.I))
+    mentions = re.compile(
+        rf"\b({pattern})(?=\s+(?:table|for)\b)|\b(?:in|from|using)\s+(?:the\s+)?({pattern})(?=\s*[:,])",
+        re.I,
+    )
+    return [m.span(m.lastindex or 1) for m in mentions.finditer(query)]
 
 
 _ASKED_NOTES = re.compile(
@@ -172,7 +175,7 @@ def _table_context(
         return spans
     marker = markers.pop()
     legend = re.compile(r"(?m)^(?:<sup>" + marker + r"</sup>|" + marker + r")[ \t]*([A-Z][^|\n]{1,95})$")
-    keys = []
+    keys: list[re.Match[str]] = []
     for block in pages[page:page + 2]:
         lo, hi = max(end, block["start_char"]), block["end_char"]
         for key in legend.finditer(content, lo, hi):
@@ -230,7 +233,18 @@ def _table_targets(
     if end - start <= budget:
         return _table_context(query, content, pages, target, budget, slots)
     if not requested:
-        grouped = _requested_table_rows(query, content, start, end, budget)
+        # A descriptive caption can list several row groups. Only references
+        # outside that title tell us which rows the reader actually requested.
+        row_query = query
+        if not _TABLE_LABEL.search(query):
+            for line in content[start:end].splitlines():
+                if line.startswith("|"):
+                    break
+                if line.startswith(("#", "*", "_")) and (mentions := _caption_mentions(query, line, [])):
+                    left, right = mentions[0]
+                    row_query = query[:left] + " " + query[right:]
+                    break
+        grouped = _requested_table_rows(row_query, content, start, end, budget)
         if grouped:
             return grouped
     # Only reserve a second slot when the tail actually contains a requested note.
@@ -265,7 +279,7 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
         if not re.search(r"\b(?:table|for)\b|\b(?:in|from|using)\b[^?\n]{1,340}[:,]", query, re.I):
             return None
         caption = re.compile(r"(?m)^(?:[#*_][^|\n]{1,320}\n|\|[*_][^|\n]{1,160}\|)")
-    candidate = None
+    targets: dict[int, tuple[int, tuple[int, int] | None]] = {}
     for match in caption.finditer(content):
         cursor = match.end()
         if match[0].startswith("|"):
@@ -280,12 +294,21 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
             cursor = hint.end()
         if not content.startswith("|", cursor):
             continue
-        if not labels and not _caption_matches(query, match[0], figures):
-            continue
-        # Resolve ambiguity before applying any length cutoffs.
-        if candidate is not None:
+        # Two names ending at the same query position can be a title and its
+        # suffix. Prefer the full title. Tied titles and separate requests remain
+        # ambiguous, even when only one table would fit the character budget.
+        mentions = [(0, 0)] if labels else _caption_mentions(query, match[0], figures)
+        for left, right in mentions:
+            previous = targets.get(right)
+            if previous is None or left < previous[0]:
+                targets[right] = (left, (match.start(), cursor))
+            elif left == previous[0]:
+                targets[right] = (left, None)
+        if len(targets) > 1:
             return None
-        candidate = match.start(), cursor
+    if not targets:
+        return None
+    _, candidate = next(iter(targets.values()))
     if candidate is None:
         return None
     start, cursor = candidate
