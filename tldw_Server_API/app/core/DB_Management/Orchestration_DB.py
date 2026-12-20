@@ -1248,7 +1248,7 @@ class OrchestrationDB:
     def get_task(self, task_id: int) -> AgentTask | None:
         self._ensure_schema()
         conn = self._get_conn()
-        row = conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
             (task_id, self._user_id),
         ).fetchone()
@@ -1285,7 +1285,7 @@ class OrchestrationDB:
 
     def _owned_task_row(self, conn: sqlite3.Connection, task_id: int) -> sqlite3.Row:
         """Read an owned task using the caller's connection."""
-        row = conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
             (task_id, self._user_id),
         ).fetchone()
@@ -1301,7 +1301,7 @@ class OrchestrationDB:
         if not is_valid_transition(current, new_status):
             raise InvalidTransitionError(f"Invalid transition from {current.value} to {new_status.value}")
 
-        updated = conn.execute(
+        updated: sqlite3.Row | None = conn.execute(
             "UPDATE tasks SET status = ?, updated_at = ? "
             "WHERE id = ? AND user_id = ? AND status = ? AND review_count = ? RETURNING *",
             (new_status.value, _now_iso(), row["id"], self._user_id, current.value, row["review_count"]),
@@ -1361,10 +1361,11 @@ class OrchestrationDB:
         run_id: int,
     ) -> sqlite3.Row | None:
         """Return a run row only when its parent task belongs to this DB user."""
-        return conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT r.* FROM runs r " "JOIN tasks t ON t.id = r.task_id " "WHERE r.id = ? AND t.user_id = ?",
             (run_id, self._user_id),
         ).fetchone()
+        return row
 
     @staticmethod
     def _validate_run_transition(current: RunStatus, target: RunStatus) -> None:
@@ -1530,6 +1531,8 @@ class OrchestrationDB:
                 if run is None:
                     run = self._settle_run(conn, run_id, RunStatus.FAILED, error=error)
                 next_status = TaskStatus.TRIAGE
+            if run is None:
+                raise OrchestrationNotFoundError(f"Run {run_id} not found")
             task = self._owned_task_row(conn, run["task_id"])
             updated = self._update_task_status(conn, task, next_status)
         return self._row_to_task(updated)
@@ -1544,6 +1547,7 @@ class OrchestrationDB:
             raise OrchestrationNotFoundError(f"Run {run_id} not found")
         self._validate_run_transition(RunStatus(row["status"]), target)
         identity = (run_id, row["status"], self._user_id)
+        updated: sqlite3.Row | None
         if target == RunStatus.COMPLETED:
             updated = conn.execute(
                 "UPDATE runs "

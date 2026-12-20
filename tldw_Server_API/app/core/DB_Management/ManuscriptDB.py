@@ -20,17 +20,17 @@ Writes use the underlying DB's transaction context and follow the existing
 optimistic-locking and soft-delete conventions.
 """
 
-import hashlib  # noqa: E402
+import hashlib
 import json  # noqa: E402
 import uuid  # noqa: E402
-from collections.abc import Iterator, Mapping, Sequence  # noqa: E402
-from contextlib import contextmanager, nullcontext  # noqa: E402
-from dataclasses import dataclass  # noqa: E402
+from collections.abc import Iterator, Mapping, Sequence  # noqa: E402 -- Group imports after the module overview.
+from contextlib import contextmanager, nullcontext  # noqa: E402 -- Group imports after the module overview.
+from dataclasses import dataclass
 from typing import Any  # noqa: E402
 
 from loguru import logger  # noqa: E402
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # noqa: E402
     CharactersRAGDB,
     ConflictError,
@@ -3821,7 +3821,7 @@ class ManuscriptDBHelper:
             "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
             (now, self._client_id, scope_type, scope_id),
         )
-        return cur.rowcount
+        return int(cur.rowcount)
 
     def _mark_scene_family_analyses_stale_in_txn(
         self,

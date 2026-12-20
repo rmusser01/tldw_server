@@ -200,7 +200,7 @@ ORDER BY constraint_name
 """
 
 _CANONICAL_RESOURCE_TYPE_CONSTRAINT = "ck_share_tokens_resource_type"
-_STALE_RESOURCE_TYPE_SIGNATURES = {
+_STALE_RESOURCE_TYPE_SIGNATURES: set[tuple[str, tuple[str, ...]]] = {
     (
         "checkresource_type=anyarray[?,?]",
         ("chatbook", "workspace"),

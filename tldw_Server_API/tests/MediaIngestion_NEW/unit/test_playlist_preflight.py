@@ -248,3 +248,159 @@ def test_duplicate_policy_action_does_not_skip_unknown_items():
 
     assert action.planned_status == "planned"
     assert action.should_submit_job is True
+
+
+@pytest.mark.parametrize("max_items", [1, 100, 500])
+def test_yt_dlp_receives_a_bounded_metadata_range(max_items):
+    """Exercise yt-dlp's actual range selection with a synthetic playlist, without network I/O."""
+    from yt_dlp import YoutubeDL
+
+    consumed = []
+
+    def entries():
+        for index in range(max_items + 20):
+            consumed.append(index)
+            yield {
+                "_type": "url",
+                "id": str(index),
+                "url": f"https://www.youtube.com/watch?v={index}",
+                "ie_key": "Youtube",
+            }
+
+    class OfflineYoutubeDL(YoutubeDL):
+        def __init__(self, options):
+            super().__init__(options, auto_init=False)
+
+        def extract_info(self, url, *, download):
+            assert download is False
+            assert self.params["extract_flat"] is True
+            assert self.params["skip_download"] is True
+            return self.process_ie_result(
+                {
+                    "_type": "playlist",
+                    "extractor": "synthetic",
+                    "extractor_key": "Synthetic",
+                    "id": "PLtest",
+                    "title": "Synthetic playlist",
+                    "webpage_url": url,
+                    "entries": entries(),
+                },
+                download=download,
+            )
+
+    result = extract_playlist_preflight(
+        "https://www.youtube.com/playlist?list=PLtest",
+        max_items=max_items,
+        youtube_dl_cls=OfflineYoutubeDL,
+    )
+
+    assert consumed == list(range(max_items + 1))
+    assert result.item_count == max_items
+    assert result.warnings == [f"Playlist truncated to {max_items} items."]
+
+
+@pytest.mark.parametrize("extra", [0, 1, 5000])
+def test_lazy_playlist_stops_after_one_probe_inside_extractor_context(extra):
+    """The local cap still applies when the supplied extractor ignores playlist_items."""
+    options = {}
+    consumed = []
+    entries = [
+        {"id": "abc", "title": "First"},
+        {"title": "Unavailable"},
+        {"url": "https://youtu.be/abc", "title": "Repeat"},
+    ]
+
+    class LazyPlaylist:
+        def __init__(self, opts):
+            options.update(opts)
+
+        def __enter__(self):
+            self.active = True
+            return self
+
+        def __exit__(self, *_args):
+            self.active = False
+
+        def extract_info(self, url, *, download):
+            assert download is False
+            return {"entries": self.items()}
+
+        def items(self):
+            for index in range(len(entries) + extra):
+                assert self.active
+                if index > len(entries):
+                    pytest.fail("Read past the truncation probe")
+                consumed.append(index)
+                yield entries[index] if index < len(entries) else {"id": "probe"}
+
+    result = extract_playlist_preflight(
+        "https://www.youtube.com/watch?v=abc&list=PLtest",
+        max_items=3,
+        youtube_dl_cls=LazyPlaylist,
+    )
+
+    assert options["playlist_items"] == "1:4"
+    assert options["lazy_playlist"] is True
+    assert consumed == list(range(4 if extra else 3))
+    assert [(item.ordinal, item.title, item.duplicate_status, item.selected) for item in result.items] == [
+        (1, "First", "new", True),
+        (2, "Unavailable", "unknown", False),
+        (3, "Repeat", "duplicate_in_batch", False),
+    ]
+    assert result.items[2].duplicate_of_ordinal == 1
+    assert (result.item_count, result.selected_count, result.duplicate_count) == (3, 1, 2)
+    expected = ["Playlist truncated to 3 items."] if extra else []
+    assert result.warnings == [*expected, "Playlist entry 2 has no source URL."]
+
+
+def test_non_dictionary_entries_cannot_trigger_unbounded_scanning():
+    """Invalid placeholders consume raw positions, but only dictionaries get ordinals."""
+
+    class SparseEntries:
+        def __bool__(self):
+            pytest.fail("Testing truthiness may fully resolve a lazy playlist")
+
+        def __iter__(self):
+            yield None
+            yield {"id": "first"}
+            yield {"id": "second"}
+            pytest.fail("Read past three raw positions")
+
+    class SparsePlaylist:
+        def __init__(self, _options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url, *, download):
+            return {"entries": SparseEntries()}
+
+    result = extract_playlist_preflight(
+        "https://www.youtube.com/playlist?list=PLtest",
+        max_items=2,
+        youtube_dl_cls=SparsePlaylist,
+    )
+
+    assert [(item.ordinal, item.normalized_source_id) for item in result.items] == [
+        (1, "youtube:video:first"),
+        (2, "youtube:video:second"),
+    ]
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("limit", [0, -2, 501])
+def test_invalid_playlist_range_is_rejected_before_extractor_start(limit):
+    class UnexpectedExtractor:
+        def __init__(self, _options):
+            pytest.fail("Invalid ranges must not reach yt-dlp")
+
+    with pytest.raises(ValueError, match="invalid_max_items"):
+        extract_playlist_preflight(
+            "https://www.youtube.com/playlist?list=PLtest",
+            max_items=limit,
+            youtube_dl_cls=UnexpectedExtractor,
+        )

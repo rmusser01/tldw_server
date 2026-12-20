@@ -161,7 +161,7 @@ class SupportsSqlitePostCoreStructures(Protocol):
 
 def ensure_sqlite_post_core_structures(
     db: SupportsSqlitePostCoreStructures,
-    conn: _SupportsExecutescript,
+    conn: sqlite3.Connection,
 ) -> None:
     """Ensure follow-up SQLite structures after the core media schema exists."""
 
