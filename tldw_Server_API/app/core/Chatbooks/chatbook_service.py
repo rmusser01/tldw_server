@@ -2422,21 +2422,8 @@ class ChatbookService:
 
             manifest.total_evaluations = len(manifest.content_items)
 
-            # Write manifest
-            manifest_path = work_dir / "manifest.json"
-            async with aiofiles.open(manifest_path, 'w', encoding='utf-8') as f:
-                await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
-
-            # Create archive
             output_path = self._resolve_export_path(cont_name, timestamp)
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            manifest.total_size_bytes = output_path.stat().st_size
-            async with aiofiles.open(manifest_path, 'w', encoding='utf-8') as f:
-                await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
         except (_CHATBOOK_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, BackendDatabaseError)) as e:
@@ -2684,28 +2671,6 @@ class ChatbookService:
             "total_items": total_items,
         }
 
-    async def _stabilize_archive_size(
-        self,
-        work_dir: Path,
-        output_path: Path,
-        manifest: ChatbookManifest,
-        content: ChatbookContent,
-        write_manifest: Callable[[], Any],
-    ) -> None:
-        for _ in range(10):
-            archive_size = output_path.stat().st_size
-            if manifest.total_size_bytes == archive_size:
-                break
-            manifest.total_size_bytes = archive_size
-            manifest.account_inventory_summary = self._build_account_inventory_summary(
-                content,
-                archive_size_bytes=archive_size,
-                post_write_verification=bool(manifest.account_inventory_summary.get("post_write_verification")),
-                metadata=manifest.metadata,
-            )
-            await write_manifest()
-            await self._create_zip_archive_async(work_dir, output_path)
-
     async def _create_chatbook_sync_wrapper(
         self,
         name: str,
@@ -2880,46 +2845,12 @@ class ChatbookService:
                 metadata=manifest.metadata,
             )
 
-            # Write manifest asynchronously
-            manifest_path = work_dir / "manifest.json"
-            async def _write_manifest() -> None:
-                """Write the current manifest to disk as formatted JSON."""
-                async with aiofiles.open(manifest_path, 'w', encoding='utf-8') as f:
-                    await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
-            await _write_manifest()
-
-            # Create README asynchronously
             await self._create_readme_async(work_dir, manifest)
             if manifest.version == ChatbookVersion.V1_1:
                 manifest.file_inventory = await asyncio.to_thread(build_file_inventory, work_dir)
-                await _write_manifest()
 
-            # Create archive in secure export directory
             output_path = self._resolve_export_path(name, timestamp)
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            # Update manifest with final archive size; re-zip if manifest changes size.
-            await self._stabilize_archive_size(work_dir, output_path, manifest, content, _write_manifest)
-            verified, verification_error = self._verify_export_archive(output_path)
-            if not verified:
-                raise ExportError(f"Chatbook archive verification failed: {verification_error}")
-            manifest.account_inventory_summary = self._build_account_inventory_summary(
-                content,
-                archive_size_bytes=manifest.total_size_bytes,
-                post_write_verification=True,
-                metadata=manifest.metadata,
-            )
-            await _write_manifest()
-            await self._create_zip_archive_async(work_dir, output_path)
-            await self._stabilize_archive_size(work_dir, output_path, manifest, content, _write_manifest)
-            verified, verification_error = self._verify_export_archive(output_path)
-            if not verified:
-                raise ExportError(f"Chatbook archive verification failed: {verification_error}")
-
-            # Store file path in job record (will be retrieved by job_id)
-            # No direct filename access for security
-
-            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             return True, "Chatbook created successfully", str(output_path)
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
@@ -10250,59 +10181,89 @@ class ChatbookService:
             f.write("\n## License\n\n")
             f.write(manifest.license or "See individual content files for licensing information.")
 
-    async def _create_zip_archive_async(self, work_dir: Path, output_path: Path):
-        """Create ZIP archive of the chatbook asynchronously with compression limits."""
-        def _create_archive():
-            """Write the ZIP archive, enforcing per-file and total size limits."""
-            per_file_limit, total_limit = self._get_archive_limits()
-            with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                total_size = 0
-                for file_path in work_dir.rglob('*'):
-                    if file_path.is_file():
-                        # Check individual file size
-                        file_size = file_path.stat().st_size
-                        if file_size > per_file_limit:
-                            max_mb = per_file_limit / (1024 * 1024)
-                            raise ExportError(
-                                f"Archive file too large ({file_path.name}); limit is {max_mb:.0f}MB"
-                            )
+    async def _finish_export_archive(
+        self, work_dir: Path, output_path: Path, manifest: ChatbookManifest, purge_epoch: str | None
+    ) -> None:
+        """Keep the spool alive until the ZIP writer and export receipt work have stopped."""
+        from ..DB_Management import notes_purge_exports
+        from ..LLM_Calls.bounded_daemon import await_owned_worker
 
-                        total_size += file_size
-                        if total_size > total_limit:
-                            max_mb = total_limit / (1024 * 1024)
-                            raise ExportError(f"Archive size exceeds {max_mb:.0f}MB limit")
+        try:
+            await await_owned_worker(asyncio.to_thread(self._create_zip_archive, work_dir, output_path, manifest))
+            await await_owned_worker(
+                asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            )
+        except asyncio.CancelledError:
+            try:
+                await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
+            except OSError as exc:
+                logger.warning("Cancelled Chatbook export cleanup failed ({})", type(exc).__name__)
+            raise
 
-                        arcname = file_path.relative_to(work_dir)
-                        if arcname.as_posix() == "manifest.json":
-                            zf.write(file_path, arcname, compress_type=zipfile.ZIP_STORED)
-                        else:
-                            zf.write(file_path, arcname)
+    @staticmethod
+    def _rewind_last_member(archive: zipfile.ZipFile, name: str) -> None:
+        """Replace only the last member of our own seekable ZIP, before publication.
 
-        # Run in thread pool to avoid blocking
-        await asyncio.to_thread(_create_archive)
+        ZipFile has no public replace operation. Keep its two directory indexes
+        and next write offset together so the writer regenerates headers and CRCs.
+        """
+        member = archive.getinfo(name)
+        if archive.filelist[-1] is not member:
+            raise ExportError("Cannot replace a nonterminal archive member")
+        archive.filelist.pop()
+        del archive.NameToInfo[name]
+        archive.start_dir = member.header_offset
 
-    def _create_zip_archive(self, work_dir: Path, output_path: Path):
-        """Create ZIP archive of the chatbook with compression limits (sync version)."""
+    def _create_zip_archive(self, work_dir: Path, output_path: Path, manifest: ChatbookManifest) -> None:
+        """Compress each payload once and finalize the stored manifest at the end."""
+        from .chatbook_validators import ChatbookValidator
+
         per_file_limit, total_limit = self._get_archive_limits()
-        with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            total_size = 0
-            for file_path in work_dir.rglob('*'):
-                if file_path.is_file():
-                    # Check individual file size
-                    file_size = file_path.stat().st_size
-                    if file_size > per_file_limit:
-                        max_mb = per_file_limit / (1024 * 1024)
-                        raise ExportError(
-                            f"Archive file too large ({file_path.name}); limit is {max_mb:.0f}MB"
-                        )
+        payload_size = 0
 
-                    total_size += file_size
-                    if total_size > total_limit:
-                        max_mb = total_limit / (1024 * 1024)
-                        raise ExportError(f"Archive size exceeds {max_mb:.0f}MB limit")
+        def check_size(name: str, size: int) -> None:
+            if size > per_file_limit:
+                raise ExportError(f"Archive file too large ({name}); limit is {per_file_limit / (1024 * 1024):.0f}MB")
+            if payload_size + size > total_limit:
+                raise ExportError(f"Archive size exceeds {total_limit / (1024 * 1024):.0f}MB limit")
 
-                    arcname = file_path.relative_to(work_dir)
-                    if arcname.as_posix() == "manifest.json":
-                        zf.write(file_path, arcname, compress_type=zipfile.ZIP_STORED)
-                    else:
-                        zf.write(file_path, arcname)
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for path in work_dir.rglob("*"):
+                if not path.is_file():
+                    continue
+                name = path.relative_to(work_dir).as_posix()
+                if name == "manifest.json":
+                    continue
+                size = path.stat().st_size
+                check_size(path.name, size)
+                payload_size += size
+                archive.write(path, name)
+                member = archive.getinfo(name)
+                if member.file_size > member.compress_size * ChatbookValidator.MAX_COMPRESSION_RATIO:
+                    # Preserve the importer's ratio policy for highly repetitive content.
+                    self._rewind_last_member(archive, name)
+                    archive.write(path, name, compress_type=zipfile.ZIP_STORED)
+            archive.writestr("manifest.json", b"", compress_type=zipfile.ZIP_STORED)
+
+        # The empty stored member already includes both headers and the directory.
+        # Only the UTF-8 payload length changes when size fields gain a digit.
+        overhead = output_path.stat().st_size
+        size = overhead
+        for _ in range(10):
+            manifest.total_size_bytes = size
+            if manifest.account_inventory_summary:
+                manifest.account_inventory_summary.update(archive_size_bytes=size, post_write_verification=True)
+            data = json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
+            if size == overhead + len(data):
+                break
+            size = overhead + len(data)
+        else:
+            raise ExportError("Chatbook manifest size did not stabilize")
+
+        check_size("manifest.json", len(data))
+        with zipfile.ZipFile(output_path, "a") as archive:
+            self._rewind_last_member(archive, "manifest.json")
+            archive.writestr("manifest.json", data, compress_type=zipfile.ZIP_STORED)
+        verified, error = self._verify_export_archive(output_path)
+        if not verified:
+            raise ExportError(f"Chatbook archive verification failed: {error}")
