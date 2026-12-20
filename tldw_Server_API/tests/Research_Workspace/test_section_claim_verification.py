@@ -403,7 +403,8 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
 
 
 @pytest.mark.asyncio
-async def test_resumed_passage_labels_are_repaired_in_rendered_evidence() -> None:
+@pytest.mark.parametrize("echo", ["[P1–P2]", "[P1, P2]"])
+async def test_resumed_passage_labels_are_repaired_in_rendered_evidence(echo: str) -> None:
     from unittest.mock import AsyncMock
 
     from tldw_Server_API.app.core.Research_Workspace.section_summaries import render_section_analysis
@@ -411,7 +412,7 @@ async def test_resumed_passage_labels_are_repaired_in_rendered_evidence() -> Non
 
     items = [
         {"id": f"E1.1.{i}", "quote": letter, "start_char": i - 1, "end_char": i,
-         "claim": "Two points. [P1–P2]", "source_span_id": f"P{i}"}
+         "claim": f"Two points. {echo}", "source_span_id": f"P{i}"}
         for i, letter in enumerate("ab", 1)
     ]
     batch = {"status": "completed", "evidence": items}
@@ -421,7 +422,7 @@ async def test_resumed_passage_labels_are_repaired_in_rendered_evidence() -> Non
     await verify_section_batches(section, {"content": "ab"}, verify)
     assert batch["verification_text"] == "Two points. [E1.1.1] [E1.1.2]"
     rendered = render_section_analysis({"title": "Draft", "sections": [section]})
-    assert "[P1–P2]" not in rendered
+    assert echo not in rendered
     assert "[E1.1.2] Two points." in rendered
 
 

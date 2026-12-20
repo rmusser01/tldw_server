@@ -43,7 +43,9 @@ def section_evidence_map(section: dict[str, Any], snapshot: dict[str, Any]) -> d
 def without_echoed_passages(claim: str, passages: list[str]) -> str:
     """Remove only a complete terminal echo of the supplied IDs, retaining punctuation."""
     label = r"P[1-9]\d{0,5}"
-    match = re.fullmatch(rf"([^\[\]]+)(\[{label}\](?:[ \t]*\[{label}\])*)([.!?]?)\s*", claim)
+    separate = rf"\[{label}\](?:[ \t]*\[{label}\])*"
+    grouped = rf"\[{label}(?:,[ \t]*{label})+\]"
+    match = re.fullmatch(rf"([^\[\]]+)({separate}|{grouped})([.!?]?)\s*", claim)
     if match and re.findall(label, match[2]) == passages and any(c.isalnum() for c in match[1]):
         return match[1].rstrip() + match[3]
     # Older extraction drafts may have used a single consecutive pair range.
