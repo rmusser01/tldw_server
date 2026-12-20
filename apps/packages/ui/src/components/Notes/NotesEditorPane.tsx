@@ -1236,7 +1236,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               flex: '1 1 0%'
             }}
           />
-          {!hideBlankDraftChrome ? (
+          {!hideBlankDraftChrome && title.trim().length === 0 ? (
             <>
               <Tooltip
                 title={t('option:notesSearch.generateTitleTooltip', {
@@ -1291,7 +1291,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               size="small"
               type="text"
               // Touch screens have no keys to look up (R2-WRI-08).
-              className="[@media(pointer:coarse)]:!hidden"
+              // Below 640 px the title row is too tight; the ? key still opens the help.
+              className="max-sm:!hidden [@media(pointer:coarse)]:!hidden"
               onClick={() => setShortcutHelpOpen(true)}
               // An icon keeps it on the title row instead of a row of its own (R2-WRI-02).
               icon={<KeyboardIcon className="w-4 h-4" aria-hidden="true" />}
@@ -1327,12 +1328,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               markManualEdit()
             }}
             options={keywordOptions.map((keyword) => ({
-              label: renderKeywordLabelWithFrequency(keyword, {
-                includeCount: true,
-                testIdPrefix: 'notes-keyword-editor-option-label'
-              }),
+              // Chips show the plain tag; counts live only in the dropdown.
+              label: keyword,
               value: keyword
             }))}
+            optionRender={(option) =>
+              renderKeywordLabelWithFrequency(String(option.value), {
+                includeCount: true,
+                testIdPrefix: 'notes-keyword-editor-option-label'
+              })
+            }
             disabled={editorDisabled}
           />
           {saveIssue && (

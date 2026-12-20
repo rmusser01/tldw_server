@@ -200,4 +200,21 @@ describe("NotesManagerPage stage 15 keyword counts", () => {
     expect(screen.getAllByText("research (12)").length).toBeGreaterThan(0)
     expect(screen.getAllByText("ml (0)").length).toBeGreaterThan(0)
   })
+
+  it("shows plain tags as chips in the note editor and keeps counts in its dropdown", async () => {
+    renderPage()
+    await waitFor(() => expect(mockGetAllNoteKeywordStats).toHaveBeenCalled())
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "body" }
+    })
+    const editor = screen.getByTestId("notes-keywords-editor")
+    fireEvent.mouseDown(editor.querySelector(".ant-select-content") || editor)
+    const option = await screen.findByTestId("notes-keyword-editor-option-label-research")
+    expect(option).toHaveTextContent("research (12)")
+    fireEvent.click(option)
+    await waitFor(() => {
+      const chip = editor.querySelector(".ant-select-selection-item")
+      expect(chip).toHaveTextContent(/^research$/)
+    })
+  })
 })
