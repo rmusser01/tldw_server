@@ -170,7 +170,7 @@ def test_reader_checks_visibility_without_returning_extracted_text(reader, monke
     monkeypatch.setattr(db, "get_media_by_id", full_read)
     # No PDF file is registered, so parser availability is immaterial to this visibility check.
     try:
-        import pymupdf  # noqa: F401
+        import pymupdf  # noqa: F401 -- import checks optional PyMuPDF availability
     except ImportError:
         monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace())
     for method, endpoint, body, success in (

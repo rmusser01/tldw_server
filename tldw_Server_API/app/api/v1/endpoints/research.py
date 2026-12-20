@@ -15,15 +15,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from tldw_Server_API.app.api.v1.utils.paper_search_diagnostics import (
-    adapter_search_error,
-    log_paper_search,
-    paper_search_error,
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    get_request_user,
+    require_expected_user,
 )
-
-#
-# Local Imports
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.research_schemas import (
     ArxivPaper,
     ArxivSearchRequestForm,
@@ -37,10 +33,14 @@ from tldw_Server_API.app.api.v1.schemas.websearch_schemas import (
     WebSearchRawResponse,
     WebSearchRequest,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
-    get_request_user,
-    require_expected_user,
-    User,
+
+#
+# Local Imports
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.paper_search_diagnostics import (
+    adapter_search_error,
+    log_paper_search,
+    paper_search_error,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
@@ -352,6 +352,7 @@ async def semantic_scholar_search_endpoint(
 # Web Search Endpoint
 
 from typing import Union
+
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 import tldw_Server_API.app.core.Third_Party.Arxiv as _Arxiv
 import tldw_Server_API.app.core.Third_Party.Semantic_Scholar as _Semantic_Scholar
@@ -451,13 +452,18 @@ async def websearch_endpoint(
                     logger.debug("Research request disconnect monitor failed; stopping monitor task", exc_info=monitor_error)
 
             monitor = asyncio.create_task(_watch_disconnect())
-            aggregated = await analyze_and_aggregate(
-                phase1["web_search_results_dict"],
-                phase1["sub_query_dict"],
-                search_params,
-                cancel_event=cancel_event,
-            )
-            monitor.cancel()
+            try:
+                aggregated = await analyze_and_aggregate(
+                    phase1["web_search_results_dict"],
+                    phase1["sub_query_dict"],
+                    search_params,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                cancel_event.set()
+                monitor.cancel()
+                # Drain the watcher without masking the caller's result or cancellation.
+                await asyncio.gather(monitor, return_exceptions=True)
             # Merge in sub_query_dict for completeness
             aggregated["sub_query_dict"] = phase1["sub_query_dict"]
             return aggregated

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from datetime import date
 
 import pytest
@@ -549,13 +551,21 @@ def test_chat_completion_excludes_prompt_injection_blocked_exemplar_for_jailbrea
     assert safe_id in selected_ids
 
 
+@pytest.mark.parametrize("strategy", ["hybrid", "embeddings"])
 def test_chat_completion_embeddings_strategy_passes_user_and_character_to_embedding_scorer(
     test_client,
     auth_headers,
     monkeypatch,
+    strategy,
 ):
-    char_id = _create_character(test_client, auth_headers, "Persona Chat Character Embedding Args")
-    _create_exemplar(
+    loop = test_client.portal.call(asyncio.get_running_loop)
+    beats = []
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.upsert_character_exemplar_embeddings",
+        lambda **kwargs: 0,
+    )
+    char_id = _create_character(test_client, auth_headers, f"Persona Chat Character Embedding Args {strategy}")
+    exemplar_id = _create_exemplar(
         test_client,
         auth_headers,
         char_id,
@@ -568,14 +578,20 @@ def test_chat_completion_embeddings_strategy_passes_user_and_character_to_embedd
         return _fake_chat_response(content="Embedding strategy response.")
 
     def _fake_embedding_scores(user_turn: str, candidates: list[dict], **kwargs):
+        beat = threading.Event()
+        loop.call_soon_threadsafe(beat.set)
+        beats.append(beat.wait(timeout=2))
         assert user_turn
         assert candidates
         observed["user_id"] = str(kwargs.get("user_id"))
         observed["character_id"] = str(kwargs.get("character_id"))
-        return {}
+        return {exemplar_id: 1.0}
 
-    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', _fake_provider_call)
-    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings", _fake_embedding_scores)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call", _fake_provider_call)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings.score_exemplars_with_embeddings",
+        _fake_embedding_scores,
+    )
 
     response = test_client.post(
         "/api/v1/chat/completions",
@@ -584,12 +600,17 @@ def test_chat_completion_embeddings_strategy_passes_user_and_character_to_embedd
             "model": "mock-model",
             "character_id": str(char_id),
             "messages": [{"role": "user", "content": "Need a boardroom response"}],
-            "persona_exemplar_strategy": "embeddings",
+            "persona_exemplar_strategy": strategy,
+            "persona_debug": True,
         },
         headers=auth_headers,
     )
 
     assert response.status_code == 200
+    assert beats == [True]
+    debug = response.json()["meta"]["persona"]
+    assert debug["applied"] and debug["strategy"] == strategy
+    assert exemplar_id in debug["selection"]["selected_exemplar_ids"]
     assert observed["user_id"]
     assert observed["character_id"] == str(char_id)
 
