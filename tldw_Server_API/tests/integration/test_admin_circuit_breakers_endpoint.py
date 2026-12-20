@@ -5,7 +5,6 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.endpoints.admin import admin_circuit_breakers
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreakerConfig,
     CircuitBreakerRegistry,
@@ -79,7 +78,7 @@ def test_admin_lists_breakers_from_one_bulk_snapshot(client_user_only, monkeypat
     # A second worker changes the registered breaker and adds a persisted-only entry.
     remote.get_or_create("local-000").force_half_open()
     remote.get_or_create("persisted").force_open()
-    monkeypatch.setattr(admin_circuit_breakers, "circuit_breaker_registry", registry)
+    monkeypatch.setattr(circuit_breaker_registry, "get_all_status", registry.get_all_status)
     with (
         patch.object(registry._db, "load_all", wraps=registry._db.load_all) as bulk,
         patch.object(registry._db, "load", wraps=registry._db.load) as single,
@@ -100,7 +99,7 @@ def test_admin_snapshot_transitions_due_breaker_and_keeps_memory_only_source(cli
     breaker.force_open()
     previous, version = registry._db.load("due")
     version = registry._db.upsert("due", replace(previous, last_failure_time=1.0), expected_version=version)
-    monkeypatch.setattr(admin_circuit_breakers, "circuit_breaker_registry", registry)
+    monkeypatch.setattr(circuit_breaker_registry, "get_all_status", registry.get_all_status)
     resp = client_user_only.get("/api/v1/admin/circuit-breakers", params={"state": "HALF_OPEN"})
     assert resp.status_code == 200, resp.text
     assert [(row["name"], row["source"]) for row in resp.json()["items"]] == [("due", "mixed")]
@@ -109,7 +108,7 @@ def test_admin_snapshot_transitions_due_breaker_and_keeps_memory_only_source(cli
 
     memory = CircuitBreakerRegistry(persistence_enabled=False)
     memory.get_or_create("ephemeral")
-    monkeypatch.setattr(admin_circuit_breakers, "circuit_breaker_registry", memory)
+    monkeypatch.setattr(circuit_breaker_registry, "get_all_status", memory.get_all_status)
     response = client_user_only.get("/api/v1/admin/circuit-breakers")
     assert response.status_code == 200, response.text
     assert [(row["name"], row["source"]) for row in response.json()["items"]] == [("ephemeral", "memory")]

@@ -145,7 +145,7 @@ _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS = (
 _MCP_TOOL_EXECUTION_ERROR = "tool_execution_error"
 _TRUTHY_VALUES = {"1", "true", "yes", "y", "on"}
 _ACTIVE_BATCHED_RBAC_CHECK: contextvars.ContextVar[
-    Optional[tuple[Any, Any, Callable[..., Any]]]
+    Optional[tuple[Any, Any, Callable[..., Awaitable[bool]]]]
 ] = contextvars.ContextVar("_active_batched_rbac_check", default=None)
 
 
@@ -752,7 +752,7 @@ class MCPProtocol:
             tool_authorization_names=self._tool_authorization_names,
         )
 
-    def _make_batched_rbac_check(self) -> Optional[Callable[..., Any]]:
+    def _make_batched_rbac_check(self) -> Optional[Callable[..., Awaitable[bool]]]:
         """Build an rbac_check callback that resolves the permission context once per user.
 
         The returned callback lazily resolves each caller's PermissionContext on

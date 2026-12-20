@@ -568,7 +568,7 @@ def _record_retry(
     """
     stalled = transient_cause is not None and _transient_error_never_cleared(row)
     give_up = stalled or (own_failure and _keeps_failing(row, error_code))
-    if stalled:
+    if stalled and transient_cause is not None:
         logger.error(
             "Sync outbox: owner {} row {} ({} {}) met a database error ({}) in each of {} attempts in a row since {}; "
             "it is marked failed so the rows after it go on. Look for the statement that keeps failing.",
@@ -775,7 +775,7 @@ class _StoredRowReader:
         if row is not None and row.get("scope_type") == "workspace":
             return None
         live = row is not None and not bool(row.get("deleted"))
-        if live and not item.deleted:
+        if row is not None and live and not item.deleted:
             return AppliedServerOriginObject(
                 domain="chat.conversation",
                 operation="upsert",

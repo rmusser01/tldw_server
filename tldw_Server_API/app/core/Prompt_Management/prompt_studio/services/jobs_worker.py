@@ -28,6 +28,7 @@ import json
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, NoReturn
 
@@ -168,7 +169,7 @@ async def _ensure_job_owner_active(user_id: str, *, auth_mode: str) -> dict | No
     """Revalidate a queued owner before any membership or credential lookup."""
 
     if auth_mode == "single_user":
-        return
+        return None
     owner_id = 0
     invalid_owner = False
     try:
@@ -690,13 +691,24 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
     )
 
 
+def _repair_lost_to_cancellation(updated: Any, expected_uuid: str | None) -> bool:
+    """Only a cancelled row with matching identity can cancel the corresponding Jobs attempt."""
+    if not isinstance(updated, tuple) or len(updated) != 2 or updated[1]:
+        return False
+    row = updated[0]
+    if row.get("status") == "cancelled" and (not expected_uuid or row.get("uuid") == expected_uuid):
+        return True
+    logger.warning("Skipped Prompt Studio repair after status or identity changed")
+    return False
+
+
 def _mark_failed_safely(
     processor: JobProcessor,
     optimization_id: int,
     error: PromptStudioJobError,
     *,
     expected_uuid: str | None,
-) -> None:
+) -> bool:
     try:
         updated = processor.db.update_optimization(
             optimization_id,
@@ -709,15 +721,13 @@ def _mark_failed_safely(
             set_completed_at=True,
             _return_transition_applied=True,
         )
-        if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
-            logger.warning(
-                "Skipped Prompt Studio failure repair after row identity changed"
-            )
+        return _repair_lost_to_cancellation(updated, expected_uuid)
     except Exception as exc:  # noqa: BLE001 - preserve the bounded primary failure
         logger.warning(
             "Failed to mark Prompt Studio optimization failed; error_type={}",
             type(exc).__name__,
         )
+    return False
 
 
 def _retry_attempt_remains(
@@ -761,7 +771,7 @@ def _mark_retry_pending_safely(
     error: PromptStudioJobError,
     *,
     expected_uuid: str | None,
-) -> None:
+) -> bool:
     """Keep an optimization nonterminal while its Jobs retry is pending."""
 
     try:
@@ -777,15 +787,13 @@ def _mark_retry_pending_safely(
             expected_uuid=expected_uuid,
             _return_transition_applied=True,
         )
-        if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
-            logger.warning(
-                "Skipped Prompt Studio retry repair after row identity changed"
-            )
+        return _repair_lost_to_cancellation(updated, expected_uuid)
     except Exception as exc:  # noqa: BLE001 - preserve the bounded primary failure
         logger.warning(
             "Failed to mark Prompt Studio optimization retry pending; error_type={}",
             type(exc).__name__,
         )
+    return False
 
 
 def _read_exact_job_state(
@@ -1474,11 +1482,9 @@ def _strip_internal_provider_result_keys(result: dict[str, Any]) -> None:
         result.pop(key, None)
 
 
-async def _handle_job(
-    job: dict[str, Any],
-    *,
-    job_manager: JobManager | None = None,
-) -> dict[str, Any]:
+def _prepare_prompt_job(
+    job: dict[str, Any], job_manager: JobManager | None,
+) -> tuple[str, dict[str, Any], int, str, str]:
     job_type = str(job.get("job_type") or "").strip().lower()
     if job_type not in {"optimization", "evaluation", "generation"}:
         raise PromptStudioJobError(f"Unsupported prompt studio job type: {job_type}", retryable=False)
@@ -1514,46 +1520,99 @@ async def _handle_job(
         owner_user_id,
         allow_default=auth_mode == "single_user",
     )
+    return job_type, payload, entity_id, auth_mode, user_id
+
+
+def _load_optimization_identity(
+    processor: JobProcessor, job: dict[str, Any], payload: dict[str, Any],
+    job_manager: JobManager | None, entity_id: int,
+) -> tuple[dict[str, Any], str | None, bool]:
+    identity_row = processor.db.get_optimization(
+        entity_id,
+        include_deleted=True,
+    ) or {}
+    if not _optimization_identity_matches(
+        identity_row,
+        job,
+        require_identity=job_manager is not None,
+    ):
+        raise PromptStudioJobError(
+            "Prompt Studio job identity is invalid",
+            retryable=False,
+            failure_code="job_identity_invalid",
+        )
+    expected_optimization_uuid = (
+        _required_optimization_uuid(job)
+        if job_manager is not None
+        else str(payload.get("optimization_uuid") or "").strip() or None
+    )
+    metrics = identity_row.get("final_metrics")
+    measured = (
+        job_manager is not None
+        and isinstance(metrics, dict)
+        and isinstance(metrics.get("held_out"), dict)
+        and metrics["held_out"].get("protocol") in ("bootstrap_holdout_v1", "studio_ablation_v1")
+    )
+    return identity_row, expected_optimization_uuid, measured
+
+
+def _build_holdout_lease(job: dict[str, Any], job_manager: JobManager | None) -> BootstrapLease:
+    def holdout_manager() -> JobManager:
+        if job_manager is None:
+            raise RuntimeError("Holdout lease requires a job manager")
+        return job_manager
+
+    @contextlib.contextmanager
+    def lock_holdout_lease():
+        manager = holdout_manager()
+        with manager.lock_live_lease(int(job["id"]), str(job.get("lease_id") or "")) as owned:
+            if not owned:
+                _raise_holdout_lease_lost(job, manager)
+            yield
+
+    return BootstrapLease(lambda: _require_holdout_lease(job, holdout_manager()), lock_holdout_lease)
+
+
+def _completed_optimization_result(
+    latest_status: str, latest: dict[str, Any], result: dict[str, Any],
+    require_provider_success: Callable[[dict[str, Any]], None],
+) -> dict[str, Any]:
+    if latest_status != "completed":
+        if latest_status == "failed":
+            raise PromptStudioJobError(
+                "Optimization failed",
+                retryable=False,
+                failure_code="prompt_studio_job_failed",
+            )
+        raise PromptStudioJobError(
+            "Optimization state is temporarily unavailable",
+            retryable=True,
+            failure_code="job_state_unavailable",
+        )
+    result_status = str(
+        result.get("status") or latest.get("status") or ""
+    ).strip().lower()
+    if result_status == "completed":
+        require_provider_success(result)
+    _strip_internal_provider_result_keys(result)
+    return result
+
+
+async def _handle_job(
+    job: dict[str, Any],
+    *,
+    job_manager: JobManager | None = None,
+) -> dict[str, Any]:
+    job_type, payload, entity_id, auth_mode, user_id = _prepare_prompt_job(job, job_manager)
     with _active_user_cache_scope(user_id):
         processor = _get_processor(user_id)
 
         if job_type == "optimization":
             runtime: ProviderCredentialRuntime | None = None
-            identity_row = processor.db.get_optimization(
-                entity_id,
-                include_deleted=True,
-            ) or {}
-            if not _optimization_identity_matches(
-                identity_row,
-                job,
-                require_identity=job_manager is not None,
-            ):
-                raise PromptStudioJobError(
-                    "Prompt Studio job identity is invalid",
-                    retryable=False,
-                    failure_code="job_identity_invalid",
-                )
-            expected_optimization_uuid = (
-                _required_optimization_uuid(job)
-                if job_manager is not None
-                else str(payload.get("optimization_uuid") or "").strip() or None
+            identity_row, expected_optimization_uuid, measured = _load_optimization_identity(
+                processor, job, payload, job_manager, entity_id,
             )
-            metrics = identity_row.get("final_metrics")
-            measured = (
-                job_manager is not None
-                and isinstance(metrics, dict)
-                and isinstance(metrics.get("held_out"), dict)
-                and metrics["held_out"].get("protocol") in ("bootstrap_holdout_v1", "studio_ablation_v1")
-            )
-
-            @contextlib.contextmanager
-            def lock_holdout_lease():
-                with job_manager.lock_live_lease(int(job["id"]), str(job.get("lease_id") or "")) as owned:
-                    if not owned:
-                        _raise_holdout_lease_lost(job, job_manager)
-                    yield
-
-            validate_holdout_lease = BootstrapLease(lambda: _require_holdout_lease(job, job_manager), lock_holdout_lease)
+            validate_holdout_lease = _build_holdout_lease(job, job_manager)
 
             async def validate_holdout_access(actor: str) -> None:
                 await _ensure_job_owner_active(user_id, auth_mode=auth_mode)
@@ -1563,9 +1622,12 @@ async def _handle_job(
                     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import _enrich_user_with_rbac
 
                     user = await _ensure_job_owner_active(actor, auth_mode=auth_mode)
-                    _, _, allowed = await asyncio.to_thread(
-                        _enrich_user_with_rbac, int(actor), user, pii_redact_logs=True
-                    )
+                    if user is None:
+                        allowed = False
+                    else:
+                        _, _, allowed = await asyncio.to_thread(
+                            _enrich_user_with_rbac, int(actor), user, pii_redact_logs=True
+                        )
                 if not allowed:
                     raise PromptStudioJobError(
                         "Prompt Studio project access is unavailable",
@@ -1723,16 +1785,22 @@ async def _handle_job(
                 mark_lock = asyncio.Lock()
                 cancellation_sync_lock = asyncio.Lock()
 
-                async def _sync_cancellation_after_provider_success() -> None:
+                # These strategies check cancellation between dispatches. Let the
+                # current result reach the grader before they return partial metrics.
+                cooperative = strategy in {"mipro", "bootstrap"} and not measured
+
+                def _job_cancelled() -> bool:
+                    # The engine checks Prompt state itself. Sync both stores once at finalization.
                     if job_manager is None:
+                        return False
+                    live = _read_live_job_state(job, job_manager)
+                    return live.get("status") == "cancelled" or live.get("cancel_requested_at") is not None
+
+                async def _sync_cancellation_after_provider_success() -> None:
+                    if job_manager is None or cooperative:
                         return
                     async with cancellation_sync_lock:
-                        if _sync_live_job_cancellation(
-                            processor=processor,
-                            optimization_id=entity_id,
-                            job=job,
-                            job_manager=job_manager,
-                        ):
+                        if await _before_finalize():
                             raise _cancelled_job_error()
 
                 async def _mark_provider_success() -> None:
@@ -1864,6 +1932,8 @@ async def _handle_job(
                         processor_kwargs["validate_holdout_access"] = validate_holdout_access
                     processor_kwargs["on_completion_applied"] = _record_prompt_completion
                     processor_kwargs["before_finalize"] = _before_finalize
+                    if cooperative:
+                        processor_kwargs["job_cancelled"] = _job_cancelled
                     if _sync_live_job_cancellation(
                         processor=processor,
                         optimization_id=entity_id,
@@ -1902,30 +1972,12 @@ async def _handle_job(
                     published_completion=bool(job.get("_prompt_completion_applied")),
                 ):
                     raise _cancelled_job_error()
-                if latest_status != "completed":
-                    if latest_status == "failed":
-                        raise PromptStudioJobError(
-                            "Optimization failed",
-                            retryable=False,
-                            failure_code="prompt_studio_job_failed",
-                        )
-                    raise PromptStudioJobError(
-                        "Optimization state is temporarily unavailable",
-                        retryable=True,
-                        failure_code="job_state_unavailable",
-                    )
-                result_status = str(
-                    result.get("status") or latest.get("status") or ""
-                ).strip().lower()
-                if result_status == "completed":
-                    _require_provider_success(result)
-                _strip_internal_provider_result_keys(result)
-                return result
+                return _completed_optimization_result(latest_status, latest, result, _require_provider_success)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - mapped to bounded Jobs metadata
                 bounded = _bounded_optimization_error(exc)
-                if measured and bounded.failure_code == "job_cancelled":
+                if measured and job_manager is not None and bounded.failure_code == "job_cancelled":
                     _sync_live_job_cancellation(
                         processor=processor, optimization_id=entity_id, job=job, job_manager=job_manager
                     )
@@ -1965,7 +2017,14 @@ async def _handle_job(
                 )
                 with guard:
                     mark = _mark_retry_pending_safely if _retry_attempt_remains(job, bounded) else _mark_failed_safely
-                    mark(processor, entity_id, bounded, expected_uuid=expected_optimization_uuid)
+                    cancelled = mark(processor, entity_id, bounded, expected_uuid=expected_optimization_uuid)
+                if cancelled:
+                    if job_manager is None:
+                        return {"optimization_id": entity_id, "status": "cancelled"}
+                    _cancel_live_job_for_prompt_outcome(
+                        processor=processor, optimization_id=entity_id, job=job, job_manager=job_manager
+                    )
+                    raise_detached_error(_cancelled_job_error())
                 raise_detached_error(bounded)
             finally:
                 if runtime is not None:
