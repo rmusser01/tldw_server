@@ -890,7 +890,7 @@ const ResearchWorkspaceSkeleton: React.FC<{ isMobile: boolean }> = ({
   return (
     <div
       data-testid="research-workspace-skeleton"
-      className="flex h-full flex-col bg-bg px-3 py-3"
+      className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-bg px-3 py-3"
     >
       <div className="border-b border-border pb-3">
         <Skeleton.Input active={animateSkeleton} size="small" className="w-[220px] max-w-full" />
@@ -1011,7 +1011,7 @@ class ResearchWorkspaceErrorBoundary extends React.Component<
       : null
 
     return (
-      <div className="flex h-full items-center justify-center p-6">
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-1 items-center justify-center p-6">
         <div className="w-full max-w-md rounded-lg border border-border bg-surface p-5 text-center shadow-card">
           <h2 className="text-base font-semibold text-text">
             Something went wrong
@@ -4350,7 +4350,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   const activeMobileTabIndex = Math.max(0, mobileTabOrder.indexOf(activeTab))
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[radial-gradient(circle_at_top_left,var(--surface-2),var(--bg)_45%)] text-text">
+    <div
+      data-testid="research-workspace-root"
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(circle_at_top_left,var(--surface-2),var(--bg)_45%)] text-text"
+    >
       {messageContextHolder}
       <WebArticleCaptureModal capture={webCapture} />
       <a
