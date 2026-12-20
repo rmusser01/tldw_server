@@ -87,3 +87,10 @@ def drop_deletion_receipt_column(repo: VNAssetPacksRepository) -> None:
         None: Removes the column without altering recipe data; native errors propagate.
     """
     repo.db.execute_query("ALTER TABLE vn_asset_generation_recipes DROP COLUMN deleted_item_json")
+
+
+def expire_storage_claims(repo: VNAssetPacksRepository) -> None:
+    """Advance isolated upload and cleanup claims past their inactivity timeout."""
+    with repo.db.transaction() as conn:
+        conn.execute("""UPDATE vn_asset_idempotency_records SET updated_at = '2000-01-01 00:00:00'
+               WHERE status = 'in_progress' AND scope IN ('vn_asset_cleanup', 'vn_asset_item_upload')""")

@@ -32,6 +32,7 @@ def _make_postgres_db() -> CharactersRAGDB:
 
     db.flashcard_store = FlashcardStore(db.ctx)
     db.client_id = "pg-test"
+    db._owner_user_id = db.client_id
     db._local = SimpleNamespace(backend_ref=None)
     db._uses_shared_content_backend = False
     db._backend = MagicMock()
@@ -140,7 +141,7 @@ def test_search_character_cards_postgres_uses_tsquery(monkeypatch: pytest.Monkey
 
 def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _make_postgres_db()
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
     db.execute_query = MagicMock(return_value=_CursorStub([]))
 
     result = db.flashcard_store.list_flashcards(q="alchemy", limit=10, offset=0)
@@ -172,7 +173,7 @@ def test_manage_link_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
 
     class _Cursor:
         def __init__(self, rowcount: int = 0):
@@ -209,7 +210,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
 
     class _Cursor:
         def __init__(self, *, rows: Optional[List[Any]] = None, rowcount: int = 0):

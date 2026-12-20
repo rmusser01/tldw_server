@@ -25,7 +25,7 @@ export const SourceChip: React.FC<SourceChipProps> = ({
   className,
 }) => {
   const cls =
-    "inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full font-mono text-[11px] " +
+    "inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full font-mono text-caption " +
     "text-primary border border-primary/35 bg-primary/10 hover:bg-primary/15 " +
     "transition-colors" +
     (onClick ? " cursor-pointer" : "") +
@@ -33,7 +33,7 @@ export const SourceChip: React.FC<SourceChipProps> = ({
 
   const inner = (
     <>
-      <span className="inline-flex items-center justify-center w-4 h-4 rounded-sm bg-primary text-[10px] font-bold text-bg">
+      <span className="inline-flex items-center justify-center min-h-4 min-w-4 px-0.5 rounded-sm bg-primary font-bold text-bg">
         {count}
       </span>
       <span aria-hidden="true">{glyph}</span>

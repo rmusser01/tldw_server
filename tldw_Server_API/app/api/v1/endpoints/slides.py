@@ -28,7 +28,6 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Slides_DB_Deps import get_slides_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.slides_schemas import (
     ExportFormat,
     GenerateFromChatRequest,
@@ -63,6 +62,7 @@ from tldw_Server_API.app.api.v1.schemas.slides_schemas import (
     VisualStyleResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_DELETE, MEDIA_READ, MEDIA_UPDATE
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
@@ -1158,16 +1158,14 @@ def _build_summary(row, *, additive: bool = False) -> dict[str, Any]:
 
 
 def _parse_sort(sort: str | None) -> tuple[str, str]:
-    if not sort:
+    parts = (sort or "").split()
+    if not parts:
         return "created_at", "DESC"
-    parts = sort.strip().split()
     col = parts[0]
-    direction = parts[1] if len(parts) > 1 else "DESC"
-    if col not in {"created_at", "last_modified", "title"}:
+    direction = parts[1].upper() if len(parts) > 1 else "DESC"
+    if len(parts) > 2 or col not in {"created_at", "last_modified", "title"} or direction not in {"ASC", "DESC"}:
         raise HTTPException(status_code=400, detail="invalid_sort")
-    if direction.upper() not in {"ASC", "DESC"}:
-        raise HTTPException(status_code=400, detail="invalid_sort")
-    return col, direction.upper()
+    return col, direction
 
 
 def _resolve_provider(request_provider: str | None) -> str:
@@ -3042,9 +3040,6 @@ async def slides_health(db: SlidesDatabase = Depends(get_slides_db_for_user)) ->
     return SlidesHealthResponse(service="slides", status="ok")
 
 
-from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402
-    router as standalone_html_router,
-)
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
@@ -3053,5 +3048,8 @@ import tldw_Server_API.app.core.Slides.slides_export as _slides_export
 import tldw_Server_API.app.core.Slides.slides_generator as _slides_generator
 import tldw_Server_API.app.core.Slides.slides_templates as _slides_templates
 import tldw_Server_API.app.core.Slides.visual_style_resolver as _visual_style_resolver
+from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402 -- register standalone HTML after the main slide routes
+    router as standalone_html_router,
+)
 
 router.include_router(standalone_html_router)

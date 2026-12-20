@@ -23,6 +23,7 @@ import ReviewBoard from '@web/components/vn-assets/ReviewBoard';
 import {
   applyVNAssetMatrix,
   bulkReviewVNAssetItems,
+  uploadVNDerivedAsset,
   cancelVNAssetGeneration,
   createVNAssetPack,
   getStarterMatrices,
@@ -455,6 +456,12 @@ export default function VNAssetsWorkbench() {
   const handleCreatePack = useCallback(async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const parsedCharacterId = Number(primaryCharacterId);
+    const guest = new FormData(event.currentTarget).get('guestCharacterId');
+    const guestId = guest ? Number(guest) : null;
+    if (guestId !== null && (!Number.isSafeInteger(guestId) || guestId <= 0 || guestId === parsedCharacterId)) {
+      setError('Enter a different positive character ID for the guest.');
+      return;
+    }
     if (!title.trim() || !Number.isInteger(parsedCharacterId) || parsedCharacterId <= 0) {
       setError('Enter a pack title and a positive character ID.');
       return;
@@ -466,6 +473,7 @@ export default function VNAssetsWorkbench() {
       const created = await createVNAssetPack({
         title: title.trim(),
         primary_character_id: parsedCharacterId,
+        ...(guestId === null ? {} : { cast: { lead: parsedCharacterId, guest: guestId } }),
         apply_starter_matrix: false,
       });
       setPacks((previous) => [created, ...previous.filter((pack) => pack.id !== created.id)]);
@@ -699,6 +707,15 @@ export default function VNAssetsWorkbench() {
     return blob;
   }, [captureReviewPack, matchesReviewView, verifyReviewOwner]);
 
+  const deriveDraft = (item: VNAssetItem, depth?: { slotId: number; file: File }) =>
+    saveReview(async (packId, config) => {
+      if (item.pack_id !== packId) throw new Error('Select the original pack and try again.');
+      const image = depth?.file ?? await handleLoadPreview(item.id, new AbortController().signal);
+      const key = depth ? createVNAssetIdempotencyKey('vn-depth') : `vn-cutout-v1-${item.id}-${item.generated_file_id}`;
+      const draft = await uploadVNDerivedAsset(packId, item, image, key, config, depth?.slotId);
+      return (current) => [draft, ...current.filter((entry) => entry.id !== draft.id)];
+    }, true);
+
   const handleOpenImportedPack = async (packId: number, config: ApiRequestConfig) => {
     const capture = recovery.captureCurrent();
     if (!capture) return;
@@ -807,6 +824,7 @@ export default function VNAssetsWorkbench() {
                     <div>
                       <p className="text-xs uppercase tracking-normal text-text-muted">Character</p>
                       <p className="font-medium">Character {selectedPack.primary_character_id}</p>
+                      {selectedPack.cast && <p>Guest {selectedPack.cast.guest}</p>}
                     </div>
                     <div>
                       <p className="text-xs uppercase tracking-normal text-text-muted">Plan</p>
@@ -859,6 +877,10 @@ export default function VNAssetsWorkbench() {
               key={`${accountRevision}:${selectedPack?.id ?? 'no-pack'}`}
               items={reviewAvailable && reviewSnapshot ? reviewSnapshot.items : []}
               reviewBusy={reviewBusy}
+              spriteSlotIds={slots.filter((slot) => slot.asset_type === 'sprite').map((slot) => slot.id)}
+              depthSlots={slots.filter((slot) => slot.asset_type === 'depth_companion')}
+              onCutout={reviewAvailable && recovery.ready ? deriveDraft : undefined}
+              onDepth={reviewAvailable && recovery.ready ? deriveDraft : undefined}
               suspended={reviewAvailable && !recovery.ready}
               onBulkReview={reviewAvailable ? handleBulkReview : undefined}
               onSetPreferred={reviewAvailable ? handleSetPreferred : undefined}
