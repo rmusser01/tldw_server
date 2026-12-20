@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import Request
@@ -22,11 +22,11 @@ pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_full_fixtures"]
 pytestmark = pytest.mark.integration
 
 
-def seed(db):
+def seed(db, *, name="Research", title_suffix="", doi_suffix=""):
     """Retain evidence independent of a provider snapshot."""
     store = RadarStore(db)
-    body = spec(db.create_watchlist(name="Research").id)
-    row = store.create(body, "handoff")
+    body = spec(db.create_watchlist(name=name).id)
+    row = store.create(body, f"handoff-{name}")
     db.set_job_schedule_id(row["job_id"], "g")
     row = store.activate(row["id"], 1, "g", "2026-10-01T00:00:00+00:00")
     run, _ = store.admit(
@@ -38,8 +38,8 @@ def seed(db):
         {
             "provider": "openalex",
             "record_id": f"W{i}",
-            "title": f"Study {i}",
-            "aliases": {"openalex": f"W{i}", "doi": f"10.1234/study{i}"},
+            "title": f"Study {i}{title_suffix}",
+            "aliases": {"openalex": f"W{i}", "doi": f"10.1234/study{i}{doi_suffix}"},
         }
         for i in range(1, 4)
     ]
@@ -174,6 +174,78 @@ def test_rejected_workspace_has_no_network_effect(flow):
     flow.private.return_value = False
     assert flow.post().status_code == 404
     flow.media.assert_not_awaited()
+
+
+def test_shared_observation_imports_once_and_receipts_each_membership(flow):
+    """Both selected matches need their own evidence link and durable provenance."""
+    db = flow.app.state.db
+    _, other = seed(db, name="Other")
+    selections = [flow.pairs[0], other[0]]
+    with patch.object(HandoffStore, "save_attachment", autospec=True, side_effect=HandoffStore.save_attachment) as save:
+        outcomes = flow.post(selections=selections).json()["outcomes"]
+    assert [item["source_id"] for item in outcomes] == ["source", "source"]
+    assert [item["observation_href"] for item in outcomes] == [
+        f"{API}/matches/{pair['match_id']}/observations/{pair['observation_id']}" for pair in selections
+    ]
+    assert len(flow.media.await_args.args[0]) == 1
+    assert [call.args[1].match_id for call in save.call_args_list] == [pair["match_id"] for pair in selections]
+
+
+def test_shared_observation_failure_is_retryable_for_each_membership(flow):
+    """A failed import must not leave a sibling waiting for a nonexistent job."""
+    _, other = seed(flow.app.state.db, name="Other")
+    flow.media.return_value = [SimpleNamespace(status="failed", media_id=None, reason="confirmation_required")]
+    outcomes = flow.post(selections=[flow.pairs[0], other[0]], confirm_full_text=False).json()["outcomes"]
+    assert [item["reason"] for item in outcomes] == ["confirmation_required", "confirmation_required"]
+
+
+def test_shared_work_with_different_versions_requires_separate_retry(flow):
+    """A second version cannot inherit the first version's Media receipt."""
+    _, other = seed(flow.app.state.db, name="Other", title_suffix=" revised")
+    first, second = flow.post(selections=[flow.pairs[0], other[0]]).json()["outcomes"]
+    assert first["status"] == "added"
+    assert (second["status"], second["reason"], second["source_id"]) == ("failed", "version_conflict", None)
+    assert flow.post(selections=[other[0]]).json()["outcomes"][0]["source_id"] == "source"
+
+
+def test_external_lease_does_not_join_shared_batch(flow):
+    """Do not share another request's lease even if it selected the same observation."""
+    db = flow.app.state.db
+    _, other = seed(db, name="Other")
+    HandoffStore(db).claim(flow.pairs[0], datetime.now(timezone.utc))
+    outcomes = flow.post(selections=[flow.pairs[0], other[0]]).json()["outcomes"]
+    assert [item["reason"] for item in outcomes] == ["import_in_progress", "import_in_progress"]
+    flow.media.assert_not_awaited()
+
+
+def test_shared_observation_rechecks_membership_after_purge(flow):
+    """The remaining membership can continue without publishing a removed link."""
+    db = flow.app.state.db
+    monitor, other = seed(db, name="Other")
+
+    async def interrupted(records, *, authorize, **kwargs):
+        store = RadarStore(db)
+        store.change(monitor["id"], 1, monitor["spec"], "deleted")
+        store.purge(monitor["id"], 2)
+        assert await authorize(0)
+        return [SimpleNamespace(media_id=11, version_number=1, status="added", reason=None)]
+
+    flow.media.side_effect = interrupted
+    removed, retained = flow.post(selections=[other[0], flow.pairs[0]]).json()["outcomes"]
+    assert (removed["status"], removed["source_id"]) == ("restricted", None)
+    assert retained["source_id"] == "source"
+    assert flow.attach.call_count == 1
+
+
+def test_conflicted_aliases_allow_history_but_block_export(flow):
+    """An inconsistent DOI quarantines the work even though evidence stays readable."""
+    db = flow.app.state.db
+    _, conflicts = seed(db, name="Other", doi_suffix="-conflict")
+    store = HandoffStore(db)
+    assert store.observation(**conflicts[0])["id"] == conflicts[0]["observation_id"]
+    with pytest.raises(KeyError, match="ambiguous_work"):
+        store.observation(**conflicts[0], require_identity=True)
+    assert store.observation(**flow.pairs[0], require_identity=True)["id"] == flow.pairs[0]["observation_id"]
 
 
 def test_role_revoked_during_download_blocks_attachment(flow, monkeypatch):

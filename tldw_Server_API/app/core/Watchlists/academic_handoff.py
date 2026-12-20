@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
@@ -116,35 +117,50 @@ async def handoff(
         raise KeyError("workspace_unavailable")
 
     outcomes: list[dict[str, Any]] = [dict(selection, status="failed") for selection in selections]
-    pending: dict[int, Claim] = {}
+    batch_lease = uuid4().hex
+    pending: dict[str, list[Claim]] = {}
+    memberships: dict[int, Claim] = {}
     try:
         for index, selection in enumerate(selections):
             try:
-                claim = await asyncio.to_thread(ledger.claim, selection, datetime.now(timezone.utc))
+                claim = await asyncio.to_thread(
+                    ledger.claim, selection, datetime.now(timezone.utc), batch_lease=batch_lease
+                )
             except KeyError:
                 outcomes[index]["reason"] = "evidence_unavailable"
                 continue
             if claim is None:
                 outcomes[index].update(status="processing", reason="import_in_progress")
+                continue
+            group = pending.setdefault(claim.work_id, [])
+            if group and group[0].observation_id != claim.observation_id:
+                outcomes[index]["reason"] = "version_conflict"
             else:
-                pending[index] = claim
+                group.append(claim)
+                memberships[index] = claim
         if pending:
-            claims = list(pending.values())
+            groups = list(pending.values())
 
             async def authorize(index: int) -> bool:
                 """Stop a queued download if access or retention changed during an earlier item."""
                 try:
                     if not await _authorized(chacha_db, ledger.owner, workspace_id):
                         return False
-                    await asyncio.to_thread(ledger.check_claim, claims[index])
-                    return True
+                    # A purged Watchlist must not invalidate a sibling's retained copy.
+                    for claim in groups[index]:
+                        try:
+                            await asyncio.to_thread(ledger.check_claim, claim)
+                            return True
+                        except KeyError:
+                            continue
+                    return False
                 except KeyError:
                     return False
                 except _STORAGE_ERRORS as exc:
                     logger.warning("Unable to verify pending Radar import ({})", type(exc).__name__)
                     return False
 
-            records = [dict(c.record, existing_media_id=c.media_id) for c in claims]
+            records = [dict(group[0].record, existing_media_id=group[0].media_id) for group in groups]
             results = await import_radar_media(
                 records,
                 db=media_db,
@@ -155,12 +171,14 @@ async def handoff(
                 allow_download=confirm_full_text,
                 authorize=authorize,
             )
-            for (index, claim), result in zip(pending.items(), results, strict=True):
+            by_work = dict(zip(pending, results, strict=True))
+            for index, claim in memberships.items():
+                result = by_work[claim.work_id]
                 outcomes[index].update(await _publish(ledger, claim, result, chacha_db, media_db, workspace_id, jm))
     finally:
-        for claim in pending.values():
+        for group in pending.values():
             try:
-                await asyncio.to_thread(ledger.release, claim)
+                await asyncio.to_thread(ledger.release, group[0])
             except _STORAGE_ERRORS as exc:
                 logger.warning("Radar lease will expire after cleanup failure ({})", type(exc).__name__)
     return {"outcomes": outcomes}

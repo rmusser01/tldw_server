@@ -19,6 +19,7 @@ from ..DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from ..DB_Management.media_db.runtime.session import MediaDbSession
 from ..DB_Management.research_radar_sources import lock_personal_media
 from ..exceptions import (
+    EgressPolicyError,
     JSONDecodeError,
     NetworkError,
     ResearchDiscoveryError,
@@ -292,7 +293,7 @@ async def import_radar_media(
                         outcomes[index] = RadarMediaResult(status, media_id, version_number=verified[1])
                     else:
                         outcomes[index] = RadarMediaResult("restricted")
-            except PermissionError:
+            except (PermissionError, EgressPolicyError):
                 outcomes[index] = RadarMediaResult("restricted")
             except _ITEM_ERRORS as exc:
                 logger.warning("Radar PDF import failed ({})", type(exc).__name__)
@@ -309,7 +310,7 @@ async def import_radar_media(
             pending[index] = prepared
             if len(pending) == discovery.MAX_DISCOVERY_SELECTIONS:
                 await flush()
-        except PermissionError:
+        except (PermissionError, EgressPolicyError):
             outcomes[index] = RadarMediaResult("restricted")
         except _ITEM_ERRORS as exc:
             logger.warning("Radar paper resolution failed ({})", type(exc).__name__)

@@ -36,11 +36,16 @@ class Claim:
 class HandoffStore(RadarCatalog):
     """Keep leases short-lived and never hold a database transaction over a download."""
 
-    def observation(self, match_id: str, observation_id: str, *, conn: Any = None) -> dict[str, Any]:
-        """Resolve a retained version even when it has fallen out of the live detail window."""
+    def observation(
+        self, match_id: str, observation_id: str, *, conn: Any = None, require_identity: bool = False
+    ) -> dict[str, Any]:
+        """Read retained evidence, requiring a registered work identity for external use."""
         row = self._sql(
             conn,
-            """SELECT o.work_id,o.evidence_json,o.discovered_at FROM radar_members m
+            """SELECT o.work_id,o.evidence_json,o.discovered_at,
+                      EXISTS (SELECT 1 FROM radar_aliases a
+                              WHERE a.owner_id=m.owner_id AND a.work_id=m.work_id) AS has_identity
+               FROM radar_members m
                JOIN radar_links l ON m.owner_id=l.owner_id AND m.id=l.match_id
                JOIN radar_observations o ON o.owner_id=m.owner_id AND o.id=l.observation_id AND o.work_id=m.work_id
                JOIN watchlists w ON w.user_id=m.owner_id AND w.id=m.watchlist_id AND w.deleted_at IS NULL
@@ -50,6 +55,8 @@ class HandoffStore(RadarCatalog):
         ).first
         if not row:
             raise KeyError("evidence_unavailable")
+        if require_identity and not row["has_identity"]:
+            raise KeyError("ambiguous_work")
         record = json.loads(row["evidence_json"])
         if _digest([row["work_id"], record]) != observation_id:
             raise KeyError("evidence_unavailable")
@@ -60,19 +67,22 @@ class HandoffStore(RadarCatalog):
             "record": record,
         }
 
-    def claim(self, selection: dict[str, str], at: datetime) -> Claim | None:
-        """Serialize retries across Watchlists sharing a work, excluding conflicted identities."""
+    def claim(self, selection: dict[str, str], at: datetime, *, batch_lease: str | None = None) -> Claim | None:
+        """Share a work lease only across selections from the same server-side batch."""
         with self._write() as conn:
-            evidence = self.observation(**selection, conn=conn)
+            evidence = self.observation(**selection, conn=conn, require_identity=True)
             work_id = evidence["work_id"]
-            if not self._sql(conn, "SELECT 1 FROM radar_aliases WHERE owner_id=? AND work_id=? LIMIT 1", work_id).first:
-                raise KeyError("ambiguous_work")
             prior = self._sql(
-                conn, "SELECT media_id,expires_at FROM radar_imports WHERE owner_id=? AND work_id=?", work_id
+                conn, "SELECT media_id,expires_at,lease FROM radar_imports WHERE owner_id=? AND work_id=?", work_id
             ).first
-            if prior and prior["expires_at"] and datetime.fromisoformat(prior["expires_at"]) > at:
+            lease = batch_lease or uuid4().hex
+            if (
+                prior
+                and prior["lease"] != lease
+                and prior["expires_at"]
+                and datetime.fromisoformat(prior["expires_at"]) > at
+            ):
                 return None
-            lease = uuid4().hex
             self._sql(
                 conn,
                 """INSERT INTO radar_imports(owner_id,work_id,lease,expires_at) VALUES (?,?,?,?)
@@ -91,7 +101,7 @@ class HandoffStore(RadarCatalog):
 
     def _validate(self, conn: Any, claim: Claim) -> Any:
         """Fence stale writers after takeover, purge or removal of the selected membership."""
-        self.observation(claim.match_id, claim.observation_id, conn=conn)
+        self.observation(claim.match_id, claim.observation_id, conn=conn, require_identity=True)
         receipt = self._sql(
             conn,
             "SELECT media_id,expires_at FROM radar_imports WHERE owner_id=? AND work_id=? AND lease=?",

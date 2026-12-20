@@ -246,7 +246,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 **Goal.** Explore one displayed paper through the [Firecrawl Research Index](https://docs.firecrawl.dev/features/research). Keep the Stage 4 rollout gates intact. Operator opt-in and manual submission are independent of daily collection.
 
 1. [x] Revise the PRD and plan. Keep the 30-day pilot and independently reversible follow-ons.
-2. [ ] Review Phase 4 ownership, historical evidence, recovery and quota handling. Reproduce actionable issues with fixtures before fixing them.
+2. [x] Review Phase 4 ownership, historical evidence, recovery and quota handling. Reproduce actionable issues with fixtures before fixing them.
 3. [ ] Add an isolated operation in `API/core/Research/discovery` and a checked Third_Party adapter. Use a fixed provider endpoint, server-only credentials, one call, bounded payload and timeout. Accept DOI, arXiv, PMID or PMCID from retained aliases only. Test the three directions, duplicate aliases, self-links, malformed or partial results, limits and provider errors without live requests.
 4. [ ] Add `POST /academic/matches/{match_id}/observations/{observation_id}/explore` under Watchlists. Accept only mode, intent and limit. Check current owner, expected account, read scope, provider enablement and rate limits. Recheck the exact evidence before returning. Test disabled, denied, stale, purged and historical cases plus no daily side effects.
 5. [ ] Offer an accessible action on live and frozen cards. Disclose the provider and outgoing fields. Require a new submit for each direction. Test cancel, retry, stale responses, keyboard focus, safe links, empty and truncated states. Document configuration, rollback and local test results.

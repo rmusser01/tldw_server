@@ -489,3 +489,24 @@ async def test_doi_lookup_is_case_insensitive_and_exact(media_database: Any) -> 
     record = {**observation(1), "aliases": {"doi": "10.1234/paper"}}
     (outcome,) = await run(media_database, [record], allow_download=False)
     assert (outcome.status, outcome.media_id) == ("existing", expected)
+
+
+async def test_provider_egress_denial_does_not_drop_other_papers(
+    media_database: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blocked provider refresh must preserve reuse of a local sibling."""
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError
+
+    def blocked(identifier: str) -> None:
+        raise EgressPolicyError("blocked")
+
+    monkeypatch.setattr(OpenAlex, "fetch_radar_work", blocked)
+    existing, _, _ = media_database.add_media_with_keywords(
+        title="Stored study",
+        media_type="pdf",
+        content="Full text",
+        keywords=[],
+        safe_metadata=json.dumps({"doi": "10.1234/p2"}),
+    )
+    results = await run(media_database, [observation(1), observation(2)])
+    assert [(r.status, r.media_id) for r in results] == [("restricted", None), ("existing", existing)]
