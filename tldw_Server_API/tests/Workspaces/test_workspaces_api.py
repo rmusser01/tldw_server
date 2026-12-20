@@ -1556,26 +1556,30 @@ def test_get_workspace_maps_database_error_to_contextual_500(workspace_fastapi_a
     assert response.json()["detail"] == "Failed to fetch workspace"
 
 
-@pytest.mark.integration
-def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
-    class _InputErrorDB:
+def _upsert_workspace_error_response(workspace_fastapi_app, error: Exception):
+    class _FailingWorkspaceDB:
         workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def upsert_workspace(
             self,
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
-            raise InputError("invalid workspace create")
+            if (workspace_id, name, description, archived, study_materials_policy, workspace_profile) != (
+                "ws-1", "Workspace", None, None, "workspace", None
+            ):
+                pytest.fail("Unexpected workspace upsert arguments")
+            raise error
 
     async def _allow_rate_limit() -> None:
         return None
 
     workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
-    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: _InputErrorDB()
+    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: _FailingWorkspaceDB()
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     try:
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
@@ -1587,43 +1591,21 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
         workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
         workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
         workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_WRITE_RATE_LIMIT, None)
+    return response
 
+
+@pytest.mark.integration
+def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
+    response = _upsert_workspace_error_response(workspace_fastapi_app, InputError("invalid workspace create"))
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "invalid workspace create"
 
 
 @pytest.mark.integration
 def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastapi_app):
-    class _DatabaseErrorDB:
-        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
-        def upsert_workspace(
-            self,
-            workspace_id: str,
-            name: str,
-            *,
-            study_materials_policy: str,
-            workspace_profile: str,
-        ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
-            raise CharactersRAGDBError("sqlite backend unavailable")
-
-    async def _allow_rate_limit() -> None:
-        return None
-
-    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
-    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: _DatabaseErrorDB()
-    workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
-    try:
-        with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
-            response = client.put(
-                "/api/v1/workspaces/ws-1",
-                json={"name": "Workspace", "study_materials_policy": "workspace"},
-            )
-    finally:
-        workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
-        workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
-        workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_WRITE_RATE_LIMIT, None)
-
+    response = _upsert_workspace_error_response(
+        workspace_fastapi_app, CharactersRAGDBError("sqlite backend unavailable")
+    )
     assert response.status_code == 500, response.text
     assert response.json()["detail"] == "Failed to create or update workspace"
 
