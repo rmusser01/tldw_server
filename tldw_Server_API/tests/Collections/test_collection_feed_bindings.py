@@ -45,9 +45,14 @@ def register_schedule(monkeypatch):
 @pytest.mark.asyncio
 async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch, register_schedule):
     """Even a failure after the binding write must undo the source, job and tags."""
-    recorded = Mock()
-    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_created", recorded)
-    monkeypatch.setattr(feeds, "record_watchlist_source_deleted", Mock())
+    events = []
+
+    def capture_activity(**event):
+        events.append(event)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Personalization.companion_activity.record_companion_activity", capture_activity
+    )
     background = BackgroundTasks()
     request = feeds.CollectionsFeedCreateRequest(url="https://example.org/news.xml", tags=["News"])
     update = db.update_source
@@ -66,14 +71,15 @@ async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch
     assert fresh.list_jobs(None, 10, 0)[1] == 0  # nosec B101
     assert fresh.list_tags(None, 10, 0)[1] == 0  # nosec B101
     register_schedule.assert_not_called()
-    recorded.assert_not_called()
+    assert events == []
     assert not background.tasks  # nosec B101
 
     created = await feeds.create_feed_subscription(request, background, USER, fresh)
     retry = await feeds.create_feed_subscription(request, background, USER, fresh)
     assert (retry.id, retry.job_id) == (created.id, created.job_id)  # nosec B101
     register_schedule.assert_called_once()
-    recorded.assert_called_once()
+    assert [event["event_type"] for event in events] == ["watchlist_source_created"]
+    assert events[0]["tags"] == ["News"]
     assert len(background.tasks) == 1  # nosec B101
     other = WatchlistsDatabase(USER.id, backend=db.backend)
     assert other.list_jobs(None, 10, 0)[1] == other.list_sources(None, None, 10, 0)[1] == 1  # nosec B101
@@ -84,15 +90,20 @@ async def test_binding_failure_rolls_back_and_retry_commits_once(db, monkeypatch
     assert json.loads(job.scope_json) == {"sources": [created.id]}  # nosec B101
     assert json.loads(job.output_prefs_json)["collections_schedule"]["mode"] == "hourly_then_daily"  # nosec B101
     register_schedule.reset_mock()
-    activity_updated = Mock()
-    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", activity_updated)
     updated = await feeds.update_feed_subscription(
         created.id, feeds.CollectionsFeedUpdateRequest(active=False, settings={"custom": 1}), USER, other
     )
     assert updated.job_id == loaded.job_id and not updated.job_active  # nosec B101
     register_schedule.assert_called_once_with(other, ANY, tenant_id=ANY, timezone=ANY, force=True)
-    activity_updated.assert_called_once()
+    assert [event["event_type"] for event in events] == ["watchlist_source_created", "watchlist_source_updated"]
+    assert "active" in events[1]["metadata"]["changed_fields"]
     await feeds.delete_feed_subscription(created.id, USER, other)
+    assert len(events) == 3 and events[-1]["event_type"] == "watchlist_source_deleted"
+    assert events[-1]["metadata"]["hard_delete"] is True
+    assert all(
+        (event["source_id"], event["user_id"], event["surface"]) == (str(created.id), USER.id, "api.collections")
+        for event in events
+    )
     with pytest.raises(KeyError):
         db.get_job(created.job_id)
     with pytest.raises(KeyError):

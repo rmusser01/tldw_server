@@ -97,17 +97,17 @@ class _DummyChroma:
 
 
 class _DummyChromaReuse:
-    def __init__(self, user_id, user_embedding_config):
-        pass
+    def __init__(self):
+        self.writes = []
 
     def list_collections(self):
-        return []
+        return [{"name": "shared_collection"}]
 
     def delete_collection(self, _name):
         raise AssertionError("delete_collection should not be called during reuse")
 
-    def store_in_chroma(self, **_kwargs):
-        raise AssertionError("store_in_chroma should not be called during reuse")
+    def store_in_chroma(self, *, collection_name, embeddings, **_kwargs):
+        self.writes.append((collection_name, embeddings))
 
 
 class _FactoryManager:
@@ -245,7 +245,9 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
         metric_level="media",
         reuse_existing=True,
     )
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     db = EvaluationsDatabase(str(tmp_path / "evals.db"))
+    assert db.backend_type.value == "sqlite"
     test_id_1 = db.create_abtest(name="reuse-1", config=config.model_dump(), created_by="tester")
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
 
@@ -275,10 +277,7 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
         return [[1.0, 0.0] for _ in _args[2]]
 
     monkeypatch.setattr(service, "_embed_texts", _fail_embed)
-    monkeypatch.setattr(service, "_collection_exists", lambda _mgr, name: name == "shared_collection")
-    rebuilt = []
-    monkeypatch.setattr(_DummyChromaReuse, "store_in_chroma", lambda self, **kw: rebuilt.append(kw["embeddings"]))
-    monkeypatch.setattr(service, "ChromaDBManager", _DummyChromaReuse)
+    manager = _DummyChromaReuse()
 
     arm_info = await build_collections_vector_only(
         db,
@@ -286,12 +285,14 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
         test_id_2,
         "1",
         _StubMediaDB(),
+        manager_factory=lambda **kwargs: manager,
     )
 
     if not reuse:
-        assert rebuilt == [[[1.0, 0.0]]]
+        assert manager.writes == [(arm_info[0]["collection_name"], [[1.0, 0.0]])]
         assert arm_info[0]["collection_name"] != "shared_collection"  # nosec B101
         return
+    assert manager.writes == []
     assert arm_info[0]["collection_name"] == "shared_collection"
     arms = db.get_abtest_arms(test_id_2)
     meta = json.loads(arms[0].get("metadata_json") or "{}")

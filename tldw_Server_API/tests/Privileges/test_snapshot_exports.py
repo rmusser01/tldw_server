@@ -73,28 +73,62 @@ async def _body(response: StreamingResponse) -> str:
     return "".join(chunks)
 
 
-@pytest.mark.parametrize("fmt", _EXPORTS)
-async def test_bounded_ordered_export_skips_invalid_rows(
-    pool: DatabasePool, monkeypatch: pytest.MonkeyPatch, fmt: str
-) -> None:
+async def _damaged_snapshot(pool: DatabasePool, page_size: int):
     store = snapshots.PrivilegeSnapshotStore(pool)
     sid = _HEADER["snapshot_id"]
-    details = [_detail(i) for i in range(61)]
+    details = [_detail(i) for i in range(8 * page_size + 5)]
     await store.add_snapshot(_HEADER, details)
     legacy = await store.get_snapshot(snapshot_id=sid, page=1, page_size=1)
     assert legacy["snapshot_id"] == sid and legacy["detail"]["items"] == [details[0]]  # nosec B101
     # Skip an entire page, a scalar and a physical gap without losing later records.
+    invalid = range(page_size, 2 * page_size)
+    scalar, gap = 4 * page_size - 2, 5 * page_size + 3
     await pool.execute(
-        "UPDATE privilege_snapshot_details SET row_json = ? WHERE snapshot_id = ? AND row_index BETWEEN 7 AND 13",
-        ("bad", sid),
+        "UPDATE privilege_snapshot_details SET row_json = ? WHERE snapshot_id = ? AND row_index BETWEEN ? AND ?",
+        ("bad", sid, invalid.start, invalid.stop - 1),
     )
     await pool.execute(
-        "UPDATE privilege_snapshot_details SET row_json = ? WHERE snapshot_id = ? AND row_index = 26",
-        ("[]", sid),
+        "UPDATE privilege_snapshot_details SET row_json = ? WHERE snapshot_id = ? AND row_index = ?",
+        ("[]", sid, scalar),
     )
-    await pool.execute("DELETE FROM privilege_snapshot_details WHERE snapshot_id = ? AND row_index = 38", (sid,))
-    expected = [item for i, item in enumerate(details) if i not in {*range(7, 14), 26, 38}]
-    monkeypatch.setattr(snapshots, "EXPORT_PAGE_SIZE", 7, raising=False)
+    await pool.execute("DELETE FROM privilege_snapshot_details WHERE snapshot_id = ? AND row_index = ?", (sid, gap))
+    excluded = {*invalid, scalar, gap}
+    return store, [item for i, item in enumerate(details) if i not in excluded]
+
+
+@pytest.mark.parametrize("pool", [pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+async def test_pre_16_count_pages_over_invalid_snapshot_rows(pool: DatabasePool, monkeypatch: pytest.MonkeyPatch):
+    store, expected = await _damaged_snapshot(pool, 7)
+    monkeypatch.setattr(snapshots, "EXPORT_PAGE_SIZE", 7)
+    fetch = pool.fetchall
+    pages = []
+
+    async def track_fetch(query: str, *args: Any) -> list[Any]:
+        rows = await fetch(query, *args)
+        if "privilege_snapshot_details" in query:
+            assert "LIMIT" in query and "OFFSET" not in query
+            pages.append(len(rows))
+        return rows
+
+    async def server_version(query: str) -> str:
+        assert query == "SELECT current_setting('server_version_num')"
+        return "150000"
+
+    monkeypatch.setattr(pool, "fetchall", track_fetch)
+    monkeypatch.setattr(pool, "fetchval", server_version)
+    fallback = await store.prepare_export(snapshot_id=_HEADER["snapshot_id"])
+    assert fallback["total_items"] == len(expected)
+    assert pages == [7] * 8 + [4]
+
+
+@pytest.mark.parametrize("fmt", _EXPORTS)
+async def test_bounded_ordered_export_skips_invalid_rows(
+    pool: DatabasePool, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    page_size = snapshots.EXPORT_PAGE_SIZE
+    assert 5 <= page_size <= 250
+    store, expected = await _damaged_snapshot(pool, page_size)
+    sid = _HEADER["snapshot_id"]
     fetch = pool.fetchall
     acquire = pool.acquire
     decode = store._decode_detail_json
@@ -119,7 +153,7 @@ async def test_bounded_ordered_export_skips_invalid_rows(
         rows = await fetch(query, *args)
         if "privilege_snapshot_details" in query:
             assert "LIMIT" in query and "OFFSET" not in query  # nosec B101
-            assert len(rows) <= 7  # nosec B101
+            assert len(rows) <= page_size
             pages.append(len(rows))
         return rows
 
@@ -150,11 +184,7 @@ async def test_bounded_ordered_export_skips_invalid_rows(
         chunks.append(chunk if isinstance(chunk, str) else bytes(chunk).decode())
     assert len(pages) - before_body >= 9 and len(chunks) > 2  # nosec B101
     body = "".join(chunks)
-    if pool.pool is not None:
-        # Simulate the pre-16 feature check while using the actual PostgreSQL pages.
-        monkeypatch.setattr(pool, "fetchval", AsyncMock(return_value="150000"))
-        fallback = await store.prepare_export(snapshot_id=sid)
-        assert fallback["total_items"] == len(expected)  # nosec B101
+    assert pages[before_body:] == [page_size] * 8 + [4]
     if fmt == "json":
         data = json.loads(body)
         assert data["detail_items"] == expected  # nosec B101
@@ -170,7 +200,7 @@ async def test_bounded_ordered_export_skips_invalid_rows(
             "source_module,summary,tags"
         )
         assert [row["endpoint"] for row in rows] == [item["endpoint"] for item in expected]  # nosec B101
-        assert rows[0]["summary"] == details[0]["summary"]  # nosec B101
+        assert rows[0]["summary"] == expected[0]["summary"]
         assert (rows[0]["tags"], rows[0]["dependencies"], rows[0]["dependency_modules"]) == ("one;two", "a;b", "m;n")  # nosec B101
 
 
