@@ -710,14 +710,10 @@ async def test_router_analytics_log_falls_back_for_legacy_schema(monkeypatch, tm
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
 
-    original_fetch_rows = admin_router_analytics_service._fetch_rows
+    async def legacy_columns(*_args):
+        return {"id", "ts", "provider", "model", "status", "request_id"}
 
-    async def _fetch_rows_legacy_query_error(db_obj, sql: str, params: list[object]):
-        if "TRIM(conversation_id)" in sql:
-            raise ValueError("no such column: conversation_id")
-        return await original_fetch_rows(db_obj, sql, params)
-
-    monkeypatch.setattr(admin_router_analytics_service, "_fetch_rows", _fetch_rows_legacy_query_error)
+    monkeypatch.setattr(admin_router_analytics_service, "report_columns", legacy_columns)
 
     monkeypatch.setattr(
         admin_router_analytics_service,

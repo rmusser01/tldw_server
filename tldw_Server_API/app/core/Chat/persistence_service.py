@@ -43,8 +43,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     NotFoundError,
 )
-from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
 from tldw_Server_API.app.core.LLM_Calls.provider_results import MOONSHOT_REASONING_KEY, bounded_moonshot_reasoning
+from tldw_Server_API.app.core.Utils.image_validation import get_max_base64_bytes
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
@@ -241,7 +241,7 @@ async def _process_content_for_db_sync(
     conversation_id: str, # For logging
     *,
     image_details: list[str] | None = None,
-) -> tuple[list[str], list[tuple[bytes, str]]]:
+) -> tuple[list[str], list[tuple[bytes, str | None]]]:
     """
     Async helper to process message content, including base64 decoding.
     Runs within the event loop (uses async image processor when available).
@@ -250,7 +250,7 @@ async def _process_content_for_db_sync(
     from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
 
     text_parts_sync: list[str] = []
-    images_sync: list[tuple[bytes, str]] = []   # (bytes, mime)
+    images_sync: list[tuple[bytes, str | None]] = []   # (bytes, mime)
 
     processed_content_iterable: Any # Define type more specifically if possible
     if content_iterable is None:
@@ -277,9 +277,9 @@ async def _process_content_for_db_sync(
                     part = part.model_dump(exclude_none=True)
                 except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(
-                        'model_dump failed for part type={}, falling back to string: {}',
+                        'model_dump failed for part type={}, falling back to string (error_type={})',
                         type(part).__name__,
-                        e,
+                        type(e).__name__,
                     )
                     part = {"type": "text", "text": str(part)}
             else:
@@ -289,11 +289,11 @@ async def _process_content_for_db_sync(
                     continue
                 if p_type_attr == "image_url":
                     image_url_obj = getattr(part, "image_url", None)
-                    if hasattr(image_url_obj, "model_dump"):
+                    if image_url_obj is not None and hasattr(image_url_obj, "model_dump"):
                         try:
                             image_url_obj = image_url_obj.model_dump(exclude_none=True)
                         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug("model_dump failed for image_url_obj, setting to None: {}", e)
+                            logger.debug("model_dump failed for image_url_obj (error_type={})", type(e).__name__)
                             image_url_obj = None
                     if not isinstance(image_url_obj, dict):
                         image_url_obj = {"url": getattr(image_url_obj, "url", "") if image_url_obj is not None else ""}
@@ -342,8 +342,8 @@ async def _process_content_for_db_sync(
                         logger.debug("[DB SYNC] Successfully processed large image for conv={}", conversation_id)
                     else:
                         logger.warning(
-                            '[DB SYNC] Large image processing failed for conv={}: {}',
-                            conversation_id, error_msg
+                            '[DB SYNC] Large image processing failed for conv={}',
+                            conversation_id,
                         )
                         text_parts_sync.append(f"<Image failed: {error_msg}>")
                 else:
@@ -363,8 +363,8 @@ async def _process_content_for_db_sync(
                         text_parts_sync.append(f"<Image failed validation: {mime_type if mime_type else 'unknown type'}>")
             else:
                 logger.warning(
-                    "[DB SYNC] image_url part was not a valid data URI or did not pass checks, storing as text placeholder. conv={}, url_start='{}...'",
-                    conversation_id, url_str
+                    "[DB SYNC] Unsupported image_url source, storing text placeholder. conv={}",
+                    conversation_id,
                 )
                 text_parts_sync.append(f"<Image URL (not processed): {url_str[:200]}>")
     return text_parts_sync, images_sync
@@ -436,7 +436,7 @@ def _persist_message_sync(
     """Persist a message and optional metadata synchronously."""
     message_id = db.add_message(payload)
     if tool_calls is not None or extra_metadata is not None:
-        success = db.add_message_metadata(message_id, tool_calls=tool_calls, extra=extra_metadata)
+        success = message_id is not None and db.add_message_metadata(message_id, tool_calls=tool_calls, extra=extra_metadata)
         if not success:
             raise CharactersRAGDBError(
                 f"Failed to persist metadata for message {message_id}"
@@ -539,7 +539,7 @@ async def _save_message_turn_to_db(
         elif role == "tool" and content == "" and tool_call_id_raw is not None:
             text_parts = ["[empty tool result]"]
             placeholder_reason = "empty_tool_result"
-        elif function_call_raw is not None:
+        elif function_call_raw is not None and serialized_extra is not None:
             placeholder_reason = "function_call"
             text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
         else:
@@ -701,13 +701,13 @@ async def _save_message_turn_to_db(
         error.log()
         return None
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as e_unexpected_db:
-        error = ChatModuleException(
+        unexpected_error = ChatModuleException(
             code=ChatErrorCode.INT_UNEXPECTED_ERROR,
             message="Unexpected error saving message to database",
             details={"conversation_id": conversation_id},
             cause=e_unexpected_db
         )
-        error.log(level="critical")
+        unexpected_error.log(level="critical")
         return None
 
 
@@ -813,7 +813,7 @@ async def prepare_native_history_message(
             content = _clean_character_answer(content, extra)
             character_emotes = False
         merged = merge_continued_reply({**message, "content": content}, continue_prefix)["content"]
-        if extra.get("emote_events"):
+        if extra.get("emote_events") and isinstance(content, str):
             prefix = merged[:len(merged) - len(content)]
             offset = len(strip_reasoning_blocks(prefix).encode("utf-16-le", errors="surrogatepass")) // 2
             for event in extra["emote_events"]:
@@ -868,7 +868,7 @@ async def prepare_native_history_message(
             "tool_calls": message.get("tool_calls"), "extra_metadata": extra}
 
 
-async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
+async def save_first_non_stream_reply(cst: NonStreamCall) -> None:
     """Validate a structured reply, then save the first reply or defer it."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _build_assistant_message_payload,
@@ -880,9 +880,9 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
         validate_structured_response,
     )
 
-    cst.assistant_message_id: str | None = None
-    cst.tool_execution_payload: list[dict[str, Any]] | None = None
-    cst.tool_auto_continue_meta: dict[str, bool] | None = None
+    cst.assistant_message_id = None
+    cst.tool_execution_payload = None
+    cst.tool_auto_continue_meta = None
     cst.defer_structured_persistence = bool(
         cst.structured_request_context is not None
         and should_run_legacy_tool_autoexec(cst.cleaned_args)
@@ -943,7 +943,7 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
         )
 
 
-async def flush_deferred_non_stream_persistence(cst: "NonStreamCall") -> None:
+async def flush_deferred_non_stream_persistence(cst: NonStreamCall) -> None:
     """Validate the tail reply and flush the deferred persistence."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _emit_chat_run_first_completion_metric,

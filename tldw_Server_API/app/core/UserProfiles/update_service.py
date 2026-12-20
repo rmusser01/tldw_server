@@ -315,7 +315,7 @@ class UserProfileUpdateService:
                     result.skipped.append({"key": key, "message": prepare_error})
                     continue
                 prepared = prepared_memberships.get(update_index)
-                if prepared is None:
+                if prepared is None or membership_context is None:
                     result.skipped.append({"key": key, "message": "unsupported_key"})
                     continue
                 outcome = None if dry_run else membership_results[update_index]
@@ -528,7 +528,7 @@ class UserProfileUpdateService:
                 if "org_id" not in value or "role" not in value:
                     raise ValueError("invalid_membership_payload")
                 try:
-                    org_id_override = int(value.get("org_id"))
+                    org_id_override = int(value["org_id"])
                 except (TypeError, ValueError) as exc:
                     raise ValueError("invalid_org_id") from exc
                 role_value = value.get("role")
@@ -565,7 +565,7 @@ class UserProfileUpdateService:
                 if "team_id" not in value or "role" not in value:
                     raise ValueError("invalid_membership_payload")
                 try:
-                    team_id_override = int(value.get("team_id"))
+                    team_id_override = int(value["team_id"])
                 except (TypeError, ValueError) as exc:
                     raise ValueError("invalid_team_id") from exc
                 role_value = value.get("role")
@@ -865,9 +865,13 @@ def _record_membership_entry(
     else:
         if outcome is None and mutation.kind is MembershipMutationKind.ADD and previous is not None:
             role = previous
+        if role is None:
+            raise ValueError("membership_role_missing")
         roles[mutation.scope_id] = role
 
     scope_key = "org_id" if is_org else "team_id"
+    before: dict[str, bool | str | None] | str | None
+    after: dict[str, int | str | None]
     if key == "memberships.teams.member":
         before = {"member": previous is not None, "role": previous}
         after = {scope_key: mutation.scope_id, "action": mutation.kind.value}
