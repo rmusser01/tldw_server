@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from apscheduler.events import EVENT_JOB_EXECUTED
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -21,6 +22,72 @@ def queue_url(request, tmp_path):
     return f"sqlite:///{tmp_path}/queue.db"
 
 
+@pytest.fixture
+def sqlite_schedule_store(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+    from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_DATABASE_URL", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedules.db"))
+    # The regular SQLite factory shares pools for the same path.
+    observer = WorkflowsSchedulerDB(backend=SQLiteBackend(WorkflowsSchedulerDB.resolve_config()))
+    try:
+        yield observer
+    finally:
+        observer.backend.get_pool().close_all()
+
+
+@pytest.fixture
+def schedule_store(queue_url, request, monkeypatch):
+    """Observe committed cursor updates from a handle independent of the dispatchers."""
+    from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
+
+    if not queue_url.startswith("postgres"):
+        yield request.getfixturevalue("sqlite_schedule_store")
+        return
+
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", queue_url)
+    observer = WorkflowsSchedulerDB()
+    try:
+        yield observer
+    finally:
+        observer.backend.get_pool().close_all()
+
+
+@pytest_asyncio.fixture
+async def dispatch_owners(tmp_path, monkeypatch):
+    """Use the real blocked-account snapshot. Park workers before they consume the asserted tasks."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.Scheduler.core.worker_pool import Worker
+    from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+
+    settings = get_settings().model_copy(
+        update={"AUTH_MODE": "multi_user", "DATABASE_URL": f"sqlite:///{tmp_path / 'owners.db'}"}
+    )
+    pool = DatabasePool(settings)
+    try:
+        await pool.initialize()
+        for owner in (1, 3, 47, 48, 94):
+            await create_authnz_test_user(
+                pool, user_id=owner, username=f"owner{owner}", email=f"owner{owner}@example.test", is_active=owner != 94
+            )
+    finally:
+        await pool.close()
+
+    async def wait_for_shutdown(worker):
+        await worker._stop_event.wait()
+
+    monkeypatch.setattr(Worker, "_run", wait_for_shutdown)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setattr(recurring.blocked_owners, "get_settings", lambda: settings)
+    monkeypatch.setattr(recurring.blocked_owners, "_state", recurring.blocked_owners._State())
+    assert await recurring.blocked_owners.owner_blocked_async(94)
+    assert not await recurring.blocked_owners.owner_blocked_async(47)
+
+
+@pytest.mark.usefixtures("dispatch_owners")
 @pytest.mark.parametrize("kind,queue", [("workflow", "workflows"), ("watchlist", "watchlists"), ("acp", "acp")])
 async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
     tmp_path,
@@ -28,9 +95,8 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
     queue_url,
     kind,
     queue,
+    sqlite_schedule_store,
 ):
-    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedules.db"))
-    monkeypatch.setattr(recurring.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
     tenant = "tenant-work"
     slot = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)
     services = [recurring._WFRecurringScheduler() for _ in range(2)]
@@ -42,7 +108,6 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
             cores.append(core)
             service._core_scheduler = core
             monkeypatch.setattr(service, "_may_submit_cron", AsyncMock(return_value=True))
-        monkeypatch.setattr(recurring, "ensure_schedule_queue_worker", AsyncMock())
         sid = services[0].create(
             tenant_id=tenant,
             user_id="47",
@@ -68,6 +133,8 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
         task_id = stored[0]["id"]
         task = await cores[1].backend.get_task(task_id)
         assert task.queue_name == queue
+        if kind != "acp":
+            assert all(core.worker_pool.get_status()["workers_by_queue"][queue] == 1 for core in cores)
         assert task.metadata["tenant_id"] == tenant and task.metadata["user_id"] == "47"
         assert task.payload["tenant_id"] == tenant and str(task.payload["user_id"]) == "47"
         assert task.metadata["scheduled_for"] == slot.isoformat()
@@ -86,6 +153,10 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
             db.update_schedule(sid, changes)
             await fire(services[1], slot)
             assert await cores[0].backend.fetchval("SELECT COUNT(*) FROM tasks") == count
+        db.update_schedule(sid, {"user_id": "94"})
+        await fire(services[1], slot + timedelta(hours=2))
+        assert sqlite_schedule_store.get_schedule(sid).last_status == "skipped_owner_blocked"
+        assert await cores[0].backend.fetchval("SELECT COUNT(*) FROM tasks") == 6
     finally:
         for core in cores:
             await core.stop()
@@ -107,16 +178,10 @@ def freeze_timer(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["before_commit", "lost_reply"])
-async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch, queue_url, failure):
+@pytest.mark.usefixtures("dispatch_owners")
+async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch, queue_url, schedule_store, failure):
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
 
-    if queue_url.startswith("postgres"):
-        monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", queue_url)
-    else:
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedules.db"))
-    monkeypatch.setattr(recurring.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
-    monkeypatch.setattr(recurring, "ensure_schedule_queue_worker", AsyncMock())
     first, replacement = (recurring._WFRecurringScheduler() for _ in range(2))
     cores = []
     now = freeze_timer(monkeypatch)
@@ -142,7 +207,7 @@ async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch,
             await core.start()
             cores.append(core)
             service._core_scheduler = core
-            monkeypatch.setattr(service, "_may_submit_cron", AsyncMock(return_value=True))
+            assert await core.leader_election.acquire_leadership(recurring._CRON_LEASE)
             service._cron_executor = RecurringCronExecutor(service._confirm_cron_batch)
             service._aps = AsyncIOScheduler(timezone="UTC", executors={"default": service._cron_executor})
             service._aps.start(paused=True)
@@ -161,8 +226,10 @@ async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch,
             service._aps.resume()
             await asyncio.wait_for(event.wait(), 5)
             service._aps.pause()
+            assert await core.leader_election.release_leadership(recurring._CRON_LEASE)
             service._aps.shutdown(wait=False)
             await asyncio.sleep(0)
+            assert schedule_store.get_schedule(sid).dispatch_cursor == service.get(sid).dispatch_cursor
             if index == 0:
                 assert service.get(sid).dispatch_cursor == due.isoformat()
                 assert await core.backend.fetchval("SELECT COUNT(*) FROM tasks") == (
@@ -223,22 +290,14 @@ async def test_receipt_rolls_back_when_task_insert_fails(tmp_path, queue_url):
         await core.stop()
 
 
-async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tmp_path, monkeypatch, queue_url):
+@pytest.mark.usefixtures("dispatch_owners")
+async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tmp_path, monkeypatch, queue_url, schedule_store):
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
 
     now = freeze_timer(monkeypatch)
-    if queue_url.startswith("postgres"):
-        monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", queue_url)
-    else:
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedule.db"))
-    monkeypatch.setattr(recurring.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
-    monkeypatch.setattr(recurring, "ensure_schedule_queue_worker", AsyncMock())
     service = recurring._WFRecurringScheduler()
     core = Scheduler(SchedulerConfig(database_url=queue_url, base_path=tmp_path, min_workers=0))
-    await core.start()
     service._core_scheduler = core
-    monkeypatch.setattr(service, "_may_submit_cron", AsyncMock(return_value=True))
     sid = service.create(
         tenant_id="a",
         user_id="3",
@@ -255,6 +314,7 @@ async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tm
     )
     due = now - timedelta(days=400)
     db = service._get_db(3)
+    assert db.backend is not schedule_store.backend
     assert db.advance_dispatch_cursor(service.get(sid), None, due.isoformat())
     db.confirm_dispatch_batch(
         service.get(sid), (due + timedelta(hours=1)).isoformat(), (due + timedelta(hours=2)).isoformat()
@@ -262,10 +322,12 @@ async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tm
     assert db.dispatch_already_confirmed(service.get(sid), (due + timedelta(hours=1)).isoformat())
     service._cron_executor = RecurringCronExecutor(service._confirm_cron_batch)
     service._aps = AsyncIOScheduler(timezone="UTC", executors={"default": service._cron_executor})
-    service._aps.start(paused=True)
     delivered = asyncio.Event()
     service._aps.add_listener(lambda _event: delivered.set(), EVENT_JOB_EXECUTED)
+    await core.start()
     try:
+        service._aps.start(paused=True)
+        assert await core.leader_election.acquire_leadership(recurring._CRON_LEASE)
         service._add_job(service.get(sid), 3)
         assert service._aps.get_job(sid).next_run_time > now - timedelta(seconds=250)
         with db.backend.transaction() as conn:
@@ -277,22 +339,17 @@ async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tm
         assert len(rows) == 1
         task = await core.backend.get_task(rows[0]["id"])
         assert task.metadata["scheduled_for"] == now.replace(second=0).isoformat()
+        assert schedule_store.get_schedule(sid).dispatch_cursor == service.get(sid).dispatch_cursor
         assert service.get(sid).dispatch_cursor == (now.replace(second=0) + timedelta(minutes=1)).isoformat()
     finally:
-        service._aps.shutdown(wait=False)
+        if service._aps.running:
+            service._aps.shutdown(wait=False)
         await core.stop()
 
 
-async def test_cron_lease_handoff_after_positive_preflight_admits_once(tmp_path, monkeypatch, queue_url):
+@pytest.mark.usefixtures("dispatch_owners")
+async def test_cron_lease_handoff_after_positive_preflight_admits_once(tmp_path, monkeypatch, queue_url, schedule_store):
     """An old dispatcher can reach enqueue after the new leader regenerated its timer."""
-    if queue_url.startswith("postgres"):
-        monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", queue_url)
-    else:
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedule.db"))
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
-    monkeypatch.setattr(recurring.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
-    monkeypatch.setattr(recurring, "ensure_schedule_queue_worker", AsyncMock())
     now = freeze_timer(monkeypatch)
     due = now.replace(second=0)
     first, second = (recurring._WFRecurringScheduler() for _ in range(2))
@@ -339,6 +396,7 @@ async def test_cron_lease_handoff_after_positive_preflight_admits_once(tmp_path,
         leader_index = claimed[0]
         owner = next(service for service in (first, second) if service._core_scheduler is cores[leader_index])
         follower = second if owner is first else first
+        assert schedule_store.get_schedule(sid).dispatch_cursor == due.isoformat()
         assert await owner._core_scheduler.leader_election.release_leadership(recurring._CRON_LEASE)
         assert await follower._refresh_cron_owner()
         await asyncio.wait_for(submitted[1 - leader_index].wait(), 5)
@@ -388,16 +446,11 @@ async def test_watchlist_jitter_change_restores_same_nominal_slot(tmp_path, monk
 
 
 @pytest.mark.parametrize("mode", ["skip", "queue"])
-async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypatch, queue_url, mode):
+async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypatch, queue_url, schedule_store, mode):
     from apscheduler.events import EVENT_JOB_MAX_INSTANCES
 
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
 
-    if queue_url.startswith("postgres"):
-        monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", queue_url)
-    else:
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedules.db"))
     service = recurring._WFRecurringScheduler()
     first = freeze_timer(monkeypatch).replace(second=0)
     second = first + timedelta(minutes=1)
@@ -419,6 +472,7 @@ async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypa
     )
     db = service._get_db(47)
     assert db.advance_dispatch_cursor(db.get_schedule(sid), None, first.isoformat())
+    assert schedule_store.get_schedule(sid).dispatch_cursor == first.isoformat()
     entered = asyncio.Event()
     resume = asyncio.Event()
     submitted = []
@@ -460,13 +514,15 @@ async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypa
         resume.set()
         assert await asyncio.wait_for(completed.get(), 3) == EVENT_JOB_EXECUTED
         assert db.get_schedule(sid).dispatch_cursor == third.isoformat()
+        assert schedule_store.get_schedule(sid).dispatch_cursor == third.isoformat()
         assert submitted == [first]
     finally:
         resume.set()
         service._aps.shutdown(wait=False)
 
 
-async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, monkeypatch):
+@pytest.mark.usefixtures("dispatch_owners")
+async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, monkeypatch, sqlite_schedule_store):
     from types import SimpleNamespace
 
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
@@ -474,14 +530,16 @@ async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, 
     now = freeze_timer(monkeypatch)
     last = now.replace(second=0)
     first = last - timedelta(minutes=1)
-    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedule.db"))
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
-    monkeypatch.setattr(recurring.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
-    monkeypatch.setattr(recurring, "ensure_schedule_queue_worker", AsyncMock())
-    presence = AsyncMock(side_effect=[[], [1], [1], [1]])
-    monkeypatch.setattr(
-        recurring, "get_session_manager", AsyncMock(return_value=SimpleNamespace(get_active_sessions=presence))
-    )
+    presence_checks = []
+
+    async def presence(owner, *, strict):
+        presence_checks.append((owner, strict))
+        return [] if len(presence_checks) == 1 else [1]
+
+    async def sessions():
+        return SimpleNamespace(get_active_sessions=presence)
+
+    monkeypatch.setattr(recurring, "get_session_manager", sessions)
     svc = recurring._WFRecurringScheduler()
     sid = svc.create(
         tenant_id="a",
@@ -500,10 +558,7 @@ async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, 
     db = svc._get_db(1)
     assert db.advance_dispatch_cursor(svc.get(sid), None, first.isoformat())
     core = Scheduler(SchedulerConfig(database_url=f"sqlite:///{tmp_path}/tasks.db", base_path=tmp_path, min_workers=0))
-    await core.start()
     svc._core_scheduler = core
-    monkeypatch.setattr(svc, "_may_submit_cron", AsyncMock(return_value=True))
-    admit = core.backend.enqueue_occurrence
     calls = 0
 
     async def fail_once(task, key):
@@ -513,27 +568,32 @@ async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, 
             raise RuntimeError("Temporary queue failure")
         return await admit(task, key)
 
-    monkeypatch.setattr(core.backend, "enqueue_occurrence", fail_once)
     svc._cron_executor = RecurringCronExecutor(svc._confirm_cron_batch)
     svc._aps = AsyncIOScheduler(timezone="UTC", executors={"default": svc._cron_executor})
-    svc._aps.start(paused=True)
     done = asyncio.Event()
     svc._aps.add_listener(lambda _event: done.set(), EVENT_JOB_EXECUTED)
+    await core.start()
     try:
+        admit = core.backend.enqueue_occurrence
+        monkeypatch.setattr(core.backend, "enqueue_occurrence", fail_once)
+        svc._aps.start(paused=True)
+        assert await core.leader_election.acquire_leadership(recurring._CRON_LEASE)
         svc._add_job(svc.get(sid), 1)
         svc._aps.resume()
         await asyncio.wait_for(done.wait(), 3)
-        assert db.get_schedule(sid).dispatch_cursor == last.isoformat()
+        assert sqlite_schedule_store.get_schedule(sid).dispatch_cursor == last.isoformat()
         done.clear()
         await svc._rescan_once()
         await asyncio.wait_for(done.wait(), 3)
+        assert presence_checks == [(1, True)] * 3
         ids = await core.backend.fetch("SELECT id FROM tasks")
         assert len(ids) == 1
         task = await core.backend.get_task(ids[0]["id"])
         assert task.metadata["scheduled_for"] == last.isoformat()
         assert db.get_schedule(sid).dispatch_cursor == (last + timedelta(minutes=1)).isoformat()
     finally:
-        svc._aps.shutdown(wait=False)
+        if svc._aps.running:
+            svc._aps.shutdown(wait=False)
         await core.stop()
 
 
