@@ -191,6 +191,13 @@ describe("NotesListPanel AX-03 keyboard access", () => {
     }
   })
 
+  it("offers neither a button nor a shortcut for an unsafe legacy title", () => {
+    const notes = [{ ...makeNotes(1)[0], title: "one]] and [[two" }]
+    renderPanel({ notes, total: 1 })
+    expect(screen.queryByRole("button", { name: /Copy note link/ })).toBeNull()
+    expect(screen.getByTestId("notes-open-button-n1")).not.toHaveAttribute("aria-keyshortcuts")
+  })
+
   it("omits copy actions in Trash", () => {
     renderPanel({ listMode: "trash" })
     expect(screen.queryByRole("button", { name: /Copy note link/ })).toBeNull()
