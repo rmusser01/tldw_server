@@ -1335,7 +1335,10 @@ it("TASK-13389 temporary read of a missing saved chat reports failure instead of
   })
   await act(async () => { await vi.advanceTimersByTimeAsync(300) })
   expect(mocks.store.setServerChatLoadState).toHaveBeenLastCalledWith("failed")
-  expect(mocks.store.setServerChatLoadError).toHaveBeenLastCalledWith("server_chat_not_found")
+  expect(mocks.store.setServerChatLoadError).toHaveBeenLastCalledWith(
+    "server_chat_not_found",
+    "common:requestError.checkChatAvailability"
+  )
   expect(mocks.ensureLocalProfileId).not.toHaveBeenCalled()
   mounted.unmount()
   vi.useRealTimers()

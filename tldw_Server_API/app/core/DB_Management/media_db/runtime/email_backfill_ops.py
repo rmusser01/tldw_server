@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -80,12 +81,21 @@ def _backfill_graph(self: Any, row: dict[str, Any], media_id: int, resolved_tena
     )
 
 
+@dataclass(frozen=True)
+class LegacyEmailTarget:
+    """Restrict the runner to one owner, with a verified fallback for unscoped Media."""
+
+    tenant_id: str
+    fallback: str | None
+
+
 def run_email_legacy_backfill_batch(
     self,
     *,
     batch_size: int = 500,
     tenant_id: str | None = None,
     backfill_key: str = "legacy_media_email",
+    target: LegacyEmailTarget | None = None,
 ) -> dict[str, Any]:
     """
     Backfill one batch of legacy email Media rows into normalized email tables.
@@ -107,6 +117,9 @@ def run_email_legacy_backfill_batch(
 
     resolved_tenant = self._resolve_email_tenant_id(tenant_id)
     resolved_key = self._normalize_email_backfill_key(backfill_key)
+    if target and target.tenant_id != resolved_tenant:
+        raise InputError("Backfill target must match its checkpoint owner.")
+    scope_params = (int(target is None), target.fallback if target else None, resolved_tenant)
 
     scanned = ingested = skipped = failed = 0
     cursor_start = 0
@@ -141,10 +154,12 @@ def run_email_legacy_backfill_batch(
                     "WHERE m.deleted = 0 "
                     "AND m.system_operation_id IS NULL "
                     "AND lower(COALESCE(m.type, '')) = 'email' "
+                    "AND (? = 1 OR CASE WHEN m.org_id IS NOT NULL THEN 'org:' || m.org_id "
+                    "WHEN m.owner_user_id IS NOT NULL THEN 'user:' || m.owner_user_id ELSE ? END = ?) "
                     "AND m.id > ? "
                     "ORDER BY m.id ASC LIMIT 1"
                 ),
-                (cursor_end,),
+                (*scope_params, cursor_end),
             )
             if row:
                 cursor_end = int(row["id"])
@@ -189,9 +204,12 @@ def run_email_legacy_backfill_batch(
                     conn,
                     (
                         "SELECT id FROM Media WHERE deleted = 0 AND system_operation_id IS NULL "
-                        "AND lower(COALESCE(type, '')) = 'email' AND id > ? LIMIT 1"
+                        "AND lower(COALESCE(type, '')) = 'email' "
+                        "AND (? = 1 OR CASE WHEN org_id IS NOT NULL THEN 'org:' || org_id "
+                        "WHEN owner_user_id IS NOT NULL THEN 'user:' || owner_user_id ELSE ? END = ?) "
+                        "AND id > ? LIMIT 1"
                     ),
-                    (cursor_end,),
+                    (*scope_params, cursor_end),
                 )
             )
             if not has_more:
@@ -238,6 +256,7 @@ def run_email_legacy_backfill_worker(
     batch_size: int = 500,
     tenant_id: str | None = None,
     backfill_key: str = "legacy_media_email",
+    target: LegacyEmailTarget | None = None,
     max_batches: int | None = None,
 ) -> dict[str, Any]:
     """
@@ -276,6 +295,7 @@ def run_email_legacy_backfill_worker(
             batch_size=batch_size,
             tenant_id=resolved_tenant,
             backfill_key=resolved_key,
+            **({"target": target} if target is not None else {}),
         )
         last_batch = batch_result
         batches_run += 1
@@ -317,6 +337,7 @@ def run_email_legacy_backfill_worker(
 
 
 __all__ = [
+    "LegacyEmailTarget",
     "run_email_legacy_backfill_batch",
     "run_email_legacy_backfill_worker",
 ]

@@ -139,7 +139,7 @@ class AgentLessonsService:
         clean_idem = str(idempotency_key or "").strip() or None
         if proposal["status"] == "applied":
             if clean_idem and proposal.get("idempotency_key") == clean_idem:
-                note = chacha_db.get_note_by_id(proposal["committed_note_id"]) if proposal.get("committed_note_id") else None
+                note = chacha_db.note_store.get_note_by_id(proposal["committed_note_id"]) if proposal.get("committed_note_id") else None
                 return {
                     "proposal_id": proposal_id,
                     "status": "applied",
@@ -169,7 +169,7 @@ class AgentLessonsService:
         )
 
         if target_note_id:
-            existing_note = chacha_db.get_note_by_id(target_note_id)
+            existing_note = chacha_db.note_store.get_note_by_id(target_note_id)
             if existing_note is None:
                 raise AgentLessonError("target_note_not_found", f"Target note '{target_note_id}' not found", status_code=404)
             live_version = int(existing_note.get("version") or 1)
@@ -179,7 +179,7 @@ class AgentLessonsService:
                     f"Target note '{target_note_id}' version changed since preview (expected {resolved_expected_version}, live {live_version}).",
                     status_code=409,
                 )
-            updated_ok = chacha_db.update_note(
+            updated_ok = chacha_db.note_store.update_note(
                 target_note_id,
                 {"title": proposal["title"], "content": proposal["markdown"]},
                 expected_version=int(resolved_expected_version),
@@ -192,7 +192,7 @@ class AgentLessonsService:
                 )
             committed_note_id = str(target_note_id)
         else:
-            created_id = chacha_db.add_note(
+            created_id = chacha_db.note_store.add_note(
                 title=proposal["title"],
                 content=proposal["markdown"],
             )
@@ -210,7 +210,7 @@ class AgentLessonsService:
             (clean_idem, committed_note_id, _now_iso(), proposal_id, self._user_id),
         )
         conn.commit()
-        final_note = chacha_db.get_note_by_id(committed_note_id)
+        final_note = chacha_db.note_store.get_note_by_id(committed_note_id)
         return {
             "proposal_id": proposal_id,
             "status": "applied",
