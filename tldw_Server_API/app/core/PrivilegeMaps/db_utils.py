@@ -100,3 +100,17 @@ async def execute_transaction_sql(
         query = _question_marks_to_dollar_params(query, len(param_tuple))
         return await conn.execute(query, *param_tuple)
     return await conn.execute(query, param_tuple)
+
+
+async def execute_transaction_many(
+    pool: Any,
+    conn: Any,
+    query: str,
+    rows: Sequence[Sequence[Any]],
+) -> None:
+    """Submit a batch on the current transaction using the driver's placeholders."""
+    if not rows:
+        return
+    if _uses_postgres(pool):
+        query = _question_marks_to_dollar_params(query, len(rows[0]))
+    await conn.executemany(query, rows)

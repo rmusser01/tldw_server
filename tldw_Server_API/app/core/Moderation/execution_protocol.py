@@ -11,6 +11,7 @@ import math
 import struct
 from collections.abc import Sequence
 from dataclasses import asdict, fields, replace
+from typing import NoReturn
 
 from tldw_Server_API.app.core.exception_types import MODERATION_EXECUTION_REASONS, ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.execution_models import (
@@ -35,7 +36,7 @@ _LIMIT_FIELDS = {item.name for item in fields(EvaluationLimits)}
 _BOUND_FIELDS = {item.name for item in fields(ExecutionBounds)}
 
 
-def _invalid() -> None:
+def _invalid() -> NoReturn:
     raise ModerationExecutionError("invalid_response")
 
 
@@ -100,7 +101,10 @@ def _unframe(frame: bytes, cap: int) -> dict:
         _invalid()
     _size(len(frame) > cap)
     try:
-        return json.loads(frame[4:].decode("utf-8"), object_pairs_hook=_pairs, parse_constant=lambda _value: _invalid())
+        payload = json.loads(frame[4:].decode("utf-8"), object_pairs_hook=_pairs, parse_constant=lambda _value: _invalid())
+        if type(payload) is not dict:
+            _invalid()
+        return payload
     except (ValueError, UnicodeError, RecursionError):
         raise ModerationExecutionError("invalid_response") from None
 
@@ -211,7 +215,7 @@ def snapshot_request(
     rules = []
     for rule in policy.block_patterns or []:
         structured = isinstance(rule, PatternRule)
-        regex = rule.regex if structured else rule
+        regex = rule.regex if isinstance(rule, PatternRule) else rule
         item = {"kind": "rule" if structured else "raw", "pattern": regex.pattern, "flags": int(regex.flags)}
         if structured:
             item.update(
@@ -305,7 +309,7 @@ def _span(value: object, request: WorkerRequest) -> tuple[int, int] | None:
         _invalid()
     _integer(value[0], 0, len(request.text))
     _integer(value[1], value[0], len(request.text))
-    return tuple(value)
+    return value[0], value[1]
 
 
 def _count(value: object, request: WorkerRequest) -> None:
