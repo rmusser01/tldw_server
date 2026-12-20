@@ -19,15 +19,37 @@ pytestmark = pytest.mark.integration
 
 
 def command_env(directory, overrides=None):
-    return {
+    env = {
         "PATH": os.defpath,
         "PYTHONPATH": os.pathsep.join([str(REPO), *filter(None, sys.path)]),
         "PYTHONDONTWRITEBYTECODE": "1",
         "TLDW_ENV_FILE": str(directory / ".env"),
         "TLDW_ENV_FILE_EXCLUSIVE": "true",
         "TLDW_CONFIG_FILE": str(directory / "config.txt"),
-        **(overrides or {}),
     }
+    # Windows needs SystemRoot to initialize Winsock when asyncio imports _overlapped.
+    system_root = os.environ.get("SystemRoot")
+    if system_root and Path(system_root).is_dir():
+        env["SystemRoot"] = system_root
+    env.update(overrides or {})
+    return env
+
+
+@pytest.mark.parametrize("root_kind", ["directory", "missing", "file"])
+def test_cli_env_preserves_only_valid_system_root(tmp_path, monkeypatch, root_kind):
+    root = tmp_path / "Windows"
+    if root_kind == "directory":
+        root.mkdir()
+    elif root_kind == "file":
+        root.touch()
+    monkeypatch.setenv("SystemRoot", str(root))
+    monkeypatch.setenv("OPENAI_API_KEY", "parent-only-sentinel")
+
+    env = command_env(tmp_path, {"AUTH_MODE": "single_user"})
+
+    assert env.get("SystemRoot") == (str(root) if root_kind == "directory" else None)
+    assert "OPENAI_API_KEY" not in env
+    assert env["AUTH_MODE"] == "single_user"
 
 
 def run_python(directory, args, *, stdin="", overrides=None):
