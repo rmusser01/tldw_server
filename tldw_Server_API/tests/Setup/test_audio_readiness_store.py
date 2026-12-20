@@ -210,19 +210,19 @@ def test_resolve_readiness_file_candidate_failure_log_is_sanitized(tmp_path, mon
     readiness_path = tmp_path / "private" / "setup_audio_readiness.json"
     logger = _CapturingLogger()
 
-    def _raise_write_text(self, *_args, **_kwargs):
-        raise OSError(f"write denied at {readiness_path}")
+    def _raise_write_probe(directory):
+        raise OSError(f"write denied at {directory}")
 
     monkeypatch.setattr(audio_readiness_store, "logger", logger)
     monkeypatch.setattr(audio_readiness_store, "_candidate_readiness_files", lambda: [readiness_path])
-    monkeypatch.setattr(audio_readiness_store.Path, "write_text", _raise_write_text)
+    monkeypatch.setattr(audio_readiness_store, "probe_state_directory", _raise_write_probe)
 
     assert audio_readiness_store._resolve_readiness_file() is None
 
     logs = _joined_logs(logger)
     assert "Audio readiness path" not in logs
     assert "Audio readiness candidate path not writable" in logs
-    assert str(readiness_path) not in logs
+    assert str(readiness_path.parent) not in logs
     assert "write denied" not in logs
     assert "exc_info" not in logs
 

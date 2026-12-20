@@ -624,7 +624,7 @@ const PlaygroundContent = () => {
     serverChatAssistantKind,
     serverChatTitle,
     serverChatLoadState,
-    serverChatLoadError,
+    serverChatLoadRecovery,
     serverChatState,
     serverChatTopic,
     serverChatSource,
@@ -722,16 +722,20 @@ const PlaygroundContent = () => {
     scopedSettingsByModelKey,
     globalSettings,
     chatLevelKeys,
+    pendingChatPrompt,
     setChatLevelKeys,
   } = useStoreChatModelSettings();
+  // The same mount can replay layout effects under Strict Mode.
+  const initialChatPrompt = React.useRef(pendingChatPrompt);
   // Claim ownership before any shared prompt persistence effect can hydrate.
   React.useLayoutEffect(() => {
     // In /chat, Instructions and Style belong to the chat; the side panel keeps them per model.
-    setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS);
+    setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS, initialChatPrompt.current);
+    queueMicrotask(() => { initialChatPrompt.current = undefined; });
     return () => setChatLevelKeys([]);
   }, [setChatLevelKeys]);
   // The one owner of each chat's web search, model tools, instructions and style.
-  useChatToolState();
+  const chatToolReadFailed = useChatToolState();
   const [selectedSystemPromptRecord, setSelectedSystemPromptRecord] =
     React.useState<{ id?: string; title?: string; name?: string } | null>(null);
   const [selectedSystemPromptStatus, setSelectedSystemPromptStatus] =
@@ -3055,7 +3059,7 @@ const PlaygroundContent = () => {
     historyId,
     serverChatTitle,
     serverChatLoadState,
-    serverChatLoadError,
+    serverChatLoadRecovery,
     serverChatState,
     serverChatTopic,
     serverChatSource,
@@ -4793,6 +4797,13 @@ const PlaygroundContent = () => {
                 ref={composerDockScrollRef}
                 className="min-h-0 overflow-y-auto overscroll-contain"
               >
+                {chatToolReadFailed && (
+                  <div role="alert" className="px-4 py-2 text-sm text-text">
+                    {t("playground:chatToolsReadFailed", {
+                      defaultValue: "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
+                    })}
+                  </div>
+                )}
                 <PlaygroundForm
                   connectionSetupInTimeline={showStarterDeck && !characterWorkflowActive}
                   onCharacterRouteApplyReady={onCharacterRouteApplyReady}
