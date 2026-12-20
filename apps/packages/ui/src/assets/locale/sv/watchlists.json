@@ -878,6 +878,19 @@
       "help": "Välj flöden, ett schema och ett format för att få din första briefing."
     },
     "nextRunReaderTime": "{{time}} din tid",
+    "operation": {
+      "repeatStage": "Begär det här steget igen?",
+      "checkStage": "Kontrollera körning nr {{id}} under Aktivitet innan du upprepar steget.",
+      "retryAgain": "Begär igen",
+      "repeatRun": "Starta en ny körning?",
+      "repeatWarning": "Den tidigare begäran kan redan ha utförts. En ny körning kan leda till dubbla rapporter eller leveranser.",
+      "runAgain": "Kör igen",
+      "unknown": "Begäran om körning har inte bekräftats. Kontrollera Aktivitet innan du försöker igen.",
+      "regenerate": "Ny ljudgenerering begärd · Körning nr {{id}}",
+      "retry": "Nytt försök begärt · {{stage}} · Körning nr {{id}}",
+      "run": "Körning nr {{id}} · {{status}}",
+      "accepted": "Godkänd"
+    },
     "runNow": {
       "confirmTitle": "Köra och leverera den här briefingen?",
       "confirmBody": "Den här körningen skickas också till:",
@@ -1100,6 +1113,10 @@
     "saveRule": "Spara regel",
     "emptyRules": "Inga aviseringsregler för innehåll ännu.",
     "emptyInbox": "Inga innehållsaviseringar matchar de här filtren.",
+    "showAllAlerts": "Visa alla aviseringar",
+    "noRecordedAlerts": "Inga aviseringar har registrerats för den här bevakningslistan.",
+    "finishDraft": "Slutför eller avbryt den aktuella regeln innan du skapar en ny från en uppdatering.",
+    "historyUnavailable": "Utvärderingshistoriken är inte tillgänglig. Se de senaste flödeskörningarna under Aktivitet eller granska reglerna och filtren.",
     "disabled": "Inaktiverad",
     "enabledTooltip": "Aktivera eller pausa den här aviseringsregeln",
     "sourceLink": "Källa",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "Kontrollerar det ursprungliga underlaget…",
     "missingOriginals": "Det ursprungliga underlaget är inte tillgängligt. Välj uppdateringar igen för att skapa en ny rapport.",
     "reselect": "Välj uppdateringar",
+    "untitledReplacement": "Rapport utan titel",
+    "replacementHelp": "Ursprungliga indata för ”{{title}}” är inte tillgängliga. Välj uppdateringar till en ny rapport.",
+    "cancelReplacement": "Avbryt ersättning",
+    "createReplacement": "Ny rapport från {{count}} objekt",
     "sameInputs": "{{count}} ursprungliga uppdateringar · Inget tillagt eller borttaget · {{format}} · Mallversion {{version}}",
     "latest": "senaste/standard"
   },

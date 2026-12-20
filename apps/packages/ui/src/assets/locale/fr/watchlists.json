@@ -881,6 +881,19 @@
       "help": "Choisissez des flux, un horaire et un format pour obtenir votre premier briefing."
     },
     "nextRunReaderTime": "{{time}} à votre heure locale",
+    "operation": {
+      "repeatStage": "Redemander cette étape ?",
+      "checkStage": "Consultez l’exécution n° {{id}} dans Activité avant de répéter cette étape.",
+      "retryAgain": "Redemander",
+      "repeatRun": "Lancer une autre exécution ?",
+      "repeatWarning": "La demande précédente a peut-être déjà été exécutée. Une nouvelle exécution risque de produire des rapports ou des envois en double.",
+      "runAgain": "Relancer",
+      "unknown": "Demande d’exécution non confirmée. Consultez Activité avant de réessayer.",
+      "regenerate": "Régénération audio demandée · Exécution n° {{id}}",
+      "retry": "Nouvelle tentative demandée · {{stage}} · Exécution n° {{id}}",
+      "run": "Exécution n° {{id}} · {{status}}",
+      "accepted": "Demande acceptée"
+    },
     "runNow": {
       "confirmTitle": "Exécuter et livrer ce briefing ?",
       "confirmBody": "Cette exécution sera aussi envoyée à :",
@@ -1103,6 +1116,10 @@
     "saveRule": "Enregistrer la règle",
     "emptyRules": "Aucune règle d’alerte de contenu pour l’instant.",
     "emptyInbox": "Aucune alerte de contenu ne correspond à ces filtres.",
+    "showAllAlerts": "Afficher toutes les alertes",
+    "noRecordedAlerts": "Aucune alerte enregistrée pour cette liste de surveillance.",
+    "finishDraft": "Terminez ou annulez la règle en cours avant d’en créer une à partir d’une mise à jour.",
+    "historyUnavailable": "Historique des évaluations indisponible. Consultez les dernières exécutions des flux dans Activité ou vérifiez vos règles et filtres.",
     "disabled": "Désactivée",
     "enabledTooltip": "Activer ou suspendre cette règle d’alerte de contenu",
     "sourceLink": "Source",
@@ -2878,6 +2895,10 @@
     "loadingOriginals": "Vérification des données initiales…",
     "missingOriginals": "Données initiales indisponibles. Sélectionnez à nouveau les nouveautés pour créer un autre rapport.",
     "reselect": "Sélectionner les nouveautés",
+    "untitledReplacement": "Rapport sans titre",
+    "replacementHelp": "Les données d’origine de « {{title}} » sont indisponibles. Sélectionnez des mises à jour pour un nouveau rapport.",
+    "cancelReplacement": "Annuler le remplacement",
+    "createReplacement": "Nouveau rapport ({{count}})",
     "sameInputs": "{{count}} nouveautés initiales · Aucun ajout ni retrait · {{format}} · Version du modèle {{version}}",
     "latest": "dernière/par défaut"
   },

@@ -878,6 +878,19 @@
       "help": "选择订阅源、计划和格式，即可获取您的第一份简报。"
     },
     "nextRunReaderTime": "您的当地时间 {{time}}",
+    "operation": {
+      "repeatStage": "再次请求此步骤？",
+      "checkStage": "重复此步骤前，请在“活动”中查看运行记录 #{{id}}。",
+      "retryAgain": "再次请求",
+      "repeatRun": "开始新的运行？",
+      "repeatWarning": "上一次请求可能已执行。再次运行可能会重复生成或发送报告。",
+      "runAgain": "再次运行",
+      "unknown": "运行请求尚未确认。重试前请先查看“活动”。",
+      "regenerate": "已请求重新生成音频 · 运行 #{{id}}",
+      "retry": "已请求重试 · {{stage}} · 运行 #{{id}}",
+      "run": "运行 #{{id}} · {{status}}",
+      "accepted": "已接受"
+    },
     "runNow": {
       "confirmTitle": "运行并投递此简报？",
       "confirmBody": "此次运行的结果还将发送到：",
@@ -1100,6 +1113,10 @@
     "saveRule": "保存规则",
     "emptyRules": "暂无内容提醒规则。",
     "emptyInbox": "没有符合这些筛选条件的内容提醒。",
+    "showAllAlerts": "显示所有提醒",
+    "noRecordedAlerts": "此监控列表暂无提醒记录。",
+    "finishDraft": "从更新创建新规则前，请先完成或取消当前规则。",
+    "historyUnavailable": "无法获取评估历史记录。请在“活动”中查看最近的订阅源运行记录，或检查规则和筛选条件。",
     "disabled": "已停用",
     "enabledTooltip": "启用或暂停此内容提醒规则",
     "sourceLink": "来源",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "正在检查原始输入…",
     "missingOriginals": "原始输入不可用。请重新选择更新以创建新报告。",
     "reselect": "选择更新",
+    "untitledReplacement": "无标题报告",
+    "replacementHelp": "无法获取“{{title}}”的原始输入。请选择要用于新报告的更新。",
+    "cancelReplacement": "取消替换",
+    "createReplacement": "用 {{count}} 项生成新报告",
     "sameInputs": "原始更新 {{count}} 条 · 无增删 · {{format}} · 模板版本 {{version}}",
     "latest": "最新/默认"
   },

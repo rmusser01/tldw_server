@@ -881,6 +881,19 @@
       "help": "Scegli feed, orario e formato per ottenere il tuo primo briefing."
     },
     "nextRunReaderTime": "{{time}} nella tua ora locale",
+    "operation": {
+      "repeatStage": "Richiedere di nuovo questo passaggio?",
+      "checkStage": "Controlla l’esecuzione n. {{id}} in Attività prima di ripetere questo passaggio.",
+      "retryAgain": "Richiedi di nuovo",
+      "repeatRun": "Avviare un’altra esecuzione?",
+      "repeatWarning": "La richiesta precedente potrebbe essere già stata eseguita. Un’altra esecuzione potrebbe duplicare i report o gli invii.",
+      "runAgain": "Esegui di nuovo",
+      "unknown": "Richiesta di esecuzione non confermata. Controlla Attività prima di riprovare.",
+      "regenerate": "Rigenerazione audio richiesta · Esecuzione n. {{id}}",
+      "retry": "Nuovo tentativo richiesto · {{stage}} · Esecuzione n. {{id}}",
+      "run": "Esecuzione n. {{id}} · {{status}}",
+      "accepted": "Richiesta accettata"
+    },
     "runNow": {
       "confirmTitle": "Eseguire e consegnare questo briefing?",
       "confirmBody": "Questa esecuzione verrà inviata anche a:",
@@ -1103,6 +1116,10 @@
     "saveRule": "Salva regola",
     "emptyRules": "Ancora nessuna regola di avviso sui contenuti.",
     "emptyInbox": "Nessun avviso sui contenuti corrisponde a questi filtri.",
+    "showAllAlerts": "Mostra tutti gli avvisi",
+    "noRecordedAlerts": "Nessun avviso registrato per questo elenco di monitoraggio.",
+    "finishDraft": "Completa o annulla la regola corrente prima di crearne una da un aggiornamento.",
+    "historyUnavailable": "Cronologia delle valutazioni non disponibile. Controlla le ultime esecuzioni dei feed in Attività oppure verifica regole e filtri.",
     "disabled": "Disattivata",
     "enabledTooltip": "Attiva o sospendi questa regola di avviso sui contenuti",
     "sourceLink": "Fonte",
@@ -2878,6 +2895,10 @@
     "loadingOriginals": "Verifica dei dati originali…",
     "missingOriginals": "Dati originali non disponibili. Seleziona di nuovo gli aggiornamenti per creare un altro rapporto.",
     "reselect": "Seleziona aggiornamenti",
+    "untitledReplacement": "Report senza titolo",
+    "replacementHelp": "I dati originali di «{{title}}» non sono disponibili. Scegli gli aggiornamenti per un nuovo report.",
+    "cancelReplacement": "Annulla sostituzione",
+    "createReplacement": "Nuovo report ({{count}})",
     "sameInputs": "{{count}} aggiornamenti originali · Nessuna aggiunta o rimozione · {{format}} · Versione del modello {{version}}",
     "latest": "più recente/predefinita"
   },

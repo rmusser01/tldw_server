@@ -878,6 +878,19 @@
       "help": "Velg feeder, tidsplan og format for å få din første orientering."
     },
     "nextRunReaderTime": "{{time}} din tid",
+    "operation": {
+      "repeatStage": "Be om dette trinnet på nytt?",
+      "checkStage": "Sjekk kjøring nr. {{id}} under Aktivitet før du gjentar dette trinnet.",
+      "retryAgain": "Be på nytt",
+      "repeatRun": "Starte en ny kjøring?",
+      "repeatWarning": "Den forrige forespørselen kan allerede være utført. En ny kjøring kan føre til dupliserte rapporter eller leveringer.",
+      "runAgain": "Kjør på nytt",
+      "unknown": "Forespørselen om kjøring er ikke bekreftet. Sjekk Aktivitet før du prøver igjen.",
+      "regenerate": "Ny lydgenerering forespurt · Kjøring nr. {{id}}",
+      "retry": "Nytt forsøk forespurt · {{stage}} · Kjøring nr. {{id}}",
+      "run": "Kjøring nr. {{id}} · {{status}}",
+      "accepted": "Godtatt"
+    },
     "runNow": {
       "confirmTitle": "Kjøre og levere denne orienteringen?",
       "confirmBody": "Denne kjøringen sendes også til:",
@@ -1100,6 +1113,10 @@
     "saveRule": "Lagre regel",
     "emptyRules": "Ingen varselregler for innhold ennå.",
     "emptyInbox": "Ingen innholdsvarsler samsvarer med disse filtrene.",
+    "showAllAlerts": "Vis alle varsler",
+    "noRecordedAlerts": "Ingen varsler registrert for denne overvåkingslisten.",
+    "finishDraft": "Fullfør eller avbryt den gjeldende regelen før du oppretter en ny fra en oppdatering.",
+    "historyUnavailable": "Evalueringshistorikken er utilgjengelig. Se de siste feedkjøringene under Aktivitet eller gå gjennom reglene og filtrene dine.",
     "disabled": "Deaktivert",
     "enabledTooltip": "Aktiver eller sett denne varselregelen på pause",
     "sourceLink": "Kilde",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "Sjekker det opprinnelige grunnlaget…",
     "missingOriginals": "Det opprinnelige grunnlaget er ikke tilgjengelig. Velg oppdateringer på nytt for å lage en ny rapport.",
     "reselect": "Velg oppdateringer",
+    "untitledReplacement": "Rapport uten tittel",
+    "replacementHelp": "De opprinnelige dataene for «{{title}}» er utilgjengelige. Velg oppdateringer til en ny rapport.",
+    "cancelReplacement": "Avbryt erstatning",
+    "createReplacement": "Ny rapport ({{count}})",
     "sameInputs": "{{count}} opprinnelige oppdateringer · Ingen tillegg eller fjerninger · {{format}} · Malversjon {{version}}",
     "latest": "nyeste/standard"
   },

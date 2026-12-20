@@ -881,6 +881,19 @@
       "help": "Elige fuentes, horario y formato para recibir tu primer informe."
     },
     "nextRunReaderTime": "{{time}} en tu hora local",
+    "operation": {
+      "repeatStage": "¿Volver a solicitar este paso?",
+      "checkStage": "Consulta la ejecución n.º {{id}} en Actividad antes de repetir este paso.",
+      "retryAgain": "Volver a solicitar",
+      "repeatRun": "¿Iniciar otra ejecución?",
+      "repeatWarning": "Es posible que la solicitud anterior ya se haya ejecutado. Otra ejecución puede generar informes o entregas duplicados.",
+      "runAgain": "Volver a ejecutar",
+      "unknown": "Solicitud de ejecución sin confirmar. Consulta Actividad antes de volver a intentarlo.",
+      "regenerate": "Se solicitó regenerar el audio · Ejecución n.º {{id}}",
+      "retry": "Se solicitó un nuevo intento · {{stage}} · Ejecución n.º {{id}}",
+      "run": "Ejecución n.º {{id}} · {{status}}",
+      "accepted": "Solicitud aceptada"
+    },
     "runNow": {
       "confirmTitle": "¿Ejecutar y entregar este informe?",
       "confirmBody": "Esta ejecución también se enviará a:",
@@ -1103,6 +1116,10 @@
     "saveRule": "Guardar regla",
     "emptyRules": "Aún no hay reglas de alerta de contenido.",
     "emptyInbox": "Ninguna alerta de contenido coincide con estos filtros.",
+    "showAllAlerts": "Mostrar todas las alertas",
+    "noRecordedAlerts": "No se han registrado alertas para esta lista de seguimiento.",
+    "finishDraft": "Termina o cancela la regla actual antes de crear otra a partir de una actualización.",
+    "historyUnavailable": "Historial de evaluaciones no disponible. Consulta las ejecuciones recientes de las fuentes en Actividad o revisa las reglas y los filtros.",
     "disabled": "Desactivada",
     "enabledTooltip": "Activa o pausa esta regla de alerta de contenido",
     "sourceLink": "Fuente",
@@ -2878,6 +2895,10 @@
     "loadingOriginals": "Comprobando datos originales…",
     "missingOriginals": "Datos originales no disponibles. Selecciona de nuevo las novedades para crear otro informe.",
     "reselect": "Seleccionar novedades",
+    "untitledReplacement": "Informe sin título",
+    "replacementHelp": "Los datos originales de «{{title}}» no están disponibles. Selecciona actualizaciones para un nuevo informe.",
+    "cancelReplacement": "Cancelar sustitución",
+    "createReplacement": "Nuevo informe ({{count}})",
     "sameInputs": "{{count}} novedades originales · Sin altas ni bajas · {{format}} · Versión de plantilla {{version}}",
     "latest": "última/predeterminada"
   },

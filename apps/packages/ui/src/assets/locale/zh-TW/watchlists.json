@@ -878,6 +878,19 @@
       "help": "選擇訂閱來源、排程和格式，即可取得您的第一份簡報。"
     },
     "nextRunReaderTime": "您的當地時間 {{time}}",
+    "operation": {
+      "repeatStage": "再次要求執行此步驟？",
+      "checkStage": "重複此步驟前，請在「活動」中查看執行紀錄 #{{id}}。",
+      "retryAgain": "再次要求",
+      "repeatRun": "開始新的執行作業？",
+      "repeatWarning": "上次的要求可能已執行。再次執行可能會重複產生或傳送報告。",
+      "runAgain": "再次執行",
+      "unknown": "尚未確認執行要求。請先查看「活動」再重試。",
+      "regenerate": "已要求重新產生音訊 · 執行 #{{id}}",
+      "retry": "已要求重試 · {{stage}} · 執行 #{{id}}",
+      "run": "執行 #{{id}} · {{status}}",
+      "accepted": "已接受"
+    },
     "runNow": {
       "confirmTitle": "要執行並傳送此簡報嗎？",
       "confirmBody": "這次執行的結果也會傳送到：",
@@ -1100,6 +1113,10 @@
     "saveRule": "儲存規則",
     "emptyRules": "尚無內容提醒規則。",
     "emptyInbox": "沒有符合這些篩選條件的內容提醒。",
+    "showAllAlerts": "顯示所有提醒",
+    "noRecordedAlerts": "此追蹤清單尚無提醒紀錄。",
+    "finishDraft": "從更新建立新規則前，請先完成或取消目前的規則。",
+    "historyUnavailable": "無法取得評估歷程。請在「活動」中查看最近的訂閱來源執行紀錄，或檢查規則和篩選條件。",
     "disabled": "已停用",
     "enabledTooltip": "啟用或暫停此內容提醒規則",
     "sourceLink": "來源",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "正在檢查原始輸入…",
     "missingOriginals": "無法使用原始輸入。請重新選擇更新以建立新報告。",
     "reselect": "選擇更新",
+    "untitledReplacement": "無標題報告",
+    "replacementHelp": "無法取得「{{title}}」的原始輸入資料。請選取要用於新報告的更新。",
+    "cancelReplacement": "取消取代",
+    "createReplacement": "以 {{count}} 項建立新報告",
     "sameInputs": "原始更新 {{count}} 則 · 無增刪 · {{format}} · 範本版本 {{version}}",
     "latest": "最新／預設"
   },

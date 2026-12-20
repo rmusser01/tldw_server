@@ -878,6 +878,19 @@
       "help": "フィード、スケジュール、形式を選んで、最初のブリーフィングを受け取りましょう。"
     },
     "nextRunReaderTime": "お使いの時間帯で {{time}}",
+    "operation": {
+      "repeatStage": "この手順をもう一度リクエストしますか？",
+      "checkStage": "この手順を繰り返す前に、「アクティビティ」で実行 #{{id}} を確認してください。",
+      "retryAgain": "再リクエスト",
+      "repeatRun": "新たに実行しますか？",
+      "repeatWarning": "前回のリクエストはすでに処理された可能性があります。再実行すると、レポートの作成や配信が重複することがあります。",
+      "runAgain": "再実行",
+      "unknown": "実行リクエストを確認できませんでした。再試行する前に「アクティビティ」を確認してください。",
+      "regenerate": "音声の再生成をリクエストしました · 実行 #{{id}}",
+      "retry": "再試行をリクエストしました · {{stage}} · 実行 #{{id}}",
+      "run": "実行 #{{id}} · {{status}}",
+      "accepted": "受け付けました"
+    },
     "runNow": {
       "confirmTitle": "このブリーフィングを実行して配信しますか？",
       "confirmBody": "この実行は次の宛先にも送信されます：",
@@ -1100,6 +1113,10 @@
     "saveRule": "ルールを保存",
     "emptyRules": "コンテンツアラートルールはまだありません。",
     "emptyInbox": "このフィルターに一致するコンテンツアラートはありません。",
+    "showAllAlerts": "すべてのアラートを表示",
+    "noRecordedAlerts": "このウォッチリストにはアラートの記録がありません。",
+    "finishDraft": "更新情報から新しいルールを作成する前に、編集中のルールを完成させるかキャンセルしてください。",
+    "historyUnavailable": "評価履歴を取得できません。「アクティビティ」で最近のフィードの実行状況を確認するか、ルールとフィルターを見直してください。",
     "disabled": "無効",
     "enabledTooltip": "このコンテンツアラートルールを有効化または一時停止",
     "sourceLink": "ソース",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "元の入力を確認中…",
     "missingOriginals": "元の入力を利用できません。更新を選択し直して新しいレポートを作成してください。",
     "reselect": "更新を選択",
+    "untitledReplacement": "無題のレポート",
+    "replacementHelp": "「{{title}}」の元の入力データを利用できません。新しいレポートに使う更新情報を選択してください。",
+    "cancelReplacement": "置き換えをキャンセル",
+    "createReplacement": "{{count}} 件から新しいレポートを作成",
     "sameInputs": "元の更新 {{count}} 件 · 追加・削除なし · {{format}} · テンプレートのバージョン {{version}}",
     "latest": "最新／既定"
   },

@@ -878,6 +878,19 @@
       "help": "Wählen Sie Feeds, einen Zeitplan und ein Format für Ihr erstes Briefing."
     },
     "nextRunReaderTime": "{{time}} Ihrer Zeit",
+    "operation": {
+      "repeatStage": "Diesen Schritt erneut anfordern?",
+      "checkStage": "Prüfe vor dem Wiederholen in „Aktivität“ den Lauf Nr. {{id}}.",
+      "retryAgain": "Erneut anfordern",
+      "repeatRun": "Einen weiteren Lauf starten?",
+      "repeatWarning": "Die vorherige Anfrage wurde möglicherweise bereits ausgeführt. Ein weiterer Lauf kann zu doppelten Berichten oder Zustellungen führen.",
+      "runAgain": "Erneut ausführen",
+      "unknown": "Lauf nicht bestätigt. Prüfe vor einem erneuten Versuch die Aktivität.",
+      "regenerate": "Neue Audioerstellung angefordert · Lauf Nr. {{id}}",
+      "retry": "Neuer Versuch angefordert · {{stage}} · Lauf Nr. {{id}}",
+      "run": "Lauf Nr. {{id}} · {{status}}",
+      "accepted": "Angenommen"
+    },
     "runNow": {
       "confirmTitle": "Dieses Briefing ausführen und zustellen?",
       "confirmBody": "Dieser Lauf wird auch gesendet an:",
@@ -1100,6 +1113,10 @@
     "saveRule": "Regel speichern",
     "emptyRules": "Noch keine Warnregeln für Inhalte.",
     "emptyInbox": "Keine Inhaltswarnungen entsprechen diesen Filtern.",
+    "showAllAlerts": "Alle Warnungen anzeigen",
+    "noRecordedAlerts": "Für diese Beobachtungsliste wurden keine Warnungen erfasst.",
+    "finishDraft": "Schließe die aktuelle Regel ab oder brich sie ab, bevor du aus einer Aktualisierung eine neue erstellst.",
+    "historyUnavailable": "Auswertungsverlauf nicht verfügbar. Prüfe unter „Aktivität“ die letzten Feed-Läufe oder überprüfe deine Regeln und Filter.",
     "disabled": "Deaktiviert",
     "enabledTooltip": "Diese Warnregel aktivieren oder pausieren",
     "sourceLink": "Quelle",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "Ursprüngliche Eingaben werden geprüft…",
     "missingOriginals": "Ursprüngliche Eingaben nicht verfügbar. Wähle die Updates erneut aus, um einen neuen Bericht zu erstellen.",
     "reselect": "Updates auswählen",
+    "untitledReplacement": "Unbenannter Bericht",
+    "replacementHelp": "Die ursprünglichen Eingaben für „{{title}}“ sind nicht verfügbar. Wähle Aktualisierungen für einen neuen Bericht aus.",
+    "cancelReplacement": "Ersetzung abbrechen",
+    "createReplacement": "Neuer Bericht ({{count}})",
     "sameInputs": "{{count}} ursprüngliche Updates · Keine hinzugefügt oder entfernt · {{format}} · Vorlagenversion {{version}}",
     "latest": "neueste/Standard"
   },

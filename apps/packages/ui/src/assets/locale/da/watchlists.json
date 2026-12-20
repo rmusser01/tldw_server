@@ -878,6 +878,19 @@
       "help": "Vælg feeds, en tidsplan og et format for at få din første briefing."
     },
     "nextRunReaderTime": "{{time}} din tid",
+    "operation": {
+      "repeatStage": "Vil du anmode om dette trin igen?",
+      "checkStage": "Tjek kørsel nr. {{id}} under Aktivitet, før du gentager dette trin.",
+      "retryAgain": "Anmod igen",
+      "repeatRun": "Start en ny kørsel?",
+      "repeatWarning": "Den forrige anmodning er muligvis allerede udført. En ny kørsel kan give dobbelte rapporter eller leveringer.",
+      "runAgain": "Kør igen",
+      "unknown": "Anmodningen om en kørsel er ikke bekræftet. Tjek Aktivitet, før du prøver igen.",
+      "regenerate": "Ny lydgenerering anmodet · Kørsel nr. {{id}}",
+      "retry": "Nyt forsøg anmodet · {{stage}} · Kørsel nr. {{id}}",
+      "run": "Kørsel nr. {{id}} · {{status}}",
+      "accepted": "Accepteret"
+    },
     "runNow": {
       "confirmTitle": "Kør og lever denne briefing?",
       "confirmBody": "Denne kørsel sendes også til:",
@@ -1100,6 +1113,10 @@
     "saveRule": "Gem regel",
     "emptyRules": "Ingen advarselsregler for indhold endnu.",
     "emptyInbox": "Ingen indholdsadvarsler matcher disse filtre.",
+    "showAllAlerts": "Vis alle advarsler",
+    "noRecordedAlerts": "Ingen advarsler registreret for denne overvågningsliste.",
+    "finishDraft": "Afslut eller annuller den aktuelle regel, før du opretter en ny ud fra en opdatering.",
+    "historyUnavailable": "Evalueringshistorikken er ikke tilgængelig. Se de seneste feedkørsler under Aktivitet, eller gennemgå regler og filtre.",
     "disabled": "Deaktiveret",
     "enabledTooltip": "Aktivér denne advarselsregel, eller sæt den på pause",
     "sourceLink": "Kilde",
@@ -2875,6 +2892,10 @@
     "loadingOriginals": "Tjekker det oprindelige grundlag…",
     "missingOriginals": "Det oprindelige grundlag er ikke tilgængeligt. Vælg opdateringer igen for at oprette en ny rapport.",
     "reselect": "Vælg opdateringer",
+    "untitledReplacement": "Rapport uden titel",
+    "replacementHelp": "De oprindelige data til »{{title}}« er ikke tilgængelige. Vælg opdateringer til en ny rapport.",
+    "cancelReplacement": "Annuller erstatning",
+    "createReplacement": "Ny rapport ({{count}})",
     "sameInputs": "{{count}} oprindelige opdateringer · Intet tilføjet eller fjernet · {{format}} · Skabelonversion {{version}}",
     "latest": "seneste/standard"
   },

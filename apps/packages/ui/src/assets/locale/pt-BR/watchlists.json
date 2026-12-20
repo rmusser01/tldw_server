@@ -881,6 +881,19 @@
       "help": "Escolha feeds, um agendamento e um formato para receber seu primeiro briefing."
     },
     "nextRunReaderTime": "{{time}} no seu horário",
+    "operation": {
+      "repeatStage": "Solicitar esta etapa novamente?",
+      "checkStage": "Confira a execução nº {{id}} em Atividade antes de repetir esta etapa.",
+      "retryAgain": "Solicitar novamente",
+      "repeatRun": "Iniciar outra execução?",
+      "repeatWarning": "A solicitação anterior pode já ter sido executada. Outra execução pode gerar relatórios ou entregas em duplicidade.",
+      "runAgain": "Executar novamente",
+      "unknown": "Solicitação de execução não confirmada. Confira a Atividade antes de tentar novamente.",
+      "regenerate": "Nova geração de áudio solicitada · Execução nº {{id}}",
+      "retry": "Nova tentativa solicitada · {{stage}} · Execução nº {{id}}",
+      "run": "Execução nº {{id}} · {{status}}",
+      "accepted": "Solicitação aceita"
+    },
     "runNow": {
       "confirmTitle": "Executar e entregar este briefing?",
       "confirmBody": "Esta execução também será enviada para:",
@@ -1103,6 +1116,10 @@
     "saveRule": "Salvar regra",
     "emptyRules": "Ainda não há regras de alerta de conteúdo.",
     "emptyInbox": "Nenhum alerta de conteúdo corresponde a estes filtros.",
+    "showAllAlerts": "Mostrar todos os alertas",
+    "noRecordedAlerts": "Nenhum alerta registrado para esta lista de monitoramento.",
+    "finishDraft": "Conclua ou cancele a regra atual antes de criar outra a partir de uma atualização.",
+    "historyUnavailable": "Histórico de avaliações indisponível. Confira as execuções recentes dos feeds em Atividade ou revise as regras e os filtros.",
     "disabled": "Desativada",
     "enabledTooltip": "Ative ou pause esta regra de alerta de conteúdo",
     "sourceLink": "Fonte",
@@ -2878,6 +2895,10 @@
     "loadingOriginals": "Verificando dados originais…",
     "missingOriginals": "Dados originais indisponíveis. Selecione as atualizações novamente para criar outro relatório.",
     "reselect": "Selecionar atualizações",
+    "untitledReplacement": "Relatório sem título",
+    "replacementHelp": "Os dados originais de “{{title}}” não estão disponíveis. Escolha atualizações para um novo relatório.",
+    "cancelReplacement": "Cancelar substituição",
+    "createReplacement": "Novo relatório ({{count}})",
     "sameInputs": "{{count}} atualizações originais · Nenhuma inclusão ou remoção · {{format}} · Versão do modelo {{version}}",
     "latest": "mais recente/padrão"
   },
