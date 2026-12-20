@@ -254,13 +254,20 @@ describe("ServerAdminPage design-system states", () => {
   })
 
   it("uses a blocked callout with an actionable recovery path when admin APIs are missing", async () => {
-    apiMock.listAdminUsers.mockRejectedValueOnce(
-      Object.assign(new Error("Request failed: 404 Not Found"), { status: 404 })
+    let rejectUsers!: (error: Error) => void
+    apiMock.listAdminUsers.mockImplementationOnce(() =>
+      new Promise((_, reject) => { rejectUsers = reject })
     )
 
     renderPage(<ServerAdminPage />)
+    await waitFor(() => expect(apiMock.listAdminUsers).toHaveBeenCalledOnce())
+    expect(screen.queryByText("Blocked")).not.toBeInTheDocument()
 
+    await act(async () => {
+      rejectUsers(Object.assign(new Error("Request failed: 404 Not Found"), { status: 404 }))
+    })
     expect(await screen.findByText("Blocked")).toBeInTheDocument()
+    expect(apiMock.listAdminUsers).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole("button", { name: "Review server configuration" }))
 
     expect(window.open).toHaveBeenCalledWith(

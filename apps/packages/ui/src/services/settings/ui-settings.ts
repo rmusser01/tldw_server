@@ -668,7 +668,7 @@ const PREVIOUS_DEFAULT_SIDEBAR_SHORTCUT_SELECTION: SidebarShortcutId[] = [
 ]
 
 const areShortcutSelectionsEqual = (
-  first: SidebarShortcutId[],
+  first: readonly unknown[],
   second: SidebarShortcutId[]
 ): boolean =>
   first.length === second.length &&
@@ -679,6 +679,10 @@ const coerceSidebarShortcutSelection = (
   fallback: SidebarShortcutId[]
 ): SidebarShortcutId[] => {
   if (!Array.isArray(value)) return fallback
+  // Compare the original order before chat-workspace collapses into chat.
+  if (areShortcutSelectionsEqual(value, PREVIOUS_DEFAULT_SIDEBAR_SHORTCUT_SELECTION)) {
+    return DEFAULT_SIDEBAR_SHORTCUT_SELECTION
+  }
   const allowed = new Set<SidebarShortcutId>(SIDEBAR_SHORTCUT_IDS)
   const legacyMap: Record<string, SidebarShortcutId> = {
     knowledge: "knowledge-qa",
@@ -695,10 +699,7 @@ const coerceSidebarShortcutSelection = (
     }
   }
   const normalized = Array.from(unique).slice(0, SIDEBAR_SHORTCUT_MAX_COUNT)
-  if (
-    areShortcutSelectionsEqual(normalized, LEGACY_DEFAULT_SIDEBAR_SHORTCUT_SELECTION) ||
-    areShortcutSelectionsEqual(normalized, PREVIOUS_DEFAULT_SIDEBAR_SHORTCUT_SELECTION)
-  ) {
+  if (areShortcutSelectionsEqual(normalized, LEGACY_DEFAULT_SIDEBAR_SHORTCUT_SELECTION)) {
     return DEFAULT_SIDEBAR_SHORTCUT_SELECTION
   }
   if (normalized.length === 0 && value.length > 0) {

@@ -19,7 +19,7 @@ vi.mock("@/utils/safe-storage", () => ({
 }))
 
 import { TRANSITIONAL_DOMAIN_OVERLAPS } from "@/services/tldw/client-ownership"
-import { TldwApiClientBase } from "@/services/tldw/TldwApiClient"
+import { TldwApiClient, TldwApiClientBase } from "@/services/tldw/TldwApiClient"
 import {
   adminMethods,
   characterMethods,
@@ -43,6 +43,16 @@ const domainMethodSources = {
 } as const
 
 describe("TldwApiClient ownership guard", () => {
+  it.each([
+    "getDocumentNavigation",
+    "listAllAnnotations",
+    "createMediaFileStreamToken"
+  ] as const)("keeps %s on the composed media client only", (method) => {
+    expect(TldwApiClientBase.prototype).not.toHaveProperty(method)
+    expect(mediaMethods[method]).toBeTypeOf("function")
+    expect(TldwApiClient.prototype[method]).toBe(mediaMethods[method])
+  })
+
   it("matches the recorded transitional overlap inventory", () => {
     const baseMethodNames = new Set(
       Object.getOwnPropertyNames(TldwApiClientBase.prototype).filter(

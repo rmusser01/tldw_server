@@ -2801,13 +2801,6 @@ export class TldwApiClientBase {
     })
   }
 
-  async getDocumentNavigation(
-    mediaId: string | number,
-    options?: Parameters<typeof mediaMethods.getDocumentNavigation>[1]
-  ) {
-    return await mediaMethods.getDocumentNavigation(mediaId, options)
-  }
-
   async generateDocumentInsights(
     mediaId: string | number,
     options?: {
@@ -3003,21 +2996,6 @@ export class TldwApiClientBase {
   }
 
   // Document Annotations Methods
-  async listAllAnnotations(
-    params?: Parameters<typeof mediaMethods.listAllAnnotations>[0],
-    options?: Parameters<typeof mediaMethods.listAllAnnotations>[1]
-  ) {
-    return await mediaMethods.listAllAnnotations(params, options)
-  }
-
-  async createMediaFileStreamToken(
-    mediaId: string | number,
-    fileType = "original",
-    options?: Parameters<typeof mediaMethods.createMediaFileStreamToken>[2]
-  ) {
-    return await mediaMethods.createMediaFileStreamToken(mediaId, fileType, options)
-  }
-
   async listAnnotations(
     mediaId: string | number,
     options?: Parameters<typeof mediaMethods.listAnnotations>[1]
