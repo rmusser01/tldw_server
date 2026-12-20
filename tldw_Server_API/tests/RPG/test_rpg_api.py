@@ -1309,3 +1309,42 @@ def test_world_time_commits_deadlines_once_with_quest_state():
     assert state["quests"]["late"]["status"] == "failed"
     assert state["quests"]["done"]["status"] == "completed"
     assert send("no-reward", 6, [event("quest.step.completed", quest_id="late", step=0)]).status_code == 400
+
+
+def test_adventure_publication_only_accepts_a_reviewed_source(monkeypatch):
+    """Preview has no writes and publication pins both section and media version."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "adventure")
+    base = f"/api/v1/rpg/sessions/{sid}"
+
+    class Source:
+        def get_media_by_id(self, mid, **kwargs):
+            return {"id": mid, "content": "Scene: Jetty\nNPC: Fin"}
+
+    monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_media_db_for_user, Source)
+    data = client.get(base + "/adventure/preview?media_id=9", headers=_headers())
+    assert data.status_code == 200, data.text
+    assert not client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]["adventure"]
+    headers = _headers(**{"Idempotency-Key": "publish"})
+    body = {
+        "media_id": 9,
+        "revision": data.json()["revision"],
+        "expected_last_event_sequence": 0,
+        "sections": [{"index": 0, "visibility": "table"}],
+    }
+    for _ in range(2):
+        response = client.post(base + "/adventure", headers=headers, json=body)
+        assert response.status_code == 200, response.text
+    saved = client.get(base + "/snapshot", headers=_headers()).json()
+    assert len(saved["snapshot"]["adventure"]) == 1
+    assert saved["last_event_sequence"] == 1
+    forged = {
+        "event_type": "adventure.published",
+        "event_payload": response.json()["committed_events"][0]["event_payload"],
+    }
+    response = client.post(
+        base + "/events",
+        headers=_headers(**{"Idempotency-Key": "fake-import"}),
+        json={"expected_last_event_sequence": 1, "events": [forged]},
+    )
+    assert response.status_code in {400, 422}

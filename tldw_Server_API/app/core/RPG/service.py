@@ -315,6 +315,7 @@ class RPGService:
         idempotency_key: str,
         *,
         chat_reply: tuple[str, str] | None = None,
+        internal_command: str | None = None,
         participant_id: int | None = None,
         validate_new: Callable[[RPGSnapshotState], None] | None = None,
     ) -> RecordEventsResult:
@@ -337,6 +338,8 @@ class RPGService:
             for event in events
         ]
         for offset, event in enumerate(normalized, start=1):
+            if event["event_type"] in {"adventure.published"} and event["event_type"] != internal_command:
+                raise RPGValidationError("dedicated_command_required")
             if event["event_type"] == "journal.upserted":
                 event["event_payload"] = journal_payload(
                     event["event_payload"], session_id, expected_last_event_sequence + offset,

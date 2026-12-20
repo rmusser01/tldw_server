@@ -44,6 +44,7 @@ import {
   useRpgRefresh,
   useRpgWrite
 } from "./workspace-data"
+import { AdventureLibrary } from "./AdventureLibrary"
 import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
@@ -556,6 +557,14 @@ function OwnerTable({
         )}
         {!hosting && state && (
           <CampaignJournal
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <AdventureLibrary
+            key={session.id}
             session={session}
             state={state}
             readOnly={readOnly || stale}

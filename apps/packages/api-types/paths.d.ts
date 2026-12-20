@@ -1673,6 +1673,8 @@ export type ApiPath =
   | "/api/v1/rpg/rules/adapters/{adapter_key}"
   | "/api/v1/rpg/sessions"
   | "/api/v1/rpg/sessions/{session_id}"
+  | "/api/v1/rpg/sessions/{session_id}/adventure"
+  | "/api/v1/rpg/sessions/{session_id}/adventure/preview"
   | "/api/v1/rpg/sessions/{session_id}/authority-settings"
   | "/api/v1/rpg/sessions/{session_id}/chat/proposals"
   | "/api/v1/rpg/sessions/{session_id}/checks"

@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS
 
 _REQUIRED_EVENT_IDS = {
+    "adventure.published": "source_id",
     **PROGRESS_IDS,
     **CALENDAR_IDS,
     **dict.fromkeys(ENCOUNTER_FIELDS, "encounter_id"),
@@ -91,6 +92,8 @@ def validate_event_envelope(event: Mapping[str, Any]) -> dict[str, Any]:
     if source_type not in RPG_SOURCE_TYPES:
         raise ValueError("source_type is invalid")
 
+    if event_type.startswith("adventure.") and source_type != "user":
+        raise RPGValidationError("adventure_requires_owner")
     if (event_type in PROGRESS_IDS or event_type in CALENDAR_IDS) and source_type != "user":
         raise RPGValidationError("progression_requires_owner")
     payload = event.get("event_payload")

@@ -1,0 +1,27 @@
+# Adventure tools for RPG sessions
+
+TASK-16928.12–.16 extend the solo adventures and campaign progression branches. The review workflow uses existing ingested media, owner-only commands and immutable event history. A separate content database would require its own lifecycle and consistency checks. Passing entire documents to search would expose hidden passages before filtering.
+
+## Import and disclosure
+
+Select a document already processed by Media. Read the owner's current text and create a bounded preview with typed sections, excerpts and line references. Require a positive review step and a visibility choice for every retained item. Check the source revision again when publishing. A publication is an independent reviewed copy. An unpublished preview never enters gameplay or narration.
+
+Keep private, undiscovered and disclosed content separate. Shared access must be checked on each read, before ranking. Use only disclosed entries in linked roleplay. Keep source metadata private and use safe section references for players. The owner controls later discoveries. No part of a document executes commands.
+
+## Travel and encounters
+
+The atlas is independent of the tactical board. Track an ordered route from the party's current position, charge terrain costs, reject impassable moves and persist discoveries, waypoints and notes. Only the known view reaches the party. Use explicit, server-validated encounter actions and adapter checks. Persist the resolved outcome with its cost so replay never rolls twice. A GM can direct enemies. Preserve freeform play outside automation.
+
+## Checkpoints
+
+Keep current-head continuation unchanged. A distinct owner command selects a historical snapshot and starts an independent session at version zero. Preserve source identity, roll evidence and chat provenance without inheriting a live chat or inviting the source party.
+
+## ADR assessment
+
+[ADR 345](../ADR/345-rpg-session-continuation.md), [ADR 346](../ADR/346-rpg-roleplay-link.md) and [ADR 347](../ADR/347-rpg-explicit-party-projection.md) govern continuation, linked context and shared projections. The first four tasks extend these decisions. Historical branching adds a durable restoration rule and requires a separate proposal in ADR 348.
+
+### Import reference
+
+In Adventure library enter a Media ID, choose Preview adventure and classify each excerpt as omitted, GM only, hidden, players or table. Use clear headings such as `## NPCs`, `Map`, `Encounter`, `Treasure`, `Objective` or `Scene`. Plain prose defaults to a scene. Map references use text supplied by ingestion, including captions. This parser does not extract image pixels. The limit is 750,000 text characters, 500 preview sections and 100 published sections within the existing 64 KiB event limit. Publishing again replaces the selected document's previous edition.
+
+Both `GET /sessions/{id}/adventure/preview?media_id=…` and `POST /sessions/{id}/adventure` live under `/api/v1/rpg`. The write accepts a revision, media ID, expected event sequence and reviewed section indexes and visibility. Re-read after a source conflict. Contract artifacts follow [ADR 069](../ADR/069-frontend-api-contract-package.md).

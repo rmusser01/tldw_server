@@ -67,6 +67,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
+from tldw_Server_API.app.core.RPG import adventure
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, RollResponse
 from tldw_Server_API.app.core.RPG.party import PartyService
@@ -1042,3 +1043,45 @@ def move_player_token(
                           request.x, request.y, request.expected_last_event_sequence, idempotency_key)
     except Exception as exc:
         raise _map_error(exc, shared=True) from exc
+
+
+@router.get("/sessions/{session_id}/adventure/preview", dependencies=_read_dependencies(RPG_SESSIONS_READ, MEDIA_READ))
+def preview_adventure(
+    session_id: int,
+    media_id: int = Query(gt=0),
+    service: RPGService = Depends(_service),
+    media_db: Any = Depends(get_media_db_for_user),
+) -> dict[str, Any]:
+    """Read an owned document without changing the selected session."""
+    try:
+        service.get_session_detail(session_id)
+        return adventure.preview(media_db, service.owner_user_id, media_id)
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/sessions/{session_id}/adventure", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE, MEDIA_READ))
+def publish_adventure(
+    session_id: int,
+    request: adventure.Review,
+    idempotency_key: str = Header(alias="Idempotency-Key"),
+    service: RPGService = Depends(_service),
+    media_db: Any = Depends(get_media_db_for_user),
+) -> RPGRecordEventsResponse:
+    """Publish reviewed passages from the same source edition in one transaction."""
+    try:
+        service.get_session_detail(session_id)
+        event = adventure.publish(media_db, service.owner_user_id, request)
+        result = service.record_events(
+            session_id,
+            [event],
+            "user",
+            request.expected_last_event_sequence,
+            idempotency_key,
+            internal_command="adventure.published",
+        )
+        return RPGRecordEventsResponse(
+            committed_events=[_event_payload(e) for e in result.committed_events], proposal=None
+        )
+    except Exception as exc:
+        raise _map_error(exc) from exc

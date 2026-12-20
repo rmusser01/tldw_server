@@ -133,6 +133,27 @@ function write<T>(
 }
 
 export const rpg = {
+  previewAdventure: (sid: number, source: number, signal: AbortSignal) =>
+    read<{
+      revision: string
+      sections: { index: number; kind: string; text: string; line: number }[]
+    }>(
+      `/api/v1/rpg/sessions/${sid}/adventure/preview?media_id=${source}`,
+      signal
+    ),
+  publishAdventure: (
+    key: string,
+    session: RpgSession,
+    media_id: number,
+    revision: string,
+    sections: { index: number; visibility: string }[]
+  ) =>
+    write(`/api/v1/rpg/sessions/${session.id}/adventure`, key, {
+      media_id,
+      revision,
+      sections,
+      expected_last_event_sequence: session.last_event_sequence
+    }),
   party: (id: number, signal: AbortSignal) =>
     read<PartyRoster>(`/api/v1/rpg/sessions/${id}/party`, signal),
   grant: (
