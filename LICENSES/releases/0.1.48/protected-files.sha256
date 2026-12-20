@@ -887,7 +887,7 @@ a79b2e0ccd75201377733fe51203e3577ed9b7bf1e4308ed5d05f0ba291e2b82  apps/packages/
 7dbec122118f362ffc4792c9f861910f781e013c974ca00ed7fffe978fa2fcfa  apps/packages/ui/src/assets/locale/ar/settings.json
 edf0137f17732fe9967189bff638f382945b7ee444735c5a9ca4aee60466834a  apps/packages/ui/src/assets/locale/ar/sidepanel.json
 69ed9b19f65bdd56ac5918183511b8af2532ceb5d150155c5b0dd4362cf514da  apps/packages/ui/src/assets/locale/ar/tutorials.json
-08276303efdebc838b697ddfc9ac46f0b678475e058c533ef7fed80af1901a39  apps/packages/ui/src/assets/locale/ar/watchlists.json
+da11760f812a96e2735488c4cf39f0831da663d4aeb03917eb6f1d5d9c1829e8  apps/packages/ui/src/assets/locale/ar/watchlists.json
 ae4ede134c56a772845f79b0fc0b5b380f9d33348de30fc9ae8b6c357a565186  apps/packages/ui/src/assets/locale/da/collections.json
 f89f278b125e3426bde8b4baef4bc0b229e4b9dd8d31ceda839f820a9a66dcfa  apps/packages/ui/src/assets/locale/da/common.json
 b8585d3d3f3b2ac0d7f7a05562cbcacdeb1443e1a61bbf89222ca7b5e2c33e05  apps/packages/ui/src/assets/locale/da/dataTables.json
@@ -898,7 +898,7 @@ e54ac8d38e99e87f1db4e664235bc6fe98b943efa4386a73e7590bdc97b09368  apps/packages/
 21f27c604934ff78bfbd1887bed3c7a6bc846cf61220f984fa868d30aebc2fb4  apps/packages/ui/src/assets/locale/da/settings.json
 1387fac92284ac35a01182325a910708d57361446aa216a32a53523409b48a2d  apps/packages/ui/src/assets/locale/da/sidepanel.json
 f53c8a2c37d6b5dbf239c07e41a903f11770920b62f461b5e412cb060343f08f  apps/packages/ui/src/assets/locale/da/tutorials.json
-2b820700e188ca8c54aeca32dcfa2816e8e20a101b1057fcb3a755f17dd26d45  apps/packages/ui/src/assets/locale/da/watchlists.json
+3c0e2c5aa6aa77848416ffd9540fdaf7a30fa182398f95659b20fb92db7293ca  apps/packages/ui/src/assets/locale/da/watchlists.json
 f77dfa4c05a75973a48ab2281f27cbf0e3927f4ceb3fe8c61081d899c90d836a  apps/packages/ui/src/assets/locale/de/collections.json
 480072673d48b26e9aba34df4a5641fd0099a37f82a4aea6523373c883b489a5  apps/packages/ui/src/assets/locale/de/common.json
 15a0d5a4e3b7d85340cc7ced7231e8d0dc59a5bab0c8f9f0d8fc3a268411c2a7  apps/packages/ui/src/assets/locale/de/dataTables.json
@@ -909,7 +909,7 @@ b4462e7c281d07ba13487de6c664489a4e768016c74d049cc09aad27e17cc819  apps/packages/
 e9513e5e028a3dcd7707dd36758768e59ed1358ae0189a47bce0932837875bfc  apps/packages/ui/src/assets/locale/de/settings.json
 77dcd62bfb9d146d8f17fdeb5707b4b090574b7171fdf5bc1e949f706c3044e0  apps/packages/ui/src/assets/locale/de/sidepanel.json
 6979373250b13eb854ade2f6c32137821abcbffed566fb09c624a807867ad366  apps/packages/ui/src/assets/locale/de/tutorials.json
-4fc07a1b2ac57f5d4d27e244ddc4c957e5e19fe7308490fd6af4fc11806a7268  apps/packages/ui/src/assets/locale/de/watchlists.json
+4f1ef651102e5e2582f0bd150da9ebb7298c2abe608b13778d21d45822ced764  apps/packages/ui/src/assets/locale/de/watchlists.json
 34c43eb732f9622bd51b98c88a2fa59b97a9c326f673474473e8b9f7da7e54e6  apps/packages/ui/src/assets/locale/en/audiobook.json
 22d5020a343163b4756836a163a0c5da5af42a1bbb554929fcb67107688436f8  apps/packages/ui/src/assets/locale/en/collections.json
 9ea552aabf54a2f6c9534796e3f7d7d86052c1a2287c1564a3156bc2d737c96b  apps/packages/ui/src/assets/locale/en/common.json
@@ -935,7 +935,7 @@ ef1348b11b975c28b27df521d8ed15a849fb72cc43dbe6370d9d9a47919195ca  apps/packages/
 db762998b6e6f8dfb5f66ba8d255ee9afa65c37cd06b9223e2a53bfc3b089ca1  apps/packages/ui/src/assets/locale/es/settings.json
 c02b85c724756dc4b78f5ddfc00236169cd12ccbf9909e98e8ad884031b46cdd  apps/packages/ui/src/assets/locale/es/sidepanel.json
 8c67381e9df102c8c91870b48ce4f9e47aa5965bdea910405e5b3c93d06079fb  apps/packages/ui/src/assets/locale/es/tutorials.json
-f23762bf22082eebc2d55867ea616b6b587905c79690adbfc63985962bf8251c  apps/packages/ui/src/assets/locale/es/watchlists.json
+6d90997a3339d8126542bd0ce6032bb61e2c5be69bd0791b196b4f5726f62a1e  apps/packages/ui/src/assets/locale/es/watchlists.json
 46f7a5702438ba7d7dd807369152d890a6823019109e8472169fc3e492a064f1  apps/packages/ui/src/assets/locale/fa/collections.json
 fc6e34b9e37591c7202cee1e771a965338f1d2bc41c466354dfddc51602da196  apps/packages/ui/src/assets/locale/fa/common.json
 d006db0efc675e540c33569725cf1923a860b2f3ba5b91c09cd682318053bd21  apps/packages/ui/src/assets/locale/fa/dataTables.json
@@ -946,7 +946,7 @@ f2a9064ee0fef7cb83a3407be8fc8e8a6b2146b8414c3557cd6db56c0ed707e0  apps/packages/
 2bdebd8857b8562ac895ee7a7eb6bcf7cbfae65380e13ab5270a52b5b11cadd5  apps/packages/ui/src/assets/locale/fa/settings.json
 8240644cb7b9c439bc77ca56f51be3d2c72258abf0aba937a429b3475b72696c  apps/packages/ui/src/assets/locale/fa/sidepanel.json
 192227281ef6c85efdfb74e5fa174d4d22bd500c1042ccb74f5a6f52b65a1b81  apps/packages/ui/src/assets/locale/fa/tutorials.json
-61377ebe61dd5edfbfc38a42d330e8ce0e96bedaec422625ad811f3696ea1458  apps/packages/ui/src/assets/locale/fa/watchlists.json
+e769b11af3e41d34f9198403ec64babd86f9421822b423917929fd4a17e00373  apps/packages/ui/src/assets/locale/fa/watchlists.json
 cf6b44d7e746a68dded6f3e3c8f1fe5dab47dd8cacf3a259cc2d7c8d215ea90e  apps/packages/ui/src/assets/locale/fr/collections.json
 ae9bc47e710c91cdc0dd15c02d251e4691ba768a88c5095148a7b37e81851f0d  apps/packages/ui/src/assets/locale/fr/common.json
 c878ef06d72b0749ed8371baa3ab38ca9da85e09a03aedc700c09adf6239c766  apps/packages/ui/src/assets/locale/fr/dataTables.json
@@ -957,7 +957,7 @@ c878ef06d72b0749ed8371baa3ab38ca9da85e09a03aedc700c09adf6239c766  apps/packages/
 a4bb3d79fa7bca3c13ff0cc654c62316946b5c65fb8f9810ef8e9ac3647d9763  apps/packages/ui/src/assets/locale/fr/settings.json
 0461bd000486a2f5aaee04964e7b173c8d7424f0dfb908cbee62280f718744a4  apps/packages/ui/src/assets/locale/fr/sidepanel.json
 27dd4c0b40d27cda72cbf28fb135db06aab1969e0753938a71573e25de3ae57c  apps/packages/ui/src/assets/locale/fr/tutorials.json
-f73de7231862c330a954cc66e9f22ccc0185d99e80a9d42df09e326a5f2ec168  apps/packages/ui/src/assets/locale/fr/watchlists.json
+655801d6713062fa4af51c5c27ed5d6a307b94e0990ed332a8df87c415ffdda7  apps/packages/ui/src/assets/locale/fr/watchlists.json
 f4b2554aa14e8158504d3834de87dcec137e90abe9c1e7d7d80eacb2fcd6ae91  apps/packages/ui/src/assets/locale/it/collections.json
 db7f45674e4901e91f9b05908add82fef31443fdd364cd82f10917d87d39cb16  apps/packages/ui/src/assets/locale/it/common.json
 e5730c6057e65b1891db0c9bf8102fd839811f338cc035920e12ea928316d62a  apps/packages/ui/src/assets/locale/it/dataTables.json
@@ -968,7 +968,7 @@ d792f66c3f96ba73d34fa3e74e550c299d945c62a378711d9927e56077cb7e14  apps/packages/
 3feb4257d57c06a9bb2930a65d0fda56c7dc18bbf39af2a5fa3a4c25eb1fbf79  apps/packages/ui/src/assets/locale/it/settings.json
 52a6272092f8e2a056ac712384ff7c15d0a78eafd2ed3a95f904030fe9e17122  apps/packages/ui/src/assets/locale/it/sidepanel.json
 dafe33b5579cf0f0bb51c133f9f9fd525c2ae24925dc57e9cf4957c1b90e1436  apps/packages/ui/src/assets/locale/it/tutorials.json
-4517f3d5ac58d2214d10b2dd9adbd4d87112c6df68676cfba1e4685246fe456f  apps/packages/ui/src/assets/locale/it/watchlists.json
+a08b0464988754b9539e3393a749980f68be7864d036396f1711786debea7649  apps/packages/ui/src/assets/locale/it/watchlists.json
 7a8bcf8f3087eae11b2e6bceb371a9745ef647f5ea2559f5b32c6547e81ab970  apps/packages/ui/src/assets/locale/ja-JP/collections.json
 e7f7e1b04893bcc445bd126450ac6b6ce65152b4fae5d7cfba23bca69c1dc25f  apps/packages/ui/src/assets/locale/ja-JP/common.json
 5cefe21d3c225ef46d08161337f4e0bbc4e7edb26eac1a76f83c70a8c67efd06  apps/packages/ui/src/assets/locale/ja-JP/dataTables.json
@@ -979,7 +979,7 @@ a7f23edeb12dde571a3a0880c48c0f6fef5e73efd95ec4dcc9166403f1c30f82  apps/packages/
 9e8b21abe16236e1c3a6857e44af17b56f9c7bf63231e782948ddc0f30df126c  apps/packages/ui/src/assets/locale/ja-JP/settings.json
 00c1651e13088583a728b45e19b4455ef606453b5fa9e19f23926937c97e5483  apps/packages/ui/src/assets/locale/ja-JP/sidepanel.json
 1af7fa6f07d9f0f019fa97d6eb2c3d3b3d98d4c4b374722af6e5b50b16a9e521  apps/packages/ui/src/assets/locale/ja-JP/tutorials.json
-fcdfd7f3c8868fc37edc4966f4bcaaef8d7c3ea1b0aa2c5bc1643b3f856f9af2  apps/packages/ui/src/assets/locale/ja-JP/watchlists.json
+cb7e200c376e5d375288c2a8a00ee7810261e0990fba55d4eaa5c598cd67c381  apps/packages/ui/src/assets/locale/ja-JP/watchlists.json
 7cac7015d0c8b10183b5436e3152663cba0ccf860f0bab896084e8db726c8c09  apps/packages/ui/src/assets/locale/ko/collections.json
 f2452704a4fa06b376415a15a6acd3737262b29571f3d0cdbe29cfc6da263a86  apps/packages/ui/src/assets/locale/ko/common.json
 07633fbedff9a6d32494f2b0c1f4b1262a9bc4218da33224302aded7deb91c71  apps/packages/ui/src/assets/locale/ko/dataTables.json
@@ -990,7 +990,7 @@ f2452704a4fa06b376415a15a6acd3737262b29571f3d0cdbe29cfc6da263a86  apps/packages/
 87f82c83c54dd298c08f67aef828307fd08f2c74f2e49b2b68e6d18c4c7e9374  apps/packages/ui/src/assets/locale/ko/settings.json
 e357e70555bcc9e5225d569489d60efea9b367e70c0dad1c1df67518c7466f65  apps/packages/ui/src/assets/locale/ko/sidepanel.json
 ee17c2965a1d113d4bd68ef98d119d7b10a70a6dbaf10e4fb0efe50f59790f62  apps/packages/ui/src/assets/locale/ko/tutorials.json
-ed393a53d00f09a76010555c02e2ecf42f6da9a24932780fb98666cf74720a11  apps/packages/ui/src/assets/locale/ko/watchlists.json
+ae19ca702610f7f534061e205b720d3ee65f1f7fd6dde90314376e0d323e8a21  apps/packages/ui/src/assets/locale/ko/watchlists.json
 5e992d3296d3fa0e476aea65ee51ef8a1a9b438bf6f5cb397683726942ce0934  apps/packages/ui/src/assets/locale/ml/collections.json
 b5a3a7680c9389459e4a166b7baee19f1e81706f2aab679fd4cacb52b4ca4898  apps/packages/ui/src/assets/locale/ml/common.json
 0a9bde226a6e1fcf11c3497b2e59fb4ecaeceab5d08020e5347f2ba2e107074f  apps/packages/ui/src/assets/locale/ml/dataTables.json
@@ -1001,7 +1001,7 @@ b0aaa4748e2eaa4556078249f8a78cc21ecf6e3411801fb853148e38d8c4ff1b  apps/packages/
 5a2c3ef2a25a7ca599225c5d7c5c071c8e7be9c2c7584362794dec0ebd6966fe  apps/packages/ui/src/assets/locale/ml/settings.json
 eeb7bb4697a08491b31d21415e3afb27c4a94d41abccd000fc83e46f0b0a7e65  apps/packages/ui/src/assets/locale/ml/sidepanel.json
 989473f26b6eecc4b8be9ec61581093a97d6c8a057da3a2d322c1c8a97b9120e  apps/packages/ui/src/assets/locale/ml/tutorials.json
-06cbed81a256db49fb840017cf046d1459dbc0f2c1615c67af4a5e8477cef5f2  apps/packages/ui/src/assets/locale/ml/watchlists.json
+9f825fda85afb1fdf90d0126922442d78d9a27859e1a5745166a742469c49a34  apps/packages/ui/src/assets/locale/ml/watchlists.json
 7ebdf54a4ea6cd55a241577de6b76d1e92e610aaace3db1a2ada830f6381ee50  apps/packages/ui/src/assets/locale/no/collections.json
 761d6478bda9fe9addcf8b458df285e7e24f2e77f4a3e9e650322837a2d244dd  apps/packages/ui/src/assets/locale/no/common.json
 686c9691c63423bf7dac29ccc4953d08d01d863f2d7c81d63eae4304926e212c  apps/packages/ui/src/assets/locale/no/dataTables.json
@@ -1012,7 +1012,7 @@ ec822678216d98a08305c4bf1dbd2a09bc0dc227fafa7d9d08b241c12202752a  apps/packages/
 f525979baf24f60a807b21fc6249ba0ad3a19d3e39ae1357487ab6e9dc932282  apps/packages/ui/src/assets/locale/no/settings.json
 bd9782446265ef53f143083f13af45eec1401e4e68d160ac5eaede1d383f88bf  apps/packages/ui/src/assets/locale/no/sidepanel.json
 b6fb22ecc077d01303ee8e1825fce26b02b54889d7e52b200feeab712ecd87f6  apps/packages/ui/src/assets/locale/no/tutorials.json
-8a541f28d907878246fe5c6a1f2ec73977c0a72e8c8622e87d203fd45635a961  apps/packages/ui/src/assets/locale/no/watchlists.json
+93377355c1573bab333dcb0534104f4c83dc6348aef748262e44dc94e5ec84c6  apps/packages/ui/src/assets/locale/no/watchlists.json
 4926d184e926fd1435d646f167eba6ab4354b09c049317a0537bdec983f8c7de  apps/packages/ui/src/assets/locale/pt-BR/collections.json
 5124a0633f1a2c4736ca948fe4f98551a1b1dd3eda0d25083c4f409822bd7280  apps/packages/ui/src/assets/locale/pt-BR/common.json
 90dc54c1530673464219a670e1484781a4b63d8a48ce8ad650807d87b7ef51fe  apps/packages/ui/src/assets/locale/pt-BR/dataTables.json
@@ -1023,7 +1023,7 @@ ae1f7244cb3ff8f315811bc7a94fcafb00dd159de63b37edac476a3495d6e5b6  apps/packages/
 183fca6a6e8d6c1e06af5516418b0b7db7338c0f1ff17158565c5b692eb8949a  apps/packages/ui/src/assets/locale/pt-BR/settings.json
 72e599d979eed11fd28f4efd28d3b76bce0e9c6a696fd20d225efde3aaa7c379  apps/packages/ui/src/assets/locale/pt-BR/sidepanel.json
 5c65f4fb997e7beb973357654ddbcf3f8eb237c6aae7e8181ee6b12e7069ca17  apps/packages/ui/src/assets/locale/pt-BR/tutorials.json
-f4b0fedb5fd795f1c147d11c443bd9b46f4a1e29661799e84af065e48e44052b  apps/packages/ui/src/assets/locale/pt-BR/watchlists.json
+03e367caf424537ada1d0380eefc24b724617fdb805b064712a45218b96dd22f  apps/packages/ui/src/assets/locale/pt-BR/watchlists.json
 7563ecd941d461d8fd21ac12c8e90e672f51bceb31c4971cfb1c12333f538b7b  apps/packages/ui/src/assets/locale/ru/collections.json
 c18d11b95fd54650e2983db446fee5ef53bb98b87a81536435fbc9a39be63d31  apps/packages/ui/src/assets/locale/ru/common.json
 4001a8aa633fc3f324c686866427ff725814da313477d52287954921c35bfa34  apps/packages/ui/src/assets/locale/ru/dataTables.json
@@ -1034,7 +1034,7 @@ c18d11b95fd54650e2983db446fee5ef53bb98b87a81536435fbc9a39be63d31  apps/packages/
 ba9285fa143829ebae6e9c2217460f0e6a2a2b7792802431d51447411578738b  apps/packages/ui/src/assets/locale/ru/settings.json
 92fc4641fa65e46698b9615d82e8c7f3e94d460bbda32dcbfadbea1ebd2aea90  apps/packages/ui/src/assets/locale/ru/sidepanel.json
 676afc3b83f6c09915786d43b1d4a8734adfd7d574ef5e20e5ab66e1a9eb824d  apps/packages/ui/src/assets/locale/ru/tutorials.json
-769aa3c8cebade2ba5d4911d35fcb917b5476dd11971c34ee79d45af95446024  apps/packages/ui/src/assets/locale/ru/watchlists.json
+512fb99888d422477b74daeb8d4203d877639dc9ebcdfa4b28a86de8d5d10e54  apps/packages/ui/src/assets/locale/ru/watchlists.json
 d3b263311c63ec3fcbfca118dbaeb57d3d3fc058e964425ce543a614ebbfada9  apps/packages/ui/src/assets/locale/sv/collections.json
 033945df166062e0b43eb5a8e3ec7a95e202bf3c13937f63b730433e1f618813  apps/packages/ui/src/assets/locale/sv/common.json
 ed70f77c0a3e3c381b3cf76997252a6a23df33cdf265d6b258d37036328af9f7  apps/packages/ui/src/assets/locale/sv/dataTables.json
@@ -1045,7 +1045,7 @@ ed70f77c0a3e3c381b3cf76997252a6a23df33cdf265d6b258d37036328af9f7  apps/packages/
 d544ed7a06213e95f32a4449067c0fb419a79d147ba230b23cd9d01e346a7d73  apps/packages/ui/src/assets/locale/sv/settings.json
 e85df04316f309980f52e94917609c7d716e19788f8efc90699c01dcd936672f  apps/packages/ui/src/assets/locale/sv/sidepanel.json
 75ffde0711d135dac04b058e1c15f2489a6a6887af9ace2b4d7bbc50a56e7631  apps/packages/ui/src/assets/locale/sv/tutorials.json
-532c963bba8c1609adb1367c643bd51e2c83481d62a007407e1d671a3a17c173  apps/packages/ui/src/assets/locale/sv/watchlists.json
+936e9133cc43670625d4044bd3667d006a81ee95ea5b4beb96b4ca7051d0b302  apps/packages/ui/src/assets/locale/sv/watchlists.json
 9e98a5a90a50ec639e8cef214114c633567d1e7bf2ad9d1009d18c47b536b58f  apps/packages/ui/src/assets/locale/uk/collections.json
 0815ca9329b7078a47fe1d8cfbdcb1624f09552597c7c284a60aebc288e706ab  apps/packages/ui/src/assets/locale/uk/common.json
 3cd67d9f1bb4bebafeb49737fe6626cc98332c45ec6a025f77fb554c7c1ea117  apps/packages/ui/src/assets/locale/uk/dataTables.json
@@ -1056,7 +1056,7 @@ f4c07a0b4c5a0a04285fdfa498e6be0d4a39f7743c699a15f8c197d98adc6cd6  apps/packages/
 8eb91e771c3dc1827b7f4da953301d3c7282311cb0be18621407f7e21224046d  apps/packages/ui/src/assets/locale/uk/settings.json
 1fd460279eb50013832e558c86cdd65fa9b45a850d01242aab1bbc31cc3a9f10  apps/packages/ui/src/assets/locale/uk/sidepanel.json
 e23800b7509849ebd685c1107d7d711a509c38f05994f464265d9491ace1b429  apps/packages/ui/src/assets/locale/uk/tutorials.json
-a28fee173a2510f50d3ed71333caffa6bb561fbd9f558a3bfdc8c94fb8d6f30b  apps/packages/ui/src/assets/locale/uk/watchlists.json
+3a3e7f985adff1fdad8f765bc8f7872e76fd71a83b40a754b0efaa1b0c5e9596  apps/packages/ui/src/assets/locale/uk/watchlists.json
 734d4925a9d63a409c9181b6702f1d2fa64208734bf451b337768446995da3b2  apps/packages/ui/src/assets/locale/zh-TW/collections.json
 713a55f50776f5a5cdbdccb8fab92cefcac825b05f94b3062bbb28b6e4a7f506  apps/packages/ui/src/assets/locale/zh-TW/common.json
 96411eda9c66c43b8a4133c990355a45cd8a2c1d36a91187d9df221c328ebf0e  apps/packages/ui/src/assets/locale/zh-TW/dataTables.json
@@ -1067,7 +1067,7 @@ d5655a7712ecd1164671921d58a7ec9a42a6197b86610d1770b3548fb952716e  apps/packages/
 8ef0545ee6f6bbd5a9ffe87774dd9e991bfc96c9926c790ff94d162be3b07ac8  apps/packages/ui/src/assets/locale/zh-TW/settings.json
 23950fd8eaa803be0bc79240ad75b398b28549fe28cb6264811a13bc28034350  apps/packages/ui/src/assets/locale/zh-TW/sidepanel.json
 78474151d98d40aaa90a08d6f7ea7c9861033e4d766ac167ea143094b1204817  apps/packages/ui/src/assets/locale/zh-TW/tutorials.json
-782552814ffa94a0730564dd44022d6020f0e75d4e48be3650df0d041daa9a58  apps/packages/ui/src/assets/locale/zh-TW/watchlists.json
+ec9cd0ccbc4347052e448bae50a1c1ea1acd4872e23f1a028f044fb62954e05b  apps/packages/ui/src/assets/locale/zh-TW/watchlists.json
 c4562310049f288060e38601df774052d4474453a6e51909612d6841eb8650de  apps/packages/ui/src/assets/locale/zh/collections.json
 62f300c667ab70b92989bf04a6a66f14809194abe14183c775ec6c3944af772f  apps/packages/ui/src/assets/locale/zh/common.json
 00fed8bdba5525c26e414014362088fe9e0f8800788ed72a9ffca3a3878e3ce3  apps/packages/ui/src/assets/locale/zh/dataTables.json
@@ -1078,7 +1078,7 @@ d0194c24871a65be099584286dd709fe93a8cabb36c0396c829ba6108895aeba  apps/packages/
 0e7c50233d68cc2482d72e8af1ba0393aa9cfb40350bdd24bf8298abfa6b4bc5  apps/packages/ui/src/assets/locale/zh/settings.json
 a3b904170046d9e73388917233cd229e9d52c6a7fcba0927722668c789d8d415  apps/packages/ui/src/assets/locale/zh/sidepanel.json
 1f427932a4a2f67c13f9dcf24772636540cdd961369f55e4b9455ef5a1967f08  apps/packages/ui/src/assets/locale/zh/tutorials.json
-7b73686a93986ad1d713f868a57a53ae0f4fccec58266ef8ddd7246e36d866a2  apps/packages/ui/src/assets/locale/zh/watchlists.json
+f3228f4317bc61408e53b15f7f5faecf8aa2960ac5cbf78bfd85c654ffc8c373  apps/packages/ui/src/assets/locale/zh/watchlists.json
 be1448e23a93fd86aacfa8a3729306d6e60d55ce46a203c709de077247cb9398  apps/packages/ui/src/assets/react-pdf.css
 4f291b8159c7970a9c6038d571a03c994c00ac1bf53d353dbd32277ff9b823c8  apps/packages/ui/src/assets/tailwind-shared.css
 a93f7c5aefb349b6fa3446811ecf8735ef4c6ab4b1c05cb8cf10c1e63419af37  apps/packages/ui/src/assets/tailwind.css
