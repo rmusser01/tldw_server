@@ -116,6 +116,43 @@ def _caption_matches(query: str, caption: str, figures: list[str]) -> bool:
     return bool(re.search(r"\b" + re.escape(title) + r"\s+(?:table|for)\b", query, re.I))
 
 
+_ASKED_NOTES = re.compile(
+    r"\b(?:foot)?notes?\s+(\d{1,3}(?:\s*(?:,|and|&)\s*\d{1,3}){0,7})\b", re.I,
+)
+
+
+def _requested_notes(query: str) -> set[str]:
+    """Find explicitly requested note numbers, excluding unrelated figures and years."""
+    return {n for group in _ASKED_NOTES.findall(query) for n in re.findall(r"\d+", group)}
+
+
+def _table_targets(
+    query: str, content: str, pages: list[dict[str, Any]], budget: int, slots: int,
+) -> list[tuple[int, int]]:
+    """Retain a long table's header and endnotes in separate, bounded source spans."""
+    requested = _requested_notes(query) if slots >= 2 and len(query) <= 2000 else set()
+    target = _named_table(query, content, pages, budget * 4 if requested else budget)
+    if not target:
+        return []
+    start, end = target
+    if end - start <= budget:
+        return [target]
+    # Only reserve a second slot when the tail actually contains a requested note.
+    # Otherwise keep the normal whole-row prefix. Never join text across the gap.
+    lower = end - budget // 2
+    last_pipe = content.rfind("|", lower, end)
+    if last_pipe >= lower and any(
+        m[2] in requested for m in _TABLE_NOTE.finditer(content, last_pipe + 1, end)
+    ):
+        tail = content.find("\n|", lower, last_pipe) + 1
+        if tail > lower:
+            head = content.rfind("|\n", start, start + budget - (end - tail) + 1) + 1
+            if head > start and content.count("\n|", start, head) >= 3:
+                return [(start, head), (tail, end)]
+    prefix = _named_table(query, content, pages, budget)
+    return [prefix] if prefix else []
+
+
 def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: int) -> tuple[int, int] | None:
     """Resolve a unique number or an exact multiword title adjoining a same-page table."""
     if not pages or budget <= 0 or len(query) > 2000:
@@ -190,23 +227,39 @@ def _named_table(query: str, content: str, pages: list[dict[str, Any]], budget: 
         cursor = boundary + 1
     if len(row_ends) < 3:
         return None
-    return start, _table_note_end(content, start, row_ends[-1], stop)
+    return start, _table_note_end(content, start, row_ends[-1], stop, _requested_notes(query))
 
 
-def _table_note_end(content: str, start: int, end: int, stop: int) -> int:
+def _table_note_end(
+    content: str, start: int, end: int, stop: int, requested: set[str] | None = None,
+) -> int:
     """Commit intervening keys only with a complete referenced definition inside the window."""
     references = {n for ref in _NOTE_REF.finditer(content, start, end) for n in re.findall(r"\d+", ref[1])}
+    # A converter can flatten compound markers into the adjacent measurement.
+    # Only bridge sequential quoted definitions when the reader named a note
+    # and this table has an independent superscript confirming a local key.
+    pending = set(requested or ()) if references else set()
+    expected = 1
     cursor = end
     legends = 0
-    while references and cursor < stop:
+    while (references or pending) and cursor < stop:
         note = _TABLE_NOTE.match(content, cursor, stop + 1)
         if note:
-            if note[2] not in references or note.end() > stop:
+            if note.end() > stop:
                 break
             if note.end() < len(content) and content[note.end()] != "\n":
                 break
-            references.remove(note[2])
-            cursor = end = note.end()
+            number = note[2]
+            if number not in references and not (
+                pending and note[0].lstrip().startswith(">") and int(number) == expected <= 12
+            ):
+                break
+            expected = int(number) + 1
+            cursor = note.end()
+            if number in references or number in pending:
+                end = cursor
+                references.discard(number)
+                pending.discard(number)
             legends = 0
             continue
         key = _TABLE_KEY_LINE.match(content, cursor, stop)
@@ -400,8 +453,11 @@ def _prioritize_pdf_detail(documents: list[Document], query: str, content: str, 
     if not target:
         return
     start, end = target
-    for doc in documents:
+    for rank, doc in enumerate(documents):
         if doc.start_char is not None and doc.end_char is not None and doc.start_char <= start and end <= doc.end_char:
+            # Protect an existing tail hit from eviction when prepending the header.
+            if table and rank:
+                documents.insert(0, documents.pop(rank))
             return
     spans = page_spans_for_range(pages, start, end)
     if len(spans) != 1:
@@ -612,7 +668,7 @@ async def expand_media_context(
         terms = _comparison_terms(query) if finish_pdf_sentences else set()
         neighbors_terms = _context_terms(query) if finish_pdf_sentences else set()
         neighbor_budget = 3200
-        table_target = None
+        table_targets: list[tuple[int, int]] = []
         remaining = 3200
         session = (
             nullcontext(media_db)
@@ -675,9 +731,8 @@ async def expand_media_context(
                             and finish_pdf_sentences and not enable_parent_expansion and not include_sibling_chunks
                             and all(d.source == DataSource.MEDIA_DB and d.metadata.get("media_id") == str(media_id)
                                     for d in documents)):
-                        table_target = _named_table(query, owned[0], owned[1], neighbor_budget)
-                        if table_target:
-                            neighbor_budget -= table_target[1] - table_target[0]
+                        table_targets = _table_targets(query, owned[0], owned[1], neighbor_budget, len(documents))
+                        neighbor_budget -= sum(end - start for start, end in table_targets)
                 cached_parent = parents[media_id]
                 if cached_parent is None:
                     stats["context_hidden_count"] += 1
@@ -792,7 +847,11 @@ async def expand_media_context(
                 and not include_sibling_chunks and len(parents) == 1 and not cancelled.is_set()):
             owned = next(iter(parents.values()))
             if owned and owned[0] and query:
-                _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, table_target)
+                if table_targets:
+                    for target in reversed(table_targets[:len(output)]):
+                        _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, target)
+                else:
+                    _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, None)
         stats["siblings_added_count"] = len(incorporated)
         return output, stats
 

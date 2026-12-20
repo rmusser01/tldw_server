@@ -961,3 +961,45 @@ def test_table_notes_do_not_cross_unrelated_material(gap):
     content = table + "\n" + gap + "\n2 Wrong section."
     pages = [{"start_char": 0, "end_char": len(content)}]
     assert _named_table("Explain Table 8.", content, pages, 800) == (0, len(table))
+
+
+@pytest.mark.parametrize("query", ["What do notes 2 and 3 mean in Table 12?", "Table 12, explain footnotes 2, 3."])
+def test_requested_local_notes_can_follow_a_flattened_range_of_markers(query):
+    """The question can name a local key even when a cell has lost its superscripts."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_table
+
+    table = "## Table 12. Mileage\n|Zone|Range|\n|---|---|\n|West|2,345.2|\n|East<sup>4</sup>|9|"
+    block = "\n> 1Minimum distance.\n> 2Includes rail.\n> 3Includes ferries.\n> 4Excludes air."
+    text = table + block + "\n> 5Other unit."
+    pages = [{"start_char": 0, "end_char": len(text)}]
+    assert _named_table(query, text, pages, 1200) == (0, len(table + block))
+    assert _named_table("Read Table 12.", text, pages, 1200) == (0, len(table))
+    for barrier in ("## Another section", "Discussion follows.", "> 7Out of sequence.", "|Other|Units|"):
+        broken = text.replace("> 2", barrier + "\n> 2")
+        assert _named_table(query, broken, pages, 1200) == (0, len(table))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("slots", "tail_hit"), [(1, False), (2, False), (4, False), (2, True)])
+async def test_long_named_table_keeps_caption_and_requested_endnotes_as_bounded_source_slices(slots, tail_hit):
+    """Avoid truncating the head or inventing a joined passage across skipped rows."""
+    caption = "### Table 16. Bridge traffic\n\n|Road|Vehicles<sup>5</sup>|\n|---|---|\n"
+    rows = "".join(f"|Access road number {i}|{i * 11}|\n" for i in range(173))
+    tail = "|All roads|164|\n\n(R) Revised.\n\n5 Excludes bicycles."
+    before = "Approach roads.\n" * 12
+    page = before + caption + rows + tail + "\n\n## Next section\n5 Other definition.\n"
+    content = page.ljust(2 * len(page))
+    seeds = [seed(content, i * 16, i * 16 + 15) for i in range(slots)]
+    if tail_hit:
+        seeds[-1] = seed(content, content.index("|Access road number 101|"), content.index(tail) + len(tail))
+    hits, _ = await expand(seeds, OwnedParentReader(content), enable_parent_expansion=False,
+                           verify_locations=True, finish_pdf_sentences=True,
+                           query="Use Table 16 to compare traffic and explain note 5.")
+    assert len(hits) == slots and hits[0].content.startswith(caption)
+    located = [hit for hit in hits if hit.metadata.get("retrieval_method") == "pdf_table_locator"]
+    assert all(content[hit.start_char:hit.end_char] == hit.content for hit in located)
+    assert sum(len(hit.content) for hit in located) <= 3200
+    assert all("Other definition" not in hit.content for hit in located)
+    if slots > 1:
+        assert hits[0].content.endswith("|") and hits[1].content.startswith("|")
+        assert hits[1].content.endswith(tail) and hits[1].start_char > hits[0].end_char
