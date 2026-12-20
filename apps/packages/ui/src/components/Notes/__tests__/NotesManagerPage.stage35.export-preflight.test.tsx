@@ -136,11 +136,7 @@ vi.mock("@/services/tldw/TldwAuth", () => ({
 }))
 
 vi.mock("@/components/Notes/NotesListPanel", () => ({
-  default: ({ onExportAllMd }: any) => (
-    <button data-testid="trigger-export-md" onClick={() => onExportAllMd()}>
-      Export MD
-    </button>
-  )
+  default: () => null
 }))
 
 const renderPage = () => {
@@ -217,7 +213,8 @@ describe("NotesManagerPage stage 35 export preflight", () => {
 
     renderPage()
     await screen.findByTestId("notes-large-list-pagination-hint")
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export all as Markdown" }))
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalledWith(
@@ -271,7 +268,8 @@ describe("NotesManagerPage stage 35 export preflight", () => {
 
     renderPage()
     await screen.findByTestId("notes-large-list-pagination-hint")
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export all as Markdown" }))
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()

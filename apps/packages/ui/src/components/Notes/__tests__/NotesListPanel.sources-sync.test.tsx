@@ -1,6 +1,7 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
+import NotesActionsMenu from "../NotesActionsMenu"
 import NotesListPanel from "../NotesListPanel"
 import type { ServerCapabilities } from "@/services/tldw/server-capabilities"
 
@@ -28,28 +29,15 @@ const baseCapabilities = {
   canCreateLocalDirectoryIngestionSource: true
 } as ServerCapabilities
 
-const renderPanel = (
-  overrides: Partial<React.ComponentProps<typeof NotesListPanel>> = {}
-) => {
-  const props: React.ComponentProps<typeof NotesListPanel> = {
-    listMode: "active",
+type MenuProps = React.ComponentProps<typeof NotesActionsMenu>
+
+const renderMenu = (overrides: Partial<MenuProps> = {}) => {
+  const props: MenuProps = {
     isOnline: true,
-    isFetching: false,
-    demoEnabled: false,
+    isTrashView: false,
+    hasNotes: true,
     capsLoading: false,
     capabilities: baseCapabilities,
-    notes: [],
-    total: 0,
-    page: 1,
-    pageSize: 20,
-    selectedId: null,
-    onCreateNote: vi.fn(),
-    onSelectNote: vi.fn(),
-    onChangePage: vi.fn(),
-    onResetEditor: vi.fn(),
-    onOpenSettings: vi.fn(),
-    onOpenHealth: vi.fn(),
-    onRestoreNote: vi.fn(),
     onExportAllMd: vi.fn(),
     onExportAllCsv: vi.fn(),
     onExportAllJson: vi.fn(),
@@ -57,85 +45,149 @@ const renderPanel = (
     onSyncFolder: vi.fn(),
     ...overrides
   }
-
-  return {
-    ...render(<NotesListPanel {...props} />),
-    props
-  }
+  return { ...render(<NotesActionsMenu {...props} />), props }
 }
 
-const expectTooltipCopy = (button: HTMLElement, expectedText: string) => {
-  expect(button).toHaveAttribute("title", expectedText)
+const openMenu = async () => {
+  fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+  return screen.findByRole("menu")
 }
 
-describe("NotesListPanel Sources folder sync entry", () => {
-  it("enables Sync folder in the active online notes view when server capabilities allow it", () => {
-    const { props } = renderPanel()
+const item = async (name: string) =>
+  within(await openMenu()).findByRole("menuitem", { name })
 
-    const button = screen.getByRole("button", { name: "Sync folder" })
-    expect(button).toBeEnabled()
+describe("NotesActionsMenu", () => {
+  it("lists import, sync and the three exports", async () => {
+    renderMenu()
+    const menu = await openMenu()
+    for (const name of [
+      "Import notes…",
+      "Sync folder…",
+      "Export all as Markdown",
+      "Export all as CSV",
+      "Export all as JSON"
+    ]) {
+      expect(await within(menu).findByRole("menuitem", { name })).toBeInTheDocument()
+    }
+  })
 
-    fireEvent.click(button)
+  it("runs the handlers", async () => {
+    const { props } = renderMenu()
+    fireEvent.click(await item("Sync folder…"))
     expect(props.onSyncFolder).toHaveBeenCalledTimes(1)
   })
 
-  it("hides Sync folder, Import and Export in trash view (NL-15)", () => {
-    renderPanel({ listMode: "trash" })
-
-    expect(screen.queryByRole("button", { name: "Sync folder" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument()
+  it("has no menu in trash view (NL-15)", () => {
+    renderMenu({ isTrashView: true })
+    expect(screen.queryByRole("button", { name: "Notes actions" })).not.toBeInTheDocument()
   })
 
-  it("disables Sync folder while offline with a connection tooltip", async () => {
-    renderPanel({ isOnline: false })
+  it("disables everything offline with the connection reasons", async () => {
+    renderMenu({ isOnline: false })
+    const sync = await item("Sync folder…")
+    expect(sync).toHaveAttribute("aria-disabled", "true")
+    expect(sync).toHaveAttribute("title", "Connect to sync folders")
+    const imp = await item("Import notes…")
+    expect(imp).toHaveAttribute("aria-disabled", "true")
+    expect(imp).toHaveAttribute("title", "Connect to import notes")
+    const exp = await item("Export all as CSV")
+    expect(exp).toHaveAttribute("aria-disabled", "true")
+    expect(exp).toHaveAttribute("title", "Connect to export notes")
+  })
 
-    const button = screen.getByRole("button", { name: "Sync folder" })
-    expect(button).toBeDisabled()
-    expectTooltipCopy(button, "Connect to sync folders")
+  it("disables import while one is running and export while one is running", async () => {
+    renderMenu({ importInProgress: true, exportInProgress: true })
+    expect(await item("Import notes…")).toHaveAttribute("aria-disabled", "true")
+    const exp = await item("Export all as JSON")
+    expect(exp).toHaveAttribute("aria-disabled", "true")
+    expect(exp).toHaveAttribute("title", "Export in progress")
+  })
+
+  it("disables export when there is nothing to export", async () => {
+    renderMenu({ hasNotes: false })
+    const exp = await item("Export all as Markdown")
+    expect(exp).toHaveAttribute("aria-disabled", "true")
+    expect(exp).toHaveAttribute("title", "No results to export")
   })
 
   it("disables Sync folder when Sources are unsupported", async () => {
-    renderPanel({
-      capabilities: {
-        ...baseCapabilities,
-        hasIngestionSources: false
-      }
-    })
-
-    const button = screen.getByRole("button", { name: "Sync folder" })
-    expect(button).toBeDisabled()
-    expectTooltipCopy(button, "Sources are not available on this server")
+    renderMenu({ capabilities: { ...baseCapabilities, hasIngestionSources: false } })
+    const sync = await item("Sync folder…")
+    expect(sync).toHaveAttribute("aria-disabled", "true")
+    expect(sync).toHaveAttribute("title", "Sources are not available on this server")
   })
 
-  it("disables Sync folder when local-directory entitlement is false", async () => {
-    renderPanel({
-      capabilities: {
-        ...baseCapabilities,
-        canCreateLocalDirectoryIngestionSource: false
-      }
+  it("disables Sync folder when the entitlement is false", async () => {
+    renderMenu({
+      capabilities: { ...baseCapabilities, canCreateLocalDirectoryIngestionSource: false }
     })
-
-    const button = screen.getByRole("button", { name: "Sync folder" })
-    expect(button).toBeDisabled()
-    expectTooltipCopy(
-      button,
+    const sync = await item("Sync folder…")
+    expect(sync).toHaveAttribute("aria-disabled", "true")
+    expect(sync).toHaveAttribute(
+      "title",
       "Ask an administrator to enable server folder sync for this account"
     )
   })
 
-  it("keeps Sync folder enabled while local-directory entitlement is unknown", async () => {
-    const { props } = renderPanel({
-      capabilities: {
-        ...baseCapabilities,
-        canCreateLocalDirectoryIngestionSource: null
-      }
+  it("keeps Sync folder enabled while the entitlement is unknown", async () => {
+    const { props } = renderMenu({
+      capabilities: { ...baseCapabilities, canCreateLocalDirectoryIngestionSource: null }
     })
-
-    const button = screen.getByRole("button", { name: "Sync folder" })
-    expect(button).toBeEnabled()
-
-    fireEvent.click(button)
+    const sync = await item("Sync folder…")
+    expect(sync).not.toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(sync)
     expect(props.onSyncFolder).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("NotesListPanel results bar and footer", () => {
+  const panelProps = {
+    listMode: "active",
+    isOnline: true,
+    isFetching: false,
+    demoEnabled: false,
+    capsLoading: false,
+    capabilities: baseCapabilities,
+    notes: [{ id: "n1", title: "One", content: "x", version: 1 }],
+    total: 120,
+    page: 1,
+    pageSize: 20,
+    selectedId: null,
+    onCreateNote: vi.fn(),
+    onSelectNote: vi.fn(),
+    onResetEditor: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onOpenHealth: vi.fn(),
+    onRestoreNote: vi.fn()
+  } as unknown as React.ComponentProps<typeof NotesListPanel>
+
+  it("has no Import button and no antd size changer", () => {
+    const { container } = render(<NotesListPanel {...panelProps} onChangePage={vi.fn()} />)
+    expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument()
+    expect(container.querySelector(".ant-pagination-options-size-changer")).toBeNull()
+  })
+
+  it("changes the page size from the Notes per page select", async () => {
+    const onChangePage = vi.fn()
+    render(<NotesListPanel {...panelProps} onChangePage={onChangePage} />)
+    const select = screen.getByTestId("notes-page-size-select")
+    fireEvent.mouseDown(within(select).getByRole("combobox"))
+    // The mocked t() does not interpolate, so pick the middle option (50) by position.
+    await screen.findAllByRole("option", { hidden: true })
+    fireEvent.click(document.querySelectorAll(".ant-select-item-option")[1])
+    expect(onChangePage).toHaveBeenCalledWith(1, 50)
+  })
+
+  it("keeps row checkboxes in the a11y tree but visually quiet until hover, focus or selection", () => {
+    render(<NotesListPanel {...panelProps} onChangePage={vi.fn()} />)
+    const box = screen.getByTestId("notes-select-checkbox-n1")
+    expect(box.closest("label")?.className).toContain("opacity-0")
+    expect(box.closest("label")?.className).toContain("group-hover:opacity-100")
+    expect(box).toHaveAttribute("tabindex", "-1")
+  })
+
+  it("shows every row checkbox while any note is selected", () => {
+    render(<NotesListPanel {...panelProps} bulkSelectedIds={["n1"]} onChangePage={vi.fn()} />)
+    expect(screen.getByTestId("notes-select-checkbox-n1").closest("label")?.className).not.toContain("opacity-0")
   })
 })

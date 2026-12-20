@@ -11,6 +11,7 @@ import NotesBulkActionsBar, { type NotesBulkRunControls } from './NotesBulkActio
 import NotesTrashSearch from './NotesTrashSearch'
 import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelection'
 import NotesListPanel from '@/components/Notes/NotesListPanel'
+import NotesActionsMenu from '@/components/Notes/NotesActionsMenu'
 import CollapsibleSection from '@/components/Notes/CollapsibleSection'
 import NotesCollectionControls from '@/components/Notes/NotesCollectionControls'
 import NotesTagFilterSelect from '@/components/Notes/NotesTagFilterSelect'
@@ -579,6 +580,27 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     data-testid="notes-new-note-button"
                   />
                 </Tooltip>
+                <NotesActionsMenu
+                  isOnline={isOnline}
+                  isTrashView={listMode === 'trash'}
+                  hasNotes={visibleNotes.length > 0}
+                  capsLoading={capsLoading}
+                  capabilities={capabilities || null}
+                  importInProgress={importSubmitting}
+                  exportInProgress={exportProgress != null}
+                  touchTargetClass={isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}
+                  onImportNotes={openImportPicker}
+                  onSyncFolder={onSyncFolder}
+                  onExportAllMd={() => {
+                    void exportAll()
+                  }}
+                  onExportAllCsv={() => {
+                    void exportAllCSV()
+                  }}
+                  onExportAllJson={() => {
+                    void exportAllJSON()
+                  }}
+                />
                 {isMobileViewport && (
                   <Button
                     type="text"
@@ -1501,18 +1523,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 onPurgeNote={purgeNote ? (id, version) => {
                   void purgeNote(id, version)
                 } : undefined}
-                onExportAllMd={() => {
-                  void exportAll()
-                }}
-                onExportAllCsv={() => {
-                  void exportAllCSV()
-                }}
-                onExportAllJson={() => {
-                  void exportAllJSON()
-                }}
-                onImportNotes={openImportPicker}
-                onSyncFolder={onSyncFolder}
-                importInProgress={importSubmitting}
                 exportProgress={exportProgress}
                 onCancelExport={cancelExport}
               />

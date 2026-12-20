@@ -14,8 +14,10 @@ const {
   mockConfirmDanger,
   mockGetSetting,
   mockSetSetting,
-  mockClearSetting
+  mockClearSetting,
+  canonicalConfig
 } = vi.hoisted(() => ({
+  canonicalConfig: { serverUrl: "https://notes.test", authMode: "single-user", authSource: "manual", apiKey: "synthetic-notes-key" },
   mockBgRequest: vi.fn(),
   mockMessageSuccess: vi.fn(),
   mockMessageError: vi.fn(),
@@ -117,16 +119,25 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     initialize: vi.fn(async () => undefined),
     getChat: vi.fn(async () => null),
     listChatMessages: vi.fn(async () => []),
-    getCharacter: vi.fn(async () => null)
+    getCharacter: vi.fn(async () => null),
+    getConfig: vi.fn(async () => canonicalConfig)
   }
 }))
 
+// Hold I/O while keeping the real canonical config and verified Notes owner hooks.
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "tldwConfig" ? canonicalConfig : canonicalConfig[key] ?? fallback,
+    vi.fn()
+  ]
+}))
+vi.mock("@/services/tldw/TldwAuth", () => ({
+  tldwAuth: { getCurrentUser: vi.fn(async () => ({ id: 7, is_active: true })) }
+}))
+
 vi.mock("@/components/Notes/NotesListPanel", () => ({
-  default: ({ onExportAllMd, onCancelExport, exportProgress }: any) => (
+  default: ({ onCancelExport, exportProgress }: any) => (
     <div>
-      <button data-testid="trigger-export-md" onClick={() => onExportAllMd()}>
-        Export MD
-      </button>
       <button data-testid="trigger-export-cancel" onClick={() => onCancelExport?.()}>
         Cancel export
       </button>
@@ -205,7 +216,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
       const limit = Number(params.get("limit") || "100")
       const offset = Number(params.get("offset") || "0")
       if (limit !== 100) {
-        return { items: [], pagination: { limit, offset, total: 0 } }
+        return { items: makeNotes(limit, 0), pagination: { limit, offset, total: 120 } }
       }
       if (offset === 0) {
         return { items: makeNotes(100, 0), pagination: { limit, offset, total: 120 } }
@@ -219,7 +230,14 @@ describe("NotesManagerPage stage 30 export progress", () => {
     })
 
     renderPage()
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    // Export waits for the first page of notes to load.
+    await waitFor(
+      () => expect(screen.getByTestId("notes-header-count")).toHaveTextContent("total"),
+      { timeout: 10_000 }
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    const exportMd = await screen.findByRole("menuitem", { name: "Export all as Markdown" })
+    fireEvent.click(exportMd)
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-export-progress-prop")).toHaveTextContent("md:1:100:0")
@@ -256,7 +274,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
       const limit = Number(params.get("limit") || "100")
       const offset = Number(params.get("offset") || "0")
       if (limit !== 100) {
-        return { items: [], pagination: { limit, offset, total: 0 } }
+        return { items: makeNotes(limit, 0), pagination: { limit, offset, total: 120 } }
       }
       if (offset === 0) {
         return { items: makeNotes(100, 0), pagination: { limit, offset, total: 200 } }
@@ -268,7 +286,14 @@ describe("NotesManagerPage stage 30 export progress", () => {
     })
 
     renderPage()
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    // Export waits for the first page of notes to load.
+    await waitFor(
+      () => expect(screen.getByTestId("notes-header-count")).toHaveTextContent("total"),
+      { timeout: 10_000 }
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    const exportMd = await screen.findByRole("menuitem", { name: "Export all as Markdown" })
+    fireEvent.click(exportMd)
 
     await waitFor(() => {
       expect(mockMessageWarning).toHaveBeenCalledWith(
@@ -298,7 +323,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
         const limit = Number(params.get("limit") || "100")
         const offset = Number(params.get("offset") || "0")
         if (limit !== 100) {
-          return { items: [], pagination: { limit, offset, total: 0 } }
+          return { items: makeNotes(limit, 0), pagination: { limit, offset, total: 120 } }
         }
         if (offset === 0) {
           return { items: makeNotes(100, 0), pagination: { limit, offset, total: 500 } }
@@ -317,7 +342,14 @@ describe("NotesManagerPage stage 30 export progress", () => {
       ).length
 
     renderPage()
-    fireEvent.click(screen.getByTestId("trigger-export-md"))
+    // Export waits for the first page of notes to load.
+    await waitFor(
+      () => expect(screen.getByTestId("notes-header-count")).toHaveTextContent("total"),
+      { timeout: 10_000 }
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+    const exportMd = await screen.findByRole("menuitem", { name: "Export all as Markdown" })
+    fireEvent.click(exportMd)
     await waitFor(() => {
       expect(screen.getByTestId("notes-export-progress-prop")).toHaveTextContent("md:1:100:0")
     })

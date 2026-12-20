@@ -57,9 +57,6 @@ const renderList = (
       onOpenSettings={vi.fn()}
       onOpenHealth={vi.fn()}
       onRestoreNote={vi.fn()}
-      onExportAllMd={vi.fn()}
-      onExportAllCsv={vi.fn()}
-      onExportAllJson={vi.fn()}
       {...props}
     />
   )

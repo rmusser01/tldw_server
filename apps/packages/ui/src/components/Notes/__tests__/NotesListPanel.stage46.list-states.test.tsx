@@ -2,6 +2,7 @@ import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
+import NotesActionsMenu from "../NotesActionsMenu"
 import NotesListPanel from "../NotesListPanel"
 
 vi.mock("react-i18next", () => ({
@@ -51,15 +52,31 @@ const renderPanel = (
     onOpenSettings: vi.fn(),
     onOpenHealth: vi.fn(),
     onRestoreNote: vi.fn(),
-    onExportAllMd: vi.fn(),
-    onExportAllCsv: vi.fn(),
-    onExportAllJson: vi.fn(),
     ...overrides
   }
 
   const view = render(<NotesListPanel {...props} />)
   return (next: Partial<React.ComponentProps<typeof NotesListPanel>>) =>
     view.rerender(<NotesListPanel {...props} {...next} />)
+}
+
+const renderMenu = (overrides: Partial<React.ComponentProps<typeof NotesActionsMenu>> = {}) => {
+  const props: React.ComponentProps<typeof NotesActionsMenu> = {
+    isOnline: true,
+    isTrashView: false,
+    hasNotes: true,
+    capsLoading: false,
+    capabilities: { hasNotes: true } as any,
+    onExportAllMd: vi.fn(),
+    onExportAllCsv: vi.fn(),
+    onExportAllJson: vi.fn(),
+    ...overrides
+  }
+  const view = render(<NotesActionsMenu {...props} />)
+  return {
+    update: (next: Partial<typeof props>) =>
+      view.rerender(<NotesActionsMenu {...props} {...next} />)
+  }
 }
 
 describe("NotesListPanel stage 46 list states", () => {
@@ -109,10 +126,10 @@ describe("NotesListPanel stage 46 list states", () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it("opens Export from the keyboard and returns focus on Escape", async () => {
+  it("opens Notes actions from the keyboard and returns focus on Escape", async () => {
     const user = userEvent.setup()
-    renderPanel({ notes: [{ id: "note-1", title: "Example note" }], total: 1 })
-    const trigger = screen.getByRole("button", { name: "Export" })
+    renderMenu()
+    const trigger = screen.getByRole("button", { name: "Notes actions" })
 
     expect(trigger).toHaveAttribute("aria-haspopup", "menu")
     expect(trigger).toHaveAttribute("aria-expanded", "false")
@@ -121,40 +138,32 @@ describe("NotesListPanel stage 46 list states", () => {
     const menu = await screen.findByRole("menu")
     expect(trigger).toHaveAttribute("aria-controls", menu.id)
     expect(trigger).toHaveAttribute("aria-expanded", "true")
-    const markdown = screen.getByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
-    await waitFor(() => expect(markdown).toHaveFocus())
+    const first = screen.getByRole("menuitem", { name: "Import notes…" })
+    await waitFor(() => expect(first).toHaveFocus())
 
     await user.keyboard("{Escape}")
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("keeps focus on Export while the selected format runs", async () => {
+  it("returns focus to the trigger and disables export while the selected format runs", async () => {
     const user = userEvent.setup()
-    const onExportAllCsv = vi.fn(() => {
-      updatePanel({
-        exportProgress: { format: "csv", fetchedNotes: 0, fetchedPages: 0, failedBatches: 0 }
-      })
-    })
-    const updatePanel = renderPanel({
-      notes: [{ id: "note-1", title: "Example note" }],
-      total: 1,
-      onExportAllCsv
-    })
-    const trigger = screen.getByRole("button", { name: "Export" })
+    const onExportAllCsv = vi.fn()
+    const view = renderMenu({ onExportAllCsv })
+    const trigger = screen.getByRole("button", { name: "Notes actions" })
     trigger.focus()
     await user.keyboard(" ")
-    const markdown = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
-    await waitFor(() => expect(markdown).toHaveFocus())
-    const csv = screen.getByRole("menuitem", { name: "Export matching notes as CSV" })
+    const csv = await screen.findByRole("menuitem", { name: "Export all as CSV" })
     csv.focus()
     fireEvent.click(csv)
 
     expect(onExportAllCsv).toHaveBeenCalledOnce()
     expect(trigger).toHaveFocus()
-    expect(trigger).toHaveAttribute("aria-disabled", "true")
+    view.update({ exportInProgress: true })
     await user.keyboard("{Enter}")
+    const again = await screen.findByRole("menuitem", { name: "Export all as CSV" })
+    expect(again).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(again)
     expect(onExportAllCsv).toHaveBeenCalledOnce()
-    expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 })
