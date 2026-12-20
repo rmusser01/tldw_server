@@ -608,7 +608,7 @@ async def test_subscription_projection_matches_only_requested_organizations(
             async def acquire(self):
                 yield driver
 
-        repo = AuthnzBillingRepo(db_pool=ProjectionPool())  # type: ignore[arg-type]
+        repo = AuthnzBillingRepo(db_pool=ProjectionPool())  # type: ignore[arg-type]  # Test pool wraps each driver to count reads.
         rows, total = await repo.list_subscriptions(status="AcTiVe", plan_id="10")
 
     assert total == 2  # nosec B101 - pytest

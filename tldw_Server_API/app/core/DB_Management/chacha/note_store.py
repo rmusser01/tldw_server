@@ -3382,7 +3382,7 @@ class NoteStore:
             (note_id, version) + owner_params,
         )
         if cursor.rowcount != 1:
-            raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003
+            raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)
 
     def delete_note(
         self,
@@ -3406,7 +3406,7 @@ class NoteStore:
                 if deleted and not hard_delete:
                     return True
                 if expected_version is not None and cur_ver != expected_version:
-                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003, TRY301
+                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)
                 if hard_delete:
                     projection_store = self._ctx.db.note_graph_projection_store
                     deleted_title = projection_store.get_note_title(note_id, conn=conn)
@@ -3432,7 +3432,7 @@ class NoteStore:
                     (deleted_val, now, cur_ver + 1, self._ctx.client_id, note_id, cur_ver) + owner_params,
                 ).rowcount
                 if rc != 1:
-                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003, TRY301
+                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)
                 self._tombstone_provenance(note_id, conn)
                 self._invalidate_note_clipper_sidecars(note_id, conn=conn, deleted=True)
                 self._ctx.db.note_graph_projection_store.mark_lifecycle(
@@ -3455,9 +3455,9 @@ class NoteStore:
                 )
                 return True
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete note: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete note: {e}") from e
 
     def _table_exists(self, conn: Any, table_name: str) -> bool:
         if self._ctx.backend_type == BackendType.POSTGRESQL:

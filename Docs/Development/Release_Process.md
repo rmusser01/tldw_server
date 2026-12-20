@@ -29,9 +29,10 @@ After the main push finishes, run this from the reviewed checkout with an authen
 python Helper_Scripts/release.py --verify-main
 ```
 
-This fetches main and prints the verified SHA without changing version files, creating tags or
-publishing. Compare it with the PR merge SHA before proceeding. It also works for a release PR
-that already contains the version bump. In that case, do not run a second bump.
+This fetches main and prints the verified SHA. Git may also fetch existing remote tags.
+Verification leaves version files unchanged and never creates or pushes a new release tag
+or publishes a release. Compare the verified SHA with the PR merge SHA before proceeding.
+If the release PR already includes the version bump, do not bump it again.
 
 - One merged PR must match both parents of the main tip. Its head tree must equal the merge tree.
 - The latest matching pull request run of `required-checks.yml` must contain a successful aggregate

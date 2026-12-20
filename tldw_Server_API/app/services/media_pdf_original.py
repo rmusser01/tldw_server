@@ -24,7 +24,7 @@ class OriginalTooLarge(Exception):
 def pymupdf_available() -> bool:
     """Check the optional parser before doing any file I/O."""
     try:
-        import pymupdf  # noqa: F401
+        import pymupdf  # noqa: F401 -- probe the optional parser before opening a PDF
     except ImportError:
         return False
     return True

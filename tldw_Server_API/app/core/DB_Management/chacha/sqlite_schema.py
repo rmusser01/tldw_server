@@ -4043,7 +4043,7 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
         finally:
             conn.execute("RELEASE repair_flashcard_fts")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc
 
 
 def _ensure_study_assistant_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
