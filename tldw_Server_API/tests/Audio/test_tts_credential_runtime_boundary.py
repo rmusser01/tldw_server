@@ -682,12 +682,12 @@ async def test_tts_worker_scope_lookup_outage_is_retryable_and_detached(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("credential_source", ["user", "server_default", "none"])
+@pytest.mark.parametrize("credential_source", ["user", "server_default", "none", "legacy"])
 async def test_tts_worker_fails_closed_when_scoped_owner_is_disabled(
     monkeypatch,
     credential_source: str,
 ) -> None:
-    """Every new queued scope revalidates the owner account before resolution."""
+    """Legacy and scoped jobs revalidate the owner account before resolution."""
 
     resolved = False
 
@@ -716,15 +716,14 @@ async def test_tts_worker_fails_closed_when_scoped_owner_is_disabled(
     )
     monkeypatch.setattr(tts_jobs_worker, "_resolve_tts_byok", _unexpected_resolve)
 
+    job = _scoped_worker_job(
+        job_id=102, owner_user_id=7, text="disabled owner", credential_source=credential_source
+    )
+    if credential_source == "legacy":
+        job["payload"].pop("credential_scope")
+
     with pytest.raises(tts_jobs_worker.TTSJobError) as exc_info:
-        await tts_jobs_worker._handle_tts_job(
-            _scoped_worker_job(
-                job_id=102,
-                owner_user_id=7,
-                text="disabled owner",
-                credential_source=credential_source,
-            )
-        )
+        await tts_jobs_worker._handle_tts_job(job)
 
     assert resolved is False
     assert exc_info.value.failure_code == "credential_scope_revoked"
@@ -2229,7 +2228,8 @@ async def test_tts_worker_returns_cleanly_when_sdk_stops_before_stop_event(
         def __init__(self, _manager, _config):
             return None
 
-        async def run(self, *, handler, job_type=None):
+        async def run(self, *, handler, job_type=None, legacy_queue=None):
+            assert legacy_queue == "default"
             assert handler is tts_jobs_worker._handle_tts_job
             assert job_type == tts_jobs_worker.TTS_JOB_TYPE
 

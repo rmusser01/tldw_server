@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,19 +37,42 @@ _LANGUAGE_MODULES: dict[str, tuple[str, str]] = {
 }
 
 
+_run_parsers: ContextVar[dict[tuple[str, str], ParserLoadResult] | None] = ContextVar("codegraph_parsers", default=None)
+
+
+@contextmanager
+def cache_parsers() -> Iterator[None]:
+    """Share native parsers only within one sequential index or sync run."""
+    token = _run_parsers.set({})
+    try:
+        yield
+    finally:
+        _run_parsers.reset(token)
+
+
 def load_parser(language_id: str) -> ParserLoadResult:
     """Dynamically load a Tree-sitter parser for a supported language."""
     parser_package = _LANGUAGE_MODULES.get(language_id)
     if parser_package is None:
         return ParserLoadResult(error=f"Unsupported Tree-sitter language: {language_id}")
 
+    cache = _run_parsers.get()
+    if cache is None:
+        return _build_parser(*parser_package)
+    # TS and TSX share a package but have different grammar factories.
+    if parser_package not in cache:
+        cache[parser_package] = _build_parser(*parser_package)
+    return cache[parser_package]
+
+
+def _build_parser(module_name: str, language_function: str) -> ParserLoadResult:
+    """Construct one grammar variant or report its optional dependency error."""
     tree_sitter = _import_optional("tree_sitter")
     if tree_sitter.missing:
         return ParserLoadResult(missing=tree_sitter.missing)
     if tree_sitter.error:
         return ParserLoadResult(error=tree_sitter.error)
 
-    module_name, language_function = parser_package
     language_module = _import_optional(module_name)
     if language_module.missing:
         return ParserLoadResult(missing=language_module.missing)
@@ -83,4 +109,4 @@ def _import_optional(module_name: str) -> _ImportResult:
         return _ImportResult(error=f"Failed to import {module_name}: {exc}")
 
 
-__all__ = ["ParserLoadResult", "load_parser"]
+__all__ = ["ParserLoadResult", "cache_parsers", "load_parser"]

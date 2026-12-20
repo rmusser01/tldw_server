@@ -8,7 +8,7 @@ Provides guards that check subscription limits before allowing operations.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from fastapi import Depends, Header, HTTPException, Query, Request, Response, status
@@ -29,6 +29,12 @@ from tldw_Server_API.app.core.Billing.enforcement import (
     get_billing_enforcer,
 )
 from tldw_Server_API.app.core.Resource_Governance import cost_units
+
+# FastAPI injects the concrete request. Direct callers may omit it.
+if TYPE_CHECKING:
+    _BillingRequest = Request | None
+else:
+    _BillingRequest = Request
 
 # Warning header name for soft limit notifications
 BILLING_WARNING_HEADER = "X-Billing-Warning"
@@ -235,17 +241,17 @@ def require_within_limit(category: LimitCategory, units: int = 1):
         principal: AuthPrincipal = Depends(get_auth_principal),
         x_tldw_org_id: int | None = Header(None, alias="X-TLDW-Org-Id"),
         org_id: int | None = Query(None, description="Organization ID"),
-        request: Request = None,
+        request: _BillingRequest = None,
     ) -> LimitCheckResult:
         # Only RAG's HTTP ledger needs a verified selection when plan checks are disabled.
-        record_rag = request is not None and category == LimitCategory.RAG_QUERIES_DAY
+        rag_request = request if category == LimitCategory.RAG_QUERIES_DAY else None
         if not await billing_checks_active():
-            if record_rag:
+            if rag_request is not None:
                 try:
-                    request.state.rag_billing_org_id = await _resolve_org_id(principal, org_id, x_tldw_org_id)
+                    rag_request.state.rag_billing_org_id = await _resolve_org_id(principal, org_id, x_tldw_org_id)
                 except HTTPException:
                     # No verified org. Keep per-user telemetry without charging a different membership.
-                    request.state.rag_billing_org_id = None
+                    rag_request.state.rag_billing_org_id = None
             return LimitCheckResult(
                 category=category.value,
                 action=EnforcementAction.ALLOW,
@@ -257,8 +263,8 @@ def require_within_limit(category: LimitCategory, units: int = 1):
 
         # Resolve org_id
         org_id = await _resolve_org_id(principal, org_id, x_tldw_org_id)
-        if record_rag:
-            request.state.rag_billing_org_id = org_id
+        if rag_request is not None:
+            rag_request.state.rag_billing_org_id = org_id
 
         if org_id is None:
             if _allow_orgless_billing_access():
