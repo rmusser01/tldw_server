@@ -64,14 +64,14 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_user,
 )
 from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_ws_subprotocol, _authenticate_ws
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import (
-    PromptStudioJobsAdapter,
-)
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_data
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import (
     prompt_studio_connection_scope,
 )
-from tldw_Server_API.app.core.LLM_Calls.sse import sse_data
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import (
+    PromptStudioJobsAdapter,
+)
 from tldw_Server_API.app.services.app_lifecycle import assert_may_start_work, is_lifecycle_draining
 from tldw_Server_API.app.services.shutdown_transport_registry import (
     register_shutdown_transport_family,
@@ -302,6 +302,7 @@ class ConnectionManager:
 # SSE (Server-Sent Events) Fallback
 
 from fastapi.responses import StreamingResponse
+
 import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
 import tldw_Server_API.app.core.Streaming.streams as _streams
 import tldw_Server_API.app.core.testing as _testing

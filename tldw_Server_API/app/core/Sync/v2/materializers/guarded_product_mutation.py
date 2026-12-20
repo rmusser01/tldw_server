@@ -6,26 +6,24 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..models import SyncDomain, SyncEnvelope
+from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    RESEARCH_MEMBERSHIP_CHANGED as RESEARCH_MEMBERSHIP_CHANGED,
+)
+from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    RESEARCH_PLACEMENT_ROUTING_KEY as RESEARCH_PLACEMENT_ROUTING_KEY,
+)
+from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    unpublished_research_step as unpublished_research_step,
+)
+from tldw_Server_API.app.core.Sync_Contracts.native_note_edits import (
+    ResearchNoteMembershipConflict as ResearchNoteMembershipConflict,
+)
+
+from ..models import SyncDomain
 
 GuardBefore = Callable[[Any], None]
 GuardAfter = Callable[[Any, str], None]
 GUARD_REQUIRED_ROUTING_KEY = "_sync_guard_required_v1"
-
-
-RESEARCH_PLACEMENT_ROUTING_KEY = "_research_note_placement_v1"
-RESEARCH_MEMBERSHIP_CHANGED = "research_note_membership_changed"
-
-
-def unpublished_research_step(envelope: SyncEnvelope) -> bool:
-    """A native placement must pass its product fence before publishing any step."""
-    return (
-        envelope.apply_status not in {"applied", "superseded"}
-        and envelope.device_id == "server-origin"
-        and envelope.mutation_group_id is not None
-        and envelope.routing_metadata.get(RESEARCH_PLACEMENT_ROUTING_KEY) is True
-        and envelope.routing_metadata.get("source") in {"notes-api", "research-workspace-note-edit"}
-    )
 
 
 def has_guard_required_routing_key(
@@ -34,10 +32,6 @@ def has_guard_required_routing_key(
     """Return whether routing contains the reserved process-local guard marker."""
 
     return GUARD_REQUIRED_ROUTING_KEY in routing_metadata
-
-
-class ResearchNoteMembershipConflict(ValueError):
-    """The membership observed by a guarded workspace Note save is stale."""
 
 
 class GuardedProductMutationIdentityError(ValueError):

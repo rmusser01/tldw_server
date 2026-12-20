@@ -446,7 +446,7 @@ class SourceSeenStats(BaseModel):
 
     @field_validator("last_success_at", mode="before")
     @classmethod
-    def _coerce_last_success_at(cls, value: Any) -> str | None:
+    def _coerce_last_success_at(cls, value: object) -> object:
         if isinstance(value, datetime):
             return value.isoformat()
         return value

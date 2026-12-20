@@ -49,7 +49,7 @@ def mock_middleware_dependencies(monkeypatch):
             return {"is_virtual": True}
 
         class StubAuthGovernor:
-            async def check_llm_budget_for_api_key(self, principal, key_id):
+            async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
                 return {
                     "over": over,
                     "reasons": ["day_tokens"] if over else [],
@@ -132,7 +132,7 @@ def test_middleware_endpoint_allowlist_forbidden(monkeypatch, mock_middleware_de
         return {"over": False, "reasons": []}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():
@@ -169,7 +169,7 @@ def test_middleware_provider_allowlist_forbidden(monkeypatch, mock_middleware_de
         return {"over": False, "reasons": []}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():
@@ -206,7 +206,7 @@ def test_middleware_model_allowlist_forbidden(monkeypatch, mock_middleware_depen
         return {"over": False, "reasons": []}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():
@@ -244,7 +244,7 @@ def test_middleware_endpoint_allowlist_allowed(monkeypatch, mock_middleware_depe
         return {"over": False, "reasons": []}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():
@@ -279,7 +279,7 @@ def test_middleware_provider_allowlist_allowed(monkeypatch, mock_middleware_depe
         return {"over": False, "reasons": []}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():
@@ -314,7 +314,7 @@ def test_middleware_model_allowlist_allowed(monkeypatch, mock_middleware_depende
         return {"over": False, "reasons": []}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():
@@ -387,7 +387,7 @@ def test_middleware_budget_check_failure_fails_closed(monkeypatch, mock_middlewa
 
     # Make the budget check raise to simulate an internal failure
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             raise RuntimeError("simulated budget failure")
 
     async def fake_get_auth_governor():
@@ -482,7 +482,7 @@ def test_middleware_model_allowlist_refuses_an_unhashable_model_instead_of_skipp
         return {"is_virtual": True, "llm_allowed_models": {"allowed-model": True}}
 
     class StubAuthGovernor:
-        async def check_llm_budget_for_api_key(self, principal, key_id):
+        async def check_llm_budget_for_api_key(self, principal, key_id, *, limits=None):
             return {"over": False, "reasons": []}
 
     async def fake_get_auth_governor():

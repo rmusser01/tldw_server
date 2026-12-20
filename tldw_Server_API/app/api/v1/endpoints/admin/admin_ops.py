@@ -5,16 +5,17 @@ import os
 import re
 import time
 from collections.abc import Awaitable
-from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Annotated, Any, Callable
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Annotated, Any, Callable, NoReturn
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     EmailDeliveryItem,
     EmailDeliveryListResponse,
@@ -38,16 +39,19 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     MaintenanceUpdateRequest,
 )
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import MessageResponse
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_offset_pagination_meta,
+)
 from tldw_Server_API.app.core.Admin_Webhooks.domain import (
     WebhookError,
     normalize_request_id,
 )
 from tldw_Server_API.app.core.AuthNZ import compliance_stats
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.services.compliance_reports import send_compliance_report
 from tldw_Server_API.app.services.admin_maintenance_rotation_service import (
     AdminMaintenanceRotationService,
 )
@@ -87,11 +91,7 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
 from tldw_Server_API.app.services.admin_system_ops_service import (
     upsert_feature_flag as svc_upsert_feature_flag,
 )
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
-import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
+from tldw_Server_API.app.services.compliance_reports import send_compliance_report
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.repos.maintenance_rotation_runs_repo import (
@@ -129,7 +129,7 @@ def _public_exception_label(exc: Exception) -> str:
     return exc.__class__.__name__ or "operation_failed"
 
 
-def _raise_internal_admin_error(message: str, exc: Exception) -> None:
+def _raise_internal_admin_error(message: str, exc: Exception) -> NoReturn:
     """Raise a generic 500 without reflecting backend exception details to clients."""
     logger.warning("{}: {}", message, exc.__class__.__name__)
     raise HTTPException(status_code=500, detail=message) from exc
@@ -818,6 +818,25 @@ async def get_hosted_billing_capabilities(
     )
 
 
+def _active_group_mrr_cents(group: dict[str, Any]) -> int:
+    """Round to cents and floor annual prices per subscriber before multiplying."""
+    if group["price_usd_monthly"] is None:
+        return 0
+    try:
+        monthly = int(round(float(group["price_usd_monthly"]) * 100))
+    except (ValueError, TypeError):
+        monthly = 0
+    subscriptions: int = group["subscription_count"]
+    yearly: int = group["yearly_count"]
+    annual_share = monthly
+    if yearly and group["price_usd_yearly"] is not None:
+        try:
+            annual_share = int(round(float(group["price_usd_yearly"]) * 100)) // 12
+        except (ValueError, TypeError):
+            annual_share = monthly
+    return (subscriptions - yearly) * monthly + yearly * annual_share
+
+
 @router.get("/billing/analytics")
 async def get_billing_analytics(
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -835,27 +854,13 @@ async def get_billing_analytics(
     if not is_billing_enabled():
         raise HTTPException(status_code=503, detail="Billing analytics unavailable on this server.")
 
-    # The ledger can be measured as empty only after a successful read.
-    empty_response: dict = {
-        "mrr_cents": 0,
-        "subscriber_count": 0,
-        "active_count": 0,
-        "trialing_count": 0,
-        "past_due_count": 0,
-        "canceled_count": 0,
-        "plan_distribution": [],
-        "trial_conversion_rate_pct": 0.0,
-    }
-
     try:
         from tldw_Server_API.app.core.AuthNZ.repos.billing_repo import AuthnzBillingRepo
 
         pool = await _database.get_db_pool()
         repo = AuthnzBillingRepo(db_pool=pool)
 
-        subscriptions = await repo.list_all_subscriptions()
-        if not subscriptions:
-            return empty_response
+        groups = await repo.list_subscription_analytics()
 
         # Aggregate metrics
         mrr_cents = 0
@@ -867,49 +872,23 @@ async def get_billing_analytics(
         total_trials_ever = 0
         converted_trials = 0
 
-        for sub in subscriptions:
-            status = str(sub.get("status") or "").strip().lower()
-            plan_display = str(sub.get("plan_display_name") or sub.get("plan_name") or "Unknown")
-            plan_counts[plan_display] = plan_counts.get(plan_display, 0) + 1
+        for group in groups:
+            status = str(group["status"] or "").strip().lower()
+            plan_display = str(group["plan_display_name"] or group["plan_name"] or "Unknown")
+            count = group["subscription_count"]
+            plan_counts[plan_display] = plan_counts.get(plan_display, 0) + count
+            total_trials_ever += group["trial_count"]
 
             if status == "active":
-                active_count += 1
-                # MRR: use monthly price for active subs
-                price_monthly = sub.get("price_usd_monthly")
-                if price_monthly is not None:
-                    try:
-                        # price_usd_monthly is stored as dollars (float/int);
-                        # convert to cents for the response.
-                        monthly_cents = int(round(float(price_monthly) * 100))
-                    except (ValueError, TypeError):
-                        monthly_cents = 0
-                    billing_cycle = str(sub.get("billing_cycle") or "monthly").lower()
-                    if billing_cycle == "yearly":
-                        # For yearly billing, MRR = yearly_price / 12
-                        price_yearly = sub.get("price_usd_yearly")
-                        if price_yearly is not None:
-                            try:
-                                yearly_cents = int(round(float(price_yearly) * 100))
-                                mrr_cents += yearly_cents // 12
-                            except (ValueError, TypeError):
-                                mrr_cents += monthly_cents
-                        else:
-                            mrr_cents += monthly_cents
-                    else:
-                        mrr_cents += monthly_cents
+                active_count += count
+                converted_trials += group["trial_count"]
+                mrr_cents += _active_group_mrr_cents(group)
             elif status == "trialing":
-                trialing_count += 1
+                trialing_count += count
             elif status == "past_due":
-                past_due_count += 1
+                past_due_count += count
             elif status == "canceled":
-                canceled_count += 1
-
-            # Trial tracking: if there's a trial_end field, this sub had a trial.
-            if sub.get("trial_end"):
-                total_trials_ever += 1
-                # A converted trial is one that reached active status after trialing.
-                if status == "active":
-                    converted_trials += 1
+                canceled_count += count
 
         subscriber_count = active_count + trialing_count + past_due_count
         trial_conversion_rate = round(converted_trials / total_trials_ever * 100, 1) if total_trials_ever > 0 else 0.0
