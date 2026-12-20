@@ -263,3 +263,33 @@ describe("Custom party", () => {
     expect(screen.queryByText("Edit sheet")).toBeNull()
   })
 })
+
+it("can supply homebrew ammunition without modifying points", async () => {
+  party({ a: hero })
+  fireEvent.click(screen.getByText("Morgan"))
+  click("Edit sheet")
+  set("Current ammo", "3")
+  set("Maximum ammo", "2")
+  click("Save sheet")
+  expect(screen.getByRole("alert")).toHaveTextContent(/ammo/i)
+  set("Maximum ammo", "8")
+  click("Save sheet")
+  await sent("sessions/2/events", {
+    expected_last_event_sequence: 7,
+    events: [
+      {
+        event_type: "actor.upserted",
+        event_payload: {
+          ...hero,
+          sheet: {
+            ...hero.sheet,
+            resources: {
+              ...hero.sheet.resources,
+              ammo: { current: 3, maximum: 8 }
+            }
+          }
+        }
+      }
+    ]
+  })
+})

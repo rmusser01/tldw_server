@@ -232,7 +232,10 @@ type Party = { session: RpgSession; rules: CustomDefinition }
 type Sheet = {
   level: number
   attributes: Record<string, number>
-  resources: { points: { current: number; maximum: number } }
+  resources: {
+    points: { current: number; maximum: number }
+    ammo?: { current: number; maximum: number }
+  }
   abilities: string[]
 }
 
@@ -253,7 +256,12 @@ function isSheet(value: unknown, rules: CustomDefinition): value is Sheet {
     rules.attributes.every((name) => Number.isInteger(attributes[name])) &&
     record(points) &&
     Number.isInteger(points.current) &&
-    Number.isInteger(points.maximum)
+    Number.isInteger(points.maximum) &&
+    record(value.resources) &&
+    (value.resources.ammo === undefined ||
+      (record(value.resources.ammo) &&
+        Number.isInteger(value.resources.ammo.current) &&
+        Number.isInteger(value.resources.ammo.maximum)))
   )
 }
 
@@ -314,6 +322,12 @@ export function CustomParty({
                     Points · {sheet.resources.points.current} /{" "}
                     {sheet.resources.points.maximum}
                   </p>
+                  {sheet.resources.ammo && (
+                    <p>
+                      Ammo · {sheet.resources.ammo.current} /{" "}
+                      {sheet.resources.ammo.maximum}
+                    </p>
+                  )}
                 </>
               )}
               {actor.sheet != null && !sheet ? (
@@ -447,6 +461,9 @@ function Editor({
     const name = String(data.get("name")).trim()
     const current = numeric("current")
     const maximum = numeric("maximum")
+    const ammo = { current: numeric("ammo"), maximum: numeric("ammoMax") }
+    if (ammo.current > ammo.maximum)
+      return setError("Current ammo cannot exceed the maximum.")
     if (!name) return setError("Enter a character name.")
     if (current > maximum)
       return setError("Current points cannot exceed the maximum.")
@@ -466,7 +483,11 @@ function Editor({
               system: "custom",
               level: numeric("level"),
               attributes,
-              resources: { ...sheet?.resources, points: { current, maximum } },
+              resources: {
+                ...sheet?.resources,
+                points: { current, maximum },
+                ...(ammo.maximum || sheet?.resources.ammo ? { ammo } : {})
+              },
               abilities: sheet?.abilities ?? []
             }
           }
@@ -516,6 +537,18 @@ function Editor({
           label="Maximum points"
           name="maximum"
           value={points?.maximum ?? 0}
+          max={100000}
+        />
+        <Integer
+          label="Current ammo"
+          name="ammo"
+          value={sheet?.resources.ammo?.current ?? 0}
+          max={100000}
+        />
+        <Integer
+          label="Maximum ammo"
+          name="ammoMax"
+          value={sheet?.resources.ammo?.maximum ?? 0}
           max={100000}
         />
       </fieldset>

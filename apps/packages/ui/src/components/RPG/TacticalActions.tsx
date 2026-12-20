@@ -15,8 +15,11 @@ export function TacticalActions({
   readOnly: boolean
 }) {
   const write = useRpgWrite({ preserveRetryOnRefresh: true })
-  const [target, select] = useState("")
-  const [ability, pick] = useState("")
+  const [draft, setDraft] = useState<{
+    turn: string
+    target: string
+    ability: string
+  }>()
   const [receipt, show] = useState<World>()
   const fight = state.encounter
   if (
@@ -30,11 +33,41 @@ export function TacticalActions({
   const current = actors.find((a) => a.id === fight.current)
   const tokens = state.board.tokens.filter(record)
   const position = tokens.find((t) => t.actor_id === fight.current)
+  const outcome = (
+    <>
+      {receipt && receipt.encounter_id === fight.encounter_id && (
+        <div role="status">
+          {label(receipt.actor_id)} · {label(receipt.action)}{" "}
+          {label(receipt.target_id)}
+          {record(receipt.result) && <Roll result={receipt.result} />}
+        </div>
+      )}
+      {write.issue}
+    </>
+  )
   if (!current || !position)
     return (
-      <p>Place the current combatant on the board to use tactical actions.</p>
+      <>
+        {fight.tactical ? (
+          <p>
+            The current combatant has no token. Choose Next turn to pass, or End
+            encounter to edit the board.
+          </p>
+        ) : (
+          <p>
+            Place the current combatant on the board to use tactical actions.
+          </p>
+        )}
+        {outcome}
+      </>
     )
+  const turn = JSON.stringify([fight.encounter_id, fight.round, current.id])
+  const { target, ability } =
+    draft?.turn === turn ? draft : { target: "", ability: "" }
   const sheet = current.item.sheet
+  const ammo = record(sheet) && record(sheet.resources) && sheet.resources.ammo
+  const canShoot =
+    record(ammo) && typeof ammo.current === "number" && ammo.current > 0
   const attributes =
     record(sheet) && record(sheet.attributes)
       ? Object.keys(sheet.attributes)
@@ -55,8 +88,7 @@ export function TacticalActions({
       (key) => rpg.combat(key, session, { ...command, actor_id: fightActor }),
       (response) => {
         show(response)
-        select("")
-        pick("")
+        setDraft(undefined)
       }
     )
   }
@@ -110,7 +142,9 @@ export function TacticalActions({
           <select
             className={field}
             value={attribute ?? ""}
-            onChange={(e) => pick(e.target.value)}
+            onChange={(e) =>
+              setDraft({ turn, target, ability: e.target.value })
+            }
           >
             {attributes.map((a) => (
               <option key={a}>{a}</option>
@@ -122,7 +156,9 @@ export function TacticalActions({
           <select
             className={field}
             value={target_id}
-            onChange={(e) => select(e.target.value)}
+            onChange={(e) =>
+              setDraft({ turn, ability, target: e.target.value })
+            }
           >
             <option value="">Choose a combatant</option>
             {targets.map((t) => (
@@ -142,8 +178,11 @@ export function TacticalActions({
         >
           Strike
         </Button>
+        {!canShoot && (
+          <p>Add ammo to the current character’s sheet to shoot.</p>
+        )}
         <Button
-          disabled={!target_id}
+          disabled={!target_id || !canShoot}
           onClick={() => submit({ action: "shot", target_id, attribute })}
         >
           Shoot
@@ -152,14 +191,7 @@ export function TacticalActions({
       {!attribute && (
         <p>Add a sheet and attributes to the current actor first.</p>
       )}
-      {receipt && (
-        <div role="status">
-          {label(receipt.actor_id)} · {label(receipt.action)}{" "}
-          {label(receipt.target_id)}
-          {record(receipt.result) && <Roll result={receipt.result} />}
-        </div>
-      )}
-      {write.issue}
+      {outcome}
     </section>
   )
 }
