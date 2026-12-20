@@ -262,3 +262,17 @@ def test_unusable_legacy_metadata_fails_closed(client, library, legacy):
     assert result.status_code == 200
     assert result.json()["status"] == "unavailable"
     library.reader.assert_not_awaited()
+
+
+def test_nested_doi_conflict_must_not_verify_a_local_passage(client, library):
+    """A matching top-level DOI cannot hide a conflicting provider identifier."""
+    library.media.add_media_with_keywords(
+        title="Ambiguous",
+        media_type="pdf",
+        content="Maize yield",
+        keywords=[],
+        safe_metadata=json.dumps({"doi": "10.1234/study1", "provider_ids": {"doi": "10.1234/other"}}),
+    )
+    result = client.post(library.path, json=QUESTION)
+    assert result.json()["status"] == "unavailable"
+    library.reader.assert_not_awaited()

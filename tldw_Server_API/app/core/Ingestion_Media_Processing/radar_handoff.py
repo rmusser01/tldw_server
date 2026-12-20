@@ -154,19 +154,24 @@ def find_existing_media(
         provider_ids.get("id"),
         require_match=require_revision,
     )
-    for key, value in fields.items():
-        stored = metadata.get(key) or provider_ids.get(key)
-        if stored and key == "doi":
-            stored = normalize_doi(stored)
-        if stored and key == "arxiv_id":
-            stored = re.sub(r"v[0-9]+$", "", str(stored).lower())
-        if stored and str(stored) != str(value):
+    # Provider metadata is independent evidence. A matching top-level
+    # identifier must never mask a contradictory nested identifier.
+    for source in (metadata, provider_ids):
+        for key, value in fields.items():
+            stored = source.get(key)
+            if stored is None or stored == "":
+                continue
+            if key == "doi":
+                stored = normalize_doi(stored)
+            if key == "arxiv_id":
+                stored = re.sub(r"v[0-9]+$", "", str(stored).lower())
+            if str(stored) != str(value):
+                raise PermissionError("conflicting_identifier")
+        openalex = source.get("openalex_id")
+        if openalex is not None and not isinstance(openalex, str):
+            raise PermissionError("invalid_paper_metadata")
+        if work and openalex and openalex.removeprefix("https://openalex.org/") != work:
             raise PermissionError("conflicting_identifier")
-    openalex = metadata.get("openalex_id") or provider_ids.get("openalex_id")
-    if openalex is not None and not isinstance(openalex, str):
-        raise PermissionError("invalid_paper_metadata")
-    if work and openalex and openalex.removeprefix("https://openalex.org/") != work:
-        raise PermissionError("conflicting_identifier")
     return media_id, int(latest["version_number"])
 
 

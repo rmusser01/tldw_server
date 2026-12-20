@@ -85,7 +85,7 @@ def _windows(text: str, terms: set[str]) -> Iterator[tuple[int, int, int]]:
             start = end
 
 
-def _leads(raw: dict[str, Any], seed: str, question: str) -> dict[str, Any]:
+def _leads(raw: dict[str, Any], seed: str, question: str, aliases: dict[str, Any]) -> dict[str, Any]:
     """Require a matching paper and query. A provider rank is never a source locator."""
     paper, key, rows = raw.get("paper"), raw.get("paperId"), raw.get("passages")
     if (
@@ -101,7 +101,9 @@ def _leads(raw: dict[str, Any], seed: str, question: str) -> dict[str, Any]:
     ids = paper.get("ids")
     if ids is None:
         return {"status": "unavailable", "items": []}
-    if not isinstance(ids, dict) or seed not in _identities(ids):
+    returned = _identities(ids) if isinstance(ids, dict) else []
+    known = {value.partition(":")[0]: value for value in _identities(aliases)}
+    if seed not in returned or any(known.get(value.partition(":")[0], value) != value for value in returned):
         raise FirecrawlError(502)
 
     items = []
@@ -139,7 +141,7 @@ async def external(aliases: dict[str, Any], question: str) -> dict[str, Any]:
         return {"status": "unavailable", "items": []}
     try:
         raw = await firecrawl_research.read_paper(seed_id=seed, question=question, limit=MAX_PASSAGES)
-        return {"seed_id": seed, **_leads(raw, seed, question)}
+        return {"seed_id": seed, **_leads(raw, seed, question, aliases)}
     except FirecrawlError as exc:
         if exc.status_code != 404:
             raise

@@ -237,7 +237,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A implemented and verified locally · TASK-16936. 5B implemented and verified locally · TASK-16937. 5C onward await separate design reviews and opt-ins.
+**Status:** 5A implemented and verified locally · TASK-16936. 5B implemented and verified locally · TASK-16937. 5C in progress · TASK-16938.
 
 **ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
@@ -268,6 +268,14 @@ These checks used deterministic providers and temporary accounts. The local fixt
 **A9 local verification · TASK-16937.** The fixture question “plots” found one verified local excerpt and its locator reopened the same text. A separate Firecrawl fixture supplied one lead and zero verified excerpts. Tests rejected altered offsets, unavailable revisions, purged records and revoked grants. 162 backend and 470 UI tests passed, along with scoped TypeScript, ESLint, fast CI, OpenAPI drift and Bandit checks. Chromium covered inspection in both fixture account modes, plus the previous handoff and exploration workflows in multi-user mode. The disabled-feed test passed after warming the Next.js server following a first-load chunk error. Live provider yield, production permissions, retention and cost remain deployment checks. See the [operator runbook](../../Runbooks/research_radar.md#passage-inspection).
 
 **5C · RR-13 · Expanded monitoring**
+
+**ADR check.** ADR required: yes. Proposed [ADR-346](../../ADR/346-research-radar-citation-watches.md) adds durable seed authorization and independent activation to ADRs 343 and 344. OpenAlex is the counted citation source. Firecrawl remains an offline coverage candidate.
+
+1. [x] Review 5B and reproduce contradictory provider identifiers against local and external passage verification.
+2. [ ] Compare captured provider results on a frozen known-work corpus, including biomedical preprints. Report missing pages, rank limits, dates, unique contributions and unresolved coverage. Keep new recurring providers off.
+3. [ ] Bind preview and confirmation to the original owner, monitor settings and retained OpenAlex seed. Test read/write separation, stale accounts, invalid parameters and confirmation replay.
+4. [ ] Reuse the daily job and checkpoint path. Validate edges and the seed, bound per-run work and test A10 including restart, overlap, purge and cancellation.
+5. [ ] Add live and frozen controls, scoped confirmation, monitor management and coverage warnings. Verify the rollout and rollback instructions.
 
 - [ ] Preview and confirm a one-hop citation watch with a per-run cap, direction, provenance and budget. Suppress cycles and replays at Watchlist scope. Compare Firecrawl coverage against a frozen corpus and the existing providers. Test ranked caps, updated dates, pagination, overlap, cancellation and quota exhaustion. Require A10 and demonstrable incremental coverage before enabling any new recurring provider. Leave OpenAlex and arXiv schedules alone.
 - [ ] Keep passage inspection and monitoring independently switchable. Reassess provider terms, applicable plan limits and egress policy at rollout. Treat a specialized protein lookup as a separate low-priority proposal requiring a validated use case.

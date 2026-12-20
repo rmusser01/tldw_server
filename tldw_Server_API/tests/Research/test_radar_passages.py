@@ -77,3 +77,16 @@ async def test_mismatched_or_malformed_result_is_rejected(monkeypatch, bad):
     with pytest.raises(firecrawl_research.FirecrawlError) as error:
         await passages.external({"doi": "10.1234/seed"}, "growth")
     assert error.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_matching_arxiv_does_not_override_conflicting_retained_doi(monkeypatch):
+    """A matching first alias alone cannot establish which paper the excerpt belongs to."""
+    from tldw_Server_API.app.core.Research.discovery import passages
+    from tldw_Server_API.app.core.Third_Party import firecrawl_research
+
+    raw = envelope()
+    raw["paper"]["ids"]["arxiv"] = ["2401.01234"]
+    monkeypatch.setattr(firecrawl_research, "read_paper", AsyncMock(return_value=raw))
+    with pytest.raises(firecrawl_research.FirecrawlError):
+        await passages.external({"arxiv": "2401.01234", "doi": "10.1234/other"}, "growth")
