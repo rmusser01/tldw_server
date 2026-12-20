@@ -304,7 +304,9 @@ class SelfMonitoringRule:
                 "patterns", "pattern_type", "except_patterns", "rule_type", "action", "phase",
                 "governance_policy_id", "min_context_length", "escalation_session_threshold",
                 "escalation_session_action", "escalation_window_days", "escalation_window_threshold",
-                "escalation_window_action",
+                "escalation_window_action", "notification_frequency", "display_mode",
+                "notification_channels", "webhook_url", "trusted_contact_email",
+                "crisis_resources_enabled",
             }
             if not any(getattr(self, key) != updates[key] for key in lifecycle.intersection(updates)):
                 return

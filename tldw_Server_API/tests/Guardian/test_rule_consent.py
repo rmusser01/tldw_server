@@ -86,6 +86,12 @@ def test_protected_state_checked_before_combined_edits_or_deletion(owner, mode):
             {"bypass_partner_user_id": "73"},
             {"enabled": False, "cooldown_minutes": 0, "name": "Ignored"},
             {"patterns": []},
+            {"notification_frequency": "every_message"},
+            {"display_mode": "silent_log"},
+            {"notification_channels": []},
+            {"webhook_url": "https://example.invalid/hook"},
+            {"trusted_contact_email": "ally@example.invalid"},
+            {"crisis_resources_enabled": True},
         ]
         for edit in edits:
             assert author.patch(path, json=edit).status_code == 400, edit
