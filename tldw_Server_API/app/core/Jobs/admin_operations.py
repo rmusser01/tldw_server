@@ -53,15 +53,6 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
             where.append("id = %s" if jm.backend == "postgres" else "id = ?")
             params.append(int(job_id))
         if jm.backend == "postgres":
-            if dry_run:
-                with jm._pg_cursor(conn) as cur:
-                    cur.execute(
-                        f"SELECT COUNT(*) FROM jobs WHERE ({' AND '.join(where)}) AND status IN ('queued','processing')",  # nosec B608
-                        tuple(params),
-                    )
-                    c = cur.fetchone()
-                    count = int(c.get("count") or 0) if isinstance(c, dict) else int(c[0] if c else 0)
-                    return count
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn:  # noqa: SIM117
@@ -72,9 +63,12 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                             postgres=True,
                             where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
                             params=tuple(params),
-                            reactivating=False,
+                            action="cancel",
+                            read_only=dry_run,
                         )
                     )
+                    if dry_run:
+                        return len(mutation.rows)
                     where, params = [mutation.where], list(mutation.params)
                     cur.execute(
                         (
@@ -128,13 +122,6 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                                     job_type=row["job_type"],
                                 )
         else:
-            if dry_run:
-                cur = conn.execute(
-                    f"SELECT COUNT(*) FROM jobs WHERE ({' AND '.join(where)}) AND status IN ('queued','processing')",  # nosec B608
-                    tuple(params),
-                )
-                r = cur.fetchone()
-                return int(r[0] if r else 0)
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn, contextlib.ExitStack() as lifecycle:
@@ -144,9 +131,12 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
                         conn,
                         where="(" + " AND ".join(where) + ") AND status IN ('queued','processing')",
                         params=tuple(params),
-                        reactivating=False,
+                        action="cancel",
+                        read_only=dry_run,
                     )
                 )
+                if dry_run:
+                    return len(mutation.rows)
                 where, params = [mutation.where], list(mutation.params)
                 groups = []
                 if counters_enabled:
@@ -441,15 +431,6 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
             if job_id is not None:
                 where.append("id = %s")
                 params.append(int(job_id))
-            if dry_run:
-                with jm._pg_cursor(conn) as cur:
-                    cur.execute(
-                        f"SELECT COUNT(*) AS c FROM jobs WHERE {' AND '.join(where)}",  # nosec B608
-                        tuple(params),
-                    )
-                    row = cur.fetchone()
-                    count = int(row.get("c") or 0) if isinstance(row, dict) else int(row[0] if row else 0)
-                    return count
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn:  # noqa: SIM117
@@ -461,8 +442,11 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                             where=" AND ".join(where),
                             params=tuple(params),
                             reactivating=True,
+                            read_only=dry_run,
                         )
                     )
+                    if dry_run:
+                        return len(mutation.rows)
                     where, params = [mutation.where], list(mutation.params)
                     cur.execute(
                         (
@@ -518,10 +502,6 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
             if job_id is not None:
                 where.append("id = ?")
                 params2.append(int(job_id))
-            if dry_run:
-                cur = conn.execute(f"SELECT COUNT(*) FROM jobs WHERE {' AND '.join(where)}", tuple(params2))  # nosec B608
-                r = cur.fetchone()
-                return int(r[0] if r else 0)
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn, contextlib.ExitStack() as lifecycle:
@@ -532,8 +512,11 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
                         where=" AND ".join(where),
                         params=tuple(params2),
                         reactivating=True,
+                        read_only=dry_run,
                     )
                 )
+                if dry_run:
+                    return len(mutation.rows)
                 where, params2 = [mutation.where], list(mutation.params)
                 groups = []
                 if counters_enabled:

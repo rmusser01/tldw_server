@@ -18,8 +18,8 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. Stage 1 **Complete**; Stage 2 **Complete**; later stages **Not Started**.
-  Tasks 1 through 3 are authorized. Update using backlog-py and record each checkpoint,
+- TASK-12020.45. Stages 1-2 **Complete**; Stage 3 **In Progress**; later stages **Not Started**.
+  Tasks 1 through 4 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
 - Paths below: A = `tldw_Server_API/app`, T = `tldw_Server_API/tests`,
@@ -188,18 +188,19 @@ instead of invalidating unrelated owners' caches.
 ### Task 4: Reserve and recover exact attempts (findings 2, 6, 7)
 
 **Files:** A/core/Jobs/{resource_policy,resource_contracts,manager,admin_operations,migrations,pg_migrations,operations/resource,operations/sqlite/admission,operations/postgres/admission}.py;
-new A/core/Jobs/operations/workspace_vector.py and
+A/core/Jobs/{failure_lifecycle,operations/sqlite/lifecycle,operations/postgres/lifecycle}.py;
+new A/core/Jobs/operations/{workspace_vector,vector_capabilities,vector_execution,vector_recovery}.py and
 A/core/workspace_vector_contract.py. Keep shared Jobs orchestration generic
 and the registered payload validator independent of application startup.
 
-- [ ] Add T/Jobs/test_workspace_vector_admission.py with SQLite and
+- [x] Add T/Jobs/test_workspace_vector_admission.py with SQLite and
   jobs_pg_dsn variants. Race two processes, archive/prune, advance past
   24 hours, move queues, replay stale predecessors, and try direct create,
   aliases, bulk retry, quarantine release, bulk cancel and dry-run counts.
   Include unprivileged cross-owner and numeric-ID reuse cases.
-- [ ] Run red and record admission behavior. Run existing resource lifecycle
+- [x] Run red and record admission behavior. Run existing resource lifecycle
   and Claims admission tests as controls.
-- [ ] Register `workspace_source_reindex` as resource-required for
+- [x] Register `workspace_source_reindex` as resource-required for
   `media_ingest`. Validate exact canonical settings independently of
   queue/reservation. Extend `admit_resource_job` under the existing head
   lock for atomic current-pointer and successor checks. Add indexed,
@@ -207,13 +208,13 @@ and the registered payload validator independent of application startup.
   records on both backends, including RLS, migrations and pruning rules.
   Persist winning UUID, both generations, queue and minimal terminal
   receipt; no ordinary idempotency key. Replay returns existing identity.
-- [ ] Implement `begin_vector_publication(attempt: ResourceAttempt) -> bool`
+- [x] Implement `begin_vector_publication(attempt: ResourceAttempt) -> bool`
   as a live-lease compare-and-set mutually exclusive with cancellation.
   Protect publishing in single/bulk mutations and expiry recovery. Block
   generic terminal reactivation at the mutation boundary. Use a durable
   dispatch marker and serial reconciliation for publishing after expiry;
   never send a recovered publishing attempt through normal execution.
-- [ ] Add `vector_queue(base: str) -> str` for the reserved
+- [x] Add `vector_queue(base: str) -> str` for the reserved
   `workspace-vector-v1-<base>` route and compatible-worker lookup using
   DB time. Verify generic producers and normal/old workers cannot consume
   or inject this work. Test queue flags, malformed names and mismatches.

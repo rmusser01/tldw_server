@@ -394,7 +394,9 @@ def release_job(
             cursor_factory(conn) as cur,
             resource_mutation(cur, postgres=True, where="id=%s", params=(command.job_id,), clock=clock) as mutation,
         ):
-            if not mutation.worker_allowed(command.job_id, command.worker_id, command.lease_id):
+            if mutation.vector_phase(command.job_id) == "dispatched" or not mutation.worker_allowed(
+                command.job_id, command.worker_id, command.lease_id
+            ):
                 return LifecycleResult.no_transition(NoTransitionReason.STALE_LEASE)
             target = mutation.rows.get(command.job_id)
             if target is None:
@@ -480,7 +482,7 @@ def _order_clause(command: AcquireJobCommand) -> str:
     return _ORDER_CLAUSES[(command.priority_direction, tie_direction)]
 
 
-def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
+def _candidate_sql(command: AcquireJobCommand, vector_deployment_id: str | None = None) -> tuple[str, list[Any]]:
     sql = (
         "SELECT id FROM jobs WHERE domain = %s AND queue = %s "
         "AND status = 'queued' AND (available_at IS NULL OR available_at <= NOW())"
@@ -496,6 +498,11 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
     elif command.job_types is not None:
         sql += " AND job_type = ANY(%s)"
         params.append(list(command.job_types))
+    if vector_deployment_id:
+        from ..vector_execution import vector_candidate_filter
+
+        sql += vector_candidate_filter(postgres=True)
+        params.append(vector_deployment_id)
     if command.excluded_owner_ids:
         sql += " AND (owner_user_id IS NULL OR NOT (owner_user_id = ANY(%s)))"
         params.append(list(command.excluded_owner_ids))
@@ -503,8 +510,10 @@ def _candidate_sql(command: AcquireJobCommand) -> tuple[str, list[Any]]:
     return sql, params
 
 
-def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any] | None:
-    candidate_sql, candidate_params = _candidate_sql(command)
+def _single_update_acquire(
+    cur: Any, *, command: AcquireJobCommand, vector_deployment_id: str | None = None
+) -> dict[str, Any] | None:
+    candidate_sql, candidate_params = _candidate_sql(command, vector_deployment_id)
     sql = "".join(
         [
             "WITH picked AS (",
@@ -527,8 +536,10 @@ def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str,
     return dict(row) if row else None
 
 
-def _two_step_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any] | None:
-    candidate_sql, candidate_params = _candidate_sql(command)
+def _two_step_acquire(
+    cur: Any, *, command: AcquireJobCommand, vector_deployment_id: str | None = None
+) -> dict[str, Any] | None:
+    candidate_sql, candidate_params = _candidate_sql(command, vector_deployment_id)
     cur.execute(candidate_sql, candidate_params)
     candidate = cur.fetchone()
     if not candidate:
@@ -610,6 +621,7 @@ def acquire_job(
     now: datetime,
     decode_payload: Callable[..., Any] | None = None,
     cooperative: bool = False,
+    vector_deployment_id: str | None = None,
 ) -> LifecycleResult:
     """Atomically acquire the next eligible Postgres job."""
 
@@ -636,12 +648,15 @@ def acquire_job(
                     return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
 
             acquired = (
-                _single_update_acquire(cur, command=command)
+                _single_update_acquire(cur, command=command, vector_deployment_id=vector_deployment_id)
                 if command.single_update
-                else _two_step_acquire(cur, command=command)
+                else _two_step_acquire(cur, command=command, vector_deployment_id=vector_deployment_id)
             )
             if acquired is None:
                 return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
+            from ..vector_execution import validate_vector_claim
+
+            validate_vector_claim(cur, acquired, vector_deployment_id, postgres=True)
             if acquired.get("workflow_capability_version") == 1:
                 cur.execute(
                     "UPDATE jobs SET leased_until=clock_timestamp()+%s*interval '1 second' WHERE uuid=%s RETURNING leased_until",

@@ -1,0 +1,130 @@
+"""Lease expiry and reconciliation for workspace vector attempts."""
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier
+
+import pytest
+
+from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
+from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
+    DEPLOYMENT,
+    acquire,
+    admit,
+    vector_manager,
+)
+
+pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
+USE_SHARED_JOBS_POSTGRES = True
+
+
+def _expire(manager, attempt):
+    """Simulate worker loss without relying on wall-clock sleeps."""
+    sql(manager, "UPDATE jobs SET leased_until='2000-01-01' WHERE uuid=?", (attempt.job_uuid,))
+
+
+def _recover(manager, worker="indexer", deployment=DEPLOYMENT, base="default"):
+    return manager.acquire_vector_reconciliation(
+        worker_id=worker, queue=vector_queue(base), deployment_id=deployment,
+    )
+
+
+def test_missing_attempt_cannot_authorize_redelivery(vector_manager):
+    """A missing pointer is not evidence that dispatch never happened."""
+    manager = vector_manager
+    admit(manager)
+    attempt = acquire(manager)
+    assert manager.mark_vector_dispatched(attempt)
+    _expire(manager, attempt)
+    sql(manager, "DELETE FROM workspace_vector_attempts WHERE job_uuid=?", (attempt.job_uuid,))
+    assert not manager.recover_expired_lease(attempt.job_id, attempt.lease_id)
+    assert _recover(manager) is None
+    assert manager.get_job(attempt.job_id)["status"] == "processing"
+
+
+def test_reserved_expiry_redelivers_only_once(vector_manager):
+    manager = vector_manager
+    admit(manager)
+    first = acquire(manager)
+    _expire(manager, first)
+    assert _recover(manager) is None
+    assert manager.recover_expired_lease(first.job_id, first.lease_id)
+    second = acquire(manager)
+    assert second.binding == first.binding and second.job_uuid == first.job_uuid
+    assert second.lease_id != first.lease_id
+    _expire(manager, second)
+    assert manager.recover_expired_lease(second.job_id, second.lease_id)
+    failed = manager.get_job(first.job_id)
+    assert (failed["status"], failed["retry_count"]) == ("failed", 1)
+
+
+@pytest.mark.parametrize("publishing", [False, True])
+def test_recovery_skips_protected_before_limit_and_rotates_only_reconcile_leases(
+    vector_manager, monkeypatch, publishing,
+):
+    manager = vector_manager
+    monkeypatch.setenv("JOBS_EXPIRED_RECOVERY_BATCH_SIZE", "1")
+    admit(manager)
+    old = acquire(manager)
+    assert manager.mark_vector_dispatched(old)
+    if publishing:
+        assert manager.begin_vector_publication(old)
+    admit(manager, owner_user_id="2")
+    reserved = acquire(manager)
+    assert _recover(manager) is None
+    _expire(manager, old)
+    _expire(manager, reserved)
+    assert manager._recover_expired_processing_jobs() == 1
+    assert manager.get_job(reserved.job_id)["status"] == "queued"
+    assert not manager.recover_expired_lease(old.job_id, old.lease_id)
+    assert acquire(manager).job_uuid == reserved.job_uuid
+
+    barrier = Barrier(2)
+
+    def race(worker):
+        barrier.wait(timeout=10)
+        return _recover(manager, worker)
+
+    manager.register_vector_worker(worker_id="backup", queue=vector_queue("default"), deployment_id=DEPLOYMENT)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(race, ("backup", "indexer")))
+    (job,) = [row for row in results if row is not None]
+    assert (job["uuid"], job["status"], job["vector_phase"]) == (old.job_uuid, "processing", "reconciling")
+    assert job["payload"]["media_generation"] == 101
+    assert job["lease_id"] != old.lease_id and job["retry_count"] == 0
+    current = replace(old, worker_id=job["worker_id"], lease_id=job["lease_id"])
+    assert manager.validate_resource_attempt(current)
+    assert not manager.settle_vector_attempt(old, published=True)
+    assert not manager.mark_vector_dispatched(current)
+    assert not manager.begin_vector_publication(current)
+    assert _recover(manager) is None
+
+    _expire(manager, current)
+    assert not manager.recover_expired_lease(current.job_id, current.lease_id)
+    again = _recover(manager)
+    assert again["vector_phase"] == "reconciling" and again["lease_id"] != current.lease_id
+    assert not manager.settle_vector_attempt(current, published=False)
+    assert manager.settle_vector_attempt(replace(old, lease_id=again["lease_id"]), published=publishing)
+    assert manager.get_job(old.job_id)["status"] == ("completed" if publishing else "failed")
+
+
+def test_reconciliation_requires_exact_worker_route_deployment_and_ledger(vector_manager):
+    manager = vector_manager
+    admit(manager)
+    attempt = acquire(manager)
+    assert manager.mark_vector_dispatched(attempt)
+    _expire(manager, attempt)
+    assert _recover(manager, base="other") is None
+    assert _recover(manager, worker="unknown") is None
+    queue = vector_queue("default")
+    manager.withdraw_vector_worker(worker_id="indexer", queue=queue)
+    assert _recover(manager) is None
+    other = "e" * 64
+    manager.register_vector_worker(worker_id="other", queue=queue, deployment_id=other)
+    assert _recover(manager, "other", other) is None
+    manager.withdraw_vector_worker(worker_id="other", queue=queue)
+    manager.register_vector_worker(worker_id="indexer", queue=queue, deployment_id=DEPLOYMENT)
+    sql(manager, "UPDATE workspace_vector_attempts SET media_generation=999 WHERE job_uuid=?", (attempt.job_uuid,))
+    assert _recover(manager) is None
+    assert manager.get_job(attempt.job_id)["lease_id"] == attempt.lease_id

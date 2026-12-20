@@ -1,0 +1,262 @@
+"""Workspace indexing admission inside the caller's Jobs resource transaction."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable
+from datetime import datetime
+from itertools import islice
+from typing import Any
+from uuid import UUID
+
+from ... import workspace_vector_contract as vector
+from ...Security.crypto import decrypt_json_blob
+from .. import resource_contracts as contracts
+from ..resource_contracts import ResourceAdmission, ResourceAdmissionRequest
+from .contracts import AdmissionRejectionReason, AdmissionResult, CreateJobCommand
+from .resource import ResourceAdmissionStore, _validate_target
+
+
+def _job_payload(job: dict[str, Any]) -> dict[str, Any]:
+    """Read the winning reservation, including encrypted and normalized archive rows."""
+    payload = job["payload"]
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if isinstance(payload, dict) and "_encrypted" in payload:
+        payload = decrypt_json_blob(payload["_encrypted"])
+    payload = vector.validate_vector_payload(payload)
+    settings = vector.canonical_vector_settings(payload)
+    if (
+        job["owner_user_id"] != payload["owner_user_id"]
+        or job["resource_settings_json"] != contracts.canonical_settings_json(settings)
+        or job["resource_settings_fingerprint"] != contracts.settings_fingerprint(settings)
+        or job["idempotency_key"] is not None
+        or job["queue"] != vector.vector_queue(job["queue"].removeprefix(vector.QUEUE_PREFIX))
+    ):
+        raise RuntimeError("workspace vector Job does not match its settings")
+    return payload
+
+
+def attach_vector_attempt(
+    store: ResourceAdmissionStore, request: ResourceAdmissionRequest, job: dict[str, Any], now: datetime
+) -> None:
+    """Install only the exact successor authorized while holding this owner's head."""
+    payload = _job_payload(job)
+    if job["resource_settings_json"] != contracts.canonical_settings_json(request.canonical_settings):
+        raise RuntimeError("workspace vector command changed during preparation")
+    values = (
+        payload["owner_user_id"], payload["workspace_id"], payload["source_id"], payload["media_uuid"],
+        payload["binding_revision"], job["resource_settings_json"], job["resource_settings_fingerprint"],
+        job["uuid"], job["queue"], job["resource_authority_uuid"], job["resource_generation"],
+        payload["media_generation"], job["status"], store.timestamp(now),
+    )
+    p = store.marker
+    result = store.execute(
+        "INSERT INTO workspace_vector_attempts "  # nosec B608 - bound values only.
+        "(owner_user_id,workspace_id,source_id,media_uuid,binding_revision,settings_json,settings_fingerprint,"
+        "job_uuid,queue,authority_uuid,resource_generation,media_generation,status,updated_at,phase,removed_at) "
+        f"VALUES ({','.join([p] * len(values))},'reserved',NULL) "
+        "ON CONFLICT(owner_user_id,workspace_id,source_id) DO UPDATE SET "
+        "media_uuid=excluded.media_uuid,binding_revision=excluded.binding_revision,"
+        "settings_json=excluded.settings_json,settings_fingerprint=excluded.settings_fingerprint,"
+        "job_uuid=excluded.job_uuid,queue=excluded.queue,authority_uuid=excluded.authority_uuid,"
+        "resource_generation=excluded.resource_generation,media_generation=excluded.media_generation,"
+        "status=excluded.status,phase=excluded.phase,updated_at=excluded.updated_at "
+        f"WHERE workspace_vector_attempts.job_uuid={p} AND workspace_vector_attempts.phase='settled' "
+        "AND workspace_vector_attempts.removed_at IS NULL",
+        (*values, payload["predecessor_uuid"]),
+    )
+    if result.rowcount != 1:
+        raise RuntimeError("workspace vector attempt changed during admission")
+
+
+def _current_target(
+    store: ResourceAdmissionStore, head: dict[str, Any], command: CreateJobCommand, request: ResourceAdmissionRequest
+) -> dict[str, Any] | None:
+    """Validate the source pointer against retained history, or reconstruct a terminal receipt."""
+    settings = request.canonical_settings
+    p = store.marker
+    lock = " FOR UPDATE" if store.postgres else ""
+    row = store.execute(
+        f"SELECT * FROM workspace_vector_attempts WHERE owner_user_id={p} "  # nosec B608 - bound values only.
+        f"AND workspace_id={p} AND source_id={p}{lock}",
+        (request.scope.owner_user_id, settings["workspace_id"], settings["source_id"]),
+    ).fetchone()
+    if row is None:
+        return None
+    payload = vector.validate_vector_payload(
+        {**json.loads(row["settings_json"]), "media_generation": row["media_generation"]}
+    )
+    target = {
+        "domain": vector.DOMAIN, "resource": vector.RESOURCE, "job_type": vector.JOB_TYPE,
+        "uuid": row["job_uuid"], "queue": row["queue"], "owner_user_id": row["owner_user_id"],
+        "resource_authority_uuid": row["authority_uuid"], "resource_generation": row["resource_generation"],
+        "resource_settings_json": row["settings_json"], "resource_settings_fingerprint": row["settings_fingerprint"],
+        "status": row["status"], "payload": payload, "idempotency_key": None, "archived": True,
+    }
+    _validate_target(target, head, command, request)
+    _job_payload(target)
+    active = row["status"] in ("queued", "processing")
+    if (
+        str(UUID(row["job_uuid"])) != row["job_uuid"]
+        or any(row[key] != payload[key] for key in ("workspace_id", "source_id", "media_uuid", "binding_revision"))
+        or active != (head["active_job_uuid"] == row["job_uuid"])
+        or (active and row["resource_generation"] != head["generation"])
+        or (active and row["phase"] not in ("reserved", "dispatched", "publishing", "reconciling"))
+        or (not active and row["phase"] != "settled")
+        or row["status"] not in ("queued", "processing", "failed", "cancelled", "completed", "quarantined")
+    ):
+        raise RuntimeError("workspace vector attempt authority is invalid")
+
+    # Generic prune can remove a settled Job after receipt expiry. Never fall back
+    # to a numeric ID, and never turn a duplicate UUID into a missing target.
+    if active or store.execute(
+        f"SELECT 1 FROM jobs WHERE uuid={p} UNION ALL SELECT 1 FROM jobs_archive WHERE uuid={p} LIMIT 1",  # nosec B608
+        (row["job_uuid"], row["job_uuid"]),
+    ).fetchone():
+        job = store.resolve_job(request.scope, row["job_uuid"])
+        if (
+            any(job[key] != value for key, value in target.items() if key not in ("payload", "archived"))
+            or _job_payload(job) != payload
+            or (active and job["archived"])
+        ):
+            raise RuntimeError("workspace vector attempt does not match its Job")
+        target = job
+    return {**target, "removed_at": row["removed_at"], "media_generation": row["media_generation"]}
+
+
+def _authorized_successor(current: dict[str, Any] | None, payload: dict[str, Any]) -> bool:
+    """Check the exact preceding epoch, independently of transient queue and reservation."""
+    predecessor = payload["predecessor_uuid"]
+    action = payload["action"]
+    if current is None:
+        return action == "initial" and predecessor is None
+    if current["uuid"] != predecessor or current["removed_at"] is not None:
+        return False
+    old = json.loads(current["resource_settings_json"])
+    same = all(old[key] == payload[key] for key in ("media_uuid", "binding_revision"))
+    if action == "initial":
+        return not same
+    if not same:
+        return False
+    if action == "retry":
+        return current["status"] in ("failed", "cancelled")
+    return bool(current["status"] == "completed" and payload["generation"] == current["media_generation"])
+
+
+def _creation_gate(store: ResourceAdmissionStore, queue: str, deployment_id: str) -> ResourceAdmission | None:
+    """Check route controls only for an otherwise eligible new attempt."""
+    from .vector_capabilities import vector_worker_available
+
+    try:
+        configured = vector.resolve_vector_queue()
+    except ValueError:
+        configured = None
+    if configured != queue:
+        return ResourceAdmission(
+            "rejected", None, AdmissionResult.rejected(
+                AdmissionRejectionReason.POLICY_REJECTED, message="Workspace vector indexing disabled or route invalid"
+            )
+        )
+    p = store.marker
+    flags = store.execute(
+        f"SELECT paused,drain FROM job_queue_controls WHERE domain={p} AND queue={p}",  # nosec B608
+        (vector.DOMAIN, queue),
+    ).fetchone()
+    if flags and flags["drain"]:
+        reason = AdmissionRejectionReason.QUEUE_DRAINING
+        message = "Workspace vector queue draining"
+    elif flags and flags["paused"]:
+        reason = AdmissionRejectionReason.QUEUE_PAUSED
+        message = "Workspace vector queue paused"
+    elif not vector_worker_available(store, queue=queue, deployment_id=deployment_id):
+        reason = AdmissionRejectionReason.DEPENDENCY_BLOCKED
+        message = "Compatible workspace vector worker unavailable"
+    else:
+        return None
+    return ResourceAdmission("rejected", None, AdmissionResult.rejected(reason, message=message))
+
+
+def lookup_vector_admission(
+    store: ResourceAdmissionStore,
+    *,
+    head: dict[str, Any],
+    command: CreateJobCommand,
+    request: ResourceAdmissionRequest,
+    now: datetime,
+) -> ResourceAdmission | None:
+    """Resolve immutable replays before allowing generic owner arbitration or creation."""
+    payload = vector.validate_vector_payload(command.payload)
+    encoded = contracts.canonical_settings_json(vector.canonical_vector_settings(payload))
+    key = vector.vector_request_key(payload)
+    if request.request_key != key or contracts.canonical_settings_json(request.canonical_settings) != encoded:
+        raise ValueError("workspace vector request does not match command")
+    current = _current_target(store, head, command, request)
+    receipt = store.receipt(request.scope, hashlib.sha256(key.encode("ascii")).hexdigest(), now)
+    if receipt is not None:
+        if receipt["settings_json"] != encoded or receipt["settings_fingerprint"] != key:
+            raise RuntimeError("workspace vector receipt settings are invalid")
+        if current is None or receipt["job_uuid"] != current["uuid"]:
+            historical = store.resolve_job(request.scope, receipt["job_uuid"])
+            _validate_target(historical, head, command, request)
+            _job_payload(historical)
+            if (
+                historical["resource_settings_json"] != encoded
+                or historical["status"] in ("queued", "processing")
+                or (current and historical["resource_generation"] >= current["resource_generation"])
+            ):
+                raise RuntimeError("workspace vector receipt target is invalid")
+            return ResourceAdmission("request_replayed", historical, None)
+        if current["resource_settings_json"] != encoded:
+            raise RuntimeError("workspace vector receipt does not match current attempt")
+    if current and current["resource_settings_json"] == encoded:
+        return ResourceAdmission("request_replayed", current, None)
+    if head["active_job_uuid"] is not None:
+        # Generic lookup validates the active authority and projects a safe conflict.
+        return None
+    if not _authorized_successor(current, payload):
+        return ResourceAdmission("request_conflict", None, None)
+    return _creation_gate(store, command.queue, payload["deployment_id"])
+
+
+def read_vector_attempts(
+    store: ResourceAdmissionStore, *, owner_user_id: str, workspace_id: str, source_ids: Iterable[str]
+) -> dict[str, dict[str, Any]]:
+    """Read owner-local status in bounded indexed pages, without scanning Jobs."""
+    sources = iter(source_ids)
+    p = store.marker
+    attempts: dict[str, dict[str, Any]] = {}
+    while page := tuple(islice(sources, 128)):
+        rows = store.execute(
+            f"SELECT * FROM workspace_vector_attempts WHERE owner_user_id={p} "  # nosec B608 - bound values only.
+            f"AND workspace_id={p} AND source_id IN ({','.join([p] * len(page))}) AND removed_at IS NULL",
+            (owner_user_id, workspace_id, *page),
+        ).fetchall()
+        attempts.update((row["source_id"], dict(row)) for row in rows)
+    return attempts
+
+
+def mark_vector_removed(
+    store: ResourceAdmissionStore, *, owner_user_id: str, workspace_id: str, source_id: str, job_uuid: str
+) -> bool:
+    """Fence removal to the observed UUID; repeated notifications cannot extend retention."""
+    p = store.marker
+    clock = "clock_timestamp()" if store.postgres else "CURRENT_TIMESTAMP"
+    result = store.execute(
+        f"UPDATE workspace_vector_attempts SET removed_at={clock} "  # nosec B608 - fixed SQL and placeholders.
+        f"WHERE owner_user_id={p} AND workspace_id={p} AND source_id={p} AND job_uuid={p} AND removed_at IS NULL",
+        (owner_user_id, workspace_id, source_id, job_uuid),
+    )
+    return bool(result.rowcount == 1)
+
+
+def prune_vector_attempts(store: ResourceAdmissionStore) -> int:
+    """Keep 24 hours after both removal and settlement, according to database time."""
+    cutoff = "clock_timestamp() - interval '24 hours'" if store.postgres else "datetime('now','-24 hours')"
+    result = store.execute(
+        "DELETE FROM workspace_vector_attempts WHERE phase='settled' "  # nosec B608 - fixed database clock.
+        "AND status IN ('completed','failed','cancelled','quarantined') "
+        f"AND removed_at<={cutoff} AND updated_at<={cutoff}"
+    )
+    return int(result.rowcount)

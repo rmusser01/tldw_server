@@ -1,0 +1,120 @@
+"""Jobs-local gates for reserved vector claims, dispatch and publication."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import TYPE_CHECKING, Any, Literal
+
+from ... import workspace_vector_contract as vector
+from ..resource_contracts import ResourceAttempt, canonical_settings_json
+from .resource import ResourceAdmissionStore
+
+if TYPE_CHECKING:
+    from ..manager import JobManager
+
+
+class VectorClaimUnavailable(Exception):
+    """Roll back the entire claim, including lease, counters and dispatch authority."""
+
+
+def vector_candidate_filter(*, postgres: bool) -> str:
+    """Skip incompatible reservations before ORDER BY/LIMIT, then recheck on claim."""
+    # Keep the JSON expression on the indexed pointer lookup, not unrelated Jobs payloads.
+    if postgres:
+        return (
+            " AND EXISTS (SELECT 1 FROM workspace_vector_attempts v WHERE v.job_uuid=jobs.uuid "
+            "AND v.owner_user_id=jobs.owner_user_id AND v.removed_at IS NULL AND v.queue=jobs.queue "
+            "AND v.status='queued' AND v.phase='reserved' AND v.settings_json::jsonb->>'deployment_id'=%s)"
+        )
+    return (
+        " AND EXISTS (SELECT 1 FROM workspace_vector_attempts v WHERE v.job_uuid=jobs.uuid "
+        "AND v.owner_user_id=jobs.owner_user_id AND v.removed_at IS NULL AND v.queue=jobs.queue "
+        "AND v.status='queued' AND v.phase='reserved' AND json_extract(v.settings_json,'$.deployment_id')=?)"
+    )
+
+
+def validate_vector_claim(
+    executor: Any, row: dict[str, Any], deployment_id: str | None, *, postgres: bool
+) -> None:
+    """Reject even a direct backend claim without matching live capability and pointer."""
+    if not vector.is_vector_queue(row.get("queue", "")) and row.get("job_type") != vector.JOB_TYPE:
+        return
+    from .vector_capabilities import vector_worker_available
+
+    store = ResourceAdmissionStore(executor, postgres=postgres)
+    if not (
+        deployment_id
+        and row.get("worker_id")
+        and row.get("domain") == vector.DOMAIN
+        and row.get("job_type") == vector.JOB_TYPE
+        and row.get("resource") == vector.RESOURCE
+        and vector.is_vector_queue(row["queue"])
+        and json.loads(row["resource_settings_json"])["deployment_id"] == deployment_id
+        and vector_worker_available(
+            store, queue=row["queue"], deployment_id=deployment_id, worker_id=row["worker_id"]
+        )
+    ):
+        raise VectorClaimUnavailable
+    p = store.marker
+    now = "clock_timestamp()" if postgres else "DATETIME('now')"
+    updated = store.execute(
+        f"UPDATE workspace_vector_attempts SET status='processing',updated_at={now} "  # nosec B608 - fixed clock and placeholders only.
+        f"WHERE owner_user_id={p} AND job_uuid={p} AND authority_uuid={p} AND resource_generation={p} "
+        f"AND queue={p} AND settings_json={p} AND phase='reserved' AND status='queued' AND removed_at IS NULL",
+        (
+            row["owner_user_id"], row["uuid"], row["resource_authority_uuid"],
+            row["resource_generation"], row["queue"], row["resource_settings_json"],
+        ),
+    )
+    if updated.rowcount != 1:
+        raise VectorClaimUnavailable
+
+
+def advance_vector_attempt(
+    manager: JobManager, attempt: ResourceAttempt, target: Literal["dispatched", "publishing", "completed", "failed"]
+) -> bool:
+    """Compare the head, exact lease and pointer in the cancellation transaction order."""
+    if not isinstance(attempt, ResourceAttempt) or attempt.binding.scope.resource != vector.RESOURCE:
+        return False
+    settle = target in ("completed", "failed")
+    if not settle and not manager._is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+        return False
+    with manager._vector_store() as store, manager._resource_mutation(
+        store.executor,
+        postgres=store.postgres,
+        where="id=%s AND uuid=%s" if store.postgres else "id=? AND uuid=?",
+        params=(attempt.job_id, attempt.job_uuid),
+        vector_settlement=settle,
+        batch=settle,
+    ) as mutation:
+        if not manager._resource_attempt_matches(mutation, attempt):
+            return False
+        p = store.marker
+        now = "clock_timestamp()" if store.postgres else "DATETIME('now')"
+        live = "leased_until>clock_timestamp()" if store.postgres else "JULIANDAY(leased_until)>JULIANDAY('now')"
+        identity = (attempt.job_id, attempt.job_uuid, attempt.worker_id, attempt.lease_id)
+        if settle:
+            # ResourceMutation.finish mirrors the terminal state, counter and event before commit.
+            changed = store.execute(
+                f"UPDATE jobs SET status={p},completed_at={now},leased_until=NULL,worker_id=NULL,lease_id=NULL "  # nosec B608 - fixed backend syntax only.
+                f"WHERE id={p} AND uuid={p} AND worker_id={p} AND lease_id={p} AND status='processing' AND {live}",
+                (target, *identity),
+            )
+            return bool(changed.rowcount == 1)
+
+        prior = "reserved" if target == "dispatched" else "dispatched"
+        if mutation.vector_phase(attempt.job_id) != prior:
+            return False
+        row = mutation.rows[attempt.job_id]
+        payload = vector.validate_vector_payload(manager._normalize_active_job_row(row)["payload"])
+        if canonical_settings_json(vector.canonical_vector_settings(payload)) != row["resource_settings_json"]:
+            return False
+        changed = store.execute(
+            f"UPDATE workspace_vector_attempts SET phase={p},updated_at={now} "  # nosec B608 - fixed backend syntax only.
+            f"WHERE job_uuid={p} AND phase={p} AND media_generation={p} AND removed_at IS NULL "
+            f"AND EXISTS (SELECT 1 FROM jobs WHERE id={p} AND uuid={p} AND worker_id={p} AND lease_id={p} "
+            f"AND status='processing' AND {live})",
+            (target, attempt.job_uuid, prior, payload["media_generation"], *identity),
+        )
+        return bool(changed.rowcount == 1)

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ...workspace_vector_contract import RESOURCE as VECTOR_RESOURCE
 from .. import resource_contracts as contracts
 from ..migrations import SLIDES_ARCHIVE_EXACT_FIELDS, normalize_slides_archive_projection
 from ..resource_policy import resource_requirement_for
@@ -180,6 +181,10 @@ class ResourceAdmissionStore:
         )
         if not self.attach_receipt(request, job, now):
             raise RuntimeError("resource alias limit for newly created Job")
+        if request.scope.resource == VECTOR_RESOURCE:
+            from .workspace_vector import attach_vector_attempt
+
+            attach_vector_attempt(self, request, job, now)
 
 
 def _validate_target(
@@ -244,6 +249,8 @@ class ResourceMutation:
         clock: Callable[[], datetime] | None = None,
         limit: int | None = None,
         expired_recovery_limit: int | None = None,
+        vector_settlement: bool = False,
+        action: str | None = None,
     ) -> None:
         """Describe one closed internal mutation; transaction ownership stays outside."""
         self.store = store
@@ -259,6 +266,9 @@ class ResourceMutation:
         self.limit = limit
         self.next_after_id: int | None = None
         self.expired_recovery_limit = expired_recovery_limit
+        self.vector_settlement = vector_settlement
+        self.action = action
+        self._vector_phases: dict[int, str] = {}
         self.rows: dict[int, dict[str, Any]] = {}
         self.heads: dict[contracts.ResourceScope, dict[str, Any]] = {}
         self.bound: dict[int, contracts.ResourceScope] = {}
@@ -318,6 +328,54 @@ class ResourceMutation:
                 or target.get("archived")
             ):
                 raise RuntimeError("resource active authority is invalid")
+
+    def vector_phase(self, job_id: int) -> str | None:
+        """Return the phase of the exact pointer locked after its head and Job."""
+        return self._vector_phases.get(job_id)
+
+    def vector_protected(self, job_id: int) -> bool:
+        """Publication and recovery are both past the cancellation cutoff."""
+        return self.vector_phase(job_id) in ("publishing", "reconciling")
+
+    def _lock_vector_pointer(self, row: dict[str, Any], settings: dict[str, Any]) -> None:
+        """Check persisted authority before lifecycle changes, including pruning."""
+        p = self.store.marker
+        suffix = " FOR UPDATE" if self.store.postgres else ""
+        pointer = self.store.execute(
+            f"SELECT * FROM workspace_vector_attempts WHERE owner_user_id={p} AND job_uuid={p}{suffix}",  # nosec B608 - backend placeholders and lock only.
+            (row["owner_user_id"], row["uuid"]),
+        ).fetchone()
+        active = row["status"] in ("queued", "processing")
+        if not pointer and not active:
+            # A predecessor may have been superseded, or a removed source expired.
+            return
+        if not pointer or (
+            pointer["authority_uuid"] != row["resource_authority_uuid"]
+            or pointer["resource_generation"] != row["resource_generation"]
+            or pointer["queue"] != row["queue"]
+            or pointer["settings_json"] != row["resource_settings_json"]
+            or pointer["settings_fingerprint"] != row["resource_settings_fingerprint"]
+            or any(
+                pointer[key] != settings[key] for key in ("workspace_id", "source_id", "media_uuid", "binding_revision")
+            )
+            or pointer["status"] != row["status"]
+        ):
+            raise RuntimeError("workspace vector attempt authority is invalid")
+        if self.pruning and not active:
+            # Media generation is excluded from settings. Check it before dropping
+            # the only independent evidence for the retained terminal receipt.
+            from .workspace_vector import _job_payload
+
+            if pointer["media_generation"] != _job_payload(row)["media_generation"]:
+                raise RuntimeError("workspace vector attempt reservation is invalid")
+        phase = pointer["phase"]
+        if (
+            (not active and phase != "settled")
+            or (active and phase not in ("reserved", "dispatched", "publishing", "reconciling"))
+            or (row["status"] == "queued" and phase != "reserved")
+        ):
+            raise RuntimeError("workspace vector attempt phase is invalid")
+        self._vector_phases[row["id"]] = phase
 
     def __enter__(self) -> ResourceMutation:
         """Discover, lock heads, then lock/revalidate the exact candidate population."""
@@ -399,6 +457,18 @@ class ResourceMutation:
                 active = head["active_job_uuid"]
                 if row["status"] in ("queued", "processing") and active != row["uuid"]:
                     raise RuntimeError("resource active authority is invalid")
+                if scope.resource == VECTOR_RESOURCE:
+                    if self.reactivating and row["status"] != "queued":
+                        # Only admission authorizes successors, even after the pointer moves on.
+                        continue
+                    self._lock_vector_pointer(row, settings)
+                    # Keep the cutoff visible to single-cancel callers, but never
+                    # include these rows in ordinary writes (including TTL sweeps).
+                    if self.vector_protected(row["id"]) and (
+                        self.action == "cancel"
+                        or (not self.read_only and not self.vector_settlement and self.expired_recovery_limit is None)
+                    ):
+                        continue
                 if self.reactivating and reservations.get(scope, active) not in (None, row["uuid"]):
                     continue
                 if self.reactivating:
@@ -468,6 +538,11 @@ class ResourceMutation:
         They are not a resource worker API or a cancellation promise.
         """
         row = self.rows.get(job_id)
+        if self.vector_settlement:
+            if not self.vector_protected(job_id) or not worker_id or not lease_id or not expected_uuid:
+                return False
+        elif self.vector_protected(job_id) and not self.read_only:
+            return False
         if row is None or job_id not in self.bound:
             return True
         if worker_id is None and lease_id is None:
@@ -510,6 +585,40 @@ class ResourceMutation:
             return
         self.finish()
 
+    def _finish_vector(self, before: dict[str, Any], current: Any) -> None:
+        """Mirror transitions before head release; never rewrite a successor on prune."""
+        job_id = before["id"]
+        phase = self.vector_phase(job_id)
+        if not current:
+            if phase != "settled":
+                raise RuntimeError("active workspace vector Job disappeared")
+            return
+        status = current["status"]
+        if status == before["status"]:
+            # Includes phase CAS and recovery lease rotation while still processing.
+            return
+        if phase == "settled" or (status == "queued" and phase != "reserved"):
+            raise RuntimeError("workspace vector attempt cannot be reactivated")
+        if self.vector_protected(job_id) and (not self.vector_settlement or status not in ("completed", "failed")):
+            raise RuntimeError("protected workspace vector attempt requires dedicated settlement")
+        next_phase = "reserved" if status in ("queued", "processing") else "settled"
+        p = self.store.marker
+        changed = self.store.execute(
+            f"UPDATE workspace_vector_attempts SET status={p},phase={p},updated_at={p} "  # nosec B608 - backend placeholders only.
+            f"WHERE owner_user_id={p} AND job_uuid={p} AND status={p} AND phase={p}",
+            (
+                status,
+                next_phase,
+                self.store.timestamp(self.clock()),
+                before["owner_user_id"],
+                before["uuid"],
+                before["status"],
+                phase,
+            ),
+        )
+        if changed.rowcount != 1:
+            raise RuntimeError("workspace vector attempt transition lost authority")
+
     def finish(self) -> None:
         """Close head transitions before an existing explicit commit, once only."""
         if self.finished or self.read_only:
@@ -525,6 +634,8 @@ class ResourceMutation:
                 ),
                 (job_id, before["uuid"]),
             ).fetchone()
+            if self.vector_phase(job_id) is not None:
+                self._finish_vector(before, current)
             if (
                 self.batch
                 and current
@@ -604,6 +715,12 @@ def lookup_resource_admission(
     head = store.lock_head(request.scope)
     # Validate even an empty head, without allocating a logical generation yet.
     contracts.ResourceBinding(request.scope, head["authority_uuid"], head["generation"] + 1)
+    if request.scope.resource == VECTOR_RESOURCE:
+        from .workspace_vector import lookup_vector_admission
+
+        decision = lookup_vector_admission(store, head=head, command=command, request=request, now=now)
+        if decision is not None:
+            return decision
     encoded = contracts.canonical_settings_json(request.canonical_settings)
     fingerprint = contracts.settings_fingerprint(request.canonical_settings)
     if request.request_key is not None:

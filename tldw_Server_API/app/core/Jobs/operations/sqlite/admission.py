@@ -20,7 +20,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 )
 
 from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
-from ...resource_policy import reject_resource_required, validate_resource_command
+from ...resource_policy import reject_reserved_queue, reject_resource_required, validate_resource_command
 from ...study_anchors import stored_anchor_key
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import SQLiteResourceAdmissionStore
@@ -212,6 +212,7 @@ def _insert_job(
 
     if resource_creation is None:
         reject_resource_required(command.domain, command.job_type)
+        reject_reserved_queue(command.queue)
     if resource_creation is None and ignore_idempotency_conflict:
         sql = """
         INSERT OR IGNORE INTO jobs (
@@ -307,6 +308,7 @@ def create_job_admission(
 
     if resource_request is None:
         reject_resource_required(command.domain, command.job_type)
+        reject_reserved_queue(command.queue)
     else:
         command, resource_request = validate_resource_command(command, resource_request)
         if prepare_command is None:

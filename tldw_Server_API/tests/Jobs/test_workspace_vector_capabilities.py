@@ -1,0 +1,143 @@
+"""Jobs vector attempt migrations and worker presence under real tenant policies."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from uuid import uuid4
+
+import pytest
+
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.operations.resource import ResourceAdmissionStore
+from tldw_Server_API.app.core.Jobs.operations.vector_capabilities import (
+    register_vector_worker,
+    vector_worker_available,
+    withdraw_vector_worker,
+)
+from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import DEPLOYMENT, vector_manager  # noqa: F401
+
+pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
+USE_SHARED_JOBS_POSTGRES = True
+pytestmark = pytest.mark.integration
+QUEUE = vector_queue("default")
+
+
+@contextmanager
+def transaction(
+    manager: JobManager, *, admin: bool = True, owner: str | None = None, domain: str = "media_ingest"
+) -> Iterator[ResourceAdmissionStore]:
+    """Use the same transaction and role context as worker and tenant calls."""
+    with manager.scoped_rls_context(is_admin=admin, owner_user_id=owner, domain_allowlist=domain):
+        with manager._vector_store() as store:
+            yield store
+
+
+def insert_pointer(store: ResourceAdmissionStore, owner: str, job: str) -> None:
+    """Model a recovery lease without requiring live or archived Jobs rows."""
+    store.execute(
+        "INSERT INTO workspace_vector_attempts "  # nosec B608 - only backend placeholders are joined.
+        "(owner_user_id, workspace_id, source_id, media_uuid, binding_revision, settings_json, "
+        "settings_fingerprint, job_uuid, queue, authority_uuid, resource_generation, media_generation, "
+        "status, phase, removed_at, updated_at) VALUES ("
+        + ",".join([store.marker] * 12)
+        + ", 'processing', 'reconciling', NULL, CURRENT_TIMESTAMP)",
+        (owner, "workspace", "source", str(uuid4()), "a" * 64, "{}", "b" * 64, job,
+         QUEUE, str(uuid4()), 2**33, 2**34),
+    )
+
+
+def test_current_pointer_identity(vector_manager: JobManager) -> None:
+    """Current source identity survives pruning and is unique in both directions."""
+    job = str(uuid4())
+    with transaction(vector_manager) as store:
+        insert_pointer(store, "1", job)
+        insert_pointer(store, "2", str(uuid4()))
+        error: type[Exception] = sqlite3.IntegrityError
+        if store.postgres:
+            import psycopg
+
+            error = psycopg.IntegrityError
+    for owner, duplicate in (("1", str(uuid4())), ("3", job)):
+        with pytest.raises(error), transaction(vector_manager) as store:
+            insert_pointer(store, owner, duplicate)
+    with pytest.raises(error), transaction(vector_manager) as store:
+        store.execute("UPDATE workspace_vector_attempts SET phase='invalid'")
+    with transaction(vector_manager) as store:
+        assert store.execute("SELECT count(*) AS n FROM workspace_vector_attempts").fetchone()["n"] == 2
+
+
+def test_queue_readiness_requires_all_fresh_workers_compatible(vector_manager: JobManager) -> None:
+    """A specific consumer match must not mask another incompatible consumer."""
+    assert vector_manager.vector_worker_available(queue=QUEUE, deployment_id=DEPLOYMENT)
+    with transaction(vector_manager) as store:
+        def ready(worker: str | None = None) -> bool:
+            return vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT, worker_id=worker)
+
+        assert ready("indexer")
+        register_vector_worker(store, worker_id="indexer", queue=vector_queue("other"), deployment_id="e" * 64)
+        assert ready() and ready("indexer") and not ready("other")
+        assert not vector_worker_available(store, queue=QUEUE, deployment_id="e" * 64)
+        for version, deployment in ((2, DEPLOYMENT), (1, "e" * 64)):
+            register_vector_worker(store, worker_id="second", queue=QUEUE, deployment_id=deployment, version=version)
+            assert not ready() and not ready("indexer")
+        store.execute(
+            "UPDATE workspace_vector_capabilities SET heartbeat_at=clock_timestamp()-interval '60 seconds' "
+            "WHERE worker_id='second'" if store.postgres else
+            "UPDATE workspace_vector_capabilities SET heartbeat_at=datetime('now','-60 seconds') "
+            "WHERE worker_id='second'"
+        )
+        assert ready() and not ready("second")
+        register_vector_worker(store, worker_id="second", queue=QUEUE, deployment_id=DEPLOYMENT)
+        assert ready("second")
+        withdraw_vector_worker(store, worker_id="second", queue=QUEUE)
+        assert ready() and not ready("second")
+        withdraw_vector_worker(store, worker_id="indexer", queue=QUEUE)
+        assert not ready()
+        assert vector_worker_available(store, queue=vector_queue("other"), deployment_id="e" * 64)
+        for bad in ("default", "workspace-vector-v1-", QUEUE + " "):
+            with pytest.raises(ValueError):
+                register_vector_worker(store, worker_id="a", queue=bad, deployment_id=DEPLOYMENT)
+            assert not vector_worker_available(store, queue=bad, deployment_id=DEPLOYMENT)
+
+
+@pytest.mark.pg_jobs
+def test_restricted_jobs_capabilities_and_pointers(jobs_pg_dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owners see readiness, never worker records, foreign attempts or writes to the registry."""
+    import psycopg
+
+    from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_rls_policies_pg
+    from tldw_Server_API.tests.Jobs.test_jobs_rls_postgres import _dsn_or_skip
+
+    monkeypatch.setenv("JOBS_ENFORCE_LEASE_ACK", "true")
+    monkeypatch.delenv("JOBS_DISABLE_LEASE_ENFORCEMENT", raising=False)
+    _, restricted = _dsn_or_skip(monkeypatch)
+    ensure_jobs_rls_policies_pg(jobs_pg_dsn)
+    jobs = JobManager(backend="postgres", db_url=restricted)
+    assert jobs.should_enforce_leases()
+    with transaction(jobs) as store:
+        assert not store.execute(
+            "SELECT rolsuper OR rolbypassrls AS bypass FROM pg_roles WHERE rolname=current_user"
+        ).fetchone()["bypass"]
+        register_vector_worker(store, worker_id="indexer", queue=QUEUE, deployment_id=DEPLOYMENT)
+        insert_pointer(store, "2", str(uuid4()))
+    with transaction(jobs, admin=False, owner="1") as store:
+        insert_pointer(store, "1", str(uuid4()))
+        assert [r["owner_user_id"] for r in store.execute("SELECT * FROM workspace_vector_attempts")] == ["1"]
+        assert store.execute("DELETE FROM workspace_vector_attempts WHERE owner_user_id='2'").rowcount == 0
+        assert not store.execute("SELECT * FROM workspace_vector_capabilities").fetchall()
+        assert vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT)
+        assert not vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT, worker_id="indexer")
+        withdraw_vector_worker(store, worker_id="indexer", queue=QUEUE)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), transaction(jobs, admin=False, owner="1") as store:
+        register_vector_worker(store, worker_id="fake", queue=QUEUE, deployment_id=DEPLOYMENT)
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), transaction(jobs, admin=False, owner="1") as store:
+        store.execute("UPDATE workspace_vector_attempts SET owner_user_id='3'")
+    for owner, domain in ((None, "media_ingest"), ("1", "claims")):
+        with transaction(jobs, admin=False, owner=owner, domain=domain) as store:
+            assert not vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT)
+            assert not store.execute("SELECT * FROM workspace_vector_attempts").fetchall()
+    with transaction(jobs) as store:
+        assert vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT, worker_id="indexer")

@@ -152,6 +152,7 @@ def _candidate_sql(
     *,
     command: AcquireJobCommand,
     now_sql: str,
+    vector_deployment_id: str | None = None,
 ) -> tuple[str, list[Any]]:
     from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import workflow_enrollment_projection
 
@@ -177,6 +178,11 @@ def _candidate_sql(
     elif command.job_types is not None:
         sql += " AND job_type IN (SELECT value FROM json_each(?))"
         params.append(json.dumps(command.job_types))
+    if vector_deployment_id:
+        from ..vector_execution import vector_candidate_filter
+
+        sql += vector_candidate_filter(postgres=False)
+        params.append(vector_deployment_id)
     if command.excluded_owner_ids:
         sql += " AND (owner_user_id IS NULL OR owner_user_id NOT IN (SELECT value FROM json_each(?)))"
         params.append(json.dumps(command.excluded_owner_ids))
@@ -442,7 +448,9 @@ def release_job(
     owns_transaction = begin_immediate_if_needed(conn)
     transaction = conn if owns_transaction else nullcontext(conn)
     with transaction, resource_mutation(conn, where="id=?", params=(command.job_id,), clock=clock) as mutation:
-        if not mutation.worker_allowed(command.job_id, command.worker_id, command.lease_id):
+        if mutation.vector_phase(command.job_id) == "dispatched" or not mutation.worker_allowed(
+            command.job_id, command.worker_id, command.lease_id
+        ):
             return LifecycleResult.no_transition(NoTransitionReason.STALE_LEASE)
         enrollment = workflow_enrollment_projection(conn, backend="sqlite")
         selected_sql = "SELECT id, domain, queue, job_type, status, worker_id, lease_id FROM jobs WHERE id = ?"
@@ -516,6 +524,7 @@ def acquire_job(
     now: datetime,
     decode_payload: Callable[..., Any] | None = None,
     cooperative: bool = False,
+    vector_deployment_id: str | None = None,
 ) -> LifecycleResult:
     """Atomically acquire the next eligible SQLite job."""
 
@@ -546,7 +555,9 @@ def acquire_job(
             if int(inflight_row[0] or 0) >= command.max_inflight_quota:
                 return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
 
-        candidate_sql, candidate_params = _candidate_sql(conn, command=command, now_sql=now_sql)
+        candidate_sql, candidate_params = _candidate_sql(
+            conn, command=command, now_sql=now_sql, vector_deployment_id=vector_deployment_id
+        )
         job_id: int | None = None
         if command.single_update:
             update_sql = "".join(
@@ -612,6 +623,9 @@ def acquire_job(
         if not row:
             return LifecycleResult.no_transition(NoTransitionReason.NO_ELIGIBLE_JOB)
         acquired = dict(row)
+        from ..vector_execution import validate_vector_claim
+
+        validate_vector_claim(conn, acquired, vector_deployment_id, postgres=False)
         if cooperative or acquired.get("workflow_capability_version") == 1:
             conn.execute(
                 "UPDATE jobs SET leased_until=STRFTIME('%Y-%m-%d %H:%M:%f','now',?) WHERE id=?",

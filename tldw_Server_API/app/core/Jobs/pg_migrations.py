@@ -1613,6 +1613,109 @@ def _ensure_pg_job_idempotency_indexes(cur: Any) -> None:
     """)
 
 
+def _ensure_workspace_vector_schema(cur: Any) -> None:
+    """Keep current receipts independent of live Job and archive retention."""
+    from .operations.postgres.resource import _UUID_PATTERN
+
+    cur.execute(f"""
+        CREATE TABLE IF NOT EXISTS workspace_vector_attempts (
+          owner_user_id TEXT NOT NULL CHECK (length(trim(owner_user_id))>0),
+          workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
+          source_id TEXT NOT NULL CHECK (length(source_id) BETWEEN 1 AND 128),
+          media_uuid TEXT NOT NULL CHECK (media_uuid ~ '{_UUID_PATTERN}'),
+          binding_revision TEXT NOT NULL CHECK (binding_revision ~ '^[0-9a-f]{{64}}$'),
+          settings_json TEXT NOT NULL CHECK (jsonb_typeof(settings_json::jsonb)='object'),
+          settings_fingerprint TEXT NOT NULL CHECK (settings_fingerprint ~ '^[0-9a-f]{{64}}$'),
+          job_uuid TEXT NOT NULL UNIQUE CHECK (job_uuid ~ '{_UUID_PATTERN}'),
+          queue TEXT NOT NULL,
+          authority_uuid TEXT NOT NULL CHECK (authority_uuid ~ '{_UUID_PATTERN}'),
+          resource_generation BIGINT NOT NULL CHECK (resource_generation>0),
+          media_generation BIGINT NOT NULL CHECK (media_generation>0),
+          status TEXT NOT NULL,
+          phase TEXT NOT NULL CHECK (phase IN ('reserved','dispatched','publishing','reconciling','settled')),
+          removed_at TIMESTAMPTZ,
+          updated_at TIMESTAMPTZ NOT NULL,
+          PRIMARY KEY (owner_user_id, workspace_id, source_id)
+        )
+        """)
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_vector_attempts_removed "
+        "ON workspace_vector_attempts(removed_at) WHERE removed_at IS NOT NULL AND phase='settled'"
+    )
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS workspace_vector_capabilities (
+          queue TEXT NOT NULL,
+          worker_id TEXT NOT NULL CHECK (length(trim(worker_id))>0),
+          version BIGINT NOT NULL CHECK (version>0),
+          deployment_id TEXT NOT NULL CHECK (deployment_id ~ '^[0-9a-f]{64}$'),
+          heartbeat_at TIMESTAMPTZ NOT NULL,
+          PRIMARY KEY (queue, worker_id)
+        )
+        """)
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_vector_capabilities_fresh "
+        "ON workspace_vector_capabilities(queue, heartbeat_at)"
+    )
+
+    # Only expose a boolean to tenant callers. Pin the schema for the definer
+    # and check Jobs context here too: the migration role can bypass RLS.
+    from psycopg import sql
+
+    cur.execute("SELECT current_schema()")
+    schema = sql.Identifier(cur.fetchone()[0])
+    cur.execute(sql.SQL("""
+        CREATE OR REPLACE FUNCTION jobs_vector_ready(route text, deployment text, worker text)
+        RETURNS boolean LANGUAGE sql SECURITY DEFINER
+        SET search_path = pg_catalog, {}, pg_temp
+        SET app.vector_lookup = 'true'
+        AS $ready$
+          SELECT COALESCE(
+            (current_setting('app.is_admin', true) = 'true'
+             OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='workspace_vector_capabilities'::regclass)
+             OR (worker IS NULL AND current_setting('app.owner_user_id', true) ~ '^[1-9][0-9]*$'
+                 AND (NULLIF(current_setting('app.domain_allowlist', true), '') IS NULL
+                      OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ',')))))
+            AND bool_and(version=1 AND deployment_id=deployment AND heartbeat_at<=statement_timestamp())
+            AND bool_or(worker IS NULL OR worker_id=worker), false)
+          FROM workspace_vector_capabilities
+          WHERE queue=route AND heartbeat_at>statement_timestamp()-interval '60 seconds'
+        $ready$
+        """).format(schema))
+    cur.execute("REVOKE ALL ON FUNCTION jobs_vector_ready(text,text,text) FROM PUBLIC")
+    if _is_truthy(os.getenv("JOBS_PG_RLS_ENABLE", "")):
+        _ensure_workspace_vector_rls(cur)
+
+
+def _ensure_workspace_vector_rls(cur: Any) -> None:
+    """Only Jobs admin workers write presence; tenant scope applies to pointers."""
+    admin, _, owner = build_jobs_rls_predicates()
+    ingest = (
+        "NULLIF(current_setting('app.domain_allowlist', true), '') IS NULL "
+        "OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ','))"
+    )
+    scoped = f"({admin}) OR (({ingest}) AND ({owner}))"
+    cur.execute("ALTER TABLE workspace_vector_attempts ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE workspace_vector_attempts FORCE ROW LEVEL SECURITY")
+    cur.execute("DROP POLICY IF EXISTS vector_attempt_owner ON workspace_vector_attempts")
+    cur.execute(
+        f"CREATE POLICY vector_attempt_owner ON workspace_vector_attempts "
+        f"FOR ALL USING ({scoped}) WITH CHECK ({scoped})"
+    )
+    cur.execute("ALTER TABLE workspace_vector_capabilities ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE workspace_vector_capabilities FORCE ROW LEVEL SECURITY")
+    cur.execute("DROP POLICY IF EXISTS vector_admin ON workspace_vector_capabilities")
+    cur.execute(
+        f"CREATE POLICY vector_admin ON workspace_vector_capabilities "
+        f"FOR ALL USING ({admin}) WITH CHECK ({admin})"
+    )
+    # The function owner also needs read access when FORCE applies to it.
+    cur.execute("DROP POLICY IF EXISTS vector_lookup ON workspace_vector_capabilities")
+    cur.execute(
+        "CREATE POLICY vector_lookup ON workspace_vector_capabilities FOR SELECT TO CURRENT_USER "
+        "USING (current_setting('app.vector_lookup', true)='true')"
+    )
+
+
 def ensure_jobs_tables_pg(db_url: str) -> str:
     """Ensure the jobs table exists in the given PostgreSQL database.
 
@@ -1714,6 +1817,7 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 from .operations.postgres.resource import ensure_resource_schema
 
                 ensure_resource_schema(required_cur)
+                _ensure_workspace_vector_schema(required_cur)
                 required_cur.execute(
                     "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT, "
                     "ADD COLUMN IF NOT EXISTS error_stack JSONB"
@@ -2177,7 +2281,15 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                             _sql.Identifier(role),
                         )
                     )
-                    for resource_table in ("job_resource_heads", "job_resource_request_receipts"):
+                    cur.execute(
+                        _sql.SQL("GRANT EXECUTE ON FUNCTION {}.jobs_vector_ready(text,text,text) TO {}").format(
+                            _sql.Identifier(schema_name), role_identifier
+                        )
+                    )
+                    for resource_table in (
+                        "job_resource_heads", "job_resource_request_receipts",
+                        "workspace_vector_attempts", "workspace_vector_capabilities",
+                    ):
                         cur.execute(
                             _sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(
                                 _sql.Identifier(schema_name),
@@ -2214,6 +2326,7 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
             ensure_resource_rls(
                 cur, admin_expr=admin_expr, domain_filter=domain_filter, owner_filter=owner_filter
             )
+            _ensure_workspace_vector_rls(cur)
 
             cur.execute("DROP POLICY IF EXISTS jobs_domain_select ON jobs")
             cur.execute(
