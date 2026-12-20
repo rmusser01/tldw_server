@@ -76,7 +76,7 @@ export function NotesMarkdownHelp({ hint }: { hint: string }) {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         aria-label={hint + ' — ' + title}
-        className="min-h-7 rounded text-left text-xs text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-focus"
+        className="min-h-7 rounded-lg text-left text-xs text-primary underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-focus"
       >
         {hint}
       </button>
