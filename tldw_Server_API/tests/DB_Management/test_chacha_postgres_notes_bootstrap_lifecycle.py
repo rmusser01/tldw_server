@@ -330,8 +330,8 @@ def test_cold_worker_waits_for_schema_owner_beyond_ddl_lock_budget(
 
     def observe_apply_v4(ctx: object, conn: object) -> None:
         """The acquisition budget must not leak into the first schema write."""
-        if isinstance(ctx.db, ObservedBootstrap):  # type: ignore[attr-defined]
-            settings = ctx.backend.execute(  # type: ignore[attr-defined]
+        if isinstance(ctx.db, ObservedBootstrap):  # type: ignore[attr-defined]  # The migration callback receives the bootstrap context through its opaque parameter.
+            settings = ctx.backend.execute(  # type: ignore[attr-defined]  # Use that context’s live backend to read the connection timeout settings.
                 "SELECT current_setting('lock_timeout') AS lock_timeout, "
                 "current_setting('statement_timeout') AS statement_timeout",
                 connection=conn,
@@ -422,7 +422,14 @@ def test_v70_upgrade_retries_after_late_failure_without_publishing_readiness(
     legacy = replacement = None
     try:
         legacy = LegacySchema(tmp_path / "legacy.db", client_id="1", backend=backend)
-        note = legacy.add_note(title="Survives", content="Existing v70 content")
+        # The current writer consults notes_purged_identities, absent in v70.
+        # Seed the historical row before exercising rollback and retry.
+        note = "v70-surviving-note"
+        with legacy.transaction() as conn:
+            conn.execute(
+                "INSERT INTO notes(id, title, content, client_id) VALUES (?, ?, ?, ?)",
+                (note, "Survives", "Existing v70 content", "1"),
+            )
         legacy.close_connection()
         original_execute = backend.execute
 

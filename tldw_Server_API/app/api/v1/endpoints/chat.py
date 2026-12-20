@@ -36,6 +36,7 @@ from fastapi import (
 # Imports
 # ---------------------------------------------------------------------------
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _db_deps
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -56,7 +57,6 @@ from tldw_Server_API.app.api.v1.utils.media_analysis import (
     media_source_sha256,
     prepare_analysis_text,
 )
-import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     apply_llm_provider_overrides_to_listing,
@@ -64,7 +64,6 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
     get_llm_provider_override,
     get_llm_provider_overrides_snapshot,
     get_override_model_priority,
-    validate_provider_override,
 )
 from tldw_Server_API.app.core.Utils.base64url import SignatureMismatchError, verify_signed_token
 from tldw_Server_API.app.core.Utils.image_validation import (
@@ -84,8 +83,14 @@ def is_authentication_required() -> bool:
 
 
 from loguru import logger
+from pydantic import BaseModel, Field
 
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
+from tldw_Server_API.app.api.v1.API_Deps.billing_deps import (
+    LimitEnforcer,
+    get_billing_org_id,
+    require_within_limit,
+)
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
@@ -95,10 +100,18 @@ from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
     require_linked_document_chat,
 )
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
-    NOTES_SYNC_EXCEPTIONS,
-    notes_sync_http_error,
+from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
+    get_request_routing_decision_store,
 )
+from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
+    UsageEventLogger,
+    get_usage_event_logger,
+)
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
+    enforce_llm_quota,
+    enforce_llm_quota_if_the_router_was_refused,
+)
+from tldw_Server_API.app.api.v1.schemas.chat_commands_schemas import ChatCommandInfo, ChatCommandsListResponse
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ChatAnalyticsBucket,
     ChatAnalyticsPagination,
@@ -113,6 +126,11 @@ from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationTreeResponse,
     ConversationUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
+    ValidateDictionaryRequest,
+    ValidateDictionaryResponse,
+    ValidationIssue,
+)
 from tldw_Server_API.app.api.v1.schemas.chat_knowledge_schemas import (
     KnowledgeSaveRequest,
     KnowledgeSaveResponse,
@@ -123,12 +141,29 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     RagContext,
     SavedMediaAnalysisResponse,
 )
+from tldw_Server_API.app.api.v1.utils import chat_http_errors as _chat_http_errors
+from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _PROVIDER_CREDENTIAL_MESSAGES,
+    _build_chat_error_audit_metadata,
+    _model_not_available_detail,
+    _provider_credential_error_code,
+    _provider_credential_http_exception,
+    _provider_credential_http_exception_for_code,
+)
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
+    NOTES_SYNC_EXCEPTIONS,
+    notes_sync_http_error,
+)
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
     ChatSettingsSizeError,
 )
 from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
 )
+from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
@@ -137,19 +172,40 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.chat_exceptions import (
     set_request_id,
 )
-
-from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
+from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics as get_chat_metrics
 from tldw_Server_API.app.core.Chat.chat_service import (
-    build_call_params_from_request,
+    build_call_params_from_request as build_call_params_from_request,
+)
+from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
-    resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
+)
+from tldw_Server_API.app.core.Chat.chat_service import (
+    resolve_provider_and_model as resolve_provider_and_model,
 )
 from tldw_Server_API.app.core.Chat.chat_target_resolution import (
     config_default_llm_provider,
     get_default_model_for_provider,
     get_default_provider,
+)
+from tldw_Server_API.app.core.Chat.command_authorization import (
+    authorize_command,
+    build_command_authorization_context,
+)
+from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
+)
+from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _build_test_mode_chat_response,
+)
+from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
+    _assemble_persona_runtime_guidance,
+    _derive_endpoint_provenance,
+    _format_persona_exemplar_guidance,
+    _persist_system_message_if_needed,
+    _system_message_guard,
+    _system_message_locks,
 )
 from tldw_Server_API.app.core.Chat.conversation_scope import (
     _resolve_conversation_scope,
@@ -162,13 +218,15 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     _process_content_for_db_sync as _process_content_for_db_sync,
+)
+from tldw_Server_API.app.core.Chat.persistence_service import (
     _save_message_turn_to_db as _save_message_turn_to_db,
 )
-
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     provider_result_contains_error,
     sanitized_provider_stream_exception,
 )
+from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
@@ -200,54 +258,6 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
     replace_conversation_keywords,
     stable_note_id,
 )
-from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
-from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
-    project_assistant_startup,
-)
-
-from pydantic import BaseModel, Field
-
-from tldw_Server_API.app.api.v1.API_Deps.billing_deps import (
-    LimitEnforcer,
-    get_billing_org_id,
-    require_within_limit,
-)
-from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
-    get_request_routing_decision_store,
-)
-from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
-    UsageEventLogger,
-    get_usage_event_logger,
-)
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
-    enforce_llm_quota,
-    enforce_llm_quota_if_the_router_was_refused,
-)
-from tldw_Server_API.app.api.v1.schemas.chat_commands_schemas import ChatCommandInfo, ChatCommandsListResponse
-from tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas import (
-    ValidateDictionaryRequest,
-    ValidateDictionaryResponse,
-    ValidationIssue,
-)
-from tldw_Server_API.app.api.v1.utils import chat_http_errors as _chat_http_errors
-from tldw_Server_API.app.api.v1.utils.chat_http_errors import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _PROVIDER_CREDENTIAL_MESSAGES,
-    _build_chat_error_audit_metadata,
-    _model_not_available_detail,
-    _provider_credential_error_code,
-    _provider_credential_http_exception,
-    _provider_credential_http_exception_for_code,
-)
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
-from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ, SYSTEM_LOGS
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
-from tldw_Server_API.app.core.Chat import command_router
-from tldw_Server_API.app.core.Chat.command_authorization import (
-    authorize_command,
-    build_command_authorization_context,
-)
-from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary as _validate_dictionary
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
 )
@@ -264,27 +274,16 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Usage.llm_budget_guard import enforce_llm_budget
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     llm_call_context,
+)
+from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
+    project_assistant_startup,
 )
 
 from . import chat_dictionaries, chat_documents, chat_grammars
 from .llm_providers import get_configured_providers
-
-from tldw_Server_API.app.core.Chat.completion_admission import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
-)
-from tldw_Server_API.app.core.Chat.completion_execution import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _build_test_mode_chat_response,
-)
-from tldw_Server_API.app.core.Chat.completion_preparation import (  # noqa: F401 - re-exported, moved by TASK-13950.26
-    _assemble_persona_runtime_guidance,
-    _derive_endpoint_provenance,
-    _format_persona_exemplar_guidance,
-    _persist_system_message_if_needed,
-    _system_message_guard,
-    _system_message_locks,
-)
 
 
 async def _own_key_before_the_hosted_plan(current_user: Any, provider: str, billing_org_id: Any) -> bool | None:
@@ -407,10 +406,8 @@ def _chat_connectors_enabled() -> bool:
 
 
 # Load configuration values from config
-from tldw_Server_API.app.core.config import load_comprehensive_config
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.AuthNZ.rbac as _rbac
@@ -423,15 +420,18 @@ import tldw_Server_API.app.core.Chat.completion_execution as _completion_executi
 import tldw_Server_API.app.core.Chat.completion_preparation as _completion_preparation
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.routing as _routing
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat import call_state as _call_state
 from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
 from tldw_Server_API.app.core.Chat.completion_settings import DEFAULT_SAVE_TO_DB as DEFAULT_SAVE_TO_DB
+from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config, resolve_jwt_secret_key
+from tldw_Server_API.app.core.config_sections.chat import provider_fallback_enabled_env
 
 _config = _completion_settings.CONFIG
 _chat_config = _completion_settings.CHAT_CONFIG
@@ -1082,8 +1082,24 @@ class _ChatCompletionDeps:
 _CHAT_COMPLETION_DEPS = _ChatCompletionDeps()
 
 
+_verify_selected_durable_wire = _completion_admission.verify_selected_durable_wire
+
+
+_settle_selected_durable_result = _completion_preparation._settle_selected_durable_result
+
+
+def _is_provider_fallback_enabled() -> bool:
+    """Return whether provider fallback is enabled, honoring an env override."""
+    env_val = provider_fallback_enabled_env()
+    if env_val is not None:
+        return _shared_is_truthy(env_val)
+    return ENABLE_PROVIDER_FALLBACK
+
+
 async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -> None:
     """Load the owner's saved text after validating the client-supplied payload."""
+    if state.media_analysis_id is None:
+        raise HTTPException(400, "A saved media ID is required for media analysis.")
     message = state.request_data.messages[-1]
     if message.role != "user" or not isinstance(message.content, str):
         raise HTTPException(400, "Media analysis requires a plain-text user message.")
@@ -1095,16 +1111,20 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
         if default_model:
             state.selected_model = default_model
             state.request_data.model = default_model
-    async with asynccontextmanager(_db_deps.get_media_db_for_user)(state.request, state.current_user) as media_db:
+    media_db_dependency = _db_deps.get_media_db_for_user
+    media_db_dep = state.request.app.dependency_overrides.get(
+        media_db_dependency, media_db_dependency
+    )
+    async with asynccontextmanager(media_db_dep)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
             _media_analysis.read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
         )
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
-    media_estimated_tokens = estimate_tokens_from_json(state.request_json)
+    media_estimated_tokens = _chat_service.estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
-    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model)
+    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model or "")
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         media_estimated_tokens + completion_cap > context_window
@@ -1144,6 +1164,16 @@ def _chat_completion_dependencies(endpoint_id: str) -> list:
 @router.post(
     "/completions",
     response_model=ChatCompletionResponse,
+    openapi_extra={
+        "x-tldw-selected-durable-turn": {
+            "version": 1,
+            "history": "h1_single_input_v1",
+            "result": "rag_source_v1",
+            "request_digest": "history_context_wire_v1",
+            "recovery_read": "protected_live_v1",
+            "inference_guarantee": "multiple_results_possible",
+        }
+    },
     summary="Create chat completion (OpenAI-compatible)",
     description=(
         "Generates an assistant response using the configured LLM provider. "
@@ -1220,10 +1250,25 @@ async def create_chat_completion(
         if (
             request_data.conversation_id
             or request_data.character_id
+            or request_data.tldw_turn is not None
+            or request_data.tldw_continuation is not None
             or request_data.tldw_history_selection_v1
             or request_data.tldw_history_server_existing_input_v1
+            or scope_type == "workspace"
+            or workspace_id is not None
         ):
             raise HTTPException(400, "Media analysis requires a standalone completion.")
+        if (
+            str(request_data.model or "").strip().lower() == "auto"
+            or "models" in (request_data.extra_body or {})
+        ):
+            raise HTTPException(
+                400,
+                detail={
+                    "code": "media_analysis_explicit_model_required",
+                    "message": "Choose one model without fallbacks for saved-media analysis.",
+                },
+            )
         request_data.save_to_db = False
         if request_data.max_tokens is None and request_data.max_completion_tokens is None:
             request_data.max_tokens = 4096
@@ -1247,13 +1292,13 @@ async def create_chat_completion(
 
     # Capture raw model/provider input before any normalization for later decisions
     state.raw_model_input = state.request_data.model
-    raw_api_provider_input = getattr(state.request_data, "api_provider", None)
-    state.explicit_provider_requested = bool(str(raw_api_provider_input or "").strip())
+    state.raw_api_provider_input = getattr(state.request_data, "api_provider", None)
+    state.explicit_provider_requested = bool(str(state.raw_api_provider_input or "").strip())
     auto_model_requested = str(state.raw_model_input or "").strip().lower() == "auto"
     state.explicit_model_requested = bool(str(state.raw_model_input or "").strip()) and not auto_model_requested
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
-        ENABLE_PROVIDER_FALLBACK
+        _is_provider_fallback_enabled()
         and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )
@@ -1347,8 +1392,7 @@ async def create_chat_completion(
                 ),
             )
 
-            # Billing and the usage-quota check below size the request with the
-            # estimate admission already made for this body.
+            # Reuse admission's estimate, which excludes persistence-only envelopes.
             _estimated_request_tokens = state._estimated_request_tokens
 
             # Billing: LLM token enforcement via context manager (tracks actual usage). A request whose
@@ -1443,7 +1487,7 @@ async def create_chat_completion(
                 # For streaming: the callback handles recording via apply_usage_delta
                 # directly, so __aexit__ only needs to run for non-streaming paths
                 # (where record_actual was called before __aexit__).
-                if state._billing_enforcer is not None and state._billing_enforcer_entered:
+                if state._billing_enforcer is not None and state._billing_enforcer_entered and not state.request_data.stream:
                     try:
                         await state._billing_enforcer.__aexit__(exc_type, exc_value, exc_tb)
                     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as _billing_exit_err:
@@ -2193,8 +2237,7 @@ async def list_chat_conversations(
         if topic_filter is not None and topic_filter.strip() == "":
             topic_filter = None
 
-        kw_list = [k.strip() for k in (keywords or []) if k and k.strip()]
-        kw_list = kw_list or None
+        kw_list = [k.strip() for k in (keywords or []) if k and k.strip()] or None
 
         start_iso = _parse_iso_datetime(start_date, "start_date").isoformat() if start_date else None
         end_iso = _parse_iso_datetime(end_date, "end_date").isoformat() if end_date else None
@@ -2229,7 +2272,7 @@ async def list_chat_conversations(
             scope_type=resolved_scope.scope_type,
             workspace_id=resolved_scope.workspace_id,
         )
-        conv_ids = [row.get("id") for row in page_rows if row.get("id")]
+        conv_ids = [row["id"] for row in page_rows if row.get("id")]
         keyword_map = db.get_keywords_for_conversations(conv_ids) if conv_ids else {}
         message_counts = (
             db.count_messages_for_conversations(conv_ids, include_deleted=effective_include_deleted)
@@ -2241,7 +2284,7 @@ async def list_chat_conversations(
         for row in page_rows:
             conv_id = row.get("id") or ""
             keyword_rows = keyword_map.get(conv_id, [])
-            keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+            keywords_list = [k["keyword"] for k in keyword_rows if k.get("keyword")]
             message_count = message_counts.get(conv_id, 0)
 
             bm25_norm = row.get("bm25_norm") if order_by in {"bm25", "hybrid"} else None
@@ -2357,7 +2400,7 @@ async def get_chat_conversation(
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
         keyword_rows = db.get_keywords_for_conversation(conversation_id)
-        keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+        keywords_list = [k["keyword"] for k in keyword_rows if k.get("keyword")]
         try:
             message_count = db.count_messages_for_conversation(conversation_id)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
@@ -2480,7 +2523,7 @@ async def update_chat_conversation(
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("Conversation clustering skipped after manual topic update: {}", exc)
 
-        keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+        keywords_list = [k["keyword"] for k in keyword_rows if k.get("keyword")]
         try:
             message_count = db.count_messages_for_conversation(conversation_id)
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
@@ -2549,8 +2592,8 @@ async def get_conversation_tree(
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         conversation = _verify_conversation_ownership(db, conversation_id, current_user, scope)
         character_name = None
-        if conversation.get("character_id"):
-            card = db.get_character_card_by_id(int(conversation.get("character_id")))
+        if character_id := conversation.get("character_id"):
+            card = db.get_character_card_by_id(int(character_id))
             character_name = card.get("name") if card else None
 
         total_root_threads = db.count_root_messages_for_conversation(conversation_id)

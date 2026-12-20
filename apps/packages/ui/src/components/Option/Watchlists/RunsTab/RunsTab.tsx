@@ -1015,6 +1015,7 @@ export const RunsTab: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3">
           <Select
             data-testid="watchlists-runs-job-filter"
+            aria-label={t("watchlists:runs.filterByJob", "Filter by monitor")}
             placeholder={t("watchlists:runs.filterByJob", "Filter by monitor")}
             value={runsJobFilter}
             onChange={setRunsJobFilter}
@@ -1027,6 +1028,7 @@ export const RunsTab: React.FC = () => {
           />
           <Select
             data-testid="watchlists-runs-status-filter"
+            aria-label={t("watchlists:runs.filterByStatus", "Filter by status")}
             placeholder={t("watchlists:runs.filterByStatus", "Filter by status")}
             value={runsStatusFilter}
             onChange={setRunsStatusFilter}
