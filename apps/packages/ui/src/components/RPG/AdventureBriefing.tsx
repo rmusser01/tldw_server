@@ -71,7 +71,13 @@ export function AdventureBriefing({
     .slice()
     .reverse()
     .filter(
-      (row) => row.sequence_number <= end && row.event_type !== "table.message"
+      (row) =>
+        row.sequence_number <= end &&
+        row.event_type !== "table.message" &&
+        !(
+          row.event_type === "calendar.scheduled" &&
+          row.event_payload.known === false
+        )
     )
     .slice(0, 3)
   return (

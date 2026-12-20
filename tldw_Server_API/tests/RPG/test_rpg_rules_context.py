@@ -418,3 +418,22 @@ def test_title_only_workspace_scene_is_visible_to_roleplay():
     state = RPGSnapshotState(scene={"scene_id": "one", "title": "The glass port"})
     result = SessionContextBuilder(1000).build("fate", "Crossing", state, [])
     assert "Scene: The glass port" in result.text
+
+
+def test_contacts_exclude_undiscovered_ties_and_gm_notes_from_generation():
+    """Only known contacts and explicitly discovered links belong in player narration."""
+    state = RPGSnapshotState(
+        npcs={
+            "a": {"name": "Ada", "gm_motivation": "Steal the ledger", "ties": [
+                {"kind": "Ally", "target": "b", "known": True, "gm_notes": "double agent"},
+                {"kind": "Rival", "target": "c", "known": True},
+                {"kind": "Owes", "target": "b", "known": False},
+            ]},
+            "b": {"name": "Bea"},
+            "c": {"name": "Hidden king", "discovered": False},
+        },
+        factions={"f": {"name": "Guard", "gm_motivation": "Coup"}},
+    )
+    text = SessionContextBuilder(3000).build("fate", "Port", state, []).text
+    assert "Ada" in text and "Ally" in text and "Bea" in text
+    assert not any(word in text for word in ("Rival", "Owes", "Hidden king", "ledger", "double agent", "Coup"))

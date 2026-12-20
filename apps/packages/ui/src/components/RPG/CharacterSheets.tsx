@@ -3,11 +3,12 @@ import { Button } from "@/components/Common/Button"
 import { rpg, type RpgSession } from "@/services/tldw/rpg"
 import { newUuid } from "@/utils/uuid"
 import { field, heading, useRpgWrite } from "./workspace-data"
+import { CharacterGuide } from "./CharacterGuide"
 import { record, Roll } from "./Roll"
 
 type Props = { session: RpgSession; actors: unknown; readOnly: boolean }
 type Pool = { current: number; maximum: number }
-type Sheet = {
+export type Sheet = {
   system: string
   attributes: Record<string, number>
   resources: Record<string, Pool>
@@ -49,6 +50,7 @@ export function CharacterSheets({ session, actors, readOnly }: Props) {
           </Button>
         )}
       </div>
+      {!readOnly && !creating && <CharacterGuide session={session} />}
       {!readOnly && creating && (
         <Editor session={session} name="" onClose={() => setCreating(false)} />
       )}
@@ -171,6 +173,9 @@ function SheetActions({ session, id, name, sheet }: Character) {
       >
         {sheet ? "Edit sheet" : "Add sheet"}
       </Button>
+      {sheet && id && (
+        <CharacterGuide session={session} existing={{ id, sheet }} />
+      )}
       {sheet && id && (
         <form
           className="space-y-2 border-t border-border pt-2"

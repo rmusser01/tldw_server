@@ -10,6 +10,11 @@ vi.mock("@/services/tldw/rpg", () => ({
     events: vi.fn(async () => ({
       items: [
         {
+          sequence_number: 7,
+          event_type: "calendar.scheduled",
+          event_payload: { title: "Buried ambush", known: false }
+        },
+        {
           sequence_number: 8,
           event_type: "note.added",
           event_payload: { text: "Bell recovered" }
@@ -70,6 +75,7 @@ it("skips an empty start and briefs a continuation at cursor zero without a requ
 it("uses the latest committed session history and collapses on continuing", async () => {
   view(world, 8)
   expect(await screen.findByText(/Bell recovered/)).toBeVisible()
+  expect(screen.queryByText(/Buried ambush/)).toBeNull()
   fireEvent.click(screen.getByRole("link", { name: "Continue playing" }))
   expect(screen.queryByText(/Bell recovered/)).not.toBeInTheDocument()
 })

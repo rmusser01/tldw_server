@@ -88,6 +88,72 @@ beforeEach(() => {
 })
 
 describe("Character sheets", () => {
+  it.each([
+    ["dnd5e_srd", "dex", 15, "hp", 10],
+    ["pf2e", "dex", 3, "hp", 18],
+    ["fate", "Notice", 3, "fate_points", 3]
+  ] as const)(
+    "previews and commits a guided %s hero and gear as one command",
+    async (system, key, score, pool, maximum) => {
+      mount({}, system)
+      click("Guided creation")
+      expect(
+        screen.getByRole("button", { name: "Review character" })
+      ).toBeDisabled()
+      set("Adventurer name", "Jun")
+      set("Origin", "Courier")
+      click("Review character")
+      expect(request).not.toHaveBeenCalled()
+      expect(screen.getByText(/Travel satchel/)).toBeVisible()
+      click("Create character")
+      await waitFor(() => expect(request).toHaveBeenCalledOnce())
+      const events = request.mock.calls[0][0].body.events
+      expect(events[0].event_payload).toMatchObject({
+        name: "Jun",
+        origin: "Courier",
+        sheet: {
+          system,
+          attributes: { [key]: score },
+          resources: { [pool]: { current: maximum, maximum } }
+        }
+      })
+      expect(events[1]).toMatchObject({
+        event_type: "inventory.item.upserted",
+        event_payload: {
+          name: "Travel satchel",
+          actor_id: events[0].event_payload.actor_id,
+          quantity: 1
+        }
+      })
+    }
+  )
+  it("previews advancement without healing old damage or replacing the rest of the sheet", async () => {
+    mount({ a: hero })
+    expand()
+    click("Advance level")
+    set("New ability", "Trail craft")
+    click("Confirm advancement")
+    await saved({
+      actor_id: "a",
+      sheet: {
+        ...hero.sheet,
+        level: 3,
+        resources: { hp: { current: 10, maximum: 15 } },
+        abilities: ["Scout", "Trail craft"]
+      }
+    })
+  })
+  it("keeps advancement pinned to the reviewed snapshot", () => {
+    const advance = mount({ a: fate }, "fate")
+    expand()
+    click("Advance milestone")
+    advance()
+    expect(
+      screen.getByRole("button", { name: "Confirm advancement" })
+    ).toBeDisabled()
+    expect(request).not.toHaveBeenCalled()
+  })
+
   it("creates a 5e actor with scores, resources, and one ability per line", async () => {
     mount(undefined)
     click("New character")

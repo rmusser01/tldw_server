@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
+from tldw_Server_API.app.core.RPG.calendar import CALENDAR_IDS
 from tldw_Server_API.app.core.RPG.constants import (
     MAX_RPG_EVENT_PAYLOAD_BYTES,
     RPG_EVENT_SCHEMA_VERSION,
@@ -13,8 +14,11 @@ from tldw_Server_API.app.core.RPG.constants import (
 )
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
+from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS
 
 _REQUIRED_EVENT_IDS = {
+    **PROGRESS_IDS,
+    **CALENDAR_IDS,
     **dict.fromkeys(ENCOUNTER_FIELDS, "encounter_id"),
     "actor.upserted": "actor_id",
     "board.set": "board_id",
@@ -87,6 +91,8 @@ def validate_event_envelope(event: Mapping[str, Any]) -> dict[str, Any]:
     if source_type not in RPG_SOURCE_TYPES:
         raise ValueError("source_type is invalid")
 
+    if (event_type in PROGRESS_IDS or event_type in CALENDAR_IDS) and source_type != "user":
+        raise RPGValidationError("progression_requires_owner")
     payload = event.get("event_payload")
     if not isinstance(payload, Mapping):
         raise ValueError("event_payload must be an object")

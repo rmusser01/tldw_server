@@ -1,4 +1,5 @@
 import React, { useState } from "react"
+import { ContactNames } from "./NpcCodex"
 import { record } from "./Roll"
 import {
   active,
@@ -32,7 +33,11 @@ export function SoloDashboard({
       className={panel + " break-words text-sm"}
       aria-label="Adventure dashboard"
     >
-      {summary && <p className="text-base leading-relaxed">{summary}</p>}
+      {summary && (
+        <p className="text-base leading-relaxed">
+          <ContactNames text={summary} />
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
           {actors.length > 1 ? (
@@ -97,6 +102,9 @@ export function SoloDashboard({
         <a href="#rpg-sheets">Party</a>
         {!readOnly && <a href="#rpg-dice">Dice</a>}
         {!readOnly && <a href="#rpg-oracle">Oracle</a>}
+        <a href="#rpg-calendar">Calendar</a>
+        <a href="#rpg-objectives">Objectives</a>
+        <a href="#rpg-contacts">People</a>
         <a href="#rpg-journal">Journal</a>
         <a href="#rpg-log">Session log</a>
       </nav>

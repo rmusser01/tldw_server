@@ -20,6 +20,10 @@ def validate_recap(payload: dict[str, Any], session_id: int, cursor: int, source
 
 def _describe(event: RPGSessionEvent) -> str:
     data = event.event_payload
+    if event.event_type == "calendar.scheduled" and data.get("known") is False:
+        return "Private schedule updated"
+    if event.event_type == "calendar.advanced":
+        return f"{data['reason']} — {data['days']} days"
     if event.event_type == "roll.recorded" and isinstance(data.get("result"), dict):
         check = data["result"]
         roll = check.get("roll", check)

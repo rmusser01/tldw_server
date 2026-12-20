@@ -85,7 +85,7 @@ export function useRpgList<T>(
   }
 }
 
-type RefreshScope = "all" | "lists" | "review"
+type RefreshScope = "all" | "lists" | "review" | "reply"
 
 export function useRpgRefresh() {
   const client = useQueryClient()
@@ -113,6 +113,12 @@ export function useRpgRefresh() {
       client.invalidateQueries({
         queryKey,
         predicate: (query) =>
+          // A reply appends chat messages. Keep the owner head current for
+          // concurrent changes without refetching unrelated navigation lists.
+          (scope !== "reply" ||
+            query.queryKey[2] === "session" ||
+            query.queryKey[2] === "chat" ||
+            query.queryKey[2] === "chat-messages") &&
           !polls.includes(query) &&
           !(scope === "review" && query.queryKey[2] === "proposals")
       }),

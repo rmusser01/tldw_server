@@ -1,3 +1,4 @@
+import { ContactNames } from "./NpcCodex"
 import { rpg, type RpgEvent, type RpgSession } from "@/services/tldw/rpg"
 import { ActionChoices } from "./ActionChoices"
 import { newUuid } from "@/utils/uuid"
@@ -51,7 +52,7 @@ type Props = {
   readOnly?: boolean
   sessionId: number
   chatId: string
-  onRefresh: () => void
+  onRefresh: (scope?: "reply") => void
 }
 type GmContext = { session: RpgSession; evidence: GmEvidence }
 type Pending = RoleplayResumeRecovery & {
@@ -465,7 +466,7 @@ export function RpgTurnComposer({
       } finally {
         scope.release()
       }
-      onRefresh()
+      onRefresh("reply")
     } catch (cause) {
       if (controller.signal.aborted) return
       const status = Number((cause as { status?: number })?.status)
@@ -545,7 +546,11 @@ export function RpgTurnComposer({
             </p>
           )}
           {turn.roll && <Roll result={turn.roll} />}
-          {turn.reply && <p>{turn.reply}</p>}
+          {turn.reply && (
+            <p>
+              <ContactNames text={turn.reply} />
+            </p>
+          )}
           {turn.evidence &&
             (turn.evidence.length ? (
               <details className="text-xs text-text-muted">

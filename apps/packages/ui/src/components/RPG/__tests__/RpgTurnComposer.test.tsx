@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { RpgTurnComposer } from "../RpgTurnComposer"
 import { CharacterChat } from "../SessionJournal"
+import { useRpgList, useRpgRead } from "../workspace-data"
 import { gmInput } from "../gm-turn"
 
 const api = vi.hoisted(() => ({
@@ -130,10 +131,15 @@ describe("linked RPG actions", () => {
       })
     )
   })
-  function soloChat(chatId = "chat", readOnly = false) {
+  function soloChat(
+    chatId = "chat",
+    readOnly = false,
+    observers?: React.ReactNode
+  ) {
     return (
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
+          {observers}
           <CharacterChat
             readOnly={readOnly}
             session={{
@@ -218,6 +224,31 @@ describe("linked RPG actions", () => {
     expect(api.roll).not.toHaveBeenCalled()
     expect(api.propose).not.toHaveBeenCalled()
     expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+  })
+
+  it("refreshes the linked chat and owner session without reloading navigation after a saved reply", async () => {
+    const campaigns = vi.fn(async () => ({ items: [], total_count: 0 }))
+    const sessions = vi.fn(async () => ({ items: [], total_count: 0 }))
+    const current = vi.fn(async () => session)
+    function CampaignReads() {
+      useRpgList(["campaigns"], campaigns)
+      useRpgList(["sessions", 2], sessions)
+      useRpgRead(["session", session.id], current)
+      return null
+    }
+    replies.push(JSON.stringify({ narration: "The ferry leaves.", events: [] }))
+    api.listChatMessages.mockResolvedValue([])
+    render(soloChat("chat", false, <CampaignReads />))
+    await waitFor(() => expect(api.listChatMessages).toHaveBeenCalledOnce())
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Wait on the pier" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await screen.findByText("The ferry leaves.")
+    await waitFor(() => expect(api.listChatMessages).toHaveBeenCalledTimes(2))
+    expect(current).toHaveBeenCalledTimes(2)
+    expect(sessions).toHaveBeenCalledOnce()
+    expect(campaigns).toHaveBeenCalledOnce()
   })
 
   it("shows a newer saved reply after a local receipt with the newest choices", async () => {
