@@ -3434,8 +3434,8 @@ class WorkflowsDatabase:
             with backend.transaction() as conn:
                 row = self._row_from_result(self._execute_backend(query, params, connection=conn))
             return WorkflowRun(**row.to_dict()) if row else None
-        with self._sqlite_conn_guard(self._conn):
-            result = self._conn.execute(query, params).fetchone()
+        with self._sqlite_conn_guard(self._sqlite_connection):
+            result = self._sqlite_connection.execute(query, params).fetchone()
         return WorkflowRun(**dict(result)) if result else None
 
     def update_step_lock_and_heartbeat(
