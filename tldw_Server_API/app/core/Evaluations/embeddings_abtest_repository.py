@@ -347,7 +347,7 @@ class EmbeddingABTestRepository:
                 if not checkpoint:
                     raise
                 session.rollback()
-                existing = session.get(EmbeddingABTestResult, result_id)
+                existing: EmbeddingABTestResult | None = session.get(EmbeddingABTestResult, result_id)
                 if existing is None or (existing.test_id, existing.arm_id, existing.query_id) != (test_id, arm_id, query_id):
                     raise
                 return existing

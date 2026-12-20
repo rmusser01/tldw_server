@@ -38,7 +38,7 @@ _PATCH_FIELDS = frozenset(
         "auto_start",
     }
 )
-_TEXT_LIST_FIELDS = ("command", "env_allowlist", "credential_slots")
+_TEXT_LIST_FIELDS = ("env_allowlist", "credential_slots")
 
 
 @dataclass(frozen=True, slots=True)
@@ -532,10 +532,15 @@ class GatewayExternalRegistryManager:
         self,
         server: ExternalServerDefinition,
     ) -> ExternalServerDefinition:
-        updates = {
+        updates: dict[str, Any] = {
             field: self._normalize_text_list(getattr(server, field))
             for field in _TEXT_LIST_FIELDS
         }
+        updates["command"] = (
+            [server.command[0].strip(), *server.command[1:]]
+            if server.command
+            else []
+        )
         return server.model_copy(update=updates, deep=True)
 
     @staticmethod

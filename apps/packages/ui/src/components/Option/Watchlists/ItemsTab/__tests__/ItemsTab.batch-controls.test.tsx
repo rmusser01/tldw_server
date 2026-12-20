@@ -1169,6 +1169,21 @@ describe("ItemsTab batch throughput controls", () => {
     expect(await screen.findByTestId("watchlists-item-select-27")).toBeChecked()
   })
 
+  it("explains replacement selection and allows leaving it without generating", async () => {
+    useWatchlistsStore.getState().setReplacementReport("Morning report")
+    setupFetchScrapedItemsMock(makeItems())
+    render(<ItemsTab />)
+    expect(await screen.findByText(/Original inputs for .*Morning report/)).toBeVisible()
+    fireEvent.click(await screen.findByTestId("watchlists-item-select-101"))
+    const reportAction = screen.getByTestId("watchlists-items-report-selected")
+    expect(reportAction).toHaveAccessibleName("New report from 1")
+    expect(reportAction).toBeEnabled()
+    fireEvent.click(screen.getByText("Cancel replacement"))
+    expect(reportAction).toHaveAccessibleName("Report from 1")
+    expect(reportAction).toBeEnabled()
+    expect(serviceMocks.createWatchlistOutput).not.toHaveBeenCalled()
+  })
+
   it("freezes checked updates without adding other queued articles", async () => {
     setupFetchScrapedItemsMock(makeItems().map(item => ({ ...item, queued_for_briefing: item.id === 103 })))
     render(<ItemsTab />)
@@ -1279,6 +1294,8 @@ describe("ItemsTab batch throughput controls", () => {
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Report generated.")
     expect(useWatchlistsStore.getState().activeTab).toBe("outputs")
     expect(useWatchlistsStore.getState().outputsRunFilter).toBe(1)
+    expect(useWatchlistsStore.getState().selectedOutputId).toBe(9001)
+    expect(useWatchlistsStore.getState().outputPreviewOpen).toBe(true)
   })
 
   it("marks all filtered items as reviewed with scoped confirmation messaging when >= 50 items", async () => {

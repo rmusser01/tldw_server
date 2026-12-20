@@ -19,7 +19,7 @@ import tempfile
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from loguru import logger
@@ -40,6 +40,9 @@ from .base import (
     TTSRequest,
     TTSResponse,
 )
+
+if TYPE_CHECKING:
+    from ..vendors.neuttsair.neutts import NeuTTSAir
 
 
 def _safe_exception_label(exc: BaseException) -> str:
@@ -65,7 +68,7 @@ class NeuTTSAdapter(TTSAdapter):
         self.codec_device: str = str(self.config.get("codec_device", "cpu"))
 
         # Will be set after init
-        self._engine = None
+        self._engine: NeuTTSAir | None = None
         # Engine calls run on worker threads; one at a time, as a llama-cpp context is not thread-safe.
         self._engine_lock = asyncio.Lock()
         self._is_quantized_model = False
@@ -169,7 +172,8 @@ class NeuTTSAdapter(TTSAdapter):
                 raise TTSGenerationError("NeuTTS encoder returned invalid ref_codes", provider=self.provider_name)
             return [int(code) for code in codes]
 
-        return await self._engine_call(encode)
+        ref_codes: list[int] = await self._engine_call(encode)
+        return ref_codes
 
     async def get_capabilities(self) -> TTSCapabilities:
         return TTSCapabilities(
@@ -260,6 +264,8 @@ class NeuTTSAdapter(TTSAdapter):
 
         # If ref codes not provided, use voice_reference audio to encode
         engine = self._engine
+        if engine is None:
+            raise TTSGenerationError("NeuTTS engine is not loaded", provider=self.provider_name)
         try:
             if ref_codes is None:
                 if not request.voice_reference:
@@ -277,7 +283,7 @@ class NeuTTSAdapter(TTSAdapter):
 
             # Generate waveform
             logger.info("NeuTTS: generating waveform")
-            wav = await self._engine_call(engine.infer, request.text, ref_codes, ref_text)  # type: ignore
+            wav = await self._engine_call(engine.infer, request.text, ref_codes, ref_text)
             # Normalize to int16
             from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer
             normalizer = self.audio_normalizer or AudioNormalizer()
@@ -367,13 +373,14 @@ class NeuTTSAdapter(TTSAdapter):
                 )
 
             # Set up streaming writer for target format
-            from tldw_Server_API.app.core.TTS.streaming_audio_writer import StreamingAudioWriter
+            from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
             from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
             writer = StreamingAudioWriter(
                 format=request.format.value,
                 sample_rate=self.sample_rate,
                 channels=1,
             )
+            normalizer = self.audio_normalizer or AudioNormalizer()
             chunk_idx = 0
             try:
                 chunks = None
@@ -398,7 +405,7 @@ class NeuTTSAdapter(TTSAdapter):
                         if chunk is None or len(chunk) == 0:
                             continue
                         chunk_idx += 1
-                        normalized = self.audio_normalizer.normalize(chunk, target_dtype=np.int16)
+                        normalized = normalizer.normalize(chunk, target_dtype=np.int16)
                         async for encoded in stream_audio_chunks(writer, normalized):
                             yield encoded
                 # Finalize

@@ -93,7 +93,8 @@ async def get_metric_history(
             raise
         include_queue = False
     rows = await asyncio.to_thread(metric_history, start, end, step, include_queue=include_queue, queue_only=series == "queue_depth")
-    return MetricHistoryResponse(items=rows)
+    history: MetricHistoryResponse = MetricHistoryResponse.model_validate({"items": rows})
+    return history
 
 
 def get_topic_monitoring_db() -> TopicMonitoringDB:
