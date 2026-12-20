@@ -14,7 +14,6 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig, load_acp_sandbox_config
 from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     bounded_session_update_payload,
@@ -22,29 +21,31 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import (
     prepare_mcp_servers_for_session,
     redact_agent_output,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
+from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
-    ActivePrompt,
+    PERMISSION_TIMEOUT_SECONDS,
     ACPGovernanceCoordinator,
     ACPGovernanceDeniedError,
     ACPRuntimePolicySupportMixin,
-    PERMISSION_TIMEOUT_SECONDS,
+    ActivePrompt,
     PendingPermission,
     SessionWebSocketRegistry,
     _call_session_close_with_fallback,
     _exact_tool_input_hash,
+    _is_method_not_found_error,
     _merge_runtime_and_governance_permission_outcome,
     _publish_acp_bus_event,
     _resolve_runtime_permission_outcome,
 )
-from tldw_Server_API.app.core.Agent_Client_Protocol.permission_tiers import determine_permission_tier
-from tldw_Server_API.app.core.Agent_Client_Protocol.prompt_utils import normalize_prompt_content
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError
 from tldw_Server_API.app.core.Agent_Client_Protocol.stream_client import ACPStreamClient
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
 from tldw_Server_API.app.core.Sandbox.models import RunSpec, RuntimeType, SessionSpec, TrustLevel
 from tldw_Server_API.app.core.Sandbox.policy import SandboxPolicy
-from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult, collect_runtime_preflights
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
+from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult, collect_runtime_preflights
 from tldw_Server_API.app.core.Sandbox.streams import get_hub
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.services.acp_runtime_policy_service import (

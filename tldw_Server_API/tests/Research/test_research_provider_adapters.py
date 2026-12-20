@@ -3,9 +3,17 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
+QUERY_CASES = [
+    ("  café 研究  ", "  地区   notes  ", "café 研究 地区   notes"),
+    (" ", " 地区 ", "地区"),
+    (" 市 ", " ", "市"),
+    (" ", "", ""),
+]
+
 
 @pytest.mark.asyncio
-async def test_local_provider_normalizes_retrieved_documents(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("query", "focus", "expected"), QUERY_CASES)
+async def test_local_provider_normalizes_retrieved_documents(monkeypatch, query, focus, expected, tmp_path):
     from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
     from tldw_Server_API.app.core.Research.providers.local import LocalResearchProvider
 
@@ -41,16 +49,15 @@ async def test_local_provider_normalizes_retrieved_documents(monkeypatch, tmp_pa
 
     provider = LocalResearchProvider(retriever_cls=FakeRetriever)
     records = await provider.search(
-        focus_area="background",
-        query="hybrid research",
+        focus_area=focus,
+        query=query,
         owner_user_id="1",
         config={"top_k": 4, "sources": ["media_db"]},
     )
 
     assert captured["user_id"] == "1"
     assert "media_db" in captured["db_paths"]
-    assert "hybrid research" in captured["query"]
-    assert "background" in captured["query"]
+    assert captured["query"] == expected
     assert records[0]["id"] == "doc_1"
     assert records[0]["title"] == "Internal note"
     assert records[0]["url"] == "https://internal.local/doc_1"
@@ -58,7 +65,8 @@ async def test_local_provider_normalizes_retrieved_documents(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_web_provider_normalizes_search_results(monkeypatch):
+@pytest.mark.parametrize(("query", "focus", "expected"), QUERY_CASES)
+async def test_web_provider_normalizes_search_results(monkeypatch, query, focus, expected):
     from tldw_Server_API.app.core.Research.providers.web import WebResearchProvider
 
     captured: dict[str, object] = {}
@@ -83,15 +91,14 @@ async def test_web_provider_normalizes_search_results(monkeypatch):
 
     provider = WebResearchProvider(search_fn=fake_search_fn)
     records = await provider.search(
-        focus_area="market trends",
-        query="hybrid research",
+        focus_area=focus,
+        query=query,
         owner_user_id="1",
         config={"engine": "duckduckgo", "result_count": 3},
     )
 
     assert captured["search_engine"] == "duckduckgo"
-    assert "hybrid research" in captured["search_query"]
-    assert "market trends" in captured["search_query"]
+    assert captured["search_query"] == expected
     assert records[0]["title"] == "Web result"
     assert records[0]["url"] == "https://example.com/article"
     assert records[0]["provider"] == "duckduckgo"
@@ -99,7 +106,8 @@ async def test_web_provider_normalizes_search_results(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatch):
+@pytest.mark.parametrize(("query", "focus", "expected"), QUERY_CASES)
+async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatch, query, focus, expected):
     from tldw_Server_API.app.core.Research.providers.academic import AcademicResearchProvider
 
     monkeypatch.setattr(
@@ -108,6 +116,7 @@ async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatc
     )
 
     def fake_arxiv(query, author, year, start_index, page_size):
+        assert query == expected
         assert author is None
         assert year is None
         assert start_index == 0
@@ -128,6 +137,7 @@ async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatc
         )
 
     def fake_pubmed(query, offset=0, limit=10, from_year=None, to_year=None, free_full_text=False):
+        assert query == expected
         assert offset == 0
         assert limit == 2
         return (
@@ -147,6 +157,7 @@ async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatc
         )
 
     def fake_crossref(query, offset, limit, filter_venue=None, from_year=None, to_year=None):
+        assert query == expected
         assert offset == 0
         assert limit == 2
         return (
@@ -170,8 +181,8 @@ async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatc
         crossref_search_fn=fake_crossref,
     )
     records = await provider.search(
-        focus_area="citations",
-        query="hybrid research",
+        focus_area=focus,
+        query=query,
         owner_user_id="1",
         config={"providers": ["arxiv", "pubmed", "crossref"], "max_results": 2},
     )
@@ -179,6 +190,27 @@ async def test_academic_provider_normalizes_arxiv_pubmed_and_crossref(monkeypatc
     assert len(records) == 3
     assert {record["provider"] for record in records} == {"arxiv", "pubmed", "crossref"}
     assert {record["title"] for record in records} == {"Arxiv Paper", "PubMed Paper", "Crossref Paper"}
+
+
+@pytest.mark.parametrize(("size", "tail"), [(399, ""), (400, ""), (401, "...")])
+def test_collection_snippets_keep_academic_abstracts_and_clip_local_and_web(size, tail):
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+    from tldw_Server_API.app.core.Research.providers.academic import AcademicResearchProvider
+    from tldw_Server_API.app.core.Research.providers.local import LocalResearchProvider
+    from tldw_Server_API.app.core.Research.providers.web import WebResearchProvider
+
+    text = "文" * 396 + " " + "é" * (size - 397)
+    expected = "文" * 396 + tail if tail else text
+    local = LocalResearchProvider._normalize_document(
+        Document(id="local-1", content=text, metadata={}, source=DataSource.MEDIA_DB, score=1.0)
+    )
+    web = WebResearchProvider._normalize_result(
+        {"id": "web-1", "snippet": text}, engine="engine", fallback_query="", position=0
+    )
+    paper = AcademicResearchProvider._normalize_arxiv_item({"id": "paper-1", "abstract": text})
+    assert (local["id"], local["snippet"]) == ("local-1", expected)
+    assert (web["id"], web["snippet"]) == ("web-1", expected)
+    assert (paper["id"], paper["snippet"]) == ("paper-1", text)
 
 
 @pytest.mark.asyncio

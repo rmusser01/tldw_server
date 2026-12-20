@@ -8,6 +8,24 @@ This document describes the setup wizard CLI skeleton, usage patterns, and troub
 - Module fallback (repo/local): `python -m tldw_Server_API.cli.wizard.cli [command] [options]`
 - Current state: scaffold implementation with safe, idempotent file operations and JSON output mode for automation.
 
+## Selecting the deployment
+
+`init`, `auth`, `providers`, `db`, `doctor` and `verify` accept `--env-file PATH` and report the chosen path in `paths.env`. Repeat this option on each command when using an alternate file.
+
+Profile setup and verification in a checkout use `tldw_Server_API/Config_Files/.env`. Follow-up commands find that file from any checkout subdirectory. A standalone setup without a configured profile file keeps using the checkout root's `.env`, or the current directory's `.env` outside a checkout. Explicit paths always win. Relative database paths use the checkout root or the standalone working directory. The wizard prefers saved mode, database and single-user settings, with shell defaults for missing values. The providers command still imports new values from the shell.
+
+```bash
+tldw-setup init --profile local-single --env-file ./example.env
+tldw-setup db --env-file ./example.env --dry-run --json
+tldw-setup doctor --env-file ./example.env --dry-run
+```
+
+## AuthNZ initialization
+
+For multi-user setup, `init` and `auth` save the selected settings before starting the initializer. The child uses only the selected env file. With `--yes`, it runs non-interactively. A failed launch or nonzero child exit sets the wizard status to `error` and exits with code 1. Check the recorded return code, correct the saved settings and retry the same command. A changed pre-existing file has a timestamped backup.
+
+The `authnz_initializer` action distinguishes a completed run, failure, a declined or non-interactive skip and a dry-run preview. Docker profiles using separate PostgreSQL fields defer database setup to the container and never run the host initializer. The database command checks PostgreSQL connectivity directly against the selected URL.
+
 ## Commands
 
 - `init` — full guided setup (scaffold)

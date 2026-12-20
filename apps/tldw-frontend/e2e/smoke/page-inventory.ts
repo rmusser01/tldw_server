@@ -133,12 +133,6 @@ const EXTRA_PAGES: PageEntry[] = [
   // Chat
   // ═══════════════════════════════════════════════════════════════════════════
   { path: "/chat", name: "Chat", category: "chat", expectedTestId: "chat-input" },
-  {
-    path: "/chat/agent",
-    name: "Agent Chat (Redirect)",
-    category: "chat",
-    skip: "Consolidated redirect to /chat?mode=agent (ADR-151 / Horizon 3)."
-  },
   { path: "/persona", name: "Persona Chat", category: "chat" },
 
   // ═══════════════════════════════════════════════════════════════════════════

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -237,7 +237,7 @@ def env_writer(path: Path, *, dry_run: bool = False) -> Iterator[partial[EnvUpda
 def ensure_env(
     path: Path,
     *,
-    updates: dict[str, str | None] | None = None,
+    updates: Mapping[str, str | None] | None = None,
     defaults: dict[str, str | None] | None = None,
     remove_keys: set[str] | frozenset[str] | tuple[str, ...] | list[str] | None = None,
     dry_run: bool = False,
@@ -251,7 +251,7 @@ def ensure_env(
 def _write_env(
     path: Path,
     *,
-    updates: dict[str, str | None] | None = None,
+    updates: Mapping[str, str | None] | None = None,
     defaults: dict[str, str | None] | None = None,
     remove_keys: set[str] | frozenset[str] | tuple[str, ...] | list[str] | None = None,
     dry_run: bool = False,

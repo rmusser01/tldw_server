@@ -117,9 +117,9 @@ def test_overlapping_first_runs_generate_once(tmp_path: Path, monkeypatch: pytes
 
     def run_command() -> None:
         if command == "auth":
-            cli.auth(mode="single_user", yes=True, dry_run=False, json_out=True)
+            cli.auth(mode="single_user", env_file=tmp_path / ".env", yes=True, dry_run=False, json_out=True)
         elif command == "doctor":
-            cli.doctor(yes=True, dry_run=False, json_out=True)
+            cli.doctor(env_file=tmp_path / ".env", yes=True, dry_run=False, json_out=True)
         else:
             initialize()
 
