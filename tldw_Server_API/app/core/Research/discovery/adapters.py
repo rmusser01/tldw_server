@@ -63,6 +63,34 @@ class OpenAlexDiscoveryAdapter:
     def __init__(self, search_fn: SearchFunction | None = None) -> None:
         self._search_fn = search_fn or _default_openalex_search
 
+    def refresh_paper(self, identifier: str) -> dict[str, Any] | None:
+        """Use explicit current OA permission and PDF locations, never a landing page."""
+        from urllib.parse import urlsplit
+
+        from tldw_Server_API.app.core.Third_Party import OpenAlex
+
+        work = OpenAlex.fetch_radar_work(identifier)
+        if work is None:
+            return None
+        if work.get("id") not in {identifier, f"https://openalex.org/{identifier}"}:
+            raise DiscoveryProviderError()
+        access = work.get("open_access") or {}
+        location = work.get("best_oa_location") or {}
+        pdf = location.get("pdf_url") or location.get("url_for_pdf")
+        fallback = access.get("oa_url")
+        if not pdf and fallback and urlsplit(fallback).path.lower().endswith(".pdf"):
+            pdf = fallback
+        if (
+            access.get("is_oa") is False
+            or access.get("oa_status") == "closed"
+            or location.get("is_oa") is False
+            or (pdf and access.get("is_oa") is not True)
+        ):
+            raise PermissionError("access_restricted")
+        row = OpenAlex._normalize_openalex_work(work)
+        row["pdf_url"] = pdf
+        return _normalize_record(row, provider="openalex")
+
     def monitor_page(self, query: MonitoringQuery, offset: int) -> ProviderPage:
         """Use exact work filters and publication ordering for this slice."""
         from tldw_Server_API.app.core.Third_Party import OpenAlex
@@ -174,6 +202,18 @@ class ArxivDiscoveryAdapter:
 
     def __init__(self, search_fn: SearchFunction | None = None) -> None:
         self._search_fn = search_fn or _default_arxiv_search
+
+    def refresh_paper(self, revision: str) -> dict[str, Any] | None:
+        """Keep the selected preprint revision pinned through retrieval."""
+        from tldw_Server_API.app.core.http_client import RetryPolicy
+        from tldw_Server_API.app.core.Third_Party import Arxiv
+
+        if not re.fullmatch(r"(?:[a-zA-Z.-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})v[1-9][0-9]*", revision):
+            raise ValueError("invalid_arxiv_revision")
+        row, error = Arxiv.get_arxiv_by_id(revision, retry=RetryPolicy(attempts=1))
+        if error or (row is not None and row.get("id") != revision):
+            raise DiscoveryProviderError()
+        return _normalize_record(row, provider="arxiv") if row else None
 
     def monitor_page(self, query: MonitoringQuery, offset: int) -> ProviderPage:
         """Use arXiv submission minutes in UTC and retain article revisions."""

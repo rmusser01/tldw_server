@@ -2968,6 +2968,7 @@ class DocumentDownloadOptions:
     max_bytes: int | None = None
     allowed_content_types: set[str] | None = None
     trusted_metadata_by_url: Mapping[str, dict[str, Any]] | None = None
+    allow_visual_analysis: bool = True
 
 
 def _document_worker_error(
@@ -3505,6 +3506,7 @@ async def add_media_orchestrate(
                             max_download_bytes=download_options.max_bytes,
                             allowed_download_content_types=download_options.allowed_content_types,
                             trusted_source_metadata_by_url=download_options.trusted_metadata_by_url,
+                            allow_visual_analysis=download_options.allow_visual_analysis,
                             file_validator=file_validator_instance,
                             process_document_content=process_document_content,
                         )
@@ -3820,6 +3822,7 @@ async def add_media_persist(
     allowed_download_content_types: set[str] | None = None,
     trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
     *,
+    allow_visual_analysis: bool = True,
     admit_after_duplicate_check: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
     """
@@ -3842,6 +3845,7 @@ async def add_media_persist(
             max_bytes=max_download_bytes,
             allowed_content_types=allowed_download_content_types,
             trusted_metadata_by_url=trusted_source_metadata_by_url,
+            allow_visual_analysis=allow_visual_analysis,
         ),
         admit_after_duplicate_check=admit_after_duplicate_check,
     )
@@ -5046,6 +5050,7 @@ async def process_document_like_item(
     allowed_download_content_types: set[str] | None = None,
     trusted_source_metadata_by_url: Mapping[str, dict[str, Any]] | None = None,
     *,
+    allow_visual_analysis: bool = True,
     file_validator: Any | None = None,
     process_document_content: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
@@ -5397,7 +5402,7 @@ async def process_document_like_item(
                 "parser": str(
                     getattr(form_data, "pdf_parsing_engine", "pymupdf4llm"),
                 ),
-                "enable_vlm": visual_rag_enabled(),
+                "enable_vlm": allow_visual_analysis and visual_rag_enabled(),
                 "enable_ocr": bool(getattr(form_data, "enable_ocr", False)),
                 "ocr_backend": getattr(form_data, "ocr_backend", None),
                 "ocr_lang": getattr(form_data, "ocr_lang", "eng"),

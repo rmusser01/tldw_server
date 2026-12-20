@@ -484,3 +484,14 @@ def test_native_tied_legacy_versions_choose_greatest_row_id(metadata_db):
         rows, total = db.search_by_safe_metadata(filters=[{"field": "journal", "op": "eq", "value": "Blue"}])
         assert total == 1
         assert (rows[0]["version_number"], json.loads(rows[0]["safe_metadata"])["edition"]) == (81, 2)
+
+
+def test_native_doi_equality_ignores_case_but_keeps_literal_punctuation(metadata_db):
+    """Owner handoff must not treat DOI punctuation as wildcard search syntax."""
+    target, _ = _search_media(metadata_db, "Study", json.dumps({"doi": "10.1234/Study_A"}))
+    _search_media(metadata_db, "Different study", json.dumps({"doi": "10.1234/studyba"}))
+    rows, total = metadata_db.search_by_safe_metadata(
+        filters=[{"field": "doi", "op": "ieq", "value": "10.1234/study_a"}],
+        group_by_media=True,
+    )
+    assert total == 1 and rows[0]["media_id"] == target

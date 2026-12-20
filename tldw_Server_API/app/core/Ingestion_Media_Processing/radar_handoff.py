@@ -1,0 +1,318 @@
+"""Recover authorized Radar papers through fresh Discovery snapshots and Media policy."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sqlite3
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from loguru import logger
+from starlette.exceptions import HTTPException
+
+from ..DB_Management.backends.base import DatabaseError
+from ..DB_Management.media_db.api import get_document_version
+from ..DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
+from ..DB_Management.media_db.runtime.session import MediaDbSession
+from ..DB_Management.research_radar_sources import lock_personal_media
+from ..exceptions import (
+    JSONDecodeError,
+    NetworkError,
+    ResearchDiscoveryError,
+    ResearchDiscoveryValidationError,
+    RetryExhaustedError,
+)
+from ..Research.discovery.identity import normalize_doi
+from ..Research.discovery.models import DiscoveryResult
+from ..Research.discovery.router import DiscoveryProviderError
+from ..Research.discovery.selection import ResolvedDiscoverySelection
+from ..Research.discovery.service import ResearchDiscoveryService
+from ..Utils.metadata_utils import normalize_safe_metadata
+from . import research_discovery_handoff as discovery
+from .media_request_models import AddMediaForm
+
+_ITEM_ERRORS = (
+    LookupError,
+    ValueError,
+    TypeError,
+    AttributeError,
+    RuntimeError,
+    OSError,
+    HTTPException,
+    sqlite3.Error,
+    DatabaseError,
+    MediaDatabaseError,
+    NetworkError,
+    RetryExhaustedError,
+    JSONDecodeError,
+    DiscoveryProviderError,
+    ResearchDiscoveryError,
+)
+
+
+@dataclass(frozen=True)
+class RadarMediaResult:
+    """Public-safe outcome before Workspace access and readiness checks."""
+
+    status: Literal["existing", "added", "restricted", "metadata_only", "failed"]
+    media_id: int | None = None
+    reason: str | None = None
+    version_number: int | None = None
+
+
+def _check_revision(record: dict[str, Any], *references: Any) -> None:
+    """Do not bind a pinned preprint to another known arXiv PDF version."""
+    expected = record.get("provider_ids", {}).get("arxiv_id")
+    if record["provider"] != "arxiv" or not expected:
+        return
+    for reference in references:
+        if not reference:
+            continue
+        match = re.fullmatch(
+            r"(?:https?://(?:www\.|export\.)?arxiv\.org/(?:pdf|abs)/|arxiv:)?"
+            r"((?:[a-z.-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})v[0-9]+)(?:\.pdf)?(?:[?#].*)?",
+            str(reference),
+            re.IGNORECASE,
+        )
+        if match and match[1].lower() != expected.lower():
+            raise PermissionError("arxiv_revision_changed")
+
+
+def _existing(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int, int] | None:
+    """Match only provider-scoped or standard identifiers, never titles or historical URLs."""
+    aliases = record["aliases"]
+    fields = {key: aliases[key] for key in ("pmid", "pmcid") if aliases.get(key)}
+    if doi := normalize_doi(aliases.get("doi")):
+        fields["doi"] = doi
+    if arxiv := aliases.get("arxiv"):
+        fields["arxiv_id"] = arxiv
+    fields = normalize_safe_metadata(fields)
+    identifiers = list(fields.items())
+    if aliases.get("arxiv") and (revision := record.get("provider_ids", {}).get("arxiv_id")):
+        if revision.rsplit("v", 1)[0].lower() != aliases["arxiv"]:
+            raise ValueError("inconsistent_revision")
+        identifiers.append(("arxiv_id", revision))
+    if work := aliases.get("openalex"):
+        identifiers.extend([("openalex_id", work), ("openalex_id", f"https://openalex.org/{work}")])
+    if not identifiers:
+        raise ValueError("missing_paper_identity")
+    rows, total = db.search_by_safe_metadata(
+        filters=[{"field": key, "value": value, "op": "ieq" if key == "doi" else "eq"} for key, value in identifiers],
+        media_ids_filter=[receipt] if receipt is not None else None,
+        match_all=False,
+        page=1,
+        per_page=1,
+        group_by_media=True,
+    )
+    if not rows:
+        return None
+    media_id = int(rows[0]["media_id"])
+    if total != 1 or (receipt is not None and receipt != media_id):
+        raise PermissionError("ambiguous_or_unavailable_media")
+    # Search can match a historic version. Do not attach a replacement document.
+    with db.transaction():
+        media = lock_personal_media(db, media_id, db.client_id)
+        latest = get_document_version(db, media_id, include_content=False)
+    if not latest or latest["version_number"] != rows[0]["version_number"]:
+        raise PermissionError("media_version_changed")
+    raw = latest["safe_metadata"]
+    metadata = json.loads(raw) if isinstance(raw, str) else raw
+    provider_ids = metadata.get("provider_ids") or {}
+    _check_revision(
+        record,
+        media.get("url"),
+        metadata.get("pdf_url"),
+        metadata.get("url"),
+        metadata.get("arxiv_id"),
+        provider_ids.get("arxiv_id"),
+        provider_ids.get("id"),
+    )
+    for key, value in fields.items():
+        stored = metadata.get(key) or provider_ids.get(key)
+        if stored and key == "doi":
+            stored = normalize_doi(stored)
+        if stored and key == "arxiv_id":
+            stored = re.sub(r"v[0-9]+$", "", str(stored).lower())
+        if stored and str(stored) != str(value):
+            raise PermissionError("conflicting_identifier")
+    openalex = metadata.get("openalex_id") or provider_ids.get("openalex_id")
+    if work and openalex and openalex.removeprefix("https://openalex.org/") != work:
+        raise PermissionError("conflicting_identifier")
+    return media_id, int(latest["version_number"])
+
+
+async def _lookup(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int, int] | None:
+    """Isolate worker connections while preserving private SQLite and transaction state."""
+    if not isinstance(db, MediaDbSession) or not db.can_offload_read():
+        return _existing(db, record, receipt)
+
+    def read() -> tuple[int, int] | None:
+        with db.worker_connection_scope():
+            return _existing(db, record, receipt)
+
+    return await asyncio.to_thread(read)
+
+
+async def _authorized(authorize: Callable[[int], Awaitable[bool]] | None, index: int) -> bool:
+    """A missing grant or unavailable access check blocks only this selection."""
+    try:
+        return authorize is None or await authorize(index) is True
+    except _ITEM_ERRORS as exc:
+        logger.warning("Radar authorization unavailable ({})", type(exc).__name__)
+        return False
+
+
+async def _prepare(
+    record: dict[str, Any],
+    db: Any,
+    service: ResearchDiscoveryService,
+    allow_download: bool,
+    authorize: Callable[[int], Awaitable[bool]] | None,
+    index: int,
+) -> DiscoveryResult | RadarMediaResult:
+    """Reuse first, then refresh the trusted observation's exact provider identity."""
+    aliases = record["aliases"]
+    receipt = record.get("existing_media_id")
+    existing = await _lookup(db, record, receipt)
+    if existing:
+        return RadarMediaResult("existing", existing[0], version_number=existing[1])
+    if receipt is not None:
+        return RadarMediaResult("restricted")
+    if not allow_download:
+        return RadarMediaResult("failed", reason="confirmation_required")
+
+    provider = record["provider"]
+    if provider == "arxiv":
+        identifier = record["provider_ids"]["arxiv_id"]
+    elif provider == "openalex":
+        identifier = aliases["openalex"]
+    else:
+        raise ValueError("unsupported_provider")
+    if not await _authorized(authorize, index):
+        return RadarMediaResult("restricted")
+    paper = await service.refresh_paper(provider, identifier, observed_doi=normalize_doi(aliases.get("doi")))
+    if paper is None:
+        return RadarMediaResult("metadata_only")
+    if not paper.recommended_candidate_id:
+        return RadarMediaResult("restricted" if paper.oa_candidates else "metadata_only")
+    _check_revision(
+        record, *(c.safe_url for c in paper.oa_candidates if c.candidate_id == paper.recommended_candidate_id)
+    )
+    return paper
+
+
+def _resolve_batch(
+    owner: str, snapshot: str, pairs: list[tuple[str, str]]
+) -> Sequence[ResolvedDiscoverySelection | None]:
+    """A bad candidate must not invalidate other pairs from the same owner snapshot."""
+
+    def resolve(selections: list[tuple[str, str]]) -> tuple[ResolvedDiscoverySelection, ...]:
+        return discovery.resolve_discovery_selections(
+            owner_user_id=owner,
+            discovery_id=snapshot,
+            selections=selections,
+        )
+
+    try:
+        return resolve(pairs)
+    except ResearchDiscoveryValidationError:
+        if len(pairs) == 1:
+            return [None]
+    isolated: list[ResolvedDiscoverySelection | None] = []
+    for pair in pairs:
+        try:
+            isolated.extend(resolve([pair]))
+        except ResearchDiscoveryValidationError:
+            isolated.append(None)
+    return isolated
+
+
+async def import_radar_media(
+    records: Sequence[dict[str, Any]],
+    *,
+    db: Any,
+    current_user: Any,
+    request: Any,
+    background_tasks: Any,
+    usage_log: Any,
+    allow_download: bool = True,
+    authorize: Callable[[int], Awaitable[bool]] | None = None,
+) -> list[RadarMediaResult]:
+    """Import owner-authorized observations in input order with no analysis side effects."""
+    owner = str(current_user.id)
+    if db.client_id != owner:
+        return [RadarMediaResult("restricted") for _ in records]
+    service = ResearchDiscoveryService()
+    outcomes = [RadarMediaResult("failed") for _ in records]
+    pending: dict[int, DiscoveryResult] = {}
+    form = AddMediaForm.model_validate(
+        {
+            "media_type": "pdf",
+            "perform_analysis": False,
+            "perform_claims_extraction": False,
+            "generate_embeddings": False,
+        }
+    )
+
+    async def flush() -> None:
+        """Resolve bounded selections together, then isolate each persistence attempt."""
+        try:
+            snapshot = await service.snapshot_papers(owner, list(pending.values()))
+            pairs = [(p.result_id, p.recommended_candidate_id or "") for p in pending.values()]
+            resolved = await asyncio.to_thread(_resolve_batch, owner, snapshot, pairs)
+        except _ITEM_ERRORS as exc:
+            logger.warning("Radar snapshot unavailable ({})", type(exc).__name__)
+            pending.clear()
+            return
+        for index, item in zip(pending, resolved, strict=True):
+            if item is None or not await _authorized(authorize, index):
+                outcomes[index] = RadarMediaResult("restricted")
+                continue
+            try:
+                (result,) = await discovery.persist_discovery_pdfs(
+                    [item],
+                    db=db,
+                    current_user=current_user,
+                    request=request,
+                    usage_log=usage_log,
+                    background_tasks=background_tasks,
+                    form_data=form,
+                    allow_visual_analysis=False,
+                )
+                if result["outcome"] == "policy_blocked":
+                    outcomes[index] = RadarMediaResult("restricted")
+                elif result["outcome"] in ("created", "duplicate_existing") and result.get("db_id"):
+                    media_id = int(result["db_id"])
+                    verified = await _lookup(db, records[index], media_id)
+                    if verified:
+                        status: Literal["added", "existing"] = "added" if result["outcome"] == "created" else "existing"
+                        outcomes[index] = RadarMediaResult(status, media_id, version_number=verified[1])
+                    else:
+                        outcomes[index] = RadarMediaResult("restricted")
+            except PermissionError:
+                outcomes[index] = RadarMediaResult("restricted")
+            except _ITEM_ERRORS as exc:
+                logger.warning("Radar PDF import failed ({})", type(exc).__name__)
+        pending.clear()
+
+    for index, record in enumerate(records):
+        try:
+            prepared = await _prepare(record, db, service, allow_download, authorize, index)
+            if isinstance(prepared, RadarMediaResult):
+                outcomes[index] = prepared
+                continue
+            if any(p.result_id == prepared.result_id for p in pending.values()):
+                await flush()
+            pending[index] = prepared
+            if len(pending) == discovery.MAX_DISCOVERY_SELECTIONS:
+                await flush()
+        except PermissionError:
+            outcomes[index] = RadarMediaResult("restricted")
+        except _ITEM_ERRORS as exc:
+            logger.warning("Radar paper resolution failed ({})", type(exc).__name__)
+    if pending:
+        await flush()
+    return outcomes

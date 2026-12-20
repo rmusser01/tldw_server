@@ -84,6 +84,24 @@ class ResearchSourceRouter:
         """Identify the catalog used for page provenance."""
         return str(self._catalog.catalog_version)
 
+    async def refresh_paper(self, provider: str, identifier: str) -> dict[str, Any] | None:
+        """Recheck source policy before exact-ID resolution for an authorized handoff."""
+        source = self._catalog.get_source(provider)
+        if self._preflight_status(source) or source.provider_adapter != provider:
+            raise PermissionError("source_unavailable")
+        reader = getattr(self._adapters[provider], "refresh_paper", None)
+        if not reader:
+            raise DiscoveryProviderError()
+        async with asyncio.timeout(self._per_source_timeout_seconds):
+            if not await self._rate_limit_allows(source.source_id):
+                raise DiscoveryProviderError()
+            record = await asyncio.to_thread(reader, identifier)
+        if record is None:
+            return None
+        if not record.get("title"):
+            raise DiscoveryProviderError()
+        return self._enrich_record(record=record, source=source, provider=provider)
+
     async def monitor_page(self, query: MonitoringQuery, offset: int) -> ProviderPage | MonitoringPage:
         """Apply Discovery policy and normalize failures before returning a counted page."""
         from defusedxml.ElementTree import ParseError

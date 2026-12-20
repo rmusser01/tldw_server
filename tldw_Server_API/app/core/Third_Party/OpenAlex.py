@@ -191,8 +191,6 @@ def get_openalex_by_doi(doi: str) -> tuple[dict | None, str | None]:
 
 def fetch_monitoring_works(text: str, filters: list[str], page: int, size: int) -> tuple[list[dict[str, Any]], int]:
     """Fetch one counted page for the discovery router, preserving HTTP failures."""
-    from tldw_Server_API.app.core.http_client import RetryPolicy
-
     params: dict[str, Any] = {
         "search": text,
         "filter": ",".join(filters),
@@ -200,11 +198,39 @@ def fetch_monitoring_works(text: str, filters: list[str], page: int, size: int) 
         "page": page,
         "per_page": size,
     }
+    data = _read_works(f"{BASE_URL}/works", params)
+    total = data["meta"]["count"]
+    works = data["results"]
+    if type(total) is not int or total < 0 or not isinstance(works, list) or len(works) > size:
+        raise ValueError("invalid_openalex_page")
+    if data["meta"].get("page", page) != page:
+        raise ValueError("unexpected_openalex_page")
+    return works, total
+
+
+def fetch_radar_work(identifier: str) -> dict[str, Any] | None:
+    """Refresh one OpenAlex work by its exact provider ID under monitoring limits."""
+    import re
+
+    if not re.fullmatch(r"W[0-9]+", identifier):
+        raise ValueError("invalid_openalex_id")
+    try:
+        return _read_works(f"{BASE_URL}/works/{identifier}", {})
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+
+
+def _read_works(url: str, params: dict[str, Any]) -> dict[str, Any]:
+    """Use identical outbound policy for searches and selected-work refreshes."""
+    from tldw_Server_API.app.core.http_client import RetryPolicy
+
     if api_key := os.getenv("OPENALEX_API_KEY"):
         params["api_key"] = api_key
     data = fetch_json_checked(
         method="GET",
-        url=f"{BASE_URL}/works",
+        url=url,
         params=params,
         headers={"Accept-Encoding": "identity"},
         timeout=10,
@@ -213,10 +239,6 @@ def fetch_monitoring_works(text: str, filters: list[str], page: int, size: int) 
         retry=RetryPolicy(attempts=1),
         sensitive_observability=True,
     )
-    total = data["meta"]["count"]
-    works = data["results"]
-    if type(total) is not int or total < 0 or not isinstance(works, list) or len(works) > size:
-        raise ValueError("invalid_openalex_page")
-    if data["meta"].get("page", page) != page:
-        raise ValueError("unexpected_openalex_page")
-    return works, total
+    if not isinstance(data, dict):
+        raise ValueError("invalid_openalex_response")
+    return data
