@@ -17,6 +17,7 @@ from .sync_adapter import FileSyncChange, FileSyncWebhookSubscription
 
 _GRAPH_ORIGIN = "https://graph.microsoft.com"
 _DELTA_PATH = "/v1.0/me/drive/root/delta"
+_DELTA_PATH_RE = re.compile(r"/v1\.0/me/drive/root/(?:microsoft\.graph\.)?delta(?:\(token='[^'/]+'\))?")
 _CURSOR_SECONDS = 900
 _CURSOR_LIMIT = 16384
 
@@ -39,8 +40,8 @@ def _graph_link(link: Any, path: str) -> str:
     if parsed.scheme != "https" or parsed.netloc.lower() not in {"graph.microsoft.com", "graph.microsoft.com:443"}:
         raise ValueError("Invalid Graph origin")
     if parsed.path != path:
-        # Graph may put the delta token in an OData function argument instead of the query.
-        if path != _DELTA_PATH or not re.fullmatch(re.escape(path) + r"\(token='[^'/]+'\)", parsed.path):
+        # Graph may use the namespace-qualified OData delta function and/or inline token argument.
+        if path != _DELTA_PATH or not _DELTA_PATH_RE.fullmatch(parsed.path):
             raise ValueError("Invalid Graph resource")
     return link
 

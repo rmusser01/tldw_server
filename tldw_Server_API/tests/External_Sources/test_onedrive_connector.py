@@ -352,3 +352,88 @@ async def test_onedrive_delta_accepts_persisted_odata_query_and_function(monkeyp
     _, _, end = await connector.list_changes(account, cursor=more)
     assert seen == links
     assert end == links[0]
+
+
+@pytest.mark.asyncio
+async def test_onedrive_delta_accepts_qualified_microsoft_graph_delta_links(monkeypatch):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    base = "https://graph.microsoft.com/v1.0/me/drive/root/microsoft.graph.delta"
+    links = [base + "?token=abc%2B1", base + "(token='def%3D2')"]
+    seen = []
+
+    async def fetch(**kwargs):
+        seen.append(kwargs["url"])
+        return _Resp({"@odata.nextLink": links[1]} if len(seen) == 1 else {"@odata.deltaLink": links[0]})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector()
+    account = {"access_token": token_urlsafe()}
+    _, more, _ = await connector.list_changes(account, cursor=links[0])
+    _, _, end = await connector.list_changes(account, cursor=more)
+    assert seen == links
+    assert end == links[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_id", [".", ".."])
+async def test_onedrive_dot_segment_parent_rejected_without_transport(monkeypatch, parent_id):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    called = []
+
+    async def fetch(**kwargs):
+        called.append(kwargs["url"])
+        return _Resp({"value": []})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector(client_secret=token_urlsafe())
+    with pytest.raises(onedrive.InvalidOneDriveCursor):
+        await connector.list_files({"id": 7, "user_id": 3, "access_token": token_urlsafe()}, parent_id)
+    assert not called
+
+
+@pytest.mark.asyncio
+async def test_onedrive_missing_client_secret_raises_pagination_unavailable(monkeypatch):
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    monkeypatch.delenv("CONNECTOR_ONEDRIVE_CLIENT_SECRET", raising=False)
+    link = "https://graph.microsoft.com/v1.0/me/drive/root/children?$skiptoken=next"
+
+    async def fetch(**kwargs):
+        return _Resp({"value": [], "@odata.nextLink": link})
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector(client_secret=None)
+    account = {"id": 7, "user_id": 3, "access_token": token_urlsafe()}
+    with pytest.raises(onedrive.OneDrivePaginationUnavailable):
+        await connector.list_files(account, "root")
+    with pytest.raises(onedrive.OneDrivePaginationUnavailable):
+        await connector.list_files(account, "root", cursor="opaque-cursor")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [400, 410])
+async def test_onedrive_upstream_400_and_410_map_to_invalid_cursor(monkeypatch, status_code):
+    import httpx
+
+    from tldw_Server_API.app.core.External_Sources import onedrive
+
+    link = "https://graph.microsoft.com/v1.0/me/drive/root/children?$skiptoken=page2"
+    calls = 0
+
+    async def fetch(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _Resp({"value": [], "@odata.nextLink": link})
+        req = httpx.Request("GET", kwargs["url"])
+        return httpx.Response(status_code, request=req)
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    connector = OneDriveConnector(client_secret=token_urlsafe())
+    account = {"id": 7, "user_id": 3, "access_token": token_urlsafe()}
+    _, cursor = await connector.list_files(account, "root")
+    with pytest.raises(onedrive.InvalidOneDriveCursor):
+        await connector.list_files(account, "root", cursor=cursor)
+
