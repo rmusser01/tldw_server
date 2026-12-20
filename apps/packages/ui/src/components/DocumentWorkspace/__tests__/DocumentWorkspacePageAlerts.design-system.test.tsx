@@ -322,6 +322,19 @@ describe("DocumentWorkspacePage design-system alerts", () => {
     expect([stripped.get("open"),stripped.has("cfi")]).toEqual(["42",false])
   })
 
+  // Ruling 14a: a stale jump would hijack the next normal open of that document.
+  it.each([
+    ["drops the failed document's jump","open=42&page=7",null],
+    ["keeps another document's jump","open=42",{documentId:9,page:3}]
+  ])("%s when a linked open fails",async(_name,search,expected)=>{
+    testState.searchParams=new URLSearchParams(search)
+    store.setState({pendingJump:{documentId:9,page:3}})
+    testState.getMediaDetails.mockImplementation(async()=>{throw new Error("Not found")})
+    render(<DocumentWorkspacePage />)
+    await waitFor(()=>expect(testState.messageError).toHaveBeenCalledWith("Not found"))
+    expect(store.getState().pendingJump).toEqual(expected)
+  })
+
   it("does not rewrite a warm URL target before its tab selection commits",()=>{
     testState.searchParams=new URLSearchParams("open=2")
     store.setState({activeDocumentId:1,openDocuments:[{id:1,title:"A",type:"pdf",url:"blob:a"},{id:2,title:"B",type:"pdf",url:"blob:b"}]})

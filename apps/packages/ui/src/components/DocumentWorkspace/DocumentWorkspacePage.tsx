@@ -1431,6 +1431,11 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
         if (openDocumentRequestRef.current === requestId) {
           openingMediaIdRef.current = null
           setLoadingDocumentId(null)
+          // A failed open drops its linked page, so a later normal open restores saved progress.
+          const state = useDocumentWorkspaceStore.getState()
+          if (state.pendingJump?.documentId === mediaId && !state.openDocuments.some(doc => doc.id === mediaId)) {
+            state.setPendingJump(null)
+          }
         }
       }
     },
