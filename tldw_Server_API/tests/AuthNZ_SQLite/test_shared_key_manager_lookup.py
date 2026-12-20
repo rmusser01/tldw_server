@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -13,6 +13,10 @@ from fastapi import FastAPI
 from tldw_Server_API.app.api.v1.endpoints import shared_keys_scoped as routes
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+from tldw_Server_API.app.core.Provider_Credentials import byok_testing
+from tldw_Server_API.app.core.Provider_Credentials.repos import (
+    org_provider_secrets_repo as _org_provider_secrets_repo,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite.test_byok_endpoints_sqlite import _setup_byok_sqlite
 
 pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
@@ -51,8 +55,8 @@ async def test_shared_key_status_looks_up_only_active_actor(tmp_path, monkeypatc
     app.dependency_overrides[routes.get_auth_principal] = lambda: principal
     roster = AsyncMock(side_effect=AssertionError("full roster read"))
     monkeypatch.setattr(AuthnzOrgsTeamsRepo, f"list_{scope}_members", roster)
-    probe = AsyncMock(return_value="validated")
-    monkeypatch.setattr(routes, "test_provider_credentials", probe)
+    probe = MagicMock(return_value=False)
+    monkeypatch.setattr(byok_testing, "is_obviously_invalid_key", probe)
     lookup = getattr(AuthnzOrgsTeamsRepo, f"get_{scope}_member")
     calls = []
 
@@ -72,8 +76,8 @@ async def test_shared_key_status_looks_up_only_active_actor(tmp_path, monkeypatc
         assert response.json()["items"][0]["key_hint"] == "2345"
         assert payload["api_key"] not in response.text
         assert calls == [(scope_id, actor)] * 2
-        secret_repo = AsyncMock(side_effect=AssertionError("secret access after revocation"))
-        monkeypatch.setattr(routes, "_get_shared_byok_repo", secret_repo)
+        secret_repo = MagicMock(side_effect=AssertionError("secret access after revocation"))
+        monkeypatch.setattr(_org_provider_secrets_repo, "AuthnzOrgProviderSecretsRepo", secret_repo)
         changes = {
             "org": (
                 "UPDATE org_members SET status='suspended' WHERE org_id=? AND user_id=?",
@@ -89,6 +93,6 @@ async def test_shared_key_status_looks_up_only_active_actor(tmp_path, monkeypatc
                 db.execute(statement, (scope_id, actor))
             assert (await client.get(url)).status_code == 403
             assert (await client.post(url, json=payload)).status_code == 403
-        secret_repo.assert_not_awaited()
+        secret_repo.assert_not_called()
         roster.assert_not_awaited()
-        probe.assert_awaited_once()
+        probe.assert_called_once_with(payload["api_key"])
