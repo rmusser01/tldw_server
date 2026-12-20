@@ -38,7 +38,7 @@ NO_LLM_CALL = {
 
 def compose_worker_files(compose: Path, app_root: Path) -> set[str]:
     out = set()
-    for module in re.findall(r"command:\s*python -m tldw_Server_API\.app\.([\w.]+)", compose.read_text()):
+    for module in re.findall(r"command:\s*python -m tldw_Server_API\.app\.([\w.]+)", compose.read_text(encoding="utf-8")):
         out.add(module.replace(".", "/") + ".py")
     return {p for p in out if (app_root / p).exists()}
 
@@ -47,7 +47,7 @@ def overrides_user_files(app_root: Path) -> set[str]:
     return {
         p.relative_to(app_root).as_posix()
         for p in app_root.rglob("*.py")
-        if "standalone_llm_provider_overrides" in p.read_text() and p.relative_to(app_root).as_posix() != OVERRIDES_DEFINITION
+        if "standalone_llm_provider_overrides" in p.read_text(encoding="utf-8") and p.relative_to(app_root).as_posix() != OVERRIDES_DEFINITION
     }
 
 
@@ -60,7 +60,7 @@ def registers_worker(path: Path) -> bool:
              and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id == MARKER)
         and any(k.arg == "worker" and isinstance(k.value, ast.Constant) and k.value.value is True
                 for k in node.keywords)
-        for node in ast.walk(ast.parse(path.read_text()))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
     )
 
 
@@ -78,7 +78,7 @@ def test_every_llm_worker_registers_the_moderation_hooks():
 def test_the_allowlist_names_only_compose_workers_without_the_marker():
     for rel in NO_LLM_CALL:
         assert any(rel in compose_worker_files(c, APP_ROOT) for c in COMPOSES), rel
-        assert MARKER not in (APP_ROOT / rel).read_text(), f"{rel} registers; drop it from the allowlist"
+        assert MARKER not in (APP_ROOT / rel).read_text(encoding="utf-8"), f"{rel} registers; drop it from the allowlist"
 
 
 def test_the_worker_set_is_not_empty():

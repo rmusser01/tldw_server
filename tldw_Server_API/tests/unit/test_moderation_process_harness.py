@@ -228,6 +228,8 @@ def posix_cleanup_boundary(monkeypatch):
     tree.pgid = 12345
     monkeypatch.setattr(controller, "time", clock)
     monkeypatch.setattr(controller, "sys", SimpleNamespace(platform="darwin"))
+    # These simulated Darwin groups use killpg doubles even on Windows.
+    monkeypatch.setattr(controller, "signal", SimpleNamespace(SIGKILL=9))
     return controller, tree, clock
 
 

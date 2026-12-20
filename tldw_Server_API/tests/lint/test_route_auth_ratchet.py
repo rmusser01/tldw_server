@@ -206,7 +206,7 @@ def test_force_enabled_routers_are_mounted_with_explicit_config_file() -> None:
 def jobs_only_config(tmp_path: Path) -> Path:
     """Use a real production config with one explicitly enabled experimental route."""
     parser = configparser.ConfigParser()
-    parser.read(REPO_ROOT / "tldw_Server_API" / "Config_Files" / "config.txt")
+    parser.read(REPO_ROOT / "tldw_Server_API" / "Config_Files" / "config.txt", encoding="utf-8")
     parser.set("API-Routes", "stable_only", "true")
     parser.set("API-Routes", "enable", '["jobs"]')
     parser.set("API-Routes", "disable", "chat")
@@ -230,13 +230,13 @@ def test_dotenv_selected_routes_remain_in_inspection(
 ) -> None:
     """Resolve dotenv-only config selection before pinning the inspection copy."""
     parser = configparser.ConfigParser()
-    parser.read(jobs_only_config)
+    parser.read(jobs_only_config, encoding="utf-8")
     parser.set("API-Routes", "enable", "jobs")
     with jobs_only_config.open("w", encoding="utf-8") as handle:
         parser.write(handle)
     dotenv = tmp_path / ".env"
     selection = jobs_only_config.parent if config_key == "TLDW_CONFIG_DIR" else jobs_only_config
-    dotenv.write_text(f'{config_key}="{selection}"\n', encoding="utf-8")
+    dotenv.write_text(f'{config_key}="{selection.as_posix()}"\n', encoding="utf-8")
     paths = _load_app_route_paths(
         {
             "TLDW_CONFIG_FILE": None,
