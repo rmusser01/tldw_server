@@ -1425,6 +1425,9 @@ def test_cast_commit_requires_distinct_owned_targets(client, fake_jobs, repo, ch
         "preview_id": preview["id"], "trust_mode": "untrusted_import", "character_action": "link_existing_character",
         "target_character_id": character_id, "idempotency_key": "cast-transfer",
     }
+    for lead in (True, "1", 1.0):
+        invalid = {**body, "target_character_id": lead, "target_guest_character_id": guest}
+        assert client.post(url, json=invalid).status_code == 422
     for bad in (None, character_id, guest + 900):
         assert client.post(url, json={**body, "target_guest_character_id": bad}).status_code in (400, 404)
     assert not fake_jobs.created

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
@@ -137,6 +137,18 @@ class VNPackImportCommitRequest(BaseModel):
     conflict_decisions: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)
     request_id: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_cast_lead(cls, data: Any) -> Any:
+        """Require integer IDs for both actors while preserving legacy single-character imports."""
+        if (
+            isinstance(data, dict)
+            and data.get("target_guest_character_id") is not None
+            and type(data.get("target_character_id")) is not int
+        ):
+            raise ValueError("invalid_cast_lead_id")
+        return data
 
 
 class VNPackImportCommitStartResponse(BaseModel):

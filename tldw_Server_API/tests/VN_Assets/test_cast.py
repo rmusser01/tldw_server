@@ -161,3 +161,21 @@ def test_cast_custom_slots_are_unique_and_required_slots_protected(cast_service)
         service.delete_slot(pack.id, slot.id)
     with pytest.raises(ValueError, match="required_cast_slot"):
         service.update_slot(slot.id, VNAssetSlotUpdate(required_for_runtime=False))
+
+
+def test_cast_shared_slots_cannot_be_scoped_to_an_actor(cast_service):
+    """Shared assets must remain exportable after creation and editing."""
+    from tldw_Server_API.app.core.VN_Assets.vn_asset_schemas import VNAssetSlotCreate
+
+    service, (lead, guest) = cast_service
+    pack = service.create_pack(
+        VNAssetPackCreate(title="Cast", primary_character_id=lead, cast={"lead": lead, "guest": guest})
+    )
+    scoped = VNAssetSlotCreate(asset_type="background", slot_key="park", labels={"member_key": "lead"})
+    with pytest.raises(ValueError, match="invalid_cast_member"):
+        service.create_slot(pack.id, scoped)
+    slot = service.create_slot(pack.id, scoped.model_copy(update={"labels": {}}))
+    with pytest.raises(ValueError, match="invalid_cast_member"):
+        service.update_slot(slot.id, VNAssetSlotUpdate(labels=scoped.labels))
+    solo = service.create_pack(VNAssetPackCreate(title="Solo", primary_character_id=lead))
+    assert service.create_slot(solo.id, scoped).labels == scoped.labels

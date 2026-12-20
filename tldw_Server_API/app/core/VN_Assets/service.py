@@ -342,6 +342,8 @@ class VNAssetPackService:
     def create_slot(self, pack_id: int, request: VNAssetSlotCreate) -> VNAssetSlotResponse:
         pack = self._require_pack(pack_id)
         if read_cast(pack):
+            if request.asset_type != "sprite" and "member_key" in request.labels:
+                raise ValueError("invalid_cast_member")
             member, _ = slot_actor(pack, {"asset_type": request.asset_type, "labels_json": json.dumps(request.labels)})
             neutral = (
                 member is not None and request.labels.get("emotion") == "neutral"
@@ -397,6 +399,8 @@ class VNAssetPackService:
                 raise ValueError("required_cast_slot")
             if fields.get("asset_type", slot["asset_type"]) != slot["asset_type"]:
                 raise ValueError("immutable_cast_slot")
+            if slot["asset_type"] != "sprite" and "member_key" in (fields.get("labels") or {}):
+                raise ValueError("invalid_cast_member")
             if slot["asset_type"] == "sprite" and (
                 fields.get("labels", json.loads(slot["labels_json"])) != json.loads(slot["labels_json"])
                 or fields.get("slot_key", slot["slot_key"]) != slot["slot_key"]
