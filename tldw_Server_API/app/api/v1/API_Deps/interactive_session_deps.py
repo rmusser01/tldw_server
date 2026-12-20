@@ -28,6 +28,6 @@ async def require_interactive_session(
     session_manager: SessionManager = Depends(get_session_manager_dep),
 ) -> InteractiveSession:
     session_id = await resolve_current_session_id(request, principal, session_manager)
-    if session_id is None:
+    if session_id is None or principal.user_id is None:
         raise interactive_required_http_exception()
     return InteractiveSession(user_id=int(principal.user_id), session_id=session_id)

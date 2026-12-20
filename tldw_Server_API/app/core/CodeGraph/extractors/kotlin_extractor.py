@@ -65,6 +65,7 @@ class _KotlinGraphBuilder:
         self.source = source
         self.source_text = source_text
         self.nodes: list[CodeGraphNode] = []
+        self._seen_identities: set[str] = set()
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
         self._package_name = ""
         self._scope_stack: list[CodeGraphNode] = []
@@ -254,6 +255,7 @@ class _KotlinGraphBuilder:
         metadata: dict[str, Any] | None = None,
     ) -> CodeGraphNode:
         return make_jvm_node(
+            seen_identities=self._seen_identities,
             workspace_key=self.workspace_key,
             language_id=KotlinTreeSitterExtractor.language_id,
             file_path=self.file_path,

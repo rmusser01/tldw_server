@@ -66,6 +66,30 @@ Storage defines shared storage abstractions and local filesystem helpers used by
   `check_storage_quota()` with the user/org/team context and projected byte
   delta.
 
+### Retained upload quotas
+
+For all supported uploads with `keep_original_file`, ingestion
+checks storage per saved item. A quota refusal keeps the processed media,
+sets `original_file_stored` to false and adds the warning
+`Original file not stored: storage quota exceeded`. Other items continue.
+Replacing an original frees the previous active version's allowance.
+
+The API copies each file to a unique private key before taking the AuthNZ
+user lock. It measures the stored bytes, checks the current owner allowance,
+and registers the file in Media while holding that lock. Rejection or a
+failed registration removes the unregistered copy. A cleanup failure can
+leave an orphan for storage maintenance.
+
+AuthNZ startup adds `users.retained_media_bytes`. The field tracks the
+part of `storage_used_mb` already charged for originals. Run the owner
+migration before starting restricted PostgreSQL processes. Directory
+recalculation preserves this component, including when `FILE_STORAGE_PATH`
+points at the user-data root. Each admission reconciles active MediaFiles,
+including files registered before upgrade and any Media commit that
+survived an interrupted AuthNZ transaction. For immediate repair with a
+user-scoped Media database, call
+`await service.reconcile_media_originals(user_id, media_db)`.
+
 ### Persistent Root And Upgrades
 
 The factory defaults to `DatabasePaths.get_user_db_base_dir() / "user_files"`,

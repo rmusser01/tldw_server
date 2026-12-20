@@ -21,8 +21,8 @@ from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.database import workflow_artifact_retention_days
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.backoff import capped_exponential_delay
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
@@ -378,7 +378,7 @@ class WorkflowsBackendCursor:
         self._adapter: WorkflowsBackendCursorAdapter | None = None
         self.rowcount: int = -1
         self.lastrowid: int | None = None
-        self.description = None
+        self.description: Sequence[Sequence[Any]] | None = None
 
     def _requires_returning(self, query: str) -> bool:
         stripped = query.lstrip().upper()
@@ -583,6 +583,7 @@ class WorkflowsDatabase:
     ) -> None:
         self.backend: DatabaseBackend | None = None
         self.backend_type: BackendType = BackendType.SQLITE
+        self._conn: sqlite3.Connection | WorkflowsBackendConnection | None
         self._conn_lock = threading.RLock()
 
         if backend and backend.backend_type == BackendType.POSTGRESQL:
@@ -658,7 +659,7 @@ class WorkflowsDatabase:
             apply_default_transform=True,
             ensure_returning=ensure_returning,
         )
-        return self.backend.execute(
+        return self._postgres_backend.execute(
             prepared_query,
             prepared_params,
             connection=connection,
@@ -725,7 +726,7 @@ class WorkflowsDatabase:
         # Close pooled connections first
         if hasattr(self, "_sqlite_pool") and self._sqlite_pool:
             for c in self._sqlite_pool:
-                with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                     c.close()
             self._sqlite_pool = []
         if hasattr(self, "_conn") and self._conn is not None:
@@ -738,10 +739,23 @@ class WorkflowsDatabase:
         """Backward-compatible alias expected by older callers/tests."""
         self.close()
 
+    @property
+    def _sqlite_connection(self) -> sqlite3.Connection:
+        conn = self._conn
+        if conn is None or isinstance(conn, WorkflowsBackendConnection):
+            raise RuntimeError("An open SQLite connection is required")
+        return conn
+
+    @property
+    def _postgres_backend(self) -> DatabaseBackend:
+        if self.backend is None:
+            raise RuntimeError("A PostgreSQL backend is required")
+        return self.backend
+
     def _enable_wal(self) -> None:
         try:
-            configure_sqlite_connection(self._conn)
-            self._conn.execute("PRAGMA wal_autocheckpoint=1000;")
+            configure_sqlite_connection(self._sqlite_connection)
+            self._sqlite_connection.execute("PRAGMA wal_autocheckpoint=1000;")
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Failed to enable WAL on workflows DB: {e}")
 
@@ -751,9 +765,9 @@ class WorkflowsDatabase:
         Raises on connectivity failure. A failure to read the version is not fatal.
         """
         if not self._using_backend():
-            self._conn.cursor().execute("SELECT 1").fetchone()
+            self._sqlite_connection.cursor().execute("SELECT 1").fetchone()
             return {"schema_version": None, "expected_version": None}
-        with self.backend.transaction() as conn:  # type: ignore[union-attr]
+        with self._postgres_backend.transaction() as conn:
             self._execute_backend("SELECT 1", None, connection=conn)
             try:
                 return {
@@ -765,7 +779,7 @@ class WorkflowsDatabase:
 
     def _read_backend_schema_version(self, conn) -> int:
         """Read the owner-provisioned migration row without creating or updating it."""
-        result = self.backend.execute("SELECT version FROM public.workflow_schema_version LIMIT 2", connection=conn)
+        result = self._postgres_backend.execute("SELECT version FROM public.workflow_schema_version LIMIT 2", connection=conn)
         if len(result.rows) != 1:
             raise WorkflowsSchemaError("Workflows migration version requires owner initialization")
         value = result.scalar
@@ -778,14 +792,14 @@ class WorkflowsDatabase:
         try:
             if self._read_backend_schema_version(conn) != self._CURRENT_SCHEMA_VERSION:
                 raise WorkflowsSchemaError("Workflows schema requires owner migration")
-            if self.backend.execute(
+            if self._postgres_backend.execute(
                 "SELECT has_table_privilege(current_user, 'public.workflow_schema_version', "
                 "'INSERT,UPDATE,DELETE,TRUNCATE') OR "
                 "has_any_column_privilege(current_user,'public.workflow_schema_version','INSERT,UPDATE')",
                 connection=conn,
             ).scalar:
                 raise WorkflowsSchemaError("Workflows runtime migration-version authority is unsafe")
-            if not self.backend.execute(
+            if not self._postgres_backend.execute(
                 "SELECT relrowsecurity AND relforcerowsecurity AND EXISTS "
                 "(SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND polname = 'submission_owner') "
                 "FROM pg_class c WHERE oid = to_regclass('public.workflow_submission_reservations')",
@@ -819,10 +833,10 @@ class WorkflowsDatabase:
                 "SELECT id,tenant_id,run_id,url,body_json,attempts,next_attempt_at,last_error,created_at,lease_token "
                 "FROM public.workflow_webhook_dlq LIMIT 0",
             ):
-                self.backend.execute(query, connection=conn)
+                self._postgres_backend.execute(query, connection=conn)
             indexes = {
                 row["name"]: row
-                for row in self.backend.execute(
+                for row in self._postgres_backend.execute(
                     "SELECT i.relname AS name,t.relname AS table_name,x.indisvalid AND x.indisready AS ready,"
                     "x.indisunique AS is_unique, x.indimmediate AS immediate, pg_get_expr(x.indpred,x.indrelid) AS predicate, "
                     "pg_get_expr(x.indexprs,x.indrelid) AS expressions, "
@@ -1090,7 +1104,7 @@ class WorkflowsDatabase:
         ident = backend.escape_identifier
 
         # Convert payload_json to JSONB if needed
-        with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
             backend.execute(
                 f"ALTER TABLE {ident('workflow_events')} "
                 f"ALTER COLUMN {ident('payload_json')} TYPE JSONB USING {ident('payload_json')}::jsonb",
@@ -1098,7 +1112,7 @@ class WorkflowsDatabase:
             )
 
         # Add GIN index on JSONB payloads
-        with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
             backend.execute(
                 f"CREATE INDEX IF NOT EXISTS {ident('idx_events_payload_json_gin')} "
                 f"ON {ident('workflow_events')} USING GIN ({ident('payload_json')})",
@@ -1107,12 +1121,12 @@ class WorkflowsDatabase:
 
         # Recreate FK constraints to cascade on run delete
         for table in ("workflow_events", "workflow_step_runs", "workflow_artifacts"):
-            with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                 backend.execute(
                     f"ALTER TABLE {ident(table)} DROP CONSTRAINT IF EXISTS {ident(f'{table}_run_id_fkey')}",
                     connection=conn,
                 )
-            with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                 backend.execute(
                     f"ALTER TABLE {ident(table)} ADD CONSTRAINT {ident(f'{table}_run_id_fkey')} "
                     f"FOREIGN KEY ({ident('run_id')}) REFERENCES {ident('workflow_runs')}({ident('run_id')}) ON DELETE CASCADE",
@@ -1153,12 +1167,12 @@ class WorkflowsDatabase:
         backend = self.backend
         ident = backend.escape_identifier
         # Add additional partial indexes for common terminal statuses
-        with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
             backend.execute(
                 f"CREATE INDEX IF NOT EXISTS {ident('idx_runs_status_succeeded')} ON {ident('workflow_runs')}({ident('status')}) WHERE {ident('status')} = 'succeeded'",
                 connection=conn,
             )
-        with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
             backend.execute(
                 f"CREATE INDEX IF NOT EXISTS {ident('idx_runs_status_failed')} ON {ident('workflow_runs')}({ident('status')}) WHERE {ident('status')} = 'failed'",
                 connection=conn,
@@ -1181,7 +1195,7 @@ class WorkflowsDatabase:
         )
 
         # Best-effort backfill tenant_id from workflow_runs
-        with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
             backfill_tenant_sql_template = (
                 "UPDATE {step_runs_table} AS s "
                 "SET {tenant_column} = r.{tenant_column} "
@@ -1204,7 +1218,7 @@ class WorkflowsDatabase:
             return
         backend = self.backend
         ident = backend.escape_identifier
-        with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
             backend.execute(
                 f"CREATE INDEX IF NOT EXISTS {ident('idx_runs_idempotency_lookup')} "
                 f"ON {ident('workflow_runs')} ({ident('tenant_id')}, {ident('user_id')}, "
@@ -1455,34 +1469,34 @@ class WorkflowsDatabase:
             raise
 
     def _get_sqlite_schema_version(self) -> int:
-        self._conn.execute(
+        self._sqlite_connection.execute(
             "CREATE TABLE IF NOT EXISTS workflow_schema_version (version INTEGER NOT NULL)"
         )
-        row = self._conn.execute(
+        row = self._sqlite_connection.execute(
             "SELECT version FROM workflow_schema_version LIMIT 1"
         ).fetchone()
         if not row:
-            self._conn.execute(
+            self._sqlite_connection.execute(
                 "INSERT INTO workflow_schema_version (version) VALUES (0)"
             )
-            self._conn.commit()
+            self._sqlite_connection.commit()
             return 0
         return int(row[0] or 0)
 
     def _set_sqlite_schema_version(self, version: int) -> None:
-        cur = self._conn.execute(
+        cur = self._sqlite_connection.execute(
             "UPDATE workflow_schema_version SET version = ?",
             (int(version),),
         )
         if cur.rowcount == 0:
-            self._conn.execute(
+            self._sqlite_connection.execute(
                 "INSERT INTO workflow_schema_version (version) VALUES (?)",
                 (int(version),),
             )
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
     def _sqlite_migrate_to_v8(self) -> None:
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         legacy_rows: list[Any] = []
         valid_run_ids = {
             str(row[0]).strip()
@@ -1574,7 +1588,7 @@ class WorkflowsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_step_attempts_step_run_attempts "
             "ON workflow_step_attempts(step_run_id, attempt_number, started_at)"
         )
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
     def _run_sqlite_migrations(self, current_version: int, target_version: int) -> int:
         applied_version = current_version
@@ -1588,39 +1602,39 @@ class WorkflowsDatabase:
             applied_version = 9
         if applied_version < 10 <= target_version:
             # Other workers can have observed the same v9 before obtaining the write lock.
-            with self._conn:
-                self._conn.execute("BEGIN IMMEDIATE")
-                lease_column = self._conn.execute(
+            with self._sqlite_connection:
+                self._sqlite_connection.execute("BEGIN IMMEDIATE")
+                lease_column = self._sqlite_connection.execute(
                     "SELECT 1 FROM pragma_table_info('workflow_webhook_dlq') WHERE name = 'lease_token'"
                 ).fetchone()
                 if not lease_column:
-                    self._conn.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
-                self._conn.execute("UPDATE workflow_schema_version SET version = 10 WHERE version < 10")
+                    self._sqlite_connection.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
+                self._sqlite_connection.execute("UPDATE workflow_schema_version SET version = 10 WHERE version < 10")
             applied_version = 10
         if applied_version < 11 <= target_version:
-            with self._conn:
-                self._conn.execute(_WORKFLOW_SUBMISSION_SCHEMA)
-                self._conn.execute("UPDATE workflow_schema_version SET version = 11 WHERE version < 11")
+            with self._sqlite_connection:
+                self._sqlite_connection.execute(_WORKFLOW_SUBMISSION_SCHEMA)
+                self._sqlite_connection.execute("UPDATE workflow_schema_version SET version = 11 WHERE version < 11")
             applied_version = 11
         return applied_version
 
     def _sqlite_migrate_to_v9(self) -> None:
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         try:
             cur.execute("ALTER TABLE workflow_runs ADD COLUMN metadata_json TEXT")
-            self._conn.commit()
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as exc:
             message = str(exc).lower()
             if "duplicate column name" in message or "already exists" in message:
                 with contextlib.suppress(sqlite3.Error):
-                    self._conn.rollback()
+                    self._sqlite_connection.rollback()
                 return
             with contextlib.suppress(sqlite3.Error):
-                self._conn.rollback()
+                self._sqlite_connection.rollback()
             raise
         except sqlite3.Error:
             with contextlib.suppress(sqlite3.Error):
-                self._conn.rollback()
+                self._sqlite_connection.rollback()
             raise
 
     def _create_schema(self) -> None:
@@ -1630,7 +1644,7 @@ class WorkflowsDatabase:
                 "Workflows schema version is newer than supported by this release."
             )
 
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         # Definitions
         cur.execute(
             """
@@ -1790,7 +1804,7 @@ class WorkflowsDatabase:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_events_run_seq ON workflow_events(run_id, event_seq)")
         # Ensure uniqueness of per-run event sequence
         cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_events_run_seq ON workflow_events(run_id, event_seq)")
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
         # Optional per-run event counters for SQLite
         cur.execute(
@@ -1819,7 +1833,7 @@ class WorkflowsDatabase:
             );
             """
         )
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
         # Attempt to add newly introduced columns if missing (SQLite tolerant pattern)
         for alter in [
@@ -1837,7 +1851,7 @@ class WorkflowsDatabase:
         ]:
             try:
                 cur.execute(alter)
-                self._conn.commit()
+                self._sqlite_connection.commit()
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -1852,7 +1866,7 @@ class WorkflowsDatabase:
                 WHERE tenant_id IS NULL OR tenant_id = ''
                 """
             )
-            self._conn.commit()
+            self._sqlite_connection.commit()
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -1877,7 +1891,7 @@ class WorkflowsDatabase:
             );
             """
         )
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
         cur.execute(
             """
@@ -1907,7 +1921,7 @@ class WorkflowsDatabase:
             "CREATE INDEX IF NOT EXISTS idx_workflow_research_wait_lookup "
             "ON workflow_research_waits(research_run_id, checkpoint_id, wait_status)"
         )
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
         applied_version = self._run_sqlite_migrations(
             current_version,
@@ -1932,10 +1946,10 @@ class WorkflowsDatabase:
     def _sqlite_retry_execute(self, query: str, params: Any | None = None, *, max_tries: int = 5) -> sqlite3.Cursor:
         import time as _time
         tries = 0
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             while True:
                 try:
-                    return self._conn.execute(query, params or ())
+                    return self._sqlite_connection.execute(query, params or ())
                 except sqlite3.OperationalError as e:
                     if "locked" in str(e).lower() and tries < max_tries - 1:
                         # Shared schedule; jitter=False preserves existing timing.
@@ -1948,10 +1962,10 @@ class WorkflowsDatabase:
         import time as _time
 
         tries = 0
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             while True:
                 try:
-                    self._conn.commit()
+                    self._sqlite_connection.commit()
                     return
                 except sqlite3.OperationalError as e:
                     if "locked" in str(e).lower() and tries < max_tries - 1:
@@ -1969,11 +1983,11 @@ class WorkflowsDatabase:
             try:
                 if lock is not None:
                     with lock:
-                        return pool.pop() if pool else self._conn
-                return pool.pop() if pool else self._conn
+                        return pool.pop() if pool else self._sqlite_connection
+                return pool.pop() if pool else self._sqlite_connection
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                return self._conn
-        return self._conn
+                return self._sqlite_connection
+        return self._sqlite_connection
 
     def _release_sqlite(self, conn: sqlite3.Connection) -> None:
         if conn is not self._conn:
@@ -1985,7 +1999,7 @@ class WorkflowsDatabase:
                 else:
                     self._sqlite_pool.append(conn)
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                     conn.close()
     def create_definition(
         self,
@@ -2018,7 +2032,7 @@ class WorkflowsDatabase:
         )
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(
                     """
                     INSERT INTO workflows(tenant_id, name, version, owner_id, visibility, description, tags, definition_json, created_at, updated_at, is_active)
@@ -2035,7 +2049,7 @@ class WorkflowsDatabase:
                 return int(result.lastrowid)
             raise WorkflowsSchemaError("Failed to retrieve workflow id after insert")
 
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         cur.execute(
             """
             INSERT INTO workflows(tenant_id, name, version, owner_id, visibility, description, tags, definition_json, created_at, updated_at, is_active)
@@ -2043,12 +2057,14 @@ class WorkflowsDatabase:
             """,
             params,
         )
-        self._conn.commit()
-        return int(cur.lastrowid)
+        if cur.lastrowid is None:
+            raise WorkflowsSchemaError("Failed to retrieve workflow id after insert")
+        self._sqlite_connection.commit()
+        return cur.lastrowid
 
     def get_definition(self, workflow_id: int) -> WorkflowDefinition | None:
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(
                     "SELECT * FROM workflows WHERE id = ?",
                     (workflow_id,),
@@ -2059,7 +2075,7 @@ class WorkflowsDatabase:
                 return None
             return WorkflowDefinition(**row.to_dict())
 
-        row = self._conn.cursor().execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
+        row = self._sqlite_connection.cursor().execute("SELECT * FROM workflows WHERE id = ?", (workflow_id,)).fetchone()
         if not row:
             return None
         return WorkflowDefinition(**dict(row))
@@ -2079,18 +2095,18 @@ class WorkflowsDatabase:
             sql += " AND is_active = 1"
         sql += " ORDER BY name, version DESC"
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, tuple(params), connection=conn)
             rows = self._rows_from_result(result)
             return [WorkflowDefinition(**row.to_dict()) for row in rows]
 
-        rows = self._conn.cursor().execute(sql, params).fetchall()
+        rows = self._sqlite_connection.cursor().execute(sql, params).fetchall()
         return [WorkflowDefinition(**dict(r)) for r in rows]
 
     def soft_delete_definition(self, workflow_id: int) -> bool:
         params = (_utcnow_iso(), workflow_id)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(
                     "UPDATE workflows SET is_active = 0, updated_at = ? WHERE id = ?",
                     params,
@@ -2098,9 +2114,9 @@ class WorkflowsDatabase:
                 )
             return result.rowcount > 0
 
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         cur.execute("UPDATE workflows SET is_active = 0, updated_at = ? WHERE id = ?", params)
-        self._conn.commit()
+        self._sqlite_connection.commit()
         return cur.rowcount > 0
 
     # ---------- Runs ----------
@@ -2160,14 +2176,14 @@ class WorkflowsDatabase:
             return True
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return None
 
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             try:
-                self._conn.execute(query, params)
-                self._conn.commit()
+                self._sqlite_connection.execute(query, params)
+                self._sqlite_connection.commit()
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower():
                     # Retry with backoff on lock contention
@@ -2175,12 +2191,13 @@ class WorkflowsDatabase:
                     self._sqlite_retry_commit()
                 else:
                     raise
+        return None
 
     def get_run(self, run_id: str) -> WorkflowRun | None:
         # Defensive conversion to avoid sqlite binding errors when callers pass UUID/None
         run_id_param = "" if run_id is None else str(run_id)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(
                     "SELECT * FROM workflow_runs WHERE run_id = ?",
                     (run_id_param,),
@@ -2300,12 +2317,12 @@ class WorkflowsDatabase:
             params.extend([int(limit), int(offset)])
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, tuple(params), connection=conn)
             rows = self._rows_from_result(result)
             return [WorkflowRun(**row.to_dict()) for row in rows]
 
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         rows = cur.execute(sql, params).fetchall()
         return [WorkflowRun(**dict(r)) for r in rows]
 
@@ -2326,7 +2343,7 @@ class WorkflowsDatabase:
             params.append(window_end_iso)
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, tuple(params), connection=conn)
             row = self._row_from_result(result)
             try:
@@ -2334,7 +2351,7 @@ class WorkflowsDatabase:
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 return int((row.get("c") if row else 0) or 0)
 
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         row = cur.execute(sql, params).fetchone()
         if not row:
             return 0
@@ -2342,7 +2359,7 @@ class WorkflowsDatabase:
             return int(row[0])
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
             try:
-                return int(row.get("c") or 0)  # type: ignore[attr-defined]
+                return int(row.get("c") or 0)
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 return 0
 
@@ -2361,7 +2378,7 @@ class WorkflowsDatabase:
             params.append(window_end_iso)
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, tuple(params), connection=conn)
             row = self._row_from_result(result)
             try:
@@ -2369,7 +2386,7 @@ class WorkflowsDatabase:
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 return int((row.get("c") if row else 0) or 0)
 
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         row = cur.execute(sql, params).fetchone()
         if not row:
             return 0
@@ -2377,7 +2394,7 @@ class WorkflowsDatabase:
             return int(row[0])
         except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
             try:
-                return int(row.get("c") or 0)  # type: ignore[attr-defined]
+                return int(row.get("c") or 0)
             except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
                 return 0
 
@@ -2424,7 +2441,7 @@ class WorkflowsDatabase:
 
         if self._using_backend():
             if connection is None:
-                with self.backend.transaction() as conn:  # type: ignore[union-attr]
+                with self._postgres_backend.transaction() as conn:
                     self._execute_backend(query, params, connection=conn)
                     if status == "cancelled":
                         self._cancel_research_waits(run_id, conn)
@@ -2433,17 +2450,17 @@ class WorkflowsDatabase:
                 if status == "cancelled":
                     self._cancel_research_waits(run_id, connection)
         else:
-            with self._sqlite_conn_guard(self._conn):
+            with self._sqlite_conn_guard(self._sqlite_connection):
                 try:
-                    self._conn.execute(query, params)
+                    self._sqlite_connection.execute(query, params)
                     if status == "cancelled":
-                        self._cancel_research_waits(run_id, self._conn)
-                    self._conn.commit()
+                        self._cancel_research_waits(run_id, self._sqlite_connection)
+                    self._sqlite_connection.commit()
                 except sqlite3.OperationalError as e:
                     if "locked" in str(e).lower():
                         self._sqlite_retry_execute(query, params)
                         if status == "cancelled":
-                            self._cancel_research_waits(run_id, self._conn)
+                            self._cancel_research_waits(run_id, self._sqlite_connection)
                         self._sqlite_retry_commit()
                     else:
                         raise
@@ -2483,7 +2500,7 @@ class WorkflowsDatabase:
         """
         params = (run_id, ended_at)
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, params, connection=conn)
             return result.rowcount == 1
         conn = self._acquire_sqlite()
@@ -2512,13 +2529,13 @@ class WorkflowsDatabase:
         params = (json.dumps(metadata), json.dumps(definition), str(run_id))
         query = "UPDATE workflow_runs SET metadata_json = ?, definition_snapshot_json = ? WHERE run_id = ?"
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
         else:
-            with self._sqlite_conn_guard(self._conn):
+            with self._sqlite_conn_guard(self._sqlite_connection):
                 try:
-                    self._conn.execute(query, params)
-                    self._conn.commit()
+                    self._sqlite_connection.execute(query, params)
+                    self._sqlite_connection.commit()
                 except sqlite3.OperationalError as exc:
                     if "locked" not in str(exc).lower():
                         raise
@@ -2530,7 +2547,7 @@ class WorkflowsDatabase:
         run_id_param = "" if run_id is None else str(run_id)
         params = (bool(cancel), run_id_param)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(
                     "UPDATE workflow_runs SET cancel_requested = ? WHERE run_id = ?",
                     params,
@@ -2574,7 +2591,7 @@ class WorkflowsDatabase:
     def is_cancel_requested(self, run_id: str) -> bool:
         run_id_param = "" if run_id is None else str(run_id)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(
                     "SELECT cancel_requested FROM workflow_runs WHERE run_id = ?",
                     (run_id_param,),
@@ -2643,7 +2660,7 @@ class WorkflowsDatabase:
                 return next_seq
 
             if connection is None:
-                with self.backend.transaction() as conn:  # type: ignore[union-attr]
+                with self._postgres_backend.transaction() as conn:
                     return _append_with_connection(conn)
             return _append_with_connection(connection)
 
@@ -2728,7 +2745,7 @@ class WorkflowsDatabase:
             """
         params = (run_id, run_id)
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
                 rows = self._rows_from_result(self._execute_backend(sql, params, connection=conn))
         else:
             conn = self._acquire_sqlite()
@@ -2758,7 +2775,7 @@ class WorkflowsDatabase:
         sql += " ORDER BY event_seq ASC, event_id ASC LIMIT ?"
         params.append(int(limit))
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, tuple(params), connection=conn)
             rows = self._rows_from_result(result)
         else:
@@ -2778,7 +2795,8 @@ class WorkflowsDatabase:
                     if strict_json != 0:
                         # Aggregate nesting/digit limits must retain per-payload legacy decoding.
                         with contextlib.suppress(ValueError, RecursionError):
-                            return json.loads(packed)
+                            events: list[dict[str, Any]] = json.loads(packed)
+                            return events
                 except sqlite3.Error as exc:
                     # Legacy JSON/BLOBs, optional JSON1 and aggregate size limits retain the original reader.
                     if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_TOOBIG and str(exc) not in {
@@ -2796,7 +2814,7 @@ class WorkflowsDatabase:
         out: list[dict[str, Any]] = []
         for r in rows:
             data = self._row_to_dict(r)
-            with contextlib.suppress(_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS):
                 data["payload_json"] = json.loads(data.get("payload_json") or "{}")
             out.append(data)
         return out
@@ -2835,14 +2853,14 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             try:
-                self._conn.execute(query, params)
-                self._conn.commit()
+                self._sqlite_connection.execute(query, params)
+                self._sqlite_connection.commit()
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower():
                     self._sqlite_retry_execute(query, params)
@@ -2872,14 +2890,14 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             try:
-                self._conn.execute(query, params)
-                self._conn.commit()
+                self._sqlite_connection.execute(query, params)
+                self._sqlite_connection.commit()
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower():
                     self._sqlite_retry_execute(query, params)
@@ -2900,14 +2918,14 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             try:
-                self._conn.execute(query, params)
-                self._conn.commit()
+                self._sqlite_connection.execute(query, params)
+                self._sqlite_connection.commit()
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower():
                     self._sqlite_retry_execute(query, params)
@@ -2925,7 +2943,7 @@ class WorkflowsDatabase:
         """
         params = (str(run_id), str(step_id))
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, params, connection=conn)
             row = self._row_from_result(result)
             return row.to_dict() if row else None
@@ -2946,18 +2964,18 @@ class WorkflowsDatabase:
         """
         params = (str(run_id),)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, params, connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(query, params).fetchall()
+            rows = self._sqlite_connection.cursor().execute(query, params).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
     def update_step_attempt(self, *, step_run_id: str, attempt: int) -> None:
         """Persist the current attempt count for a step run."""
         params = (int(attempt), step_run_id)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(
                     "UPDATE workflow_step_runs SET attempt = ? WHERE step_run_id = ?",
                     params,
@@ -2966,11 +2984,11 @@ class WorkflowsDatabase:
             return
 
         try:
-            self._conn.execute(
+            self._sqlite_connection.execute(
                 "UPDATE workflow_step_runs SET attempt = ? WHERE step_run_id = ?",
                 params,
             )
-            self._conn.commit()
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute("UPDATE workflow_step_runs SET attempt = ? WHERE step_run_id = ?", params)
@@ -3006,13 +3024,13 @@ class WorkflowsDatabase:
         )
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(_INSERT_STEP_ATTEMPT, params, connection=conn)
             return attempt_id
 
         try:
-            self._conn.execute(_INSERT_STEP_ATTEMPT, params)
-            self._conn.commit()
+            self._sqlite_connection.execute(_INSERT_STEP_ATTEMPT, params)
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute(_INSERT_STEP_ATTEMPT, params)
@@ -3057,13 +3075,13 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
         try:
-            self._conn.execute(query, params)
-            self._conn.commit()
+            self._sqlite_connection.execute(query, params)
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute(query, params)
@@ -3089,11 +3107,11 @@ class WorkflowsDatabase:
         sql += " ORDER BY attempt_number ASC, started_at ASC, attempt_id ASC"
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, tuple(params), connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, params).fetchall()
+            rows = self._sqlite_connection.cursor().execute(sql, params).fetchall()
 
         attempts: list[dict[str, Any]] = []
         for row in rows:
@@ -3123,12 +3141,12 @@ class WorkflowsDatabase:
             "ORDER BY ended_at DESC LIMIT 1"
         )
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, (run_id,), connection=conn)
             row = self._row_from_result(result)
             return row[0] if row else None
 
-        row = self._conn.cursor().execute(query, (run_id,)).fetchone()
+        row = self._sqlite_connection.cursor().execute(query, (run_id,)).fetchone()
         return row[0] if row else None
 
     def get_last_completed_step_run(
@@ -3145,12 +3163,12 @@ class WorkflowsDatabase:
             params.append(str(before_ts))
         query += " ORDER BY ended_at DESC LIMIT 1"
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, tuple(params), connection=conn)
             row = self._row_from_result(result)
             return row.to_dict() if row else None
 
-        row = self._conn.cursor().execute(query, params).fetchone()
+        row = self._sqlite_connection.cursor().execute(query, params).fetchone()
         return dict(row) if row else None
 
     def aggregate_run_token_usage(self, run_id: str) -> tuple[int | None, int | None, float | None]:
@@ -3158,11 +3176,11 @@ class WorkflowsDatabase:
         query = "SELECT outputs_json FROM workflow_step_runs WHERE run_id = ? AND outputs_json IS NOT NULL"
         rows: list[Any]
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, (str(run_id),), connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(query, (str(run_id),)).fetchall()
+            rows = self._sqlite_connection.cursor().execute(query, (str(run_id),)).fetchall()
 
         total_in = 0
         total_out = 0
@@ -3250,7 +3268,7 @@ class WorkflowsDatabase:
     ) -> Iterator[Callable[[str, tuple], dict[str, Any] | sqlite3.Row | None]]:
         """Serialize short reservation writes independently of quota I/O."""
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
 
                 def execute(query, params):
                     return self._execute_backend(query, params, connection=conn).first
@@ -3265,9 +3283,9 @@ class WorkflowsDatabase:
         # The primary handle is shared with other workflow writers, some of
         # which commit independently. Give this transaction its own connection.
         private = self.db_path != ":memory:"
-        manager = contextlib.closing(sqlite3.connect(self.db_path)) if private else self._sqlite_conn_guard(self._conn)
+        manager = contextlib.closing(sqlite3.connect(self.db_path)) if private else self._sqlite_conn_guard(self._sqlite_connection)
         with manager as independent:
-            conn = independent if private else self._conn
+            conn = independent if independent is not None else self._sqlite_connection
             conn.row_factory = sqlite3.Row
             conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
             with conn:
@@ -3375,11 +3393,11 @@ class WorkflowsDatabase:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=_workflows_idempotency_ttl_hours())
         params = (tenant_id, user_id, idempotency_key, cutoff.isoformat())
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
                 row = self._execute_backend(self._live_submission_query(), params, connection=conn).first
         else:
-            with self._sqlite_conn_guard(self._conn):
-                row = self._conn.execute(self._live_submission_query(), params).fetchone()
+            with self._sqlite_conn_guard(self._sqlite_connection):
+                row = self._sqlite_connection.execute(self._live_submission_query(), params).fetchone()
         return WorkflowRun(**dict(row)) if row else None
 
     def update_step_lock_and_heartbeat(
@@ -3408,14 +3426,14 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
-        with self._sqlite_conn_guard(self._conn):
+        with self._sqlite_conn_guard(self._sqlite_connection):
             try:
-                self._conn.execute(query, params)
-                self._conn.commit()
+                self._sqlite_connection.execute(query, params)
+                self._sqlite_connection.commit()
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower():
                     self._sqlite_retry_execute(query, params)
@@ -3433,11 +3451,11 @@ class WorkflowsDatabase:
             "SELECT * FROM workflow_step_runs WHERE status = 'running' AND (heartbeat_at IS NULL OR heartbeat_at < ?)"
         )
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, (cutoff_iso,), connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, (cutoff_iso,)).fetchall()
+            rows = self._sqlite_connection.cursor().execute(sql, (cutoff_iso,)).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
     # ---------- Subprocess tracking ----------
@@ -3467,13 +3485,13 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
         try:
-            self._conn.execute(query, params)
-            self._conn.commit()
+            self._sqlite_connection.execute(query, params)
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute(query, params)
@@ -3487,11 +3505,11 @@ class WorkflowsDatabase:
             "WHERE run_id = ? AND status = 'running' AND (pid IS NOT NULL OR pgid IS NOT NULL)"
         )
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, (run_id,), connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, (run_id,)).fetchall()
+            rows = self._sqlite_connection.cursor().execute(sql, (run_id,)).fetchall()
         return [self._row_to_dict(r) for r in rows]
 
     # ---------- Artifacts ----------
@@ -3534,13 +3552,13 @@ class WorkflowsDatabase:
         """
 
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
 
         try:
-            self._conn.execute(query, params)
-            self._conn.commit()
+            self._sqlite_connection.execute(query, params)
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute(query, params)
@@ -3642,7 +3660,7 @@ class WorkflowsDatabase:
         """
         params = (str(workflow_run_id), str(step_id))
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, params, connection=conn)
             row = self._row_from_result(result)
             return row.to_dict() if row else None
@@ -3664,16 +3682,16 @@ class WorkflowsDatabase:
     def _research_wait_transaction(self):
         """Use a single checkout for the wait, its run and its continuation step."""
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
 
                 def execute(query, params=()):
                     return WorkflowsBackendCursorAdapter(self._execute_backend(query, params, connection=conn))
 
                 yield execute
         else:
-            with self._sqlite_conn_guard(self._conn), self._conn:
-                self._conn.execute("BEGIN IMMEDIATE")
-                yield self._conn.execute
+            with self._sqlite_conn_guard(self._sqlite_connection), self._sqlite_connection:
+                self._sqlite_connection.execute("BEGIN IMMEDIATE")
+                yield self._sqlite_connection.execute
 
     def claim_research_waits_for_resume(
         self,
@@ -3690,7 +3708,7 @@ class WorkflowsDatabase:
               AND EXISTS (SELECT 1 FROM workflow_runs r WHERE r.run_id = workflow_research_waits.workflow_run_id
                 AND r.tenant_id = workflow_research_waits.tenant_id AND NOT r.cancel_requested
                 AND r.status <> 'cancelled' """
-        params = (_utcnow_iso(), research_run_id, checkpoint_id)
+        params: tuple[str, ...] = (_utcnow_iso(), research_run_id, checkpoint_id)
         if owner_user_id is not None:
             query += " AND r.user_id = ?"
             params += (owner_user_id,)
@@ -3740,8 +3758,8 @@ class WorkflowsDatabase:
         if self._using_backend():
             rows = self._rows_from_result(self._execute_backend(query, params))
         else:
-            with self._sqlite_conn_guard(self._conn):
-                rows = self._conn.execute(query, params).fetchall()
+            with self._sqlite_conn_guard(self._sqlite_connection):
+                rows = self._sqlite_connection.execute(query, params).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
     def _research_wait_step(self, execute, link, *, allow_waiting=False):
@@ -3818,7 +3836,7 @@ class WorkflowsDatabase:
             if source_approved and link["wait_status"] == "waiting":
                 execute("UPDATE workflow_research_waits SET wait_status='resuming' WHERE wait_id=?", (link["wait_id"],))
             if step["status"] == "queued" and step["locked_by"] == link["wait_id"]:
-                return step["step_run_id"]
+                return str(step["step_run_id"])
             if step["status"] != "waiting_human":
                 return None
             step_run_id = uuid4().hex
@@ -3907,14 +3925,14 @@ class WorkflowsDatabase:
 
     def cancel_research_wait_links_for_run(self, *, workflow_run_id: str) -> None:
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(
                     "SELECT run_id FROM workflow_runs WHERE run_id=? FOR UPDATE", (workflow_run_id,), connection=conn
                 )
                 self._cancel_research_waits(workflow_run_id, conn)
         else:
-            with self._sqlite_conn_guard(self._conn), self._conn:
-                self._cancel_research_waits(workflow_run_id, self._conn)
+            with self._sqlite_conn_guard(self._sqlite_connection), self._sqlite_connection:
+                self._cancel_research_waits(workflow_run_id, self._sqlite_connection)
 
     @staticmethod
     def artifact_retention_cutoff(retention_days: int, now: datetime | None = None) -> str:
@@ -3922,24 +3940,23 @@ class WorkflowsDatabase:
         return ((now or datetime.now(timezone.utc)) - timedelta(days=retention_days)).isoformat()
 
     def _artifact_read_cutoff(self) -> str | None:
-        if env_flag_enabled("WORKFLOWS_ARTIFACT_GC_ENABLED"):
-            return self.artifact_retention_cutoff(int(os.getenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "30")))
-        return None
+        days = workflow_artifact_retention_days()
+        return self.artifact_retention_cutoff(days) if days is not None else None
 
     def list_artifacts_for_run(self, run_id: str) -> list[dict[str, Any]]:
         sql = "SELECT * FROM workflow_artifacts WHERE run_id = ?"
         cutoff = self._artifact_read_cutoff()
-        params = (run_id,)
+        params: tuple[str, ...] = (run_id,)
         if cutoff is not None:
             sql += " AND created_at >= ?"
             params += (cutoff,)
         sql += " ORDER BY created_at ASC"
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, params, connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, params).fetchall()
+            rows = self._sqlite_connection.cursor().execute(sql, params).fetchall()
 
         out: list[dict[str, Any]] = []
         for r in rows:
@@ -3968,19 +3985,19 @@ class WorkflowsDatabase:
     def get_artifact(self, artifact_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM workflow_artifacts WHERE artifact_id = ?"
         cutoff = self._artifact_read_cutoff()
-        params = (artifact_id,)
+        params: tuple[str, ...] = (artifact_id,)
         if cutoff is not None:
             query += " AND created_at >= ?"
             params += (cutoff,)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(query, params, connection=conn)
             row = self._row_from_result(result)
             if not row:
                 return None
             data = row.to_dict()
         else:
-            row = self._conn.cursor().execute(query, params).fetchone()
+            row = self._sqlite_connection.cursor().execute(query, params).fetchone()
             if not row:
                 return None
             data = dict(row)
@@ -4001,13 +4018,13 @@ class WorkflowsDatabase:
 
     def delete_artifact(self, artifact_id: str) -> None:
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend("DELETE FROM workflow_artifacts WHERE artifact_id = ?", (artifact_id,), connection=conn)
             return
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         try:
             cur.execute("DELETE FROM workflow_artifacts WHERE artifact_id = ?", (artifact_id,))
-            self._conn.commit()
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute("DELETE FROM workflow_artifacts WHERE artifact_id = ?", (artifact_id,))
@@ -4015,40 +4032,91 @@ class WorkflowsDatabase:
             else:
                 raise
 
+    def _artifact_file_still_referenced(self, conn: Any, uri: str) -> bool:
+        """Check remaining registrations in the transaction retiring the expired row."""
+        # Any step can reference this file. Narrow by literal filename, then compare
+        # paths so redundant separators and dot components cannot hide a live copy.
+        path = Path(uri.removeprefix("file://"))
+        name = path.name.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        query = "SELECT uri FROM workflow_artifacts WHERE uri = ? OR LOWER(uri) LIKE LOWER(?) ESCAPE '!'"
+        params = (uri, f"file://%{name}%")
+        if self._using_backend():
+            rows = self._rows_from_result(self._execute_backend(query, params, connection=conn))
+        else:
+            rows = self._sqlite_retry_execute(query, params).fetchall()
+        return any(
+            other == uri or (other.startswith("file://") and Path(other[7:]) == path)
+            for row in rows if (other := row["uri"])
+        )
+
     def clean_expired_artifact(
         self,
         artifact_id: str,
         cutoff: str,
         uri: str,
-        unlink: Callable[[], None] | None,
+        unlink: Callable[[], bool | None] | None,
+        *,
+        observed: dict[str, Any] | None = None,
     ) -> tuple[bool, bool]:
         """Hold the matching row until local removal succeeds or confirms absence."""
         sql = "DELETE FROM workflow_artifacts WHERE artifact_id = ? AND created_at < ? AND COALESCE(uri, '') = ?"
-        params = (artifact_id, cutoff, uri)
+        params: tuple[Any, ...] = (artifact_id, cutoff, uri)
+        if observed is not None:
+            # A replacement at the same URI must not inherit a prior owner's cleanup.
+            sql += """
+                AND tenant_id = ? AND run_id = ? AND created_at = ?
+                AND COALESCE(step_run_id, '') = ? AND COALESCE(type, '') = ?
+            """
+            params += (
+                observed["tenant_id"], observed["run_id"], observed["created_at"],
+                observed.get("step_run_id") or "", observed.get("type") or "",
+            )
+            if unlink is not None:
+                sql += """
+                    AND EXISTS (
+                        SELECT 1 FROM workflow_step_runs s
+                        JOIN workflow_runs r ON r.run_id = s.run_id AND r.tenant_id = s.tenant_id
+                        WHERE s.step_run_id = workflow_artifacts.step_run_id
+                          AND s.tenant_id = workflow_artifacts.tenant_id
+                          AND s.run_id = workflow_artifacts.run_id
+                          AND COALESCE(s.workdir, '') = ? AND COALESCE(s.type, '') = ?
+                    )
+                """
+                params += (observed.get("gc_workdir") or "", observed.get("gc_step_type") or "")
         use_backend = self._using_backend()
-        guard = contextlib.nullcontext() if use_backend else self._sqlite_conn_guard(self._conn)
-        with guard, (self.backend.transaction() if use_backend else self._conn) as conn:
+        guard = contextlib.nullcontext() if use_backend else self._sqlite_conn_guard(self._sqlite_connection)
+        with guard, (self._postgres_backend.transaction() if use_backend else self._sqlite_connection) as conn:
             if use_backend:
                 removed = self._execute_backend(sql, params, connection=conn).rowcount
             else:
                 removed = self._sqlite_retry_execute(sql, params).rowcount
             if not removed or unlink is None:
                 return bool(removed), False
+            if self._artifact_file_still_referenced(conn, uri):
+                return True, False
             try:
-                unlink()
+                deleted = unlink()
             except FileNotFoundError:
                 return True, False
-            return True, True
+            return True, deleted is not False
 
     def list_artifacts_older_than(self, cutoff_iso: str) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM workflow_artifacts WHERE created_at < ?"
+        """Load cleanup authority from the persisted step, never from artifact metadata."""
+        sql = """
+            SELECT a.*, s.step_run_id AS gc_step, s.workdir AS gc_workdir, s.type AS gc_step_type
+            FROM workflow_artifacts a
+            LEFT JOIN workflow_runs r ON r.run_id = a.run_id AND r.tenant_id = a.tenant_id
+            LEFT JOIN workflow_step_runs s ON s.step_run_id = a.step_run_id
+                AND s.run_id = r.run_id AND s.tenant_id = r.tenant_id
+            WHERE a.created_at < ?
+        """
         rows: list[Any]
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 result = self._execute_backend(sql, (cutoff_iso,), connection=conn)
             rows = self._rows_from_result(result)
         else:
-            rows = self._conn.cursor().execute(sql, (cutoff_iso,)).fetchall()
+            rows = self._sqlite_connection.cursor().execute(sql, (cutoff_iso,)).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
             out.append(self._row_to_dict(r))
@@ -4073,13 +4141,13 @@ class WorkflowsDatabase:
             "WHERE run_id = ? AND step_id = ?"
         )
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         try:
             cur.execute(query, params)
-            self._conn.commit()
+            self._sqlite_connection.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
                 self._sqlite_retry_execute(query, params)
@@ -4105,14 +4173,14 @@ class WorkflowsDatabase:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+            with self._postgres_backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return
-        with self._sqlite_conn_guard(self._conn):
-            cur = self._conn.cursor()
+        with self._sqlite_conn_guard(self._sqlite_connection):
+            cur = self._sqlite_connection.cursor()
             try:
                 cur.execute(query, params)
-                self._conn.commit()
+                self._sqlite_connection.commit()
             except sqlite3.OperationalError as e:
                 if "locked" in str(e).lower():
                     self._sqlite_retry_execute(query, params)
@@ -4130,18 +4198,18 @@ class WorkflowsDatabase:
         if self._using_backend():
             rows = self._rows_from_result(self._execute_backend(query, params))
         else:
-            with self._sqlite_conn_guard(self._conn):
-                rows = self._conn.execute(query, params).fetchall()
+            with self._sqlite_conn_guard(self._sqlite_connection):
+                rows = self._sqlite_connection.execute(query, params).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
     def _webhook_dlq_write(self, query: str, params: tuple) -> bool:
         """Commit one conditional mutation before releasing the claim or starting HTTP."""
         if self._using_backend():
-            with self.backend.transaction() as conn:
+            with self._postgres_backend.transaction() as conn:
                 return self._execute_backend(query, params, connection=conn).rowcount == 1
-        with self._sqlite_conn_guard(self._conn):
-            with self._conn:
-                return self._conn.execute(query, params).rowcount == 1
+        with self._sqlite_conn_guard(self._sqlite_connection):
+            with self._sqlite_connection:
+                return self._sqlite_connection.execute(query, params).rowcount == 1
 
     def _webhook_due_condition(self) -> tuple[str, tuple]:
         if self._using_backend():
@@ -4186,7 +4254,7 @@ class WorkflowsDatabase:
         lease_seconds = max(30.0, timeout * 2)
         if self._using_backend():
             deadline = "NOW() + (? * INTERVAL '1 second')"
-            lease = lease_seconds
+            lease: float | str = lease_seconds
         else:
             deadline = "?"
             lease = (datetime.fromisoformat(params[0]) + timedelta(seconds=lease_seconds)).isoformat()
@@ -4239,14 +4307,14 @@ class WorkflowsDatabase:
         )
         if self._using_backend():
             if connection is None:
-                with self.backend.transaction() as conn:  # type: ignore[union-attr]
+                with self._postgres_backend.transaction() as conn:
                     self._execute_backend(query, params, connection=conn)
             else:
                 self._execute_backend(query, params, connection=connection)
             return
-        cur = self._conn.cursor()
+        cur = self._sqlite_connection.cursor()
         cur.execute(query, params)
-        self._conn.commit()
+        self._sqlite_connection.commit()
 
 
 __all__ = ["WorkflowsDatabase", "WorkflowDefinition", "WorkflowRun", "DEFAULT_DB_PATH"]

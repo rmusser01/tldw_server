@@ -59,7 +59,7 @@ class NotesPublicationRoute(APIRoute):
                          "acknowledge_notes_purge", "notes_purge_status"}:
             await super().handle(scope, receive, send)
             return
-        pins = {}
+        pins: dict = {}
         token = publication_pins.set(pins)
         started = False
 

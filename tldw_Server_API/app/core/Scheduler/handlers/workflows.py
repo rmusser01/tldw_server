@@ -57,6 +57,7 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
       - validation_mode: 'block'|'non-block' (default 'block')
       - definition_snapshot: dict (optional; ad-hoc run definition)
       - metadata: dict (optional; persisted on the run and exposed to adapters)
+      - virtual_key_schedule_id: live recurring schedule to verify at engine admission
       - secrets: dict[str,str] (optional; injected ephemerally into engine context)
 
     Returns:
@@ -96,6 +97,14 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
     if raw_metadata is not None and not isinstance(raw_metadata, dict):
         raise ValueError("workflow_run: metadata must be a dict when provided")
     metadata = raw_metadata or {}
+    schedule_id = payload.get("virtual_key_schedule_id")
+    if schedule_id is not None and (
+        not isinstance(schedule_id, str) or not schedule_id.strip()
+        or workflow_id is None or resume_run_id or metadata
+        or "secrets" in payload or "definition_snapshot" in payload
+        or str(payload.get("user_id")) != user_id
+    ):
+        raise ValueError("workflow_run: invalid recurring credential request")
     if await blocked_owners.owner_blocked_async(user_id):
         if metadata.get("source") == "watchlist_audio_briefing":
             try:
@@ -180,6 +189,8 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
 
     # Submit to engine (respect internal concurrency scheduler)
     engine = WorkflowEngine(db=db)
+    if schedule_id is not None:
+        engine.bind_schedule(run_id, schedule_id)
     if resume_run_id:
         await engine.continue_run(
             run_id,
