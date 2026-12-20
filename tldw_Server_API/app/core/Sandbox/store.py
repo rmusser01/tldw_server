@@ -601,6 +601,8 @@ class InMemoryStore(SandboxStore):
 
     def put_run(self, user_id: Any, st: RunStatus) -> None:
         with self._lock:
+            if st.id in self._owners and self._owners[st.id] != self._user_key(user_id):
+                raise PermissionError("Sandbox run owner mismatch")
             self._runs[st.id] = st
             self._owners[st.id] = self._user_key(user_id)
 
@@ -780,6 +782,9 @@ class InMemoryStore(SandboxStore):
         scope_snapshot_id: str | None = None,
     ) -> None:
         with self._lock:
+            existing = self._sessions.get(str(session_id))
+            if existing is not None and existing["user_id"] != self._user_key(user_id):
+                raise PermissionError("Sandbox session owner mismatch")
             self._sessions[str(session_id)] = {
                 "id": str(session_id),
                 "user_id": self._user_key(user_id),
@@ -848,6 +853,9 @@ class InMemoryStore(SandboxStore):
         volume.mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
         volume.diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock:
+            existing = self._workspace_volumes.get(str(volume.id))
+            if existing and (existing.user_id, existing.workspace_id) != (volume.user_id, volume.workspace_id):
+                raise PermissionError("Sandbox volume owner or workspace mismatch")
             self._workspace_volumes[str(volume.id)] = volume
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
@@ -946,6 +954,8 @@ class InMemoryStore(SandboxStore):
         now_ts = time.time()
         with self._lock:
             existing = self._acp_sessions.get(str(session_id), {})
+            if existing and existing["user_id"] != self._user_key(user_id):
+                raise PermissionError("Sandbox control owner mismatch")
             created_at = existing.get("created_at", now_ts)
             self._acp_sessions[str(session_id)] = {
                 "id": str(session_id),
@@ -1254,6 +1264,10 @@ class InMemoryStore(SandboxStore):
     # -- Durable run queue (in-memory) ------------------------------------------
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
         with self._lock:
+            if self._owners.get(str(run_id), str(user_id)) != str(user_id) or any(
+                row["run_id"] == str(run_id) and row["user_id"] != str(user_id) for row in self._run_queue
+            ):
+                raise PermissionError("Sandbox queue owner mismatch")
             self._run_queue.append({
                 "run_id": str(run_id),
                 "user_id": str(user_id),
@@ -1600,14 +1614,35 @@ class SQLiteStore(SandboxStore):
             st (RunStatus): RunStatus object to persist.
         """
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
-                    "REPLACE INTO sandbox_runs("
+                    "INSERT INTO sandbox_runs("
                     "id,user_id,spec_version,runtime,runtime_version,base_image,"
                     "session_id,persona_id,workspace_id,workspace_group_id,scope_snapshot_id,"
                     "claim_owner,claim_expires_at,"
                     "phase,exit_code,started_at,finished_at,message,image_digest,policy_hash,resource_usage"
-                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET "
+                    "spec_version=excluded.spec_version,"
+                    "runtime=excluded.runtime,"
+                    "runtime_version=excluded.runtime_version,"
+                    "base_image=excluded.base_image,"
+                    "session_id=excluded.session_id,"
+                    "persona_id=excluded.persona_id,"
+                    "workspace_id=excluded.workspace_id,"
+                    "workspace_group_id=excluded.workspace_group_id,"
+                    "scope_snapshot_id=excluded.scope_snapshot_id,"
+                    "claim_owner=excluded.claim_owner,"
+                    "claim_expires_at=excluded.claim_expires_at,"
+                    "phase=excluded.phase,"
+                    "exit_code=excluded.exit_code,"
+                    "started_at=excluded.started_at,"
+                    "finished_at=excluded.finished_at,"
+                    "message=excluded.message,"
+                    "image_digest=excluded.image_digest,"
+                    "policy_hash=excluded.policy_hash,"
+                    "resource_usage=excluded.resource_usage"
+                    " WHERE sandbox_runs.user_id = excluded.user_id"
                 ),
                 (
                     st.id,
@@ -1633,6 +1668,8 @@ class SQLiteStore(SandboxStore):
                     (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_run(self, run_id: str) -> RunStatus | None:
         """
@@ -1969,14 +2006,13 @@ class SQLiteStore(SandboxStore):
     ) -> None:
         now_ts = time.time()
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
                     "INSERT INTO sandbox_sessions("
                     "id,user_id,runtime,base_image,cpu_limit,memory_mb,timeout_sec,network_policy,env,labels,trust_level,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,expires_at,workspace_path,created_at,updated_at"
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
-                    "user_id=excluded.user_id,"
                     "runtime=excluded.runtime,"
                     "base_image=excluded.base_image,"
                     "cpu_limit=excluded.cpu_limit,"
@@ -1992,7 +2028,8 @@ class SQLiteStore(SandboxStore):
                     "scope_snapshot_id=excluded.scope_snapshot_id,"
                     "expires_at=excluded.expires_at,"
                     "workspace_path=excluded.workspace_path,"
-                    "updated_at=excluded.updated_at"
+                    "updated_at=excluded.updated_at "
+                    "WHERE sandbox_sessions.user_id = excluded.user_id"
                 ),
                 (
                     str(session_id),
@@ -2016,6 +2053,8 @@ class SQLiteStore(SandboxStore):
                     float(now_ts),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con:
@@ -2099,7 +2138,7 @@ class SQLiteStore(SandboxStore):
         mount_path = sanitize_workspace_volume_mount_path(volume.mount_path)
         diagnostics = sanitize_workspace_volume_diagnostics(volume.diagnostics)
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
                     "INSERT INTO workspace_volumes("
                     "id,workspace_id,user_id,state,root_id,runtime,display_name,mount_path,diagnostics,"
@@ -2107,7 +2146,6 @@ class SQLiteStore(SandboxStore):
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
                     "workspace_id=excluded.workspace_id,"
-                    "user_id=excluded.user_id,"
                     "state=excluded.state,"
                     "root_id=excluded.root_id,"
                     "runtime=excluded.runtime,"
@@ -2116,7 +2154,8 @@ class SQLiteStore(SandboxStore):
                     "diagnostics=excluded.diagnostics,"
                     "idempotency_key=excluded.idempotency_key,"
                     "idempotency_fingerprint=excluded.idempotency_fingerprint,"
-                    "updated_at=excluded.updated_at"
+                    "updated_at=excluded.updated_at "
+                    "WHERE workspace_volumes.user_id = excluded.user_id AND workspace_volumes.workspace_id = excluded.workspace_id"
                 ),
                 (
                     str(volume.id),
@@ -2138,6 +2177,8 @@ class SQLiteStore(SandboxStore):
                     updated_at.isoformat(),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
         with self._lock, self._conn() as con:
@@ -2289,14 +2330,13 @@ class SQLiteStore(SandboxStore):
     ) -> None:
         now_ts = time.time()
         with self._lock, self._conn() as con:
-            con.execute(
+            cur = con.execute(
                 (
                     "INSERT INTO sandbox_acp_sessions("
                     "id,user_id,sandbox_session_id,run_id,ssh_host,ssh_port,ssh_user,ssh_private_key,"
                     "persona_id,workspace_id,workspace_group_id,scope_snapshot_id,created_at,updated_at"
                     ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET "
-                    "user_id=excluded.user_id,"
                     "sandbox_session_id=excluded.sandbox_session_id,"
                     "run_id=excluded.run_id,"
                     "ssh_host=excluded.ssh_host,"
@@ -2307,7 +2347,8 @@ class SQLiteStore(SandboxStore):
                     "workspace_id=excluded.workspace_id,"
                     "workspace_group_id=excluded.workspace_group_id,"
                     "scope_snapshot_id=excluded.scope_snapshot_id,"
-                    "updated_at=excluded.updated_at"
+                    "updated_at=excluded.updated_at "
+                    "WHERE sandbox_acp_sessions.user_id = excluded.user_id"
                 ),
                 (
                     str(session_id),
@@ -2326,6 +2367,8 @@ class SQLiteStore(SandboxStore):
                     float(now_ts),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_acp_session_control(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con:
@@ -2753,6 +2796,8 @@ class SQLiteStore(SandboxStore):
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
         try:
             self._queue_db.enqueue(run_id, user_id, priority)
+        except PermissionError:
+            raise
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"enqueue_run failed (sqlite): {e}")
 
@@ -3105,7 +3150,6 @@ class PostgresStore(SandboxStore):
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
-                        user_id=EXCLUDED.user_id,
                         spec_version=EXCLUDED.spec_version,
                         runtime=EXCLUDED.runtime,
                         runtime_version=EXCLUDED.runtime_version,
@@ -3125,6 +3169,7 @@ class PostgresStore(SandboxStore):
                         image_digest=EXCLUDED.image_digest,
                         policy_hash=EXCLUDED.policy_hash,
                         resource_usage=EXCLUDED.resource_usage
+                        WHERE sandbox_runs.user_id = excluded.user_id
                     """,
                     (
                         st.id,
@@ -3150,6 +3195,8 @@ class PostgresStore(SandboxStore):
                         (json.dumps(st.resource_usage) if isinstance(st.resource_usage, dict) else None),
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_run(self, run_id: str) -> RunStatus | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3522,7 +3569,6 @@ class PostgresStore(SandboxStore):
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
-                        user_id=EXCLUDED.user_id,
                         runtime=EXCLUDED.runtime,
                         base_image=EXCLUDED.base_image,
                         cpu_limit=EXCLUDED.cpu_limit,
@@ -3539,6 +3585,7 @@ class PostgresStore(SandboxStore):
                         expires_at=EXCLUDED.expires_at,
                         workspace_path=EXCLUDED.workspace_path,
                         updated_at=EXCLUDED.updated_at
+                        WHERE sandbox_sessions.user_id = excluded.user_id
                     """,
                     (
                         str(session_id),
@@ -3562,6 +3609,8 @@ class PostgresStore(SandboxStore):
                         float(now_ts),
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3636,7 +3685,6 @@ class PostgresStore(SandboxStore):
                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(id) DO UPDATE SET
                     workspace_id=EXCLUDED.workspace_id,
-                    user_id=EXCLUDED.user_id,
                     state=EXCLUDED.state,
                     root_id=EXCLUDED.root_id,
                     runtime=EXCLUDED.runtime,
@@ -3646,6 +3694,7 @@ class PostgresStore(SandboxStore):
                     idempotency_key=EXCLUDED.idempotency_key,
                     idempotency_fingerprint=EXCLUDED.idempotency_fingerprint,
                     updated_at=EXCLUDED.updated_at
+                    WHERE workspace_volumes.user_id = excluded.user_id AND workspace_volumes.workspace_id = excluded.workspace_id
                 """,
                 (
                     str(volume.id),
@@ -3667,6 +3716,8 @@ class PostgresStore(SandboxStore):
                     updated_at.isoformat(),
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_workspace_volume(self, volume_id: str) -> WorkspaceVolume | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -3824,7 +3875,6 @@ class PostgresStore(SandboxStore):
                     )
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (id) DO UPDATE SET
-                        user_id=EXCLUDED.user_id,
                         sandbox_session_id=EXCLUDED.sandbox_session_id,
                         run_id=EXCLUDED.run_id,
                         ssh_host=EXCLUDED.ssh_host,
@@ -3836,6 +3886,7 @@ class PostgresStore(SandboxStore):
                         workspace_group_id=EXCLUDED.workspace_group_id,
                         scope_snapshot_id=EXCLUDED.scope_snapshot_id,
                         updated_at=EXCLUDED.updated_at
+                        WHERE sandbox_acp_sessions.user_id = excluded.user_id
                     """,
                     (
                         str(session_id),
@@ -3854,6 +3905,8 @@ class PostgresStore(SandboxStore):
                         float(now_ts),
                     ),
                 )
+                if cur.rowcount == 0:
+                    raise PermissionError("Sandbox record belongs to a different owner or workspace")
 
     def get_acp_session_control(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._conn() as con, con.cursor() as cur:
@@ -4290,6 +4343,8 @@ class PostgresStore(SandboxStore):
     def enqueue_run(self, run_id: str, user_id: str, priority: int = 0) -> None:
         try:
             self._queue_db.enqueue(run_id, user_id, priority)
+        except PermissionError:
+            raise
         except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"enqueue_run failed (pg): {e}")
 
