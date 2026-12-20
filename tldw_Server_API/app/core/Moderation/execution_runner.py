@@ -249,23 +249,26 @@ class ModerationExecutionRunner:
             _quarantined_total += 1
 
     def _start_io(self, entry: _Owned, frame: bytes, cap: int) -> None:
+        process = entry.process
+        if process is None or process.stdin is None or process.stdout is None:
+            raise ModerationExecutionError("worker_unavailable")
+        sink, stream = process.stdin, process.stdout
+
         def write() -> None:
             try:
                 view = memoryview(frame)
                 while view:
-                    written = entry.process.stdin.write(view[:65536])
+                    written = sink.write(view[:65536])
                     if not written:
                         raise OSError
                     view = view[written:]
             except (OSError, ValueError):
                 entry.reason = "worker_crashed"
             finally:
-                entry.process.stdin.close()
+                sink.close()
 
         def read() -> None:
             try:
-                stream = entry.process.stdout
-
                 def exact(count: int) -> bytes:
                     parts = bytearray()
                     while len(parts) < count:
@@ -288,7 +291,7 @@ class ModerationExecutionRunner:
             except (OSError, ValueError):
                 entry.reason = "invalid_response"
             finally:
-                entry.process.stdout.close()
+                stream.close()
                 entry.io_done.set()
 
         for target, name in ((write, "moderation-write"), (read, "moderation-read")):

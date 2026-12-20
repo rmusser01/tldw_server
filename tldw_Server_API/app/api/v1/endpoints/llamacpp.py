@@ -251,7 +251,7 @@ def _runtime_base_url(runtime: LlamaCppRuntime) -> str:
     return llamacpp_provider_service.normalize_managed_base_url(runtime.host, runtime.port)
 
 
-async def _use_runtime_in_chat(runtime: LlamaCppRuntime) -> dict[str, object]:
+async def _use_runtime_in_chat(runtime: LlamaCppRuntime, env_override_provider: Callable[[], str | None]) -> dict[str, object]:
     endpoint = _runtime_base_url(runtime)
     result: dict[str, object] = await run_in_threadpool(llamacpp_provider_service.commit_provider_endpoint, endpoint)
     return result
@@ -264,7 +264,7 @@ async def _use_default_runtime_in_chat(supervisor: LlamaCppSupervisor) -> dict[s
         raise llamacpp_provider_service.ManagedServerNotRunningError(
             "Managed llama.cpp server is not running."
         ) from exc
-    return await _use_runtime_in_chat(runtime)
+    return await _use_runtime_in_chat(runtime, llamacpp_provider_service.get_provider_endpoint_env_override)
 
 
 def _messages_to_prompt(messages: list[dict[str, object]]) -> str:
@@ -894,7 +894,9 @@ async def use_llamacpp_profile_in_chat_endpoint(
 ) -> LlamaCppUseInChatResponse:
     supervisor = _resolve_llamacpp_supervisor(llm_manager)
     try:
-        return await _use_runtime_in_chat(supervisor.get_runtime(profile_id))
+        return await _use_runtime_in_chat(
+            supervisor.get_runtime(profile_id), llamacpp_provider_service.get_provider_endpoint_env_override
+        )
     except llamacpp_provider_service.ManagedServerNotRunningError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except llamacpp_provider_service.ProviderConfigWriteError as e:

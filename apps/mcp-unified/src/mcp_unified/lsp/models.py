@@ -53,9 +53,11 @@ def _to_optional_string(name: str, value: object) -> str | None:
 
 
 def _to_string_sequence(name: str, value: Sequence[object]) -> list[str]:
-    values = list(value)
-    if not all(isinstance(item, str) for item in values):
-        raise TypeError(f"{name} must contain only strings")
+    values: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise TypeError(f"{name} must contain only strings")
+        values.append(item)
     return sorted(values)
 
 

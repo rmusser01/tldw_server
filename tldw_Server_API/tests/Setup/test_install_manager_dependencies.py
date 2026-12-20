@@ -23,6 +23,9 @@ class _CapturingLogger:
     def debug(self, message, *args, **kwargs):
         self.records.append(("debug", message, args, dict(kwargs)))
 
+    def exception(self, message, *args, **kwargs):
+        self.records.append(("exception", message, args, dict(kwargs)))
+
     def warning(self, message, *args, **kwargs):
         self.records.append(("warning", message, args, dict(kwargs)))
 
@@ -46,16 +49,13 @@ def _read_status(path: str):
 def test_install_status_file_candidate_failure_log_is_sanitized(tmp_path, monkeypatch):
     status_dir = tmp_path / "private" / "install-state"
     logger = _CapturingLogger()
-    original_open = Path.open
 
-    def _raise_write_probe(self, *args, **kwargs):
-        if self.name == ".write_test":
-            raise OSError(f"install status write denied at {self}")
-        return original_open(self, *args, **kwargs)
+    def _raise_write_probe(directory: Path) -> None:
+        raise OSError(f"install status write denied at {directory}")
 
     monkeypatch.setattr(install_manager, "logger", logger)
     monkeypatch.setattr(install_manager, "_candidate_status_dirs", lambda: [status_dir])
-    monkeypatch.setattr(install_manager.Path, "open", _raise_write_probe)
+    monkeypatch.setattr(install_manager, "probe_state_directory", _raise_write_probe)
 
     assert install_manager._resolve_status_file() is None
 
@@ -128,6 +128,13 @@ def test_dependencies_trigger_pip_install(monkeypatch):
             commands.append(cmd)
             return
 
+        # The test selects pip explicitly even in uv-managed environments without pip.
+        def pip_probe(command, **kwargs):
+            assert command == [sys.executable, "-m", "pip", "--version"]
+            return types.SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(install_manager, "_cuda_available", lambda: False)
+        monkeypatch.setattr(install_manager.subprocess, "run", pip_probe)
         monkeypatch.setattr(install_manager, '_run_subprocess', fake_subprocess)
 
         install_manager.execute_install_plan(plan)
@@ -136,6 +143,63 @@ def test_dependencies_trigger_pip_install(monkeypatch):
         pip_cmd = commands[0]
         assert pip_cmd[:4] == [install_manager.sys.executable, '-m', 'pip', 'install']
         assert any('faster-whisper' in part for part in pip_cmd)
+
+
+@pytest.mark.parametrize("pip_available", [True, False], ids=["pip", "uv"])
+@pytest.mark.parametrize("failure", [None, "nonzero", "timeout", "spawn"])
+def test_private_index_stays_in_child_argv_only(monkeypatch, tmp_path, pip_available, failure):
+    import traceback
+
+    index = "https://index-user:index-marker@packages.invalid/private-marker/simple?sig=query-marker"
+    monkeypatch.setenv("TLDW_SETUP_PIP_INDEX_URL", index)
+    monkeypatch.delenv("TLDW_SETUP_SKIP_PIP", raising=False)
+    monkeypatch.setenv("TLDW_INSTALL_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(install_manager, "_LATEST_STATUS_DATA", None)
+    monkeypatch.setattr(install_manager.shutil, "which", lambda name: "/fake/uv")
+    monkeypatch.setitem(install_manager.STT_DEPENDENCIES, "demo", [install_manager.PipRequirement("demo-package")])
+    logger = _CapturingLogger()
+    monkeypatch.setattr(install_manager, "logger", logger)
+    commands = []
+
+    def run(command, **kwargs):
+        if "--version" in command:
+            return types.SimpleNamespace(returncode=0 if pip_available else 1)
+        commands.append(command)
+        if failure == "timeout":
+            raise install_manager.subprocess.TimeoutExpired(command, 3)
+        if failure == "spawn":
+            raise OSError(f"unable to execute {command}")
+        # Simulate an echoed URL split before the userinfo terminator at the snippet limit.
+        padding = b"x" * (install_manager.SUBPROCESS_OUTPUT_SNIPPET_CHARS - index.index("@") - 1)
+        echoed = padding + b" " + index.encode()
+        kwargs["stdout"].write(echoed)
+        kwargs["stderr"].write(echoed)
+        return types.SimpleNamespace(returncode=17 if failure else 0)
+
+    monkeypatch.setattr(install_manager.subprocess, "run", run)
+    status = install_manager.InstallationStatus(InstallPlan.model_validate({"stt": [], "tts": []}))
+    errors = []
+    diagnostic = ""
+    if failure:
+        with pytest.raises(SetupSubprocessError) as caught:
+            install_manager._install_backend_dependencies("stt", "demo", status, errors)
+        diagnostic = "".join(traceback.format_exception(caught.value))
+        assert len(commands) == 2
+    else:
+        install_manager._install_backend_dependencies("stt", "demo", status, errors)
+        assert len(commands) == 1
+    assert commands[0][0] == (sys.executable if pip_available else "/fake/uv")
+    assert all(command[-2:] == ["--index-url", index] for command in commands)
+    observed = "\n".join([
+        _joined_records(logger), diagnostic, str(errors), str(status.data),
+        str(install_manager.get_install_status_snapshot()),
+        (tmp_path / install_manager.STATUS_FILENAME).read_text(encoding="utf-8"),
+    ])
+    for marker in ("index-user", "index-marker", "private-marker", "query-marker"):
+        assert marker not in observed
+    assert "demo-package" in observed
+    if failure == "nonzero":
+        assert "exit code 17" in str(caught.value)
 
 
 def test_run_subprocess_redacts_pip_index_credentials(monkeypatch):
@@ -436,6 +500,18 @@ def test_cuda_available_accepts_verified_nvidia_smi(monkeypatch):
     monkeypatch.setattr(install_manager.subprocess, "run", fake_run)
 
     assert install_manager._cuda_available() is True
+
+
+@pytest.mark.parametrize(("cpu", "gpu", "expected"), [("1", "0", False), ("0", "1", True), ("1", "1", False)])
+def test_cuda_package_overrides_do_not_need_an_inventory_probe(monkeypatch, cpu, gpu, expected):
+    monkeypatch.setenv("TLDW_SETUP_FORCE_CPU", cpu)
+    monkeypatch.setenv("TLDW_SETUP_FORCE_GPU", gpu)
+
+    def unexpected_probe(_name):
+        pytest.fail("forced package selection should not inspect the device inventory")
+
+    monkeypatch.setattr(install_manager.shutil, "which", unexpected_probe)
+    assert install_manager.cuda_available() is expected
 
 
 def test_install_kitten_tts_prefetch_uses_configured_cache_dir(monkeypatch):

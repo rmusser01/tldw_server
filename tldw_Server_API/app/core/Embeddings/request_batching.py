@@ -222,7 +222,7 @@ class RequestBatcher:
                 limiter = getattr(self.rate_limiter, "rate_limiter", None)
                 if limiter and getattr(limiter, "user_tiers", None):
                     tier = limiter.user_tiers.get(user_id, "free")
-                with contextlib.suppress(_BATCHER_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_BATCHER_NONCRITICAL_EXCEPTIONS):
                     self.metrics.log_rate_limit_hit(user_id, tier)
                 retry_after_msg = f" Retry after {retry_after}s." if retry_after else ""
                 raise EmbeddingsRateLimitError(
@@ -718,7 +718,7 @@ class RequestBatcher:
             payload = json.dumps(normalized, sort_keys=True, separators=(",", ":"), default=str)
             return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
         except _BATCHER_FINGERPRINT_EXCEPTIONS as exc:
-            with contextlib.suppress(_BATCHER_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_BATCHER_NONCRITICAL_EXCEPTIONS):
                 logger.debug(f"Falling back to identity fingerprint for config override due to: {type(exc).__name__}")
             return f"cfg_fallback:{id(config)}"
 
@@ -870,7 +870,12 @@ class RequestBatcher:
         self._shutdown_requested = True
         # A cancelled worker may hand queued requests to its successor as it exits.
         while self.processing_tasks or self._direct_requests:
-            pending = asyncio.gather(*self.processing_tasks.values(), *self._direct_requests, return_exceptions=True)
+            workers = self.processing_tasks.copy()
+            # A completed gather can return without yielding to scheduled done callbacks.
+            for key, worker in workers.items():
+                if worker.done():
+                    self._handle_task_done(key, worker)
+            pending = asyncio.gather(*workers.values(), *self._direct_requests, return_exceptions=True)
             await asyncio.shield(pending)
         self.cleanup_empty_queues()
 

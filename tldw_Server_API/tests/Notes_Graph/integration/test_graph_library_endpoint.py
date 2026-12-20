@@ -7,7 +7,7 @@ and a tag filter whose notes link to untagged ones.
 
 import pytest
 
-from tldw_Server_API.tests.Notes_Graph.integration.test_graph_endpoint import (  # noqa: F401
+from tldw_Server_API.tests.Notes_Graph.integration.test_graph_endpoint import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _headers,
     client_and_db,
 )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+from tldw_Server_API.tests.helpers.virtual_quota_fallback import verify_quota_recovery
 
 pytestmark = pytest.mark.integration
 
@@ -81,3 +82,5 @@ async def test_authnz_quotas_repo_postgres_increment_and_check(test_db_pool):
     assert allowed4 is True and int(count4) == 1
     assert allowed5 is True and int(count5) == 2
     assert allowed6 is False and int(count6) == 3
+
+    await verify_quota_recovery(pool, int(api_key_id))
