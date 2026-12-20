@@ -132,6 +132,7 @@ class VNPackImportCommitRequest(BaseModel):
         "fail_import",
     ]
     target_character_id: int | None = Field(default=None, ge=1)
+    target_guest_character_id: int | None = Field(default=None, ge=1, strict=True)
     target_pack_id: int | None = Field(default=None, ge=1)
     conflict_decisions: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)

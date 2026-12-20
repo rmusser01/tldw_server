@@ -86,6 +86,7 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
 )
 from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
 from tldw_Server_API.app.core.VN_Assets.portability.archive import DEFAULT_MAX_ARCHIVE_SIZE_BYTES
+from tldw_Server_API.app.core.VN_Assets.portability.bindings import destination_cast
 from tldw_Server_API.app.core.VN_Assets.portability.constants import VNPACK_EXTENSION
 from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanupConflict, discard_import_checkpoint
 from tldw_Server_API.app.core.VN_Assets.preflight import (
@@ -1223,8 +1224,8 @@ def start_pack_export(
             return replay
     try:
         try:
-            if service.get_pack(pack_id).cast:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
+            if service.get_pack(pack_id).cast and export_request.include_character_payload:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_character_payload_unsupported")
         except ValueError as exc:
             raise _handle_value_error(exc) from exc
         idempotency_key = _require_idempotency_key(idempotency_key)
@@ -1685,15 +1686,11 @@ def start_pack_import_commit(
     owner_user_id = _current_user_id(current_user)
     resource_id = f"preview:{request.preview_id}"
     idempotency_key = request.idempotency_key or request.request_id
-    payload_hash = canonical_payload_hash(
-        {
-            "preview_id": request.preview_id,
-            "request": request.model_dump(
-                mode="json",
-                exclude={"idempotency_key", "request_id"},
-            ),
-        }
-    )
+    payload = request.model_dump(mode="json", exclude={"idempotency_key", "request_id"})
+    if request.target_guest_character_id is None:
+        # Preserve hashes for v1 receipts issued before two-actor support.
+        payload.pop("target_guest_character_id")
+    payload_hash = canonical_payload_hash({"preview_id": request.preview_id, "request": payload})
     if idempotency_key:
         replay = _claim_or_replay_idempotency(
             service,
@@ -1737,6 +1734,15 @@ def start_pack_import_commit(
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_preview_not_completed")
             idempotency_key = _require_idempotency_key(idempotency_key)
             request_id = request.request_id or idempotency_key
+            try:
+                destination_cast(
+                    service.repo, version=preview.get("schema_version"), mode=request.target_mode,
+                    action=request.character_action, lead=request.target_character_id,
+                    guest=request.target_guest_character_id, target_pack_id=request.target_pack_id,
+                )
+            except ValueError as exc:
+                code = 404 if str(exc) == "target_character_not_found" else 400
+                raise HTTPException(status_code=code, detail=str(exc)) from exc
             journal = service.repo.create_import_journal(
                 owner_user_id=owner_user_id,
                 preview_id=request.preview_id,
@@ -1760,6 +1766,7 @@ def start_pack_import_commit(
             target_mode=request.target_mode,
             character_action=request.character_action,
             target_character_id=request.target_character_id,
+            target_guest_character_id=request.target_guest_character_id,
             target_pack_id=request.target_pack_id,
             conflict_decisions=request.conflict_decisions,
         )

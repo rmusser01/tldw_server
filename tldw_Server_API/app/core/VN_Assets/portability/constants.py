@@ -1,6 +1,7 @@
 """Constants for VN asset pack portability archives."""
 
 VNPACK_SCHEMA_VERSION = "tldw.vnpack.v1"
+VNPACK_CAST_SCHEMA_VERSION = "tldw.vnpack.v2"
 VNPACK_EXTENSION = ".tldw-vnpack"
 MANIFEST_PATH = "manifest.json"
 CHECKSUMS_PATH = "checksums/sha256.json"

@@ -57,9 +57,25 @@ A request with neither member nor slot cannot select a cast sprite. An
 unavailable expression leaves the last pose in place. Restoring a scene uses
 the members recorded in the snapshot.
 
-Version 1 pack archives cannot represent two character bindings. Exporting a
-cast pack or merging a v1 archive into it fails with `vn_cast_requires_v2_archive`.
-Keep these packs in the owner database until archive remapping is supported.
+### Moving a cast to another installation
+
+The export route selects `tldw.vnpack.v2` for two-character packs. Leave `include_character_payload` off. The archive records the lead and guest keys, their source IDs and the slots for each actor. Transfer or create the two character cards separately on the destination. Single-character backups continue to use v1.
+
+In the workbench, preview the backup and enter the destination IDs for the lead and guest. The restore always creates a new pack. For the API, send a request like this to `POST /import/commit` after preview completes.
+
+```json
+{
+  "preview_id": 27,
+  "target_mode": "create_new",
+  "trust_mode": "untrusted_import",
+  "character_action": "link_existing_character",
+  "target_character_id": 501,
+  "target_guest_character_id": 502,
+  "idempotency_key": "restore-pair-27"
+}
+```
+
+The two local cards must exist and be distinct. The server never guesses matches from names or source IDs. Repeat an interrupted request with the same mapping and key. Imported bytes require review under untrusted import. A backup can contain incomplete coverage, so check readiness after restoring. Updating an existing cast pack is unsupported for both archive versions.
 
 ## Idempotency
 
@@ -100,6 +116,7 @@ The preview's `expires_at` timestamp is the deadline for starting a new restore.
 | --- | --- | --- |
 | `GET` | `/starter-matrices` | List built-in matrix templates. |
 | `POST` | `/packs` | Create a pack. |
+| `GET` | `/operations` | Inspect queue health, registered storage and cleanup receipts as an administrator. |
 | `GET` | `/packs` | List the current user's packs. |
 | `GET` | `/packs/{pack_id}` | Get one pack. |
 | `PATCH` | `/packs/{pack_id}` | Update pack metadata. |
@@ -131,7 +148,7 @@ The preview's `expires_at` timestamp is the deadline for starting a new restore.
 | `POST` | `/packs/{pack_id}/items/bulk-review` | Apply one review status to many items. |
 | `POST` | `/packs/{pack_id}/items/upload` | Upload an image for a slot. |
 | `POST` | `/packs/{pack_id}/items/{item_id}/preferred` | Mark one item preferred for its slot. |
-| `GET` | `/packs/{pack_id}/manifest` | Get the validated, approved-only v1 runtime manifest. |
+| `GET` | `/packs/{pack_id}/manifest` | Get the approved-only runtime manifest (v1 or v2). |
 | `GET` | `/packs/{pack_id}/readiness` | Check runtime readiness. |
 | `POST` | `/packs/{pack_id}/prompt-preview` | Preview assembled prompt text and truncation diagnostics. |
 | `POST` | `/packs/{pack_id}/generate` | Enqueue a parent generation batch job. |

@@ -282,6 +282,7 @@ export interface VNPackImportCommitRequest {
     | 'create_placeholder_character'
     | 'fail_import';
   target_character_id?: number | null;
+  target_guest_character_id?: number;
   target_pack_id?: number | null;
   conflict_decisions?: Record<string, unknown>;
   idempotency_key: string;

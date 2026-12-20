@@ -55,7 +55,7 @@ function previewTitle(preview: VNPackImportPreview | null): string {
 }
 
 function updateCandidateForPack(preview: VNPackImportPreview | null, packId?: number): UpdateCandidate | null {
-  if (!preview || !packId) return null;
+  if (!preview || !packId || preview.schema_version === 'tldw.vnpack.v2') return null;
   const proposedPlan = asRecord(preview.proposed_plan);
   const updateExisting = asRecord(proposedPlan.update_existing);
   return (asArray(updateExisting.candidate_packs).find((candidate) => {
@@ -104,6 +104,42 @@ function StatusCheck({ label, status }: {
       </span>
       <Button size="sm" variant="secondary" type="button" onClick={status.check}>Check {label} status</Button>
     </div>
+  );
+}
+
+type CastMapping = { lead: number; guest: number };
+
+function CastImportControls({ disabled, loading, onCommit }: {
+  disabled: boolean;
+  loading: boolean;
+  onCommit: (mapping: CastMapping) => void;
+}) {
+  const [ids, setIds] = useState({ lead: '', guest: '' });
+  const lead = Number(ids.lead);
+  const guest = Number(ids.guest);
+  const valid = Object.values(ids).every((value) => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)));
+  return (
+    <fieldset className="grid gap-3" disabled={disabled}>
+      <legend className="font-medium">Link two existing local characters to a new pack</legend>
+      <p>Enter two different positive whole numbers. The selected pack will stay unchanged.</p>
+      {(['lead', 'guest'] as const).map((role) => (
+        <label key={role} className="grid gap-1">
+          Local {role} character ID
+          <input
+            className="rounded-md border border-border bg-surface px-3 py-2"
+            type="text"
+            inputMode="numeric"
+            value={ids[role]}
+            onChange={(event) => setIds({ ...ids, [role]: event.target.value })}
+          />
+        </label>
+      ))}
+      {valid && lead === guest && <p role="alert">Choose different characters for the lead and guest.</p>}
+      <Button type="button" size="sm" loading={loading} disabled={!valid || lead === guest}
+        onClick={() => onCommit({ lead, guest })}>
+        Commit import
+      </Button>
+    </fieldset>
   );
 }
 
@@ -156,9 +192,11 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
   const stagedArchive = !!previewReceipt?.previewId && previewState !== 'deleted' && !previewStatus.unavailable;
   const canChooseArchive = !importActive && !stagedArchive;
   const canRemoveArchive = !importActive && stagedArchive && !!previewState && isPortabilityTerminal(previewState);
-  const canExport = canAct && (exportUnconfirmed || (!!selectedPack && !selectedPack.cast &&
+  const canExport = canAct && (exportUnconfirmed || (!!selectedPack &&
     (!exportReceipt || (exportJob && isPortabilityTerminal(exportJob.status)) || exportStatus.unavailable)));
-  const canCommit = canAct && !selectedPack?.cast && previewReady && !importReceipt && (!!selectedPack || canImportIncludedCharacter);
+  const castPreview = importPreview?.schema_version === 'tldw.vnpack.v2';
+  const canCommit = canAct && previewReady && !importReceipt &&
+    (castPreview || (!selectedPack?.cast && (!!selectedPack || canImportIncludedCharacter)));
   const canRetryImport = canAct && previewReady && quotaFailure(importJob) && !importJob?.pack_id &&
     importReceipt?.request.target_mode === 'create_new' && importJob?.created_records?.writes_started === false;
   const targetMode = updateCandidate && !updateCandidate.blocked ? 'update_existing' : 'create_new';
@@ -213,7 +251,7 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
     const entry = exportUnconfirmed ? exportReceipt : selectedPack && {
       packId: selectedPack.id,
       request: {
-        include_character_payload: includeCharacterPayload,
+        include_character_payload: !selectedPack.cast && includeCharacterPayload,
         include_world_book_payloads: includeWorldBookPayloads,
         include_full_provenance: includeFullProvenance,
         strict: strictExport,
@@ -249,8 +287,8 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
     });
   };
 
-  const handleCommitImport = () => {
-    if (!importPreview || !canCommit) return;
+  const handleCommitImport = (mapping?: CastMapping) => {
+    if (!importPreview || !canCommit || castPreview !== !!mapping) return;
     if (riskyUpdateDiffs.length > 0 && !confirmRiskyDiffs) {
       setError('Confirm risky update diffs before committing this update.');
       return;
@@ -259,8 +297,9 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
       preview_id: importPreview.preview_id,
       trust_mode: trustMode,
       target_mode: targetMode,
-      character_action: selectedPack ? 'link_existing_character' : 'import_included_character',
-      target_character_id: selectedPack?.primary_character_id ?? null,
+      character_action: mapping || selectedPack ? 'link_existing_character' : 'import_included_character',
+      target_character_id: mapping?.lead ?? selectedPack?.primary_character_id ?? null,
+      ...(mapping && { target_guest_character_id: mapping.guest }),
       target_pack_id: targetMode === 'update_existing' ? selectedPack?.id ?? null : null,
       conflict_decisions: {
         confirm_all_risky_diffs: riskyUpdateDiffs.length > 0 && confirmRiskyDiffs,
@@ -312,7 +351,7 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
             <h3 className="font-medium">Export</h3>
             {selectedPack?.cast && (
               <p className="text-sm text-text-muted">
-                Archive transfers support one character. Select a single-character pack to import or export.
+                Two-character backups omit character payloads. Restore by linking a local lead and guest.
               </p>
             )}
           </div>
@@ -320,7 +359,8 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
           <div className="grid gap-2 text-sm">
             <label className="flex items-center gap-2">
               <input
-                checked={includeCharacterPayload}
+                disabled={!!selectedPack?.cast}
+                checked={!selectedPack?.cast && includeCharacterPayload}
                 className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                 type="checkbox"
                 onChange={(event) => setIncludeCharacterPayload(event.target.checked)}
@@ -440,7 +480,7 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
               ) && (
                 <p className="text-warn">Assets with missing image files will import as hidden items.</p>
               )}
-              {previewReady && !selectedPack && (
+              {previewReady && !castPreview && !selectedPack && (
                 <p className="text-text-muted">
                   {hasCharacterNameConflict && 'A character with this name already exists. '}
                   {canImportIncludedCharacter
@@ -448,7 +488,7 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
                     : 'Select a pack to link its primary character before importing.'}
                 </p>
               )}
-              {requiredChoices.length > 0 && (
+              {!castPreview && requiredChoices.length > 0 && (
                 <div className="rounded-md border border-border bg-surface p-3">
                   <h4 className="font-medium">Character resolution</h4>
                   <div className="mt-2 grid gap-1">
@@ -492,15 +532,22 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
                   <option value="untrusted_import">Untrusted import</option>
                 </select>
               </label>
-              <Button
-                disabled={!canCommit}
-                loading={busy === 'import'}
-                onClick={handleCommitImport}
-                size="sm"
-                type="button"
-              >
-                Commit import
-              </Button>
+              {castPreview && previewReady ? (
+                importReceipt ? (
+                  <p>Local lead ID {importReceipt.request.target_character_id}, guest ID {importReceipt.request.target_guest_character_id}</p>
+                ) : (
+                  <CastImportControls
+                    key={JSON.stringify([recovery.authority?.server, recovery.authority?.principal, importPreview.preview_id])}
+                    disabled={!canCommit}
+                    loading={busy === 'import'}
+                    onCommit={handleCommitImport}
+                  />
+                )
+              ) : (
+                <Button disabled={!canCommit} loading={busy === 'import'} onClick={() => handleCommitImport()} size="sm" type="button">
+                  Commit import
+                </Button>
+              )}
             </div>
           )}
           {importUnconfirmed && importReceipt && (

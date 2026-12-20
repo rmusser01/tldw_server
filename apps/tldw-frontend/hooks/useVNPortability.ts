@@ -14,7 +14,7 @@ export function vnPortabilityRequestConfig(scope: VNCommandScope): ApiRequestCon
   return { baseURL: scope.server, headers: { 'X-TLDW-Expected-User-ID': scope.principal } };
 }
 
-const savedId = z.number().int().positive();
+const savedId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const jobId = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/);
 const idempotencyKey = z.string().regex(/^[a-zA-Z0-9._~-]{1,160}$/);
 const receiptsSchema = z.strictObject({
@@ -38,10 +38,15 @@ const receiptsSchema = z.strictObject({
       target_mode: z.enum(['create_new', 'update_existing']),
       character_action: z.enum(['link_existing_character', 'import_included_character']),
       target_character_id: savedId.nullable(),
+      target_guest_character_id: savedId.optional(),
       target_pack_id: savedId.nullable(),
       conflict_decisions: z.strictObject({ confirm_all_risky_diffs: z.boolean() }),
       idempotency_key: idempotencyKey,
-    }),
+    }).refine((request) => request.target_guest_character_id === undefined || (
+      request.target_character_id !== null && request.target_character_id !== request.target_guest_character_id &&
+      request.target_mode === 'create_new' && request.target_pack_id === null &&
+      request.character_action === 'link_existing_character'
+    )),
     jobId: jobId.optional(),
   }).optional(),
 });

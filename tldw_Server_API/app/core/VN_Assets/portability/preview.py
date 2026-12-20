@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.archive import (
     normalize_member_name,
     validate_archive_members,
 )
+from tldw_Server_API.app.core.VN_Assets.portability.cast import validate_archive_cast
 from tldw_Server_API.app.core.VN_Assets.portability.conflicts import (
     build_update_existing_plan,
     detect_conflicts,
@@ -22,6 +23,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.constants import (
     ASSET_BYTES_STATUS_PRESENT,
     CHECKSUMS_PATH,
     MANIFEST_PATH,
+    VNPACK_CAST_SCHEMA_VERSION,
     VNPACK_SCHEMA_VERSION,
 )
 from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import (
@@ -54,7 +56,7 @@ class VNPackImportPreviewer:
             members = _archive_members_by_normalized_name(archive)
             manifest = _read_required_json(archive, members, MANIFEST_PATH)
             _require_mapping(manifest, MANIFEST_PATH)
-            if manifest.get("schema_version") != VNPACK_SCHEMA_VERSION:
+            if manifest.get("schema_version") not in (VNPACK_SCHEMA_VERSION, VNPACK_CAST_SCHEMA_VERSION):
                 raise ValueError("unsupported_vnpack_schema")
 
             checksums = _read_required_json(archive, members, CHECKSUMS_PATH)
@@ -70,6 +72,9 @@ class VNPackImportPreviewer:
             pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
             slots = _section_list(slots_payload, key="slots", path="metadata/slots.json")
             items = _section_list(items_payload, key="items", path="metadata/items.json")
+            cast = validate_archive_cast(manifest, pack, slots)
+            if cast and "metadata/character.json" in members:
+                raise ValueError("vn_cast_character_payload_unsupported")
             character = (
                 _section_record(character_payload, key="character", path="metadata/character.json")
                 if character_payload is not None
@@ -89,7 +94,9 @@ class VNPackImportPreviewer:
             asset_summary=asset_summary,
             character=character,
         )
-        validation_warnings = _validation_warnings(items)
+        conflict_slots: list[Mapping[str, Any]] = list(slots)
+        conflict_items: list[Mapping[str, Any]] = list(items)
+        validation_warnings = _validation_warnings(conflict_items)
         required_choices = _required_choices(manifest=manifest, pack=pack, character=character)
         preview_fingerprint = _preview_fingerprint(
             manifest=manifest,
@@ -104,18 +111,24 @@ class VNPackImportPreviewer:
             owner_user_id=int(owner_user_id),
             manifest=manifest,
             pack=pack,
-            slots=slots,
-            items=items,
+            slots=conflict_slots,
+            items=conflict_items,
             character=character,
         )
-        update_existing_plan = build_update_existing_plan(
-            repo=self.repo,
-            owner_user_id=int(owner_user_id),
-            manifest=manifest,
-            pack=pack,
-            slots=slots,
-            items=items,
-        )
+        if cast:
+            update_existing_plan = {"allowed": False, "candidate_packs": []}
+            for conflict in conflicts:
+                if "update_existing" in conflict.get("allowed_actions", []):
+                    conflict["allowed_actions"].remove("update_existing")
+        else:
+            update_existing_plan = build_update_existing_plan(
+                repo=self.repo,
+                owner_user_id=int(owner_user_id),
+                manifest=manifest,
+                pack=pack,
+                slots=conflict_slots,
+                items=conflict_items,
+            )
         proposed_plan = {
             "target_mode": "create_new",
             "trust_modes": ["trusted_restore", "untrusted_import"],
@@ -142,7 +155,7 @@ class VNPackImportPreviewer:
             "status": "completed",
             "archive_sha256": archive_sha256,
             "canonical_payload_fingerprint": preview_fingerprint,
-            "schema_version": VNPACK_SCHEMA_VERSION,
+            "schema_version": manifest["schema_version"],
             "bundle_summary": bundle_summary,
             "validation_warnings": validation_warnings,
             "conflicts": conflicts,
@@ -328,6 +341,19 @@ def _required_choices(
     pack: Mapping[str, Any],
     character: Mapping[str, Any] | None,
 ) -> list[dict[str, Any]]:
+    if "cast" in pack:
+        return [
+            {
+                "choice_id": choice,
+                "resource": "character",
+                "member_key": member,
+                "source_character_id": pack["cast"][member],
+                "allowed_actions": ["link_existing_character", "fail_import"],
+                "default_action": "link_existing_character",
+                "required": True,
+            }
+            for member, choice in (("lead", "primary_character"), ("guest", "guest_character"))
+        ]
     if character is not None:
         return [
             {

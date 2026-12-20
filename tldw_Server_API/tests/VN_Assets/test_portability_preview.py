@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import zipfile
 from collections.abc import Generator
 from pathlib import Path
@@ -600,3 +599,30 @@ async def test_update_existing_identity_rules(
         and diff["severity"] == "blocking"
         for diff in diffs
     )
+
+
+@pytest.mark.asyncio
+async def test_preview_rejects_cast_format_and_membership_mismatches(tmp_path: Path) -> None:
+    """Never downgrade a cast or accept an unsafe neutral fallback."""
+    pack = _base_pack()
+    pack["pack"]["cast"] = {"lead": 99, "guest": 100}
+    slots = _base_slots()
+    neutral = {"member_key": "lead", "emotion": "neutral", "pose": "standing"}
+    slots["slots"][0].update(slot_key="sprite.lead.neutral", labels=neutral)
+    happy = {**slots["slots"][0], "slot_key": "smile", "labels": {**neutral, "emotion": "happy"}}
+    alias = {**happy, "slot_key": "second-smile", "source_slot_id": 301}
+    v2 = {"schema_version": "tldw.vnpack.v2"}
+    for change, error in [
+        ({"manifest_overrides": {}}, "invalid_pack_cast"),
+        ({"pack": _base_pack()}, "invalid_pack_cast"),
+        ({"slots": {"slots": [happy, alias]}}, "duplicate_cast_sprite"),
+        ({"character": {"character": {"name": "Guest"}}}, "vn_cast_character_payload_unsupported"),
+        ({"slots": _base_slots()}, "invalid_cast_member"),
+        ({"slots": {"slots": [{**slots["slots"][0], "required_for_runtime": False}]}}, "invalid_cast_neutral_slot"),
+        ({"slots": {"slots": [{**slots["slots"][0], "labels": {**neutral, "member_key": "guest"}}]}},
+         "invalid_cast_neutral_slot"),
+    ]:
+        kwargs = {"manifest_overrides": v2, "pack": pack, "slots": slots, "items": {"items": []}, **change}
+        path = _write_vnpack(tmp_path / "invalid.tldw-vnpack", **kwargs)
+        with pytest.raises(ValueError, match=error):
+            await VNPackImportPreviewer().create_preview(archive_path=path, owner_user_id=42)
