@@ -34,6 +34,7 @@ from typing import Any, Optional
 import yaml
 from loguru import logger
 
+from tldw_Server_API.app.core.skill_bundle_format import is_skill_bundle_file
 from tldw_Server_API.app.core.Skills.exceptions import SkillParseError
 
 
@@ -55,6 +56,8 @@ class SkillFrontmatter:
         # Normalize keys: replace hyphens with underscores
         normalized = {}
         for key, value in data.items():
+            if not isinstance(key, str):
+                raise SkillParseError("Frontmatter keys must be strings")
             norm_key = key.replace("-", "_")
             normalized[norm_key] = value
 
@@ -183,7 +186,7 @@ class SkillParser:
             raise FileNotFoundError(f"SKILL.md not found in {skill_dir}")
 
         try:
-            content = skill_file.read_text(encoding="utf-8")
+            content = skill_file.read_bytes().decode("utf-8")
         except Exception as e:
             raise SkillParseError(f"Failed to read SKILL.md: {e}", detail=str(e)) from e
 
@@ -193,13 +196,16 @@ class SkillParser:
         # Load supporting files
         supporting_files: dict[str, str] = {}
         for f in skill_dir.iterdir():
-            if f.is_file() and f.name != "SKILL.md":
-                # Only include text files
-                if f.suffix.lower() in (".md", ".txt", ".json", ".yaml", ".yml", ".py", ".sh"):
-                    try:
-                        supporting_files[f.name] = f.read_text(encoding="utf-8")
-                    except Exception as e:
-                        logger.warning(f"Failed to read supporting file {f}: {e}")
+            if f.name == "SKILL.md" or not is_skill_bundle_file(f.name) or not f.is_file():
+                continue
+            if f.is_symlink():
+                raise SkillParseError("Symlinked skill paths are not allowed")
+            try:
+                supporting_files[f.name] = f.read_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise SkillParseError("Skill files must be UTF-8 encoded text") from exc
+            except OSError as exc:
+                raise SkillParseError(f"Failed to read supporting file: {f.name}") from exc
 
         parsed.supporting_files = supporting_files
         return parsed
@@ -247,7 +253,9 @@ class SkillParser:
             raise SkillParseError(f"Invalid YAML frontmatter: {e}", detail=str(e)) from e
         if not isinstance(parsed_yaml, dict):
             raise SkillParseError("YAML frontmatter must be a mapping")
-        if parsed_yaml.get("name") == name:
+        # A missing name already inherits the directory or filename. Adding
+        # it could turn a valid maximum-length export into an invalid import.
+        if "name" not in parsed_yaml or parsed_yaml.get("name") == name:
             return content
 
         parsed_yaml["name"] = name

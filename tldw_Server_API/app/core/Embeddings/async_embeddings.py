@@ -915,7 +915,7 @@ class AsyncEmbeddingService:
         """Initialize async embedding service"""
         self.config = config or get_config()
         self.pool_manager = get_pool_manager()
-        self.cache = get_multi_tier_cache()
+        self.cache = get_multi_tier_cache(getattr(self.config, "cache", None))
         self.batcher = get_batcher()
         self.recovery_manager = get_recovery_manager()
         self.metrics = get_metrics()
@@ -1031,7 +1031,7 @@ class AsyncEmbeddingService:
             credentials_resolved is True
             or runtime_boundary_requested
         )
-        cache_enabled = use_cache and not explicit_credentials
+        cache = self.cache if use_cache and not explicit_credentials else None
         effective_base_url = base_url_override if explicit_credentials else None
         if (
             not explicit_credentials
@@ -1069,8 +1069,8 @@ class AsyncEmbeddingService:
             cache_key = f"{cache_key}:{hashlib.sha256(effective_base_url.encode('utf-8')).hexdigest()}"
 
         # Check cache
-        if cache_enabled:
-            cached_embedding = await self.cache.get_async(cache_key)
+        if cache is not None:
+            cached_embedding = await cache.get_async(cache_key)
             if cached_embedding is not None:
                 self.metrics.log_cache_hit(model)
                 return cached_embedding
@@ -1132,7 +1132,7 @@ class AsyncEmbeddingService:
             await on_provider_success()
 
         # Cache the result
-        if cache_enabled:
+        if cache is not None:
             cache_key = f"{actual_provider}:{actual_model}:{text_hash}"
             actual_base_url = effective_base_url if explicit_credentials else None
             actual_provider_config = self._get_provider_config(actual_provider)
@@ -1144,7 +1144,7 @@ class AsyncEmbeddingService:
                 actual_base_url = actual_provider_config.api_url
             if actual_base_url:
                 cache_key = f"{cache_key}:{hashlib.sha256(actual_base_url.encode('utf-8')).hexdigest()}"
-            await self.cache.set_async(cache_key, embedding)
+            await cache.set_async(cache_key, embedding)
 
         return embedding
 
@@ -1178,6 +1178,7 @@ class AsyncEmbeddingService:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         _provider_call_credentials: object | None = None,
         _require_provider_call_credentials: bool = False,
+        use_cache: bool = True,
     ) -> list[list[float]]:
         """
         Create embeddings for multiple texts.
@@ -1188,6 +1189,7 @@ class AsyncEmbeddingService:
             provider: Provider to use
             user_id: User identifier
             parallel: Whether to process in parallel
+            use_cache: Allow cache lookup and write when enabled in service settings.
             on_provider_success: Zero-argument callback awaited once per direct
                 primary-provider success; skipped on cache hit, failure, or fallback.
 
@@ -1230,7 +1232,7 @@ class AsyncEmbeddingService:
                 raise EmbeddingCredentialError(effective_provider)
 
             effective_model = model or self.config.default_model
-            cache_enabled = self.cache is not None and not explicit_credentials
+            cache = self.cache if use_cache and not explicit_credentials else None
             effective_base_url = base_url_override if explicit_credentials else None
             if (
                 not explicit_credentials
@@ -1253,9 +1255,9 @@ class AsyncEmbeddingService:
                 text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 cache_key = f"{effective_provider}:{effective_model}:{text_hash}{base_url_suffix}"
                 hit = None
-                if cache_enabled:
+                if cache is not None:
                     try:
-                        hit = await self.cache.get_async(cache_key)
+                        hit = await cache.get_async(cache_key)
                     except Exception:  # nosec B110 -- cache is advisory; degrade to miss
                         hit = None  # noqa: BLE001
                 if hit is not None:
@@ -1302,10 +1304,10 @@ class AsyncEmbeddingService:
                 vectors = _validate_runtime_embedding_batch(
                     raw_vectors, expected=len(misses), provider=effective_provider
                 )
-            if cache_enabled and misses:
+            if cache is not None and misses:
                 for (_idx, _text, cache_key), vector in zip(misses, vectors):
                     try:
-                        await self.cache.set_async(cache_key, vector)
+                        await cache.set_async(cache_key, vector)
                     except Exception:  # nosec B110 -- cache fill is best-effort
                         pass  # noqa: BLE001
             combined = dict(cached)
@@ -1319,6 +1321,7 @@ class AsyncEmbeddingService:
                     model,
                     provider,
                     user_id,
+                    use_cache=use_cache,
                     api_key_override=api_key_override,
                     base_url_override=base_url_override,
                     credentials_resolved=credentials_resolved,
@@ -1338,6 +1341,7 @@ class AsyncEmbeddingService:
                     model,
                     provider,
                     user_id,
+                    use_cache=use_cache,
                     api_key_override=api_key_override,
                     base_url_override=base_url_override,
                     credentials_resolved=credentials_resolved,

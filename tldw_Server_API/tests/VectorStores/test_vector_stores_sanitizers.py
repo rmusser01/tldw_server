@@ -189,7 +189,7 @@ async def test_update_vector_store_sanitizes_meta_name_persistence_fallback_log(
     monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.auth_deps.resolve_user_id_for_request", lambda *_args, **_kwargs: "1")
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.init_meta_db", lambda _uid: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.find_store_by_name", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.list_stores", _sensitive_error)
+    monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.vector_store_meta_db.get_store_by_id", _sensitive_error)
 
     result = await vector_ep.update_vector_store(
         store_id="vs_existing",

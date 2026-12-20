@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import typing
@@ -14,10 +13,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncConflictNotFoundError,
     SyncDatasetNotFoundError,
@@ -118,19 +115,16 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_task_readiness import (
     parse_notes_task_readiness_record,
 )
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 from .backends.base import (
     BackendType,
     DatabaseBackend,
-    DatabaseConfig,
     QueryResult,
     TransientContentionError,
 )
 from .backends.base import DatabaseError as BackendDatabaseError
-from .backends.factory import DatabaseBackendFactory
+from .sync_storage_target import SYNC_DB_FILENAME, SyncStorageTarget, sync_storage_target_for_user
 
-SYNC_DB_FILENAME = "Sync_v2.db"
 SYNC_APPLY_STATUSES: set[str] = {
     "pending",
     "applied",
@@ -1583,24 +1577,7 @@ def _bool_from_storage(value: Any) -> bool:
     return bool(value)
 
 
-def _sqlite_path_from_url(database_url: str, default_path: Path) -> Path | str:
-    parsed = urlparse(database_url)
-    raw_path = parsed.path or ""
-    if raw_path in {"/:memory:", ":memory:"}:
-        return ":memory:"
-    if raw_path.startswith("/./"):
-        raw_path = raw_path[1:]
-    if raw_path.startswith("/") and raw_path != "/:memory:":
-        return Path(raw_path)
-    resolved = safe_join(
-        str(default_path.parent),
-        raw_path or default_path.name,
-        error_factory=lambda _exc: SyncStoreError("Sync v2 SQLite URL path escapes default directory"),
-    )
-    return Path(resolved)
-
-
-def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
+def _reject_shared_sync_store_in_multi_user_mode() -> None:
     """Refuse a sync store that every account would share.
 
     Sync v2 isolates accounts by storage location: each user gets their own
@@ -1632,17 +1609,12 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
         return
     raise SyncStoreConfigurationError(
         "Sync v2 is configured with a shared store "
-        f"({target!r}) while running in multi-user mode. Sync isolates accounts "
+        "while running in multi-user mode. Sync isolates accounts "
         "by storage location and its core tables carry no owner column, so a "
         "shared store would commingle every account's synced content with no "
         "way to separate it. Unset SYNC_V2_DATABASE_URL and SYNC_V2_SQLITE_PATH "
         "to use the per-user database directory."
     )
-
-
-def _default_sync_db_path(user_id: int | str | None) -> Path:
-    user_dir = DatabasePaths.get_user_base_directory(user_id)
-    return user_dir / SYNC_DB_FILENAME
 
 
 def _first(result: QueryResult) -> dict[str, Any] | None:
@@ -2526,68 +2498,17 @@ class SyncDatabase:
         sqlite_path: str | Path | None = None,
         user_id: int | str | None = None,
         initialize: bool = True,
+        storage_target: SyncStorageTarget | None = None,
     ) -> None:
         if backend is not None:
             self.backend = backend
         else:
-            self.backend = DatabaseBackendFactory.create_backend(
-                self._build_config(sqlite_path=sqlite_path, user_id=user_id)
-            )
+            target = storage_target or sync_storage_target_for_user(user_id, sqlite_path)
+            if user_id is not None and target.configured:
+                _reject_shared_sync_store_in_multi_user_mode()
+            self.backend = target.open_backend()
         if initialize:
             self.ensure_schema()
-
-    @staticmethod
-    def _build_config(
-        *,
-        sqlite_path: str | Path | None,
-        user_id: int | str | None,
-        existing_default_path: Path | None = None,
-    ) -> DatabaseConfig:
-        custom_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
-        custom_path = sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
-
-        if user_id is not None and (custom_url or custom_path):
-            _reject_shared_sync_store_in_multi_user_mode(custom_url or str(custom_path))
-
-        # Only after the refusal: resolving the per-user path creates the user's directory.
-        default_path = existing_default_path if existing_default_path is not None else _default_sync_db_path(user_id)
-
-        if custom_url:
-            parsed = urlparse(custom_url)
-            scheme = (parsed.scheme or "").lower().split("+", 1)[0]
-            if scheme in {"postgres", "postgresql"}:
-                return DatabaseConfig(
-                    backend_type=BackendType.POSTGRESQL,
-                    connection_string=custom_url,
-                    pg_host=parsed.hostname or "localhost",
-                    pg_port=int(parsed.port or 5432),
-                    pg_database=(parsed.path or "/").lstrip("/") or None,
-                    pg_user=parsed.username or None,
-                    pg_password=parsed.password or None,
-                )
-            if scheme in {"sqlite", "file", ""}:
-                sqlite_target = _sqlite_path_from_url(custom_url, default_path)
-                return DatabaseConfig(
-                    backend_type=BackendType.SQLITE,
-                    sqlite_path=str(sqlite_target),
-                )
-            raise SyncStoreError(
-                f"Unsupported SYNC_V2_DATABASE_URL scheme for Sync v2: {scheme}"
-            )
-
-        if custom_path:
-            return DatabaseConfig(
-                backend_type=BackendType.SQLITE,
-                sqlite_path=str(custom_path),
-            )
-
-        # lgtm[py/path-injection] default_path is built under the normalized per-user database root.
-        if existing_default_path is None:
-            default_path.parent.mkdir(parents=True, exist_ok=True)
-        return DatabaseConfig(
-            backend_type=BackendType.SQLITE,
-            sqlite_path=str(default_path),
-        )
 
     @property
     def backend_type(self) -> BackendType | None:
@@ -13217,16 +13138,29 @@ class SyncDatabase:
             return None
         return _blob_chunk_from_row(row)
 
-    def record_blob_chunk(self, chunk: SyncBlobChunkCreate) -> SyncBlobChunk:
-        """Record one uploaded blob chunk idempotently."""
-
-        now = utcnow_iso()
+    def record_blob_chunk(
+        self,
+        chunk: SyncBlobChunkCreate,
+        *,
+        publish: Callable[[bool], None] | None = None,
+    ) -> SyncBlobChunk:
+        """Publish under the session lock, telling the publisher whether the receipt is new."""
         with self.backend.transaction() as conn:
-            session = self._require_blob_upload_session(
-                chunk.upload_id,
-                dataset_id=chunk.dataset_id,
-                connection=conn,
+            # SQLite begins an immediate transaction. On PostgreSQL serialize only
+            # this upload, including cancellation and completion of the same session.
+            session_sql = "SELECT * FROM sync_blob_upload_sessions WHERE upload_id = ? AND dataset_id = ?"
+            if self.backend_type == BackendType.POSTGRESQL:
+                session_sql += " FOR UPDATE"
+            session = _first(
+                self.execute(
+                    session_sql,
+                    (chunk.upload_id, chunk.dataset_id),
+                    connection=conn,
+                )
             )
+            if session is None:
+                raise SyncStoreError(f"Sync blob upload session not found: {chunk.upload_id}")
+            now = utcnow_iso()
             if session["status"] not in {"created", "uploading"}:
                 raise SyncStoreError("Sync blob upload session is not accepting chunks")
             if blob_upload_session_is_expired(session["expires_at"], now=now):
@@ -13255,6 +13189,8 @@ class SyncDatabase:
                     raise SyncIdempotencyConflictError(
                         "Sync blob chunk was reused with different content"
                     )
+                if publish is not None:
+                    publish(False)
                 return _blob_chunk_from_row(existing)
             self.execute(
                 """
@@ -13298,6 +13234,8 @@ class SyncDatabase:
             )
             if row is None:
                 raise SyncStoreError("Sync blob chunk insert did not produce a retrievable record")
+            if publish is not None:
+                publish(True)
             return _blob_chunk_from_row(row)
 
     def require_blob_upload_completion_allowed(
