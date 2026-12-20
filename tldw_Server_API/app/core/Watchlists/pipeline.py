@@ -824,8 +824,12 @@ async def run_watchlist_job(
         completed: dict[int, dict[str, Any]] = {}
 
         async def _article(url: str) -> dict[str, Any] | None:
-            article: dict[str, Any] | None = await controls.fetch(url, lambda: _maybe_await(fetch_site_article(url)))
-            return article
+            try:
+                article: dict[str, Any] | None = await controls.fetch(url, lambda: _maybe_await(fetch_site_article(url)))
+                return article
+            except (NetworkError, ConnectionError, TimeoutError) as exc:
+                logger.warning(f"watchlists.article_fetch_exhausted url={url}: {exc}")
+                return None
 
         async def _process_source(src: SourceRow) -> None:
             nonlocal _debug_count, history_pages_total, history_any_stop, history_used

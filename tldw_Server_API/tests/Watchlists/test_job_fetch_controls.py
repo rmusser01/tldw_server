@@ -216,3 +216,37 @@ async def test_task_cancellation_drains_concurrent_workers(setup_job, monkeypatc
     assert not active
     runs, _ = db.list_runs_for_job(job.id, limit=1, offset=0)
     assert runs[0].status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_exhausted_article_retries_do_not_abort_remaining_rss_items(setup_job, monkeypatch):
+    feed_url = "https://feed.test/rss"
+    bad_item = "https://feed.test/items/1"
+    good_item = "https://feed.test/items/2"
+    db, job, sources = setup_job([feed_url], policy={"retries": 1, "backoff_seconds": 0})
+    rss_xml = (
+        "<rss><channel><title>Feed</title>"
+        f"<item><title>First</title><link>{bad_item}</link></item>"
+        f"<item><title>Second</title><link>{good_item}</link></item>"
+        "</channel></rss>"
+    )
+    article_calls: list[str] = []
+
+    async def fetch(*, url, **kwargs):
+        return httpx.Response(200, text=rss_xml)
+
+    async def article(url):
+        article_calls.append(url)
+        if url == bad_item:
+            raise TimeoutError("timed out")
+        return {"title": "Second", "url": url, "content": "Healthy item body"}
+
+    monkeypatch.setattr(http_client, "afetch", fetch)
+    monkeypatch.setattr(pipeline, "fetch_site_article", article)
+    result = await pipeline.run_watchlist_job(581, job.id)
+    assert article_calls.count(bad_item) == 2
+    assert article_calls.count(good_item) == 1
+    assert result["source_statuses"][0]["status"] == "partial:extraction"
+    assert result["source_statuses"][0]["items_found"] == 2
+    assert result["source_statuses"][0]["items_ingested"] == 1
+    assert db.get_source(sources[0].id).consec_errors == 0
