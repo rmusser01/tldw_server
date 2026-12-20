@@ -1419,8 +1419,42 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
     assert checkout_count == 42  # nosec B101
 
 
-def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
+@pytest.mark.parametrize("mutation", [
+    "missing-title", "duplicate-title", "quoted-duplicate", "different-title",
+    "workflow-run", "job-base", "job-dev", "job-non-dev", "job-sha", "job-number",
+])
+def test_release_title_does_not_authorize_other_pr_context_reads(mutation: str) -> None:
     workflows = _load_ordinary_workflows()
+    name = "required-checks.yml"
+    data, text = workflows[name]
+    title = f'run-name: "{data["run-name"]}"'
+    assert text.splitlines().count(title) == 1
+    if mutation == "missing-title":
+        text = text.replace(title, "")
+    elif mutation == "duplicate-title":
+        text += "\n" + title + "\n"
+    elif mutation == "quoted-duplicate":
+        text = '"run-name": ignored\n' + text
+    elif mutation == "different-title":
+        text = text.replace(title, title.replace("github.event.pull_request.base.sha", "github.sha"))
+    elif mutation == "workflow-run":
+        text = text.replace("on:\n", "on:\n  workflow_run: {}\n", 1)
+    else:
+        field = {
+            "job-base": "github.base_ref",
+            "job-dev": "github.base_ref == 'dev'",
+            "job-non-dev": NON_DEV_PR,
+            "job-sha": "github.event.pull_request.base.sha",
+            "job-number": "github.event.pull_request.number",
+        }[mutation]
+        text = text.replace("  detect:\n", "  detect:\n    env:\n      EXTRA: ${{ " + field + " }}\n", 1)
+    assert text != workflows[name][1]
+    workflows[name] = (yaml.safe_load(text), text)
+    with pytest.raises(AssertionError):
+        _assert_pr_context_references(workflows)
+
+
+def _assert_pr_context_references(workflows: dict[str, tuple[dict[str, Any], str]]) -> None:
     # The group is scoped by event name as well as by pull request. Without that scope a
     # pull_request run and the workflow_run run that follows it resolve the suffix to the
     # same PR number, share one group, and cancel-in-progress kills the pull_request run
@@ -1433,7 +1467,28 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         "${{ github.event.workflow_run.pull_requests[0].number || "
         "github.event.pull_request.number || github.ref || github.run_id }}"
     )
+    assert "required-checks.yml" in workflows
+    workflow_logic = []
     for name, (data, text) in workflows.items():
+        if name == "required-checks.yml":
+            # ADR-335 pins the reviewed PR and base SHA in the display title, even after
+            # GitHub drops the branch. Account for exactly that metadata separately.
+            evidence = (
+                "Required checks for ${{ github.base_ref }} PR #${{ github.event.pull_request.number }} "
+                "at ${{ github.event.pull_request.base.sha }}"
+            )
+            assert _trigger(data) == {"pull_request": {"branches": ["main", "dev"]}}
+            assert data.get("run-name") == evidence
+            # safe_load keeps the last duplicate, including differently quoted keys.
+            document = yaml.compose(text)
+            assert isinstance(document, yaml.MappingNode)
+            assert sum(key.value == "run-name" for key, _ in document.value) == 1
+            lines = text.splitlines(keepends=True)
+            title = f'run-name: "{evidence}"\n'
+            assert lines.count(title) == 1
+            lines.remove(title)
+            text = "".join(lines)
+        workflow_logic.append(text)
         if name == "actionlint.yml":
             assert "concurrency" not in data
         else:
@@ -1458,15 +1513,20 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         assert "github.head_ref" not in text
         # The base ref can select the dev lane using an exact comparison. The orchestrator hands it
         # to its plan, which makes the same exact comparison (TASK-15788).
-        branch_neutral = text.replace("github.base_ref == 'dev'", "").replace(NON_DEV_PR, "")
         if name == "required-checks.yml":
-            branch_neutral = branch_neutral.replace("BASE_REF: ${{ github.base_ref }}", "", 1)
+            steps = data["jobs"]["detect"]["steps"]
+            quickstart = "steps.license.outputs.license_passed == 'true' && github.base_ref == 'dev'"
+            assert [s.get("if") for s in steps if s.get("run") == "make -n quickstart-install"] == [quickstart]
+            assert [s["env"]["BASE_REF"] for s in steps if s.get("id") == "plan"] == ["${{ github.base_ref }}"]
+            branch_neutral = text.replace(quickstart, "", 1).replace("BASE_REF: ${{ github.base_ref }}", "", 1)
+        else:
+            branch_neutral = text.replace("github.base_ref == 'dev'", "").replace(NON_DEV_PR, "")
         assert "github.base_ref" not in branch_neutral
         assert "GITHUB_HEAD_REF" not in text
         assert "GITHUB_BASE_REF" not in text
         assert "github.event.workflow_run.head_sha" not in text
 
-    combined_text = "\n".join(text for _, text in workflows.values())
+    combined_text = "\n".join(workflow_logic)
     # Since TASK-15788 the former gate workflows are lanes of required-checks.yml and no longer
     # pull_request workflows themselves, so they leave these counts; the orchestrator joins them.
     assert combined_text.count("github.event.workflow_run.pull_requests[0].number") == 21  # nosec B101
@@ -1477,6 +1537,10 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
     assert combined_text.count("github.event.pull_request.base.sha") == 0
     assert combined_text.count("needs.admission.outputs.base_sha") == 1
 
+
+def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
+    workflows = _load_ordinary_workflows()
+    _assert_pr_context_references(workflows)
     for name, output_names in CHANGE_CLASSIFIER_OUTPUTS.items():
         changes_job = workflows[name][0]["jobs"]["changes"]
         outputs = dict(changes_job["outputs"])
