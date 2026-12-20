@@ -289,3 +289,24 @@ async def test_fallback_stops_scheduling_pieces_after_timeout(remote, deps, monk
         assert len(calls) <= 1
     finally:
         release.set()
+
+
+async def test_missing_requested_probe_budget_starts_after_provider_inventory(monkeypatch, deps):
+    monkeypatch.setattr(writing, "_SUPPORT_TIMEOUT_SECONDS", 0.05, raising=False)
+    probed: list[tuple[str, str]] = []
+
+    async def slow_inventory(**_kwargs):
+        await asyncio.sleep(0.08)
+        return {"providers": [{"name": "llama", "models": ["listed"], "tokenizers": {}}]}
+
+    def resolve(provider, model):
+        probed.append((provider, model))
+        return object(), "native", "provider-native", "remote", True, "exact", False
+
+    monkeypatch.setattr(writing, "get_configured_providers_async", slow_inventory)
+    monkeypatch.setattr(writing, "_resolve_tokenizer_details", resolve)
+    response = await writing.get_writing_capabilities(
+        provider="llama", model="missing-model", include_providers=True, **deps
+    )
+    assert probed == [("llama", "missing-model")]
+    assert response.requested.tokenizer_available is True

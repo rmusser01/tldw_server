@@ -956,7 +956,14 @@ async def get_writing_capabilities(
         ),
     )
 
-    deadline = asyncio.get_running_loop().time() + _SUPPORT_TIMEOUT_SECONDS
+    deadline: float | None = None
+
+    def _probe_deadline() -> float:
+        nonlocal deadline
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + _SUPPORT_TIMEOUT_SECONDS
+        return deadline
+
     requested_support = None
     provider_key = _normalize_provider_for_tokenizer((provider or "").strip())
     model_name_requested = (model or "").strip()
@@ -982,7 +989,7 @@ async def get_writing_capabilities(
             if "tokenizers" not in provider_info and "models_info" not in provider_info:
                 # Older provider listings only have raw model names.
                 for key in models:
-                    tokenizers[key] = await _bounded_tokenizer_support(name, key, deadline)
+                    tokenizers[key] = await _bounded_tokenizer_support(name, key, _probe_deadline())
             if _normalize_provider_for_tokenizer(name) == provider_key:
                 requested_support = tokenizers.get(model_name_requested)
             model_extra_body_compat = {
@@ -1010,7 +1017,9 @@ async def get_writing_capabilities(
         support = WritingTokenizerSupport(available=False, strict_mode_effective=_strict_token_counting_enabled())
         extra_body_compat = None
         if provider_name and model_name:
-            support = requested_support or await _bounded_tokenizer_support(provider_name, model_name, deadline)
+            support = requested_support or await _bounded_tokenizer_support(
+                provider_name, model_name, _probe_deadline()
+            )
             extra_body_compat = _safe_model_extra_body_compat(provider_name, model_name, runtime_ctx)
         elif provider_name:
             extra_body_compat = _safe_provider_extra_body_compat(provider_name, runtime_ctx)
