@@ -6,6 +6,10 @@ from typing import NoReturn
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo as _org_provider_secrets_repo
+import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     _authnz_busy_http_exception,
     get_auth_principal,
@@ -51,10 +55,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     build_secret_payload,
     key_hint_for_api_key,
 )
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.repos.org_provider_secrets_repo as _org_provider_secrets_repo
-import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 
 router = APIRouter(prefix="", tags=["org-team-keys"])
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
@@ -181,29 +181,6 @@ async def _require_team_manager(principal: AuthPrincipal, team_id: int) -> None:
 def _require_byok_enabled() -> None:
     if not is_byok_enabled():
         raise HTTPException(status_code=403, detail="BYOK is disabled in this deployment")
-
-
-async def _touch_shared_last_used_if_match(
-    repo: AuthnzOrgProviderSecretsRepo,
-    *,
-    scope_type: str,
-    scope_id: int,
-    provider: str,
-    api_key: str,
-) -> None:
-    row = await repo.fetch_secret(scope_type, scope_id, provider)
-    if not row:
-        return
-    encrypted_blob = row.get("encrypted_blob")
-    if not encrypted_blob:
-        return
-    try:
-        payload = _user_provider_secrets.decrypt_byok_payload(_user_provider_secrets.loads_envelope(encrypted_blob))
-    except Exception:
-        return
-    if payload.get("api_key") != api_key:
-        return
-    await repo.touch_last_used(scope_type, scope_id, provider, datetime.now(timezone.utc))
 
 
 @router.post(
@@ -443,12 +420,9 @@ async def test_org_shared_key(
         )
 
     try:
-        await _touch_shared_last_used_if_match(
-            repo,
-            scope_type="org",
-            scope_id=org_id,
-            provider=provider_norm,
-            api_key=api_key,
+        await repo.touch_last_used(
+            "org", org_id, str(row.get("provider") or provider_norm),
+            datetime.now(timezone.utc), encrypted_blob,
         )
     except _BUSY_ERRORS as exc:
         raise _authnz_busy_http_exception() from exc
@@ -735,12 +709,9 @@ async def test_team_shared_key(
         )
 
     try:
-        await _touch_shared_last_used_if_match(
-            repo,
-            scope_type="team",
-            scope_id=team_id,
-            provider=provider_norm,
-            api_key=api_key,
+        await repo.touch_last_used(
+            "team", team_id, str(row.get("provider") or provider_norm),
+            datetime.now(timezone.utc), encrypted_blob,
         )
     except _BUSY_ERRORS as exc:
         raise _authnz_busy_http_exception() from exc

@@ -13,10 +13,10 @@ import os
 import socket
 import stat
 import struct
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, SupportsIndex
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
@@ -147,9 +147,10 @@ class _RequestReader(asyncio.StreamReader):
         self._unread_bytes = 0
         self._received_eof = False
 
-    def feed_data(self, data: bytes) -> None:
-        super().feed_data(data)
-        self._unread_bytes += len(data)
+    def feed_data(self, data: Iterable[SupportsIndex]) -> None:
+        chunk = bytes(data)
+        super().feed_data(chunk)
+        self._unread_bytes += len(chunk)
 
     def feed_eof(self) -> None:
         super().feed_eof()
@@ -254,8 +255,8 @@ class OwnerServer:
     def _new_protocol(self) -> asyncio.StreamReaderProtocol:
         return asyncio.StreamReaderProtocol(_RequestReader(), self._accept)
 
-    def _accept(self, reader: _RequestReader, writer: asyncio.StreamWriter) -> None:
-        if self._server is None or len(self._active) >= _MAX_CONNECTIONS:
+    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not isinstance(reader, _RequestReader) or self._server is None or len(self._active) >= _MAX_CONNECTIONS:
             writer.transport.abort()
             return
         task = asyncio.create_task(self._exchange(reader, writer))

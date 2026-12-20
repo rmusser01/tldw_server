@@ -977,9 +977,11 @@ export const characterMethods = {
     }
   },
 
-  async listPersonaProfiles(this: TldwApiClientCore): Promise<PersonaProfileSummary[]> {
+  async listPersonaProfiles(this: TldwApiClientCore, options?: ScopedRequestOptions): Promise<PersonaProfileSummary[]> {
     const payload = await this.request<any>({
       path: "/api/v1/persona/catalog",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       method: "GET"
     })
     const list = Array.isArray(payload) ? payload : []

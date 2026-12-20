@@ -18,6 +18,9 @@ Personalization provides opt-in user memory and companion-context helpers for pr
 
 - Respect the global personalization feature flag and per-user opt-in state before recording companion activity.
 - Store semantic memories and profile preferences through `PersonalizationDB`.
+- `POST /api/v1/personalization/memories` accepts `semantic` by default. Any other type, including `episodic`, returns HTTP 422 before storing a memory.
+- Profile, preferences and opt-in responses include `proactive_types` and `quiet_hours`. Unset values are `null`. A saved empty list stays `[]`. Quiet hours include only saved `start` and `end` values, and updating one leaves the other unchanged.
+- Profile counters share one SQLite snapshot per user. They count topics, semantic memories (including hidden ones) and distinct non-null usage event resource IDs.
 - `GET /api/v1/personalization/memories/export` returns one snapshot of the authenticated user's visible and hidden semantic memories, newest first, with ascending memory IDs breaking timestamp ties.
 - Memory imports and companion activity batches commit together per request. Companion activity keys deduplicate within each user. A personalization purge deletes that user's legacy personalization data and disables their profile in one transaction. Canonical Personal Context has its own purge operation.
 - Normalize explicit activity payloads and dedupe repeated captures.
@@ -60,6 +63,8 @@ Personalization provides opt-in user memory and companion-context helpers for pr
 - Adjacent features record explicit activity through `companion_activity.py`; derivation helpers turn that activity into bounded knowledge cards, goals, reflections, and follow-up prompts.
 - `companion_context.py` ranks and formats a compact context bundle for chat/persona callers without exposing the entire activity log.
 - The reflection scheduler enqueues daily and weekly Jobs with deterministic idempotency keys; worker code generates reflections and optional notification items.
+- Once a slot commits, retries honor its stored title, summary and delivery decision even if activity changes. Legacy slots without a decision default to delivered. The notification key is stable per owner, cadence and slot.
+- Reflection cleanup captures one owner's IDs, removes linked notifications first, then deletes only those reflections in bounded batches. Delivery and cleanup both reserve the Personalization write transaction before writing Collections. If either step fails, the unfinished batch retains its reflection IDs for retry. Counts include only rows deleted by the current call.
 - Lifecycle helpers purge or rebuild derived scopes while keeping raw activity unless a full purge path is requested.
 
 ### State And Data

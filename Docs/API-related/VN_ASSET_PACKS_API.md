@@ -20,9 +20,46 @@ Clients that captured an account for a request can send `X-TLDW-Expected-User-ID
 ## Limits
 
 - A pack may contain up to 300 item records.
-- A slot may request up to 6 variants.
+- A slot may request up to 6 variants. Each slot creation, variant edit or starter matrix must keep the pack within 300 planned outputs. Lazy slots with zero variants use no capacity. Concurrent edits compete for the remaining capacity. The server rejects an excess request with HTTP 400 and `vn_asset_pack_item_limit_exceeded` without applying any part of it.
+- Pack lists and details report `planned_output_count` as the sum of visible slot variants. Staged import slots reserve capacity while remaining hidden until publication. Untrusted imports follow the same planning limit. If a job exceeds it, the import fails with `import_failed` and the message `vn_asset_pack_item_limit_exceeded`. A trusted restore can preserve a larger historical plan. The separate generation limit still applies.
 - V1 supports one `primary_character_id` per pack.
 - Generated variants start as `draft` and must be approved before they appear in the runtime manifest.
+
+## Two-character scenes
+
+Leave the guest field empty to keep the existing v1 pack and manifest. For two
+actors, enter a second character ID in the workbench or send this pack creation
+body with two different characters from the authenticated user's library.
+
+```json
+{
+  "title": "Orbital library",
+  "primary_character_id": 42,
+  "cast": {"lead": 42, "guest": 73},
+  "apply_starter_matrix": true
+}
+```
+
+The lead stays on the left and the guest on the right. Membership is fixed at
+creation. The starter matrix shares the backgrounds and opening CG. Each actor
+gets a required standing neutral sprite and optional happy and concerned
+expressions. For a custom pose, create a sprite slot with a unique key and
+labels such as `{"member_key":"guest","emotion":"happy","pose":"wave"}`.
+The prompt preview and accepted generation recipe use the guest's character
+card. Subsequent edits to that card do not rewrite a queued prompt.
+
+The approved `vn_asset_manifest.v2` adds `member_keys` and `missing_required`.
+Check readiness before starting play. Missing entries identify the actor and
+slot. Each sprite has a `member_key` and `stage_position`. A scripted
+`show_sprite` can use the exact slot key `sprite.guest.happy`. Model turns can
+send `{"asset_type":"sprite","member_key":"guest","labels":{"emotion":"happy","pose":"standing"}}`.
+A request with neither member nor slot cannot select a cast sprite. An
+unavailable expression leaves the last pose in place. Restoring a scene uses
+the members recorded in the snapshot.
+
+Version 1 pack archives cannot represent two character bindings. Exporting a
+cast pack or merging a v1 archive into it fails with `vn_cast_requires_v2_archive`.
+Keep these packs in the owner database until archive remapping is supported.
 
 ## Idempotency
 
@@ -469,6 +506,11 @@ curl -X POST "http://127.0.0.1:8000/api/v1/vn/vn-assets/packs/1/items/upload" \
 
 The upload endpoint stores the bytes through generated-file storage and returns a draft item. Use `GET /packs/{pack_id}/items/{item_id}/content` or `GET /packs/{pack_id}/items/{item_id}/preview` to stream image bytes.
 
+If you lose the upload response, retry with the same file, form fields and
+idempotency key. An admitted upload can finish after the client disconnects.
+The server returns the original draft on replay, or `409 idempotency_key_in_progress`
+while the upload is still running.
+
 Both streaming endpoints validate before serving bytes:
 
 - the pack and item belong to the authenticated user;
@@ -599,6 +641,13 @@ of the scan. The report never removes files or metadata.
 
 ## Worker And Backend Configuration
 
+The API runs file-backed SQLite pack reads and writes on worker threads.
+Synchronous routes and the database phases of asynchronous routes share
+the same worker limit. Each phase finishes its transactions and closes the
+connection it opened before returning. Uploads and runtime checks still await generated-file
+storage on the API event loop. When calling the repository directly, private
+in-memory databases and active transactions stay on the caller's thread.
+
 Enable workers with environment flags:
 
 | Variable | Default | Purpose |
@@ -653,8 +702,7 @@ qualify a deployment with its real workers, databases and image provider.
 
 ## Known V1 Limitations
 
-- No VN playback UI or choose-your-own-adventure runtime is included.
 - Each pack has one primary character.
 - Depth companions are experimental and not generated for every background by default.
-- Sprite cutout/background removal is deferred.
+- Sprite cutouts require a flat background or existing transparency.
 - Realtime image generation is out of scope for V1; generation is Jobs-backed and offline-first.

@@ -191,6 +191,7 @@ const baseState = (overrides: Record<string, unknown> = {}) => ({
   setRunsJobFilter: vi.fn(),
   setRunsStatusFilter: vi.fn(),
   setActiveTab: vi.fn(),
+  setReplacementReport: vi.fn(),
   openRunDetail: vi.fn(),
   openJobForm: vi.fn(),
   openOutputPreview: vi.fn(),
@@ -293,6 +294,10 @@ describe("OutputsTab regenerate modal", () => {
     const modal = screen.getByTestId("antd-modal")
     expect(await within(modal).findByText(/original inputs unavailable/i)).toBeVisible()
     fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
+    expect(mocks.createWatchlistOutputMock).not.toHaveBeenCalled()
+    fireEvent.click(within(modal).getByRole("button", { name: "Select updates" }))
+    expect(mocks.storeStateRef.current.setReplacementReport).toHaveBeenCalledWith("Daily Brief")
+    expect(mocks.storeStateRef.current.setActiveTab).toHaveBeenCalledWith("items")
     expect(mocks.createWatchlistOutputMock).not.toHaveBeenCalled()
   })
 
