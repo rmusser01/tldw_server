@@ -163,9 +163,9 @@ describe("CommandPalette route target governance", () => {
     expect(options[0]).toHaveAttribute("data-command-id", "action-new-note")
   })
 
-  it("keeps the default order elsewhere", async () => {
+  it("keeps the current first command elsewhere", async () => {
     const options = await renderPaletteAt("/chat")
-    expect(options[0]).not.toHaveAttribute("data-command-id", "action-new-note")
+    expect(options[0]).toHaveAttribute("data-command-id", "buddy-persona-management")
   })
 
   it("says it searches notes and chats", async () => {
