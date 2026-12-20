@@ -83,15 +83,17 @@ class DiarizationWindow:
                 assigned[local] = stable
                 used.add(stable)
 
-        # Keep the service's original numbering when no shared turn contradicts it.
+        # Keep the service's original numbering when no shared turn or prior session speaker contradicts it.
+        reserved = used | set(self._speakers)
         for local in dict.fromkeys([current, *(s.get("speaker_id") for s in result.get("speakers") or [])]):
             if local is None or local in assigned:
                 continue
             stable = local
-            if stable in used:
-                stable = next(i for i in range(len(used) + 1) if i not in used)
+            if stable in reserved:
+                stable = next(i for i in range(len(reserved) + 1) if i not in reserved)
             assigned[local] = stable
             used.add(stable)
+            reserved.add(stable)
         for local, stable in assigned.items():
             name = labels.get(local) if stable == local else None
             self._speakers.setdefault(stable, {"speaker_id": stable, "speaker_label": name or f"SPEAKER_{stable}"})

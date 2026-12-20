@@ -197,6 +197,35 @@ async def test_replay_failure_isolated_from_live_labels(monkeypatch, tmp_path):
     await stream.close()
 
 
+async def test_new_speaker_after_window_expiry_does_not_steal_departed_speaker_id(monkeypatch):
+    """Once speaker 0 ages out of the 30s window, a new speaker must get ID 2 instead of reusing 0."""
+
+    def diarize(audio_path, transcription_segments, num_speakers):
+        turns = []
+        for seg in transcription_segments:
+            sid = seg["segment_id"]
+            if sid == 0:
+                local = 0
+            elif sid <= 31:
+                local = 1
+            else:
+                # Local diarizer reuses cluster 0 for the brand-new third speaker
+                local = 0
+            turns.append(dict(seg, speaker_id=local, speaker_label=f"SPEAKER_{local}"))
+        return {"segments": turns, "speakers": DiarizationService._calculate_speaker_stats(None, turns)}
+
+    monkeypatch.setattr(unified, "DiarizationService", lambda: SimpleNamespace(diarize=diarize))
+    stream = unified.StreamingDiarizer(sample_rate=RATE)
+    samples = np.zeros(RATE, dtype=np.float32)
+    labels = [await stream.label_segment(samples, metadata(i)) for i in range(33)]
+    assert labels[0]["speaker_id"] == 0
+    assert all(lbl["speaker_id"] == 1 for lbl in labels[1:32])
+    assert labels[32]["speaker_id"] == 2
+    _, _, speakers = await stream.finalize()
+    assert {s["speaker_id"] for s in speakers} == {0, 1, 2}
+    await stream.close()
+
+
 async def test_websocket_partial_is_not_counted_again_when_flushed(monkeypatch):
     import json
 
