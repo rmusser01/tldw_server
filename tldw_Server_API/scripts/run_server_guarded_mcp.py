@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import uvicorn
 
-if TYPE_CHECKING:
-    from tldw_Server_API.app.core.MCP_unified.transport.guarded_slides_websocket import GuardedSlidesWebSocketProtocol
 
-
-def guarded_websocket(*args: Any, **kwargs: Any) -> GuardedSlidesWebSocketProtocol:
+class GuardedWebSocket(asyncio.Protocol):
     """Defer MCP imports until after Uvicorn starts the spawned worker heartbeat."""
-    from tldw_Server_API.app.core.MCP_unified.transport.guarded_slides_websocket import GuardedSlidesWebSocketProtocol
 
-    return GuardedSlidesWebSocketProtocol(*args, **kwargs)
+    def __new__(cls, *args: Any, **kwargs: Any):
+        from tldw_Server_API.app.core.MCP_unified.transport.guarded_slides_websocket import (
+            GuardedSlidesWebSocketProtocol,
+        )
+
+        return GuardedSlidesWebSocketProtocol(*args, **kwargs)
+
+
+guarded_websocket = GuardedWebSocket
 
 
 def _parser() -> argparse.ArgumentParser:
