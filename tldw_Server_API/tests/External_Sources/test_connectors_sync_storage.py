@@ -154,12 +154,14 @@ async def test_ensure_tables_does_not_commit_sqlite_transaction(sqlite_db: aiosq
     async def _unexpected_commit() -> None:
         raise AssertionError("_ensure_tables must not commit an outer sqlite transaction")
 
+    await sqlite_db.execute("BEGIN")
     monkeypatch.setattr(sqlite_db, "commit", _unexpected_commit)
 
     await svc._ensure_tables(sqlite_db)
 
     state = await svc.get_source_sync_state(sqlite_db, source_id=999)
     assert state is None
+    assert sqlite_db.in_transaction
 
 
 @pytest.mark.asyncio

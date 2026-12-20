@@ -3,10 +3,11 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Generic, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing_extensions import TypeVar
 
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 
@@ -82,13 +83,16 @@ class ConstraintDefinition(BaseModel):
 ########################################################################################################################
 # Standard Response Models
 
-class StandardResponse(BaseModel):
+_ResponseMetadata = TypeVar("_ResponseMetadata", default=dict[str, Any] | None)
+
+
+class StandardResponse(BaseModel, Generic[_ResponseMetadata]):
     """Standard API response wrapper"""
     success: bool
     data: Optional[Any] = None
     error: Optional[str] = None
     error_code: Optional[str] = None
-    metadata: Optional[dict[str, Any]] = None
+    metadata: Optional[_ResponseMetadata] = None
 
 class PaginationMetadata(BaseModel):
     """Pagination metadata for list responses"""
@@ -97,7 +101,7 @@ class PaginationMetadata(BaseModel):
     total: int = Field(ge=0)
     total_pages: int = Field(ge=0)
 
-class ListResponse(StandardResponse):
+class ListResponse(StandardResponse[PaginationMetadata]):
     """Standard list response with pagination"""
     data: list[Any]
     metadata: PaginationMetadata

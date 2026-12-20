@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -189,7 +190,8 @@ async def test_batch_create_rolls_back_duplicate_and_retries(exemplar_db, monkey
     payload = [CharacterExemplarIn(text=text) for text in ("One", "Two", "Three")]
     observed = []
     monkeypatch.setattr(
-        endpoint, "_sync_exemplar_embeddings_best_effort", lambda **kwargs: observed.append(kwargs["exemplars"])
+        persona_exemplar_embeddings, "upsert_character_exemplar_embeddings",
+        lambda **kwargs: observed.append(kwargs["exemplars"]),
     )
     with monkeypatch.context() as patch:
         duplicate_id = exemplar_db._generate_uuid()
@@ -259,7 +261,7 @@ async def test_hybrid_pages_rank_only_filter_eligible_exemplars(
     expected_ids = [ids[name] for name in [*eligible_supplements, "lexical"]]
     if len(filters) == 3:
         # Recent ineligible rows would fill an unfiltered two-row supplemental pool.
-        monkeypatch.setattr(endpoint, "_EXEMPLAR_SEARCH_HYBRID_CANDIDATE_CAP", 2)
+        monkeypatch.setattr(persona_exemplar_embeddings, "HYBRID_CANDIDATE_CAP", 2)
     scores = {
         ids[name]: score
         for name, score in (("emotion", 1.0), ("scenario", 0.99), ("rhetorical", 0.98), ("eligible", 0.97))
@@ -270,7 +272,7 @@ async def test_hybrid_pages_rank_only_filter_eligible_exemplars(
         observed.update(row["id"] for row in candidates)
         return {row["id"]: scores.get(row["id"], 0.0) for row in candidates}
 
-    monkeypatch.setattr(endpoint._persona_exemplar_embeddings, "score_exemplars_with_embeddings", score)
+    monkeypatch.setattr(persona_exemplar_embeddings, "score_exemplars_with_embeddings", score)
     request = CharacterExemplarSearchRequest(query="Citrine", filter=filters, limit=1, use_embedding_scores=True)
     for offset in range(len(expected_ids) + 1):
         page = await endpoint.search_character_exemplars_endpoint(
@@ -282,7 +284,7 @@ async def test_hybrid_pages_rank_only_filter_eligible_exemplars(
     assert observed == set(expected_ids)
 
     monkeypatch.setattr(
-        endpoint._persona_exemplar_embeddings, "score_exemplars_with_embeddings", lambda *args, **kwargs: {}
+        persona_exemplar_embeddings, "score_exemplars_with_embeddings", lambda *args, **kwargs: {}
     )
     for offset in (0, 1):
         page_request = request.model_copy(update={"offset": offset})

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 from loguru import logger
@@ -238,36 +238,40 @@ def _incident_timestamp(value: object) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+class _IncidentFields(TypedDict):
+    incident_id: str
+    state: str
+    severity: str
+    resource_version: int
+    created_at: datetime
+    updated_at: datetime
+
+
 def _incident_webhook_data(
     incident: dict[str, Any],
     *,
     event_type: str,
     narrative: str | None = None,
 ) -> dict[str, object]:
-    common = {
+    common: _IncidentFields = {
         "incident_id": str(incident["id"]),
         "state": str(incident["status"]),
         "severity": str(incident["severity"]),
         "resource_version": int(incident["version"]),
         "created_at": _incident_timestamp(incident["created_at"]),
         "updated_at": _incident_timestamp(incident["updated_at"]),
-        "resolved_at": (
-            _incident_timestamp(incident["resolved_at"]) if incident.get("resolved_at") is not None else None
-        ),
     }
+    resolved_at = _incident_timestamp(incident["resolved_at"]) if incident.get("resolved_at") is not None else None
     if event_type == "incident.created":
-        return build_incident_created_data(**common)  # type: ignore[arg-type]
+        return build_incident_created_data(**common, resolved_at=resolved_at)
     if event_type == "incident.updated":
-        return build_incident_updated_data(**common)  # type: ignore[arg-type]
+        return build_incident_updated_data(**common, resolved_at=resolved_at)
     if event_type == "incident.resolved":
-        if common["resolved_at"] is None:
+        if resolved_at is None:
             raise ValueError("invalid_incident_timestamp")
-        return build_incident_resolved_data(**common)  # type: ignore[arg-type]
+        return build_incident_resolved_data(**common, resolved_at=resolved_at)
     if event_type == "incident.notify":
-        return build_incident_notify_data(  # type: ignore[arg-type]
-            **common,
-            narrative=narrative,
-        )
+        return build_incident_notify_data(**common, resolved_at=resolved_at, narrative=narrative)
     raise ValueError("invalid_incident_event_type")
 
 
@@ -1502,7 +1506,7 @@ def _publish_notify_marker(
     published = [False]
     with _locked_store(
         write=True,
-        should_write=lambda published=published: published[0],
+        should_write=lambda: published[0],
     ) as store:
         pending = _pending_notify_replay(
             store,
@@ -1931,7 +1935,8 @@ def _read_stakeholder_notification_command(
         )
         if command is None:
             raise WebhookError(WebhookErrorCode.OPERATION_FAILED)
-        return json.loads(json.dumps(command))
+        snapshot: dict[str, Any] = json.loads(json.dumps(command))
+        return snapshot
 
 
 def _claim_stakeholder_notification_recipient(
@@ -1943,7 +1948,7 @@ def _claim_stakeholder_notification_recipient(
     changed = [False]
     with _locked_store(
         write=True,
-        should_write=lambda changed=changed: changed[0],
+        should_write=lambda: changed[0],
     ) as store:
         command = _find_stakeholder_notification_command(
             store,
@@ -2003,7 +2008,8 @@ def _find_existing_stakeholder_notification_command(
             request_fingerprint=request_fingerprint,
         )
         if existing is not None:
-            return json.loads(json.dumps(existing))
+            snapshot: dict[str, Any] = json.loads(json.dumps(existing))
+            return snapshot
     return None
 
 
@@ -2022,7 +2028,7 @@ def _create_or_load_stakeholder_notification_command_sync(
     command: dict[str, Any] | None = None
     with _locked_store(
         write=True,
-        should_write=lambda created=created: created[0],
+        should_write=lambda: created[0],
     ) as store:
         command = _find_stakeholder_notification_command(
             store,
@@ -2729,8 +2735,9 @@ def _next_report_time(frequency: str, previous: datetime, after: datetime, month
 def _report_schedule_due(schedule: dict[str, Any]) -> str | None:
     if not schedule.get("enabled", True):
         return None
-    if schedule.get("next_run_at"):
-        return schedule["next_run_at"]
+    next_run = schedule.get("next_run_at")
+    if isinstance(next_run, str) and next_run:
+        return next_run
     # Backfill schedules written before workers tracked a next run.
     start = _parse_iso(schedule.get("last_sent_at") or schedule.get("created_at") or _now_iso())
     return _next_report_time(schedule["frequency"], start, start, start.day)
@@ -2793,18 +2800,19 @@ def create_report_schedule(
             raise ValueError("invalid_recipient_email")
         clean_recipients.append(email)
 
+    created_at = _now_iso()
     schedule = {
         "id": uuid4().hex[:16],
         "frequency": freq_norm,
         "recipients": clean_recipients,
         "format": fmt_norm,
         "enabled": bool(enabled),
-        "created_at": _now_iso(),
+        "created_at": created_at,
         "last_sent_at": None,
     }
 
     schedule["next_run_at"] = _report_schedule_due(schedule)
-    schedule["_month_day"] = _parse_iso(schedule["created_at"]).day
+    schedule["_month_day"] = _parse_iso(created_at).day
     schedule["last_delivery"] = None
     with _locked_store(write=True) as store:
         schedules = store.get("compliance_report_schedules", [])
@@ -2886,7 +2894,8 @@ def mark_report_schedule_sent(*, schedule_id: str) -> dict[str, Any]:
 
 
 def _report_schedule(store: dict[str, Any], schedule_id: str) -> dict[str, Any]:
-    for schedule in store["compliance_report_schedules"]:
+    schedules: list[dict[str, Any]] = store["compliance_report_schedules"]
+    for schedule in schedules:
         if schedule.get("id") == schedule_id:
             return schedule
     raise ValueError("not_found")
