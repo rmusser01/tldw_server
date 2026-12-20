@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import RLock, get_ident
-from typing import Any, TypeVar
+from typing import Any, TypeVar, overload
 
 from loguru import logger
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -306,6 +306,14 @@ def current_operation_is_open() -> bool:
     """Whether an open ChaCha operation owns this context's PostgreSQL checkouts."""
     owner = _current_operation.get()
     return owner is not None and not owner._closed
+
+
+@overload
+def owns_chacha_checkouts(func: _F, *, independent: bool = False) -> _F: ...
+
+
+@overload
+def owns_chacha_checkouts(func: None = None, *, independent: bool = False) -> Callable[[_F], _F]: ...
 
 
 def owns_chacha_checkouts(func: _F | None = None, *, independent: bool = False) -> Any:

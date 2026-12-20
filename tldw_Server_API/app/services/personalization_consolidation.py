@@ -63,7 +63,7 @@ class ConsolidationLifespan:
 
     def __init__(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self._startup = self._loop.create_future()
+        self._startup: asyncio.Future[bool] = self._loop.create_future()
         self._closing = False
         self._manual: set[Future[None]] = set()
 

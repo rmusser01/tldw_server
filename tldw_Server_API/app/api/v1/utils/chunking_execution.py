@@ -307,8 +307,8 @@ async def execute_saved_template(
             chunker=Chunker(llm_call_func=_Summarization_General_Lib.analyze, llm_config=config)
         )
 
-        async def process_and_mark():
-            chunks = await await_bounded_sync_call(
+        async def process_and_mark() -> list[dict[str, Any]]:
+            chunks: list[dict[str, Any]] = await await_bounded_sync_call(
                 lambda: processor.process_template(text=text, template=template, **options),
                 pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
                 exhaustion_message=CHUNKING_SYNC_CAPACITY_MESSAGE,

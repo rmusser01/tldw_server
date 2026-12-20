@@ -13,7 +13,6 @@ from .results import ExtractionResult, PreflightResult, SearchResult, SearchResu
 
 def to_legacy_crawl(report: CrawlReport, *, profile: str) -> list[dict[str, Any]]:
     """Convert only terminal reports with an unambiguous compatibility shape."""
-    values: list[dict[str, Any]]
     outcome = report.outcome
     if outcome.state == "cancelled":
         import asyncio
@@ -22,7 +21,7 @@ def to_legacy_crawl(report: CrawlReport, *, profile: str) -> list[dict[str, Any]
         report.attach_to_cancellation(error)
         raise error
     if outcome.state == "completed":
-        values = _to_plain(report.articles)
+        values = [_to_plain(article) for article in report.articles]
         if profile == "enhanced_batch":
             for item in values:
                 if item.get("policy_reason") and item.get("extraction_successful") is False:
@@ -35,7 +34,7 @@ def to_legacy_crawl(report: CrawlReport, *, profile: str) -> list[dict[str, Any]
         and outcome.stop_reason == "transport_unavailable"
         and any(item.get("error") == "browser_transport_unavailable" for item in report.articles)
     ):
-        values = _to_plain(report.articles)
+        values = [_to_plain(article) for article in report.articles]
         for item in values:
             if item.get("error") == "browser_transport_unavailable":
                 for key in ("title", "author", "date", "content"):

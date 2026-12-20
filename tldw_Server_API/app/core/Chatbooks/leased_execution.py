@@ -12,7 +12,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
@@ -104,7 +104,7 @@ def remove_read_archive(service, path: Path) -> None:
         path.unlink(missing_ok=True)
 
 
-def _terminal(record, result):
+def _terminal(record: Any, result: dict) -> dict:
     if record.status.value == "cancelled":
         raise CancelledChatbook("Chatbook cancelled")
     if record.status.value == "failed":
@@ -299,7 +299,7 @@ async def execute(manager, service, job: dict, action: str, handler) -> dict:
                 raise CancelledChatbook("Chatbook cancelled")
             raise LostChatbookLease("Chatbook already finalized")
 
-    def check_cancelled():
+    def check_cancelled() -> NoReturn:
         with manager.lock_live_lease(job_id, lease, cancel_requested=True, cancelled_uuid=source) as cancelled:
             if cancelled:
                 row = checked_record()
@@ -334,7 +334,7 @@ async def execute(manager, service, job: dict, action: str, handler) -> dict:
                 return row
         check_cancelled()
 
-    async def work():
+    async def work() -> dict:
         record = admitted()
         if record.status not in active:
             return _terminal(record, _result_of(record))

@@ -118,6 +118,7 @@ class NonStreamCall:
     """The state of one non-streaming chat call: one slot per name, no defaults."""
 
     cleaned_args: dict[str, Any]
+    provider_manager: ProviderManager | None
     selected_provider: str
     model: str
     assistant_message_id: str | None
@@ -262,6 +263,7 @@ class StreamCall:
     """The state of one streaming chat call: one slot per name, no defaults."""
 
     cleaned_args: dict[str, Any]
+    provider_manager: ProviderManager | None
     selected_provider: str
     model: str
     llm_call_func: Callable[[], object]

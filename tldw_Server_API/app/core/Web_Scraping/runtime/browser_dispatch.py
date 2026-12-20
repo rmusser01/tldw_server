@@ -78,8 +78,10 @@ class ChildSessions:
             finally:
                 self.pending.pop(ident, None)
 
-        task: asyncio.Task[Any] | None
-        task, retention = self.lease.start_cleanup(wait_for_reply(), name="article-browser-child-command")
+        cleanup: tuple[asyncio.Task[Any] | None, str] = self.lease.start_cleanup(
+            wait_for_reply(), name="article-browser-child-command"
+        )
+        task, retention = cleanup
         if task is None:
             self.pending.pop(ident, None)
             response.cancel()

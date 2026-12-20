@@ -1320,10 +1320,12 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 return self._ensure_workflow_policy_for_board(conn, board_id)
 
     def list_workflow_statuses(self, board_id: int) -> list[dict[str, Any]]:
-        return self.get_workflow_policy(board_id)["statuses"]
+        statuses: list[dict[str, Any]] = self.get_workflow_policy(board_id)["statuses"]
+        return statuses
 
     def list_workflow_transitions(self, board_id: int) -> list[dict[str, Any]]:
-        return self.get_workflow_policy(board_id)["transitions"]
+        transitions: list[dict[str, Any]] = self.get_workflow_policy(board_id)["transitions"]
+        return transitions
 
     def _get_card_workflow_state_row(self, conn: sqlite3.Connection, card_id: int) -> sqlite3.Row | None:
         return conn.execute(

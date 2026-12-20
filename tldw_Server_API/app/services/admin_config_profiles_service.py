@@ -228,7 +228,7 @@ class ConfigProfileStore:
     """Serialize read-modify-publish operations across workers sharing the configured file."""
 
     async def list_profiles(self) -> list[dict[str, Any]]:
-        def read():
+        def read() -> list[dict[str, Any]]:
             with _locked_profiles() as (_, profiles):
                 result = [
                     {
@@ -245,7 +245,7 @@ class ConfigProfileStore:
         return await asyncio.to_thread(read)
 
     async def get_profile(self, name: str) -> dict[str, Any] | None:
-        def read():
+        def read() -> dict[str, Any] | None:
             with _locked_profiles() as (_, profiles):
                 profile = profiles.get(name)
                 if profile is None or profile.get("sections_format") != "raw_ini":
@@ -263,7 +263,7 @@ class ConfigProfileStore:
         return await asyncio.to_thread(read)
 
     async def delete_profile(self, name: str) -> bool:
-        def delete():
+        def delete() -> bool:
             with _locked_profiles() as (path, profiles):
                 if name not in profiles:
                     return False
@@ -274,7 +274,7 @@ class ConfigProfileStore:
         return await asyncio.to_thread(delete)
 
     async def save_profile(self, name: str, sections: Sections, description: str = "") -> dict[str, Any]:
-        def save():
+        def save() -> dict[str, Any]:
             with _locked_profiles() as (path, profiles):
                 profiles[name] = _new_profile(name, sections, description)
                 _save_profiles(path, profiles)
@@ -283,7 +283,7 @@ class ConfigProfileStore:
         return await asyncio.to_thread(save)
 
     async def snapshot_current_config(self, name: str, description: str = "") -> dict[str, Any]:
-        def snapshot():
+        def snapshot() -> dict[str, Any]:
             with _locked_profiles() as (path, profiles):
                 sections = _sections(_read_ini(resolve_config_file()))
                 profiles[name] = _new_profile(name, sections, description, raw=True)
@@ -293,7 +293,7 @@ class ConfigProfileStore:
         return await asyncio.to_thread(snapshot)
 
     async def export_config(self) -> dict[str, Any]:
-        def export():
+        def export() -> dict[str, Any]:
             parser = configparser.ConfigParser()
             try:
                 with resolve_config_file().open(encoding="utf-8") as stream:

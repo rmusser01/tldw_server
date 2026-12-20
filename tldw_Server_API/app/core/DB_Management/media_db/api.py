@@ -2,7 +2,7 @@
 
 import contextlib
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -1017,7 +1017,9 @@ def get_unvectorized_anchor_indices_for_offsets(
     if not pairs:
         return anchors
     if not is_media_database_like(db_instance):
-        read_batch = getattr(db_instance, "get_unvectorized_anchor_indices_for_offsets", None)
+        read_batch: Callable[[list[tuple[int, int]]], dict[tuple[int, int], int]] | None = getattr(
+            db_instance, "get_unvectorized_anchor_indices_for_offsets", None
+        )
         if callable(read_batch):
             anchors = read_batch(pairs)
             return anchors

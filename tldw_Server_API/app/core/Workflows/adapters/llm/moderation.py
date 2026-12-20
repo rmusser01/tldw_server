@@ -75,7 +75,7 @@ async def run_moderation_adapter(config: dict[str, Any], context: dict[str, Any]
     if not text.strip():
         return {"error": "missing_text"}
 
-    def execute():
+    def execute() -> dict[str, Any]:
         with execution_scope():
             return _execute_moderation(config, context, action, text, simulated=is_test_mode())
 

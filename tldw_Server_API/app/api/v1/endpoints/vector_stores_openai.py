@@ -10,7 +10,7 @@ import re
 import time
 import uuid
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import anyio
 import tiktoken
@@ -1683,7 +1683,10 @@ async def create_store_from_media(
     return await _write_media_selection(payload, current_user, db, selection, item_count)
 
 
-def _media_db_worker(db: Any, call: Callable[..., Any], *args: Any) -> Any:
+_MediaResult = TypeVar("_MediaResult")
+
+
+def _media_db_worker(db: Any, call: Callable[..., _MediaResult], *args: Any) -> _MediaResult:
     """Isolate connections inside the worker handling this bounded read."""
     scope = db.worker_connection_scope() if isinstance(db, MediaDbSession) else contextlib.nullcontext()
     with scope:

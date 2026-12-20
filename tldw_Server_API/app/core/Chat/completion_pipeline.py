@@ -443,7 +443,7 @@ async def run_non_stream_call(cst: NonStreamCall) -> dict[str, Any]:
                 )
 
         cst.fallback_provider = _select_chat_fallback_provider(cst, e)
-        if not cst.fallback_provider:
+        if not cst.fallback_provider or cst.provider_manager is None:
             _emit_chat_run_first_completion_metric(
                 cst.metrics,
                 context=cst.run_first_metric_context,
