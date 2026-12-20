@@ -6,12 +6,15 @@ import asyncio
 import json
 import random
 import re
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     normalize_provider,
     split_system_message,
@@ -55,7 +58,7 @@ def _get_relevance_jitter_ms() -> int:
 
 
 def _get_llm_timeouts() -> dict[str, float]:
-    """Timeouts (seconds) for relevance LLM calls and article fetches."""
+    """Timeouts (seconds) for relevance calls, report generation and article fetches."""
     cfg = get_loaded_config()
     section = cfg.get('Web-Scraping', {}) or {}
     llm_to = float(section.get('relevance_llm_timeout_s', 30) or 30)
@@ -170,7 +173,7 @@ summarize = make_summarizer(lambda: analyze)
 
 def _call_adapter_text(
     *,
-    api_endpoint: str,
+    api_endpoint: str | None,
     messages_payload: list[dict[str, Any]],
     llm_surface: str,
     temperature: float | None = None,
@@ -203,7 +206,7 @@ def _call_adapter_text(
 
 def chat_api_call(
     *,
-    api_endpoint: str,
+    api_endpoint: str | None,
     messages_payload: list[dict[str, Any]],
     llm_surface: str,
     temperature: float | None = None,
@@ -237,7 +240,6 @@ def chat_api_call(
 
 ######################### Main Orchestration Workflow #########################
 #
-# FIXME - Add Logging
 
 def initialize_web_search_results_dict(search_params: dict) -> dict:
     """
@@ -338,7 +340,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
 
     # 1. Generate sub-queries if requested
     search_id = uuid.uuid4().hex
-    sub_query_dict = {
+    sub_query_dict: dict[str, Any] = {
         "main_goal": question,
         "sub_questions": [],
         "search_queries": [],
@@ -497,13 +499,12 @@ async def analyze_and_aggregate(web_search_results_dict: dict, sub_query_dict: d
         relevant_results = review_and_select_results(relevant_results)
 
     # 6. Summarize/aggregate final answer
-    # Off the event loop: the summaries and the final report are sync LLM calls (LLM usage accounting spec §4b).
-    final_answer = await asyncio.to_thread(
-        aggregate_results,
+    final_answer = await _generate_report(
         relevant_results,
         sub_query_dict["main_goal"],
         sub_questions,
         search_params.get('final_answer_llm'),
+        cancel_event,
     )
 
     # 7. Return the final data
@@ -626,12 +627,11 @@ def analyze_question(question: str, api_endpoint) -> dict:
 
 ######################### Relevance Analysis #########################
 #
-# FIXME - Ensure edge cases are handled properly / Structured outputs?
 async def search_result_relevance(
     search_results: list[dict],
     original_question: str,
     sub_questions: list[str],
-    api_endpoint: str,
+    api_endpoint: str | None,
     cancel_event: asyncio.Event | None = None,
 ) -> dict[str, dict]:
     """
@@ -718,10 +718,10 @@ async def search_result_relevance(
 
             async def _llm_call(_messages_payload=messages_payload):
                 return await asyncio.to_thread(
-                    lambda _mp=_messages_payload: chat_api_call(
+                    lambda: chat_api_call(
                         api_endpoint=api_endpoint,
                         llm_surface="web.search",
-                        messages_payload=_mp,
+                        messages_payload=_messages_payload,
                         temperature=0.7,
                         app_config=get_loaded_config(),
                         timeout=timeouts["llm"],
@@ -786,9 +786,9 @@ async def search_result_relevance(
                         logging.info(f"Summarizing relevant result: ID={result_id}")
                         async def _summ_call(_source_content=source_content, _summary_prompt=summary_prompt):
                             return await asyncio.to_thread(
-                                lambda _sc=_source_content, _sp=_summary_prompt: summarize(
-                                    input_data=_sc,
-                                    custom_prompt_arg=_sp,
+                                lambda: summarize(
+                                    input_data=_source_content,
+                                    custom_prompt_arg=_summary_prompt,
                                     api_name=api_endpoint,
                                     api_key=None,
                                     temp=0.7,
@@ -827,7 +827,7 @@ async def search_result_relevance(
     return relevant_results
 
 
-def review_and_select_results(web_search_results_dict: dict, selector: callable | None = None) -> dict:
+def review_and_select_results(web_search_results_dict: dict, selector: Callable[[dict], bool] | None = None) -> dict:
     """
     Allows the user to review and select relevant results from the search results.
 
@@ -881,27 +881,90 @@ class FinalAnswerDict(TypedDict):
     chunks: list[dict[str, Any]]
 
 
+def _estimate_confidence(
+    relevant_count: int,
+    chunk_count: int,
+    failed_chunks: int,
+    has_llm: bool,
+) -> float:
+    """Estimate report confidence from evidence coverage and provider success."""
+    if relevant_count <= 0:
+        return 0.0
+    coverage = min(relevant_count, 10) / 10.0
+    chunk_success = 1.0 if chunk_count == 0 else (chunk_count - failed_chunks) / chunk_count
+    base = 0.35 + 0.45 * coverage
+    modifier = 0.6 + 0.4 * chunk_success
+    llm_bonus = 0.1 if has_llm and failed_chunks == 0 else (0.05 if has_llm else 0.0)
+    confidence = base * modifier + llm_bonus
+    return max(0.1, min(0.99, round(confidence, 3)))
+
+
+async def _generate_report(
+    relevant_results: dict[str, dict],
+    question: str,
+    sub_questions: list[str],
+    api_endpoint: str | None,
+    cancel_event: asyncio.Event | None,
+) -> FinalAnswerDict:
+    """Bound the whole report, including work that outlives the request."""
+    if api_endpoint and relevant_results and not (cancel_event and cancel_event.is_set()):
+        stop = threading.Event()
+        timeout = _get_llm_timeouts()["llm"]
+        deadline = time.monotonic() + timeout
+        worker: asyncio.Task[FinalAnswerDict] = asyncio.create_task(
+            bounded_daemon.await_bounded_daemon_with_timeout(
+                lambda: _aggregate_results(relevant_results, question, api_endpoint, stop, deadline),
+                pool=bounded_daemon.SYNC_ADAPTER_CALL_POOL,
+                name="websearch-report",
+                timeout_seconds=timeout,
+                timeout_message="Websearch report generation timed out",
+            )
+        )
+        tasks: list[asyncio.Task[Any]] = [worker]
+        try:
+            if cancel_event is not None:
+                tasks.append(asyncio.create_task(cancel_event.wait()))
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if cancel_event is None or not cancel_event.is_set():
+                return await worker
+        except (TimeoutError, bounded_daemon.DaemonCapacityError) as exc:
+            logging.warning(f"Returning websearch evidence without a report: {exc}")
+        finally:
+            # A running provider cannot be interrupted. Its slot stays occupied
+            # until the worker exits, and it must not start another call.
+            stop.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    return await asyncio.to_thread(aggregate_results, relevant_results, question, sub_questions, None)
+
+
 def aggregate_results(
     relevant_results: dict[str, dict],
     question: str,
     sub_questions: list[str],
     api_endpoint: str | None,
 ) -> FinalAnswerDict:
-    """
-    Combines and summarizes relevant results into a final answer.
+    """Combine relevant results into a report for synchronous callers."""
+    return _aggregate_results(relevant_results, question, api_endpoint)
 
-    Args:
-        relevant_results (Dict[str, Dict]): Dictionary of relevant articles/content.
-        question (str): Original question.
-        sub_questions (List[str]): List of sub-questions.
-        api_endpoint (str): LLM or API endpoint for summarization.
 
-    Returns:
-        Dict containing:
-        - summary (str): Final summarized answer.
-        - evidence (List[Dict]): List of relevant content items included in the summary.
-        - confidence (float): A rough confidence score (placeholder).
-    """
+def _aggregate_results(
+    relevant_results: dict[str, dict],
+    question: str,
+    api_endpoint: str | None,
+    stop: threading.Event | None = None,
+    deadline: float | None = None,
+) -> FinalAnswerDict:
+    """Build ordered evidence and check cancellation before each provider call."""
+
+    def check_stopped() -> None:
+        if stop is not None and stop.is_set():
+            raise asyncio.CancelledError
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Websearch report generation timed out")
+
     logging.info("Aggregating and summarizing relevant results")
     if not relevant_results:
         no_results: FinalAnswerDict = {
@@ -958,22 +1021,6 @@ def aggregate_results(
         flush_entries()
         return chunk_infos
 
-    def _estimate_confidence(
-        relevant_count: int,
-        chunk_count: int,
-        failed_chunks: int,
-        has_llm: bool,
-    ) -> float:
-        if relevant_count <= 0:
-            return 0.0
-        coverage = min(relevant_count, 10) / 10.0
-        chunk_success = 1.0 if chunk_count == 0 else (chunk_count - failed_chunks) / chunk_count
-        base = 0.35 + 0.45 * coverage
-        modifier = 0.6 + 0.4 * chunk_success
-        llm_bonus = 0.1 if has_llm and failed_chunks == 0 else (0.05 if has_llm else 0.0)
-        confidence = base * modifier + llm_bonus
-        return max(0.1, min(0.99, round(confidence, 3)))
-
     result_items = list(relevant_results.items())
     chunk_infos = _build_chunk_infos(result_items)
     chunk_assignments: dict[str, int] = {}
@@ -994,7 +1041,7 @@ def aggregate_results(
         })
 
     if not api_endpoint:
-        logging.warning("No final answer LLM configured; returning evidence summaries only.")
+        logging.warning("Returning evidence summaries without an LLM report.")
         for info in chunk_infos:
             preview = info["text"][:1500]
             chunk_metadata.append({
@@ -1033,6 +1080,7 @@ def aggregate_results(
             {info['text']}
             </chunk>
             """
+        check_stopped()
         try:
             chunk_summary = summarize(
                 input_data=info["text"],
@@ -1159,6 +1207,7 @@ def aggregate_results(
         user_prompt=input_data,
     )
 
+    check_stopped()
     try:
         logging.info("Generating the report")
         returned_response = chat_api_call(

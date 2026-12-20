@@ -54,6 +54,8 @@
     - `MONITORING_NOTIFY_WEBHOOK_URL`: optional webhook URL.
     - `MONITORING_NOTIFY_DIGEST_MODE`: `immediate|hourly|daily` (default `immediate`).
     - Optional email (Phase 1 best‑effort): `MONITORING_NOTIFY_SMTP_HOST`, `MONITORING_NOTIFY_SMTP_PORT`, `MONITORING_NOTIFY_SMTP_STARTTLS`, `MONITORING_NOTIFY_SMTP_USER`, `MONITORING_NOTIFY_SMTP_PASSWORD`, `MONITORING_NOTIFY_EMAIL_TO`, `MONITORING_NOTIFY_EMAIL_FROM`.
+    - By default, topic alert email requires STARTTLS. The SMTP server certificate must match the configured host and chain to a trusted authority. If the upgrade fails, the worker makes up to three attempts and skips login and delivery on each failed attempt.
+    - Set `MONITORING_NOTIFY_SMTP_STARTTLS=false` only for an explicitly trusted plaintext relay. This allows both credentials and alert details to travel unencrypted. An unrecognized option keeps STARTTLS enabled.
 
 - Concurrency & Performance
   - RLocks protect in‑memory watchlists and DB operations; scanning is bounded by `_max_scan_chars`.

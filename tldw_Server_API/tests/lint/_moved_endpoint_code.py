@@ -19,6 +19,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
+    "tldw_Server_API/app/api/v1/API_Deps/prompt_access.py",
+    "tldw_Server_API/app/api/v1/API_Deps/vector_store_deps.py",
+    "tldw_Server_API/app/api/v1/utils/personal_collection_errors.py",
     "tldw_Server_API/app/api/v1/utils/pagination.py",
     "tldw_Server_API/app/api/v1/utils/chatops",
     "tldw_Server_API/app/api/v1/utils/chat_http_errors.py",

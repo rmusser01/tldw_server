@@ -1,6 +1,6 @@
 """
 Integration test for /api/v1/research/websearch endpoint.
-Use local provider fixtures to exercise the endpoint offline.
+Exercise the route and provider dispatch using offline fixtures.
 """
 
 import os
@@ -61,7 +61,28 @@ def client_with_user():
     mini_app.dependency_overrides.clear()
 
 
-def test_websearch_minimal(client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch):
+def test_websearch_minimal(client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch, phase6_dns):
+    """The raw, non-aggregate path returns search results without starting a monitor."""
+    from tldw_Server_API.app.core.Web_Scraping.search_providers import duckduckgo
+
+    page = b'<div><h2><a>Fixture</a></h2><a href="https://example.test/article">Paris</a></div>'
+    monkeypatch.setattr(duckduckgo, "fetch", lambda **kwargs: SimpleNamespace(content=page))
+
+    client = client_with_user
+    payload = {
+        "query": "what is the capital of france",
+        "engine": "duckduckgo",
+        "result_count": 5,
+        "aggregate": False,
+    }
+    resp = client.post("/api/v1/research/websearch", json=payload)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["web_search_results_dict"]["results"][0]["url"] == ARTICLE_URL
+    assert data["sub_query_dict"]["main_goal"] == payload["query"]
+
+
+def test_websearch_forwards_query_to_dispatch(client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch):
     from tldw_Server_API.app.core.Web_Scraping.search import dispatch
 
     def search(**kwargs):

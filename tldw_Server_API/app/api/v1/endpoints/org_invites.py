@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from loguru import logger
 
+import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
 )
@@ -29,7 +30,6 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     DatabaseLockError,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 
 router = APIRouter(
     prefix="/invites",

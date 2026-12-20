@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 # 3rd-party Libraries
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -662,13 +662,16 @@ class NoteListItem(NoteResponse):
     )
 
 
-class NotesListResponse(BaseModel):
-    notes: list[NoteListItem] | None = Field(
+_NoteItem = TypeVar("_NoteItem", bound=NoteListItem)
+
+
+class NotesListResponse(BaseModel, Generic[_NoteItem]):
+    notes: list[_NoteItem] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
     )
-    items: list[NoteListItem]
-    results: list[NoteListItem] | None = Field(
+    items: list[_NoteItem]
+    results: list[_NoteItem] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",
     )
@@ -728,7 +731,7 @@ class ResearchQuickNoteResult(NoteResponse):
     workspace_link_version: int | None = None
 
 
-class NotesSearchResponse(NotesListResponse):
+class NotesSearchResponse(NotesListResponse[NoteSearchResult]):
     notes: list[NoteSearchResult] | None = Field(
         default=None,
         description="Deprecated copy of `items`; null when the request passes legacy_aliases=false",

@@ -196,6 +196,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             self.sample_rate = self.DEFAULT_SAMPLE_RATE
 
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._status = ProviderStatus.AVAILABLE
         self._initialized = True
         logger.info(
@@ -279,7 +281,8 @@ class PocketTTSOnnxAdapter(TTSAdapter):
                 provider=self.PROVIDER_KEY,
             )
 
-        if not self._engine:
+        engine = self._engine
+        if not engine:
             raise TTSProviderNotConfiguredError(
                 "PocketTTS engine not available",
                 provider=self.PROVIDER_KEY,
@@ -304,7 +307,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         voice_path = self._write_temp_audio(voice_bytes)
         try:
             if request.stream:
-                audio_stream = self._stream_audio(request, voice_path, extras)
+                audio_stream = self._stream_audio(engine, request, voice_path, extras)
                 return TTSResponse(
                     audio_stream=audio_stream,
                     format=request.format,
@@ -318,7 +321,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
             async with hold_tts_engine(self._engine_lock) as run:
                 audio = await run(
-                    self._engine.generate,  # type: ignore[union-attr]
+                    engine.generate,
                     request.text,
                     voice_path,
                     self._resolve_max_frames(extras),
@@ -434,31 +437,17 @@ class PocketTTSOnnxAdapter(TTSAdapter):
         if not (validate_ref or convert_ref):
             return voice_bytes
 
-        from tldw_Server_API.app.core.TTS.audio_utils import AudioProcessor
+        from tldw_Server_API.app.core.TTS.audio_utils import process_voice_reference_async
 
-        processor = AudioProcessor()
-        if validate_ref:
-            is_valid, error_msg, _ = processor.validate_audio(
-                voice_bytes,
-                provider=self.PROVIDER_KEY,
-                check_duration=True,
-                check_quality=False,
+        prepared, error = await process_voice_reference_async(
+            voice_bytes, self.PROVIDER_KEY, validate=validate_ref, convert=convert_ref,
+            check_quality=False, target_sample_rate=self.sample_rate,
+        )
+        if error or prepared is None:
+            raise TTSInvalidVoiceReferenceError(
+                error or "Voice reference preparation failed", provider=self.PROVIDER_KEY,
             )
-            if not is_valid:
-                raise TTSInvalidVoiceReferenceError(
-                    error_msg or "PocketTTS voice reference validation failed",
-                    provider=self.PROVIDER_KEY,
-                )
-
-        if convert_ref:
-            voice_bytes = await processor.convert_audio_async(
-                voice_bytes,
-                target_format="wav",
-                target_sample_rate=self.sample_rate,
-                provider=self.PROVIDER_KEY,
-            )
-
-        return voice_bytes
+        return prepared
 
     def _write_temp_audio(self, audio_bytes: bytes) -> str:
         try:
@@ -487,6 +476,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
 
     def _stream_audio(
         self,
+        engine: Any,
         request: TTSRequest,
         voice_path: str,
         extras: dict[str, Any],
@@ -522,7 +512,7 @@ class PocketTTSOnnxAdapter(TTSAdapter):
             sentinel = object()
             try:
                 async with hold_tts_engine(self._engine_lock) as run:
-                    generator = self._engine.stream(  # type: ignore[union-attr]
+                    generator = engine.stream(
                         request.text,
                         voice_path,
                         max_frames=max_frames,

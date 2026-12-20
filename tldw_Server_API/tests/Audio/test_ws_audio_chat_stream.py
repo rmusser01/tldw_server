@@ -1445,7 +1445,9 @@ async def test_audio_chat_ws_sync_stream_runs_off_loop_and_closes_before_runtime
     next_thread_ids: list[int] = []
     bounded_calls: list[tuple[str, float, str]] = []
     loop_thread_id = threading.get_ident()
-    real_bounded_call = audio_streaming_module.await_bounded_daemon_with_timeout
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_bounded_daemon_with_timeout
+
+    real_bounded_call = await_bounded_daemon_with_timeout
 
     async def _bounded_call(
         call,
@@ -3944,7 +3946,7 @@ async def test_audio_chat_ws_quota_exceeded(monkeypatch: pytest.MonkeyPatch) -> 
         ]
     )
 
-    async def _check_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, Optional[float]]:  # noqa: ARG002
+    async def _check_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, Optional[float]]:
         return False, None
 
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _check_minutes)
@@ -4033,7 +4035,7 @@ async def test_audio_chat_ws_records_metrics(monkeypatch: pytest.MonkeyPatch) ->
 
     reg = Registry()
 
-    async def _allow_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, float]:  # noqa: ARG002
+    async def _allow_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, float]:
         return True, 10.0
 
     async def _get_tts_service():
