@@ -2028,17 +2028,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   storageKey="toc"
                   testId="notes-toc-panel"
                 >
-                  <div className="mt-2 max-h-48 overflow-auto space-y-1">
+                  <div
+                    className="mt-2 max-h-48 overflow-auto space-y-1 [overflow-wrap:anywhere] [&>button]:text-caption
+                      [&>[aria-current]]:bg-primary/10 [&>[aria-current]]:font-semibold [&>[aria-current]]:text-primary"
+                  >
                     {tocEntries.map((entry) => (
                       <button
                         key={`toc-${entry.id}-${entry.offset}`}
-                        type="button"
                         aria-current={entry === currentHeading ? 'location' : undefined}
-                        className={`block w-full rounded px-2 py-1 text-left text-caption [overflow-wrap:anywhere] ${
-                          entry === currentHeading
-                            ? 'bg-primary/10 font-semibold text-primary'
-                            : 'text-text hover:bg-elevated'
-                        }`}
+                        type="button"
+                        className="block w-full rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                         style={{ paddingLeft: `${8 + (entry.level - 1) * 12}px` }}
                         onClick={() => handleTocJump(entry)}
                         data-testid={`notes-toc-item-${entry.id}`}

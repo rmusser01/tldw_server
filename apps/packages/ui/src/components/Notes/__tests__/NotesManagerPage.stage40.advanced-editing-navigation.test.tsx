@@ -444,13 +444,17 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     })
   })
 
-  it("marks only the current outline section as the Markdown caret moves", async () => {
+  it.each(["edit", "split"])("marks only the current Markdown section in %s mode", async (mode) => {
     renderPage()
+    if (mode === "split") {
+      fireEvent.click(screen.getByRole("button", { name: "Split" }))
+    }
     const source = "Intro\n## Section\nfirst\n## Section\nsecond\n## End"
     const textarea = screen.getByPlaceholderText(
       "Write your note here... (Markdown supported)"
     ) as HTMLTextAreaElement
     fireEvent.change(textarea, { target: { value: source } })
+    if (mode === "split") await screen.findByTestId("notes-split-preview-viewport")
     const outline = await screen.findByTestId("notes-toc-panel")
     const current = () => within(outline).queryByRole("button", { current: "location" })
     const move = (offset: number) => {
