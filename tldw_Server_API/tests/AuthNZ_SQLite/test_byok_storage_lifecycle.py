@@ -35,10 +35,11 @@ async def test_usage_stamp_tracks_validated_envelope(tmp_path, monkeypatch, rout
         repo = await admin.get_shared_byok_repo()
         target = {"scope_type": scope, "scope_id": owner}
 
+    # Use the CI-approved literal to exercise real egress validation without DNS.
     async def store(version):
         sealed = crypto.dumps_envelope(
             crypto.encrypt_byok_payload(
-                {"api_key": "inert-fixture", "credential_fields": {"base_url": f"https://v{version}.example.test"}}
+                {"api_key": "inert-fixture", "credential_fields": {"base_url": f"https://93.184.216.34/v{version}"}}
             )
         )
         await repo.upsert_secret(
@@ -61,7 +62,10 @@ async def test_usage_stamp_tracks_validated_envelope(tmp_path, monkeypatch, rout
                 await store(2)
         return await original_execute(sql, *args, **kwargs)
 
-    async def validate(**_kwargs):
+    validated_urls = []
+
+    async def validate(*, credential_fields, **_kwargs):
+        validated_urls.append(credential_fields.get("base_url"))
         if rotate == "during_validation":
             await store(2)
         return "fixture-model"
@@ -99,7 +103,8 @@ async def test_usage_stamp_tracks_validated_envelope(tmp_path, monkeypatch, rout
     assert (row["last_used_at"] is not None) == (rotate == "unchanged")
     assert str(row["updated_at"]).startswith("2023-01-01" if rotate == "unchanged" else "2023-01-02")
     assert len(updates) == 1
-    assert decrypted == ["https://v1.example.test"]
+    original_url = "https://93.184.216.34/v1"
+    assert (decrypted, validated_urls) == ([original_url], [original_url if route == "admin" else None])
 
 
 async def test_sqlite_warm_requests(tmp_path, monkeypatch):
