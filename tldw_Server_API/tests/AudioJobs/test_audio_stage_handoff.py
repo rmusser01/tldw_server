@@ -7,10 +7,13 @@ import shutil
 import subprocess  # nosec B404 - runs local ffmpeg with fixed arguments and a temporary output path.
 import wave
 from contextlib import closing
+from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -28,7 +31,6 @@ def ledger(request, monkeypatch, tmp_path):
         jm = JobManager(backend="postgres", db_url=request.getfixturevalue("pg_temp_db")["dsn"])
     else:
         jm = JobManager(backend="sqlite", db_path=tmp_path / "audio.db")
-    monkeypatch.setattr(worker, "JobManager", lambda: jm)
     monkeypatch.setenv("JOBS_POLL_INTERVAL_SECONDS", "0.01")
     return jm
 
@@ -70,16 +72,51 @@ async def test_expired_attempt_cannot_publish_a_successor(ledger, kind, queue, n
     assert ledger.get_job(row["id"])["status"] == "processing"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("extension", [".flac", ".wav"])
-async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
-    ledger, extension, monkeypatch, tmp_path
-):
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as audio
-    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
-    from tldw_Server_API.app.services import audio_transcribe_gpu_worker as gpu_worker
+@pytest_asyncio.fixture
+async def audio_usage(tmp_path, monkeypatch):
+    """Run the worker's admission and accounting against an isolated user profile."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.Usage import audio_quota, quota_resolver
+    from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
+    from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
-    path = tmp_path / ("speech" + extension)
+    settings = get_settings().model_copy(update={"DATABASE_URL": f"sqlite:///{tmp_path / 'usage.db'}"})
+    pool = DatabasePool(settings)
+
+    async def usage_pool():
+        return pool
+
+    try:
+        await pool.initialize()
+        await create_authnz_test_user(pool, user_id=17, username="speaker", email="speaker@example.test")
+        profiles = UserProfileOverridesRepo(pool)
+        await profiles.ensure_tables()
+        await profiles.upsert_override(user_id=17, key="limits.audio_concurrent_jobs", value=2, updated_by=17)
+        monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "true")
+        monkeypatch.setattr(quota_resolver, "_cache", {})
+        monkeypatch.setattr(audio_quota, "get_db_pool", usage_pool)
+        monkeypatch.setattr(audio_quota, "user_quota", partial(quota_resolver.user_quota, db_pool=pool))
+        assert (await worker.get_limits_for_user(17))["concurrent_jobs"] == 2
+        yield pool
+    finally:
+        await pool.close()
+
+
+@pytest.fixture(params=[".flac", ".wav"])
+def pipeline_source(request, ledger, monkeypatch):
+    """Point independently constructed workers at the same isolated Jobs ledger as the route."""
+    if ledger.backend == "postgres":
+        monkeypatch.setenv("JOBS_DB_URL", ledger.db_url)
+    else:
+        monkeypatch.delenv("JOBS_DB_URL", raising=False)
+        monkeypatch.setenv("JOBS_DB_PATH", str(ledger.db_path))
+    extension = request.param
+    monkeypatch.setenv("AUDIO_JOBS_GPU_TRANSCRIBE", "true" if extension == ".flac" else "false")
+    # The production media allowlist includes the system temp root even with a custom pytest basetemp.
+    media = TemporaryDirectory(prefix="audio-handoff-")
+    request.addfinalizer(media.cleanup)
+    path = Path(media.name).resolve() / ("speech" + extension)
     ffmpeg = shutil.which("ffmpeg")
     assert ffmpeg, "The audio conversion integration requires ffmpeg"
     subprocess.run(
@@ -99,18 +136,24 @@ async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
         ],
         check=True,
     )  # nosec B603
+    return path
+
+
+@pytest.mark.asyncio
+async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
+    ledger, pipeline_source, audio_usage, monkeypatch
+):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as audio
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
+    from tldw_Server_API.app.services import audio_transcribe_gpu_worker as gpu_worker
+
+    path = pipeline_source
+    gpu = path.suffix == ".flac"
     original = path.read_bytes()
     app = FastAPI()
     app.include_router(audio_jobs.router, prefix="/api/v1/audio")
     app.dependency_overrides[audio_jobs.get_request_user] = lambda: SimpleNamespace(id=17)
     app.dependency_overrides[audio_jobs.get_job_manager] = lambda: ledger
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib._get_allowed_media_base_dirs",
-        lambda: [tmp_path],
-    )
-    gpu = extension == ".flac"
-    monkeypatch.setenv("AUDIO_JOBS_GPU_TRANSCRIBE", "true" if gpu else "false")
-    monkeypatch.setattr(gpu_worker, "JobManager", lambda: ledger)
     adapter = _AnalysisAdapter()
     called = []
 
@@ -121,20 +164,6 @@ async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
     monkeypatch.setattr(summarization, "get_registry", lambda: SimpleNamespace(get_adapter=get_adapter))
     monkeypatch.setattr(summarization, "load_and_log_configs", lambda: {"openai_api": {"model": "analysis-fixture"}})
 
-    async def limits(_):
-        return {"concurrent_jobs": None}
-
-    async def permit(_):
-        return True, ""
-
-    async def noop(_):
-        return None
-
-    monkeypatch.setattr(worker, "get_limits_for_user", limits)
-    for module in (worker, gpu_worker):
-        monkeypatch.setattr(module, "can_start_job", permit)
-        monkeypatch.setattr(module, "increment_jobs_started", noop)
-        monkeypatch.setattr(module, "finish_job", noop)
     stt_paths = []
 
     def stt(wav_path, model, language, **kwargs):
@@ -180,6 +209,8 @@ async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
         for kind in ("audio_convert", "audio_transcribe", "audio_chunk", "audio_analyze", "audio_store")
     }
     assert [j["queue"] for j in stages if j["job_type"] == "audio_transcribe"] == ["transcribe" if gpu else "default"]
+    assert len(stages) == 5
+    assert await audio_usage.fetchval("SELECT SUM(jobs_started) FROM audio_usage_daily WHERE user_id = 17") == 5
     assert stt_paths == [path.with_suffix(".wav")]
     assert path.read_bytes() == original
     stored = next(j for j in stages if j["job_type"] == "audio_store")["result"]["payload"]
