@@ -1,6 +1,8 @@
 import { bgRequest, type BgRequestInit } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
+import { isDefinitiveWriteRejection } from "@/services/tldw/api-error"
+import { toNoteVersion } from "@/components/Notes/notes-manager-utils"
 
 export type NoteDetailSummary = {
   id?: string | number
@@ -119,6 +121,46 @@ export const searchNotesByTitle = async (
       title: String(row.title || "").trim()
     }))
     .filter((row) => Boolean(row.id))
+}
+
+// Same test the editor uses for a stale expected-version (useNotesEditorState isVersionConflictError).
+const isVersionConflict = (error: any): boolean => {
+  if (!isDefinitiveWriteRejection(error)) return false
+  const lower = String(error?.message || "").toLowerCase()
+  return (
+    (error?.status ?? error?.response?.status) === 409 ||
+    lower.includes("expected-version") ||
+    lower.includes("expected_version") ||
+    lower.includes("version mismatch")
+  )
+}
+
+/**
+ * Appends Markdown to the end of an existing note, never replacing its content.
+ * A failed read or a note without a version throws before anything is written;
+ * a version conflict re-reads and retries once.
+ */
+export const appendToNote = async (
+  noteId: string,
+  markdown: string
+): Promise<{ id: string; title: string }> => {
+  for (let attempt = 0; ; attempt += 1) {
+    const note = await fetchNoteDetailSummary(noteId)
+    const version = toNoteVersion(note)
+    if (version == null) throw new Error("This note has no version, so it was not changed.")
+    const existing = typeof note?.content === "string" ? note.content.trimEnd() : ""
+    try {
+      await bgRequest<unknown, AllowedPath, "PUT">({
+        path: toAllowedPath(`/api/v1/notes/${encodeId(noteId)}`),
+        method: "PUT",
+        headers: { "expected-version": String(version) },
+        body: { content: existing ? `${existing}\n\n${markdown}` : markdown }
+      })
+      return { id: String(noteId), title: String(note?.title || "") }
+    } catch (error) {
+      if (attempt > 0 || !isVersionConflict(error)) throw error
+    }
+  }
 }
 
 export const deleteManualNoteLink = async (edgeId: string): Promise<void> => {

@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { TextSelectionPopover } from "../TextSelectionPopover"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 
-const { rafState, messageApi, tooltip, translate, touch, transferFlashcards } = vi.hoisted(() => ({
+const { rafState, messageApi, tooltip, translate, touch, transferFlashcards, createNote, appendToNote, searchNotesByTitle } = vi.hoisted(() => ({
+  createNote: vi.fn(),
+  appendToNote: vi.fn(),
+  searchNotesByTitle: vi.fn(),
   rafState: {
     callbacks: new Map<number, FrameRequestCallback>(),
     nextId: 1
@@ -29,9 +32,15 @@ vi.mock("@/services/tldw/flashcards-generate-transfer", () => ({
   transferStudyPackSource: vi.fn()
 }))
 
+vi.mock("@/services/tldw", () => ({ tldwClient: { createNote } }))
+vi.mock("@/services/notes-workspace", () => ({ appendToNote, searchNotesByTitle }))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, defaultValue?: string) => defaultValue || _key
+    t: (_key: string, options?: string | { defaultValue?: string; [k: string]: unknown }) =>
+      typeof options === "object"
+        ? String(options.defaultValue ?? _key).replace(/{{(\w+)}}/g, (_m, k) => String(options[k]))
+        : options || _key
   })
 }))
 
@@ -281,5 +290,58 @@ describe("TextSelectionPopover", () => {
     })
     expect(transferFlashcards).toHaveBeenCalledTimes(1)
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  describe("saving an excerpt to Notes", () => {
+    const open = () => {
+      useDocumentWorkspaceStore.setState({ workspaceAuthority: "fixture-owner", activeDocumentId: 81, currentPage: 2 })
+      const onClose = vi.fn()
+      render(<TextSelectionPopover documentId={81} text="Selected passage" position={{ x: 120, y: 80 }} onClose={onClose} pdfPage={2} />)
+      fireEvent.click(screen.getByRole("button", { name: "Ask AI" }))
+      return onClose
+    }
+
+    beforeEach(() => {
+      createNote.mockReset().mockResolvedValue({})
+      appendToNote.mockReset().mockResolvedValue({ id: "n1", title: "Reading" })
+      searchNotesByTitle.mockReset().mockResolvedValue([{ id: "n1", title: "Reading" }])
+    })
+
+    it("still creates a new note by default", async () => {
+      open()
+      fireEvent.click(screen.getByRole("button", { name: "Save excerpt to Notes" }))
+      await waitFor(() => expect(createNote).toHaveBeenCalledTimes(1))
+      expect(appendToNote).not.toHaveBeenCalled()
+    })
+
+    it("adds the same excerpt to a note the user picks", async () => {
+      const onClose = open()
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      const dialog = await screen.findByRole("dialog", { name: "Add excerpt to a note" })
+      expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
+      await waitFor(() => expect(screen.getByRole("option", { name: "Reading" })).toBeInTheDocument())
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "n1" } })
+      fireEvent.click(screen.getByRole("button", { name: "Add" }))
+      await waitFor(() => expect(appendToNote).toHaveBeenCalledTimes(1))
+      expect(appendToNote).toHaveBeenCalledWith("n1", expect.stringContaining("/document-workspace?open="))
+      expect(createNote.mock.calls[0]).toBeUndefined()
+      await waitFor(() => expect(messageApi.success).toHaveBeenCalledWith("Added to Reading"))
+      expect(onClose).toHaveBeenCalledTimes(1)
+      expect(dialog).toBeDefined()
+    })
+
+    it("keeps the modal open with the note selected and shows the error when adding fails", async () => {
+      const onClose = open()
+      appendToNote.mockRejectedValueOnce(new Error("Version mismatch"))
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      await waitFor(() => expect(screen.getByRole("option", { name: "Reading" })).toBeInTheDocument())
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "n1" } })
+      fireEvent.click(screen.getByRole("button", { name: "Add" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("Version mismatch")
+      expect(screen.getByRole("dialog", { name: "Add excerpt to a note" })).toBeInTheDocument()
+      expect(screen.getByRole("combobox")).toHaveValue("n1")
+      expect(messageApi.success).not.toHaveBeenCalled()
+      expect(onClose).not.toHaveBeenCalled()
+    })
   })
 })
