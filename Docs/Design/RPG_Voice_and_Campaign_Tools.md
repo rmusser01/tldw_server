@@ -6,6 +6,8 @@ TASK-16928.17–.22 extend the [adventure tools](RPG_Adventure_Tools.md). The ow
 
 Hold to talk in the linked character chat. Show the transcript for correction before it can be sent. Support keyboard operation, cancellation during capture or recognition, explicit playback of visible narration and an optional NPC voice. Stop speech on demand. Speech failures leave the text intact. Do not store microphone recordings or include unrelated prompt data in speech requests.
 
+Choose Voice to opt in. Hold the microphone button, Space or Enter, then release. Discard locally or explicitly transcribe on the configured server, whose retention policy applies. Edit the transcript and insert it into the draft before sending. Playback reads the latest visible reply. The local compatibility check used Kokoro ONNX with Heart and Michael at 24 kHz and offline Whisper tiny.en on synthetic samples. It did not require a live microphone.
+
 ## 18. Inventory
 
 Add validated owner commands to existing session history. Keep stable item identifiers and preserve existing starter gear. Transfers move a single stack or split it into a new stack. An actor can have one item per equipment slot. An equipped modifier affects a matching sheet check while equipped. Consumables restore a compatible resource up to its maximum. Reject invalid quantities, foreign owners, duplicate identifiers and invalid slots or effects before commit. Replay and branch the result through the existing snapshot.

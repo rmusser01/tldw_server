@@ -1,3 +1,4 @@
+import { RpgVoice } from "./RpgVoice"
 import { ContactNames } from "./NpcCodex"
 import { rpg, type RpgEvent, type RpgSession } from "@/services/tldw/rpg"
 import { ActionChoices } from "./ActionChoices"
@@ -655,6 +656,18 @@ export function RpgTurnComposer({
               " GM instructions, matching rule excerpts and confirmed checks are saved in chat. You choose which changes to review."}
           </p>
         </>
+      )}
+      {!busy && !pending.current && (!step || last?.reply) && (
+        <RpgVoice
+          key={`${sessionId}-${chatId}`}
+          reply={last?.reply}
+          insert={
+            step
+              ? undefined
+              : (text) =>
+                  setDraft((current) => (current ? `${current} ${text}` : text))
+          }
+        />
       )}
       {watching && (
         <p role="status" className="text-sm">
