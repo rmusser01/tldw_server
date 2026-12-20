@@ -578,6 +578,11 @@ describe("RPG session workspace", () => {
         expect.objectContaining({ event_type: "scene.updated" })
       ])
     })
+    expect(
+      request.mock.calls.filter(([input]) =>
+        input.path.endsWith("/rules/adapters")
+      )
+    ).toHaveLength(1)
     expect(getChat).not.toHaveBeenCalled()
   })
   it("starts a new campaign and fresh session using only the keyboard", async () => {
@@ -593,6 +598,11 @@ describe("RPG session workspace", () => {
     next.focus()
     await user.keyboard("Southbound{Enter}")
     expect(await screen.findByText("Follow the tide")).toBeVisible()
+    expect(
+      request.mock.calls.filter(([input]) =>
+        input.path.endsWith("/rules/adapters")
+      )
+    ).toHaveLength(1)
     expect(writes.map((w) => w.body)).toEqual([
       { title: "Paper Sea", default_adapter_key: "fate" },
       { title: "Southbound", adapter_key: "fate" }
@@ -601,6 +611,79 @@ describe("RPG session workspace", () => {
     expect(writes[0].key).not.toBe(writes[1].key)
   })
 
+  it.each(["campaign", "session"])(
+    "never reopens the prior %s while the new list is still in flight",
+    async (kind) => {
+      const { mount, user } = setup()
+      const respond = request.getMockImplementation()!
+      const reads: string[] = []
+      let created = false
+      request.mockImplementation(async (input) => {
+        const { path, method, abortSignal } = input
+        if (
+          method === "POST" &&
+          path.endsWith(
+            kind === "campaign" ? "/campaigns" : "/campaigns/9/sessions"
+          )
+        ) {
+          created = true
+          return kind === "campaign"
+            ? { ...campaign, id: 99, title: "New arrival" }
+            : {
+                ...session,
+                id: 33,
+                title: "New arrival",
+                last_event_sequence: 0
+              }
+        }
+        if (created && method === "GET") {
+          reads.push(path)
+          if (
+            path.includes(
+              kind === "campaign" ? "/campaigns?" : "/campaigns/9/sessions?"
+            )
+          )
+            return untilAborted(abortSignal)
+          if (path.includes("/sessions/33/snapshot"))
+            return { snapshot_version: 3, last_event_sequence: 0, snapshot: {} }
+        }
+        return respond(input)
+      })
+      await mount()
+      await screen.findByText("Follow the tide")
+      await user.click(
+        await button(
+          kind === "campaign" ? "New campaign" : "Continue in new session"
+        )
+      )
+      await user.type(
+        await screen.findByLabelText(
+          kind === "campaign" ? "Campaign title" : "Session title"
+        ),
+        "New arrival{Enter}"
+      )
+      await waitFor(() =>
+        expect(
+          reads.some((path) =>
+            path.includes(
+              kind === "campaign" ? "/campaigns?" : "/campaigns/9/sessions?"
+            )
+          )
+        ).toBe(true)
+      )
+      expect(reads.filter((path) => path.includes("/sessions/2"))).toEqual([])
+      await waitFor(() =>
+        expect(
+          reads.some((path) =>
+            path.includes(
+              kind === "campaign" ? "/campaigns/99/sessions" : "/sessions/33"
+            )
+          )
+        ).toBe(true)
+      )
+      expect(screen.queryByText("Follow the tide")).toBeNull()
+    }
+  )
   it("continues from the displayed snapshot version, independently of the event cursor", async () => {
     const { mount, writes, user } = setup()
     await mount()

@@ -63,7 +63,10 @@ describe("Quick Play", () => {
     const start = launchAdventure(input)
     await expect(start()).rejects.toThrow("timeout")
     expect(tldwClient.createChat).not.toHaveBeenCalled()
-    await expect(start()).resolves.toEqual({ campaignId: 1, manual: false })
+    await expect(start()).resolves.toEqual({
+      campaign: expect.objectContaining({ id: 1 }),
+      manual: false
+    })
     expect(vi.mocked(rpg.recordBatch).mock.calls[0]).toEqual(
       vi.mocked(rpg.recordBatch).mock.calls[1]
     )
@@ -87,7 +90,10 @@ describe("Quick Play", () => {
   it("works offline from any model and seeds a usable sheet", async () => {
     await expect(
       launchAdventure({ ...input, gm: undefined })()
-    ).resolves.toEqual({ campaignId: 1, manual: true })
+    ).resolves.toEqual({
+      campaign: expect.objectContaining({ id: 1 }),
+      manual: true
+    })
     expect(tldwClient.createChat).not.toHaveBeenCalled()
     for (const system of ["dnd5e_srd", "fate", "pf2e"]) {
       const events = starterEvents({ ...input, system })

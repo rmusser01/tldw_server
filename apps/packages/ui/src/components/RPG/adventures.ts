@@ -182,7 +182,7 @@ export function launchAdventure(input: Setup, signal?: AbortSignal) {
       seeded = true
     }
     check()
-    if (!input.gm || manual) return { campaignId: campaign.id, manual: true }
+    if (!input.gm || manual) return { campaign, manual: true }
     const chat = await tldwClient.createChat(
       { id: chatId, title: input.title, source: "rpg", ...input.gm },
       { scope: { type: "global" }, signal }
@@ -200,6 +200,6 @@ export function launchAdventure(input: Setup, signal?: AbortSignal) {
     if (!linkBase.linked_chat_id)
       await rpg.updateSession(linkKey, linkBase, { linked_chat_id: chatId })
     check()
-    return { campaignId: campaign.id, manual: false }
+    return { campaign, manual: false }
   }
 }

@@ -28,7 +28,12 @@ import { HostConversation } from "./TableConversation"
 import { record } from "./Roll"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
-import { rpg, type RpgCampaign, type RpgSession } from "@/services/tldw/rpg"
+import {
+  rpg,
+  type RpgCampaign,
+  type RpgSession,
+  type RpgSessionSummary
+} from "@/services/tldw/rpg"
 import {
   ReadStatus,
   field,
@@ -77,17 +82,33 @@ function WorkspaceModes() {
 // selected so a background refetch cannot move the player to another journal.
 function useSelection<T extends { id: number; status: string }>(items: T[]) {
   const [id, setSelected] = useState<number>()
+  // The write receipt arrives before the refetched first page. Keep it selected
+  // so the previous owner's table never mounts while the list catches up.
+  const [created, setCreated] = useState<T>()
+  const confirmed = created && items.some((item) => item.id === created.id)
+  if (confirmed) setCreated(undefined)
+  const options = created && !confirmed ? [created, ...items] : items
   const active =
-    items.find((item) => item.id === id) ??
-    items.find((item) => item.status === "active") ??
-    items[0]
+    options.find((item) => item.id === id) ??
+    options.find((item) => item.status === "active") ??
+    options[0]
   if (id === undefined && active) setSelected(active.id)
-  return { active, setSelected }
+  return {
+    active,
+    options,
+    setSelected,
+    selectCreated: (row: T) => {
+      setCreated(row)
+      setSelected(row.id)
+    }
+  }
 }
 
 function Campaigns({ mode }: { mode: OwnerMode }) {
   const campaigns = useRpgList(["campaigns"], rpg.campaigns)
-  const { active, setSelected } = useSelection(campaigns.items)
+  const { active, options, setSelected, selectCreated } = useSelection(
+    campaigns.items
+  )
   const [creating, setCreating] = useState(false)
   const refresh = useRpgRefresh()
   const write = useRpgWrite()
@@ -98,9 +119,9 @@ function Campaigns({ mode }: { mode: OwnerMode }) {
       <CampaignForm
         mode={mode}
         cancel={active ? () => setCreating(false) : undefined}
-        created={(id) => {
+        created={(row) => {
           setCreating(false)
-          setSelected(id)
+          selectCreated(row)
         }}
       />
     )
@@ -130,7 +151,7 @@ function Campaigns({ mode }: { mode: OwnerMode }) {
             value={active.id}
             onChange={(e) => setSelected(Number(e.target.value))}
           >
-            {campaigns.items.map((c) => (
+            {options.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.title}
                 {c.status === "archived" ? " (archived)" : ""}
@@ -184,12 +205,12 @@ function CampaignForm({
   cancel
 }: {
   mode: OwnerMode
-  created: (id: number) => void
+  created: (row: RpgCampaign) => void
   cancel?: () => void
 }) {
   const adapters = useRpgRead(["adapters"], rpg.adapters)
   const [title, setTitle] = useState("")
-  const write = useRpgWrite()
+  const write = useRpgWrite({ refreshOnSuccess: "lists" })
   return (
     <div
       className={
@@ -211,7 +232,7 @@ function CampaignForm({
           if (title.trim() && adapter)
             write.save(
               (key) => rpg.createCampaign(key, title.trim(), adapter),
-              (c) => created(c.id)
+              created
             )
         }}
       >
@@ -282,7 +303,9 @@ function Sessions({
   const sessions = useRpgList(["sessions", campaign.id], (offset, signal) =>
     rpg.sessions(campaign.id, offset, signal)
   )
-  const { active, setSelected } = useSelection(sessions.items)
+  const { active, options, setSelected, selectCreated } = useSelection(
+    sessions.items
+  )
   const [creating, setCreating] = useState<"fresh" | RpgSession>()
   const detail = useRpgRead(
     ["session", active?.id],
@@ -319,7 +342,7 @@ function Sessions({
                   setSelected(Number(e.target.value))
                 }}
               >
-                {sessions.items.map((s) => (
+                {options.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.title}
                     {s.status === "archived" ? " (archived)" : ""}
@@ -397,8 +420,8 @@ function Sessions({
               latest={session}
               onUseLatest={setCreating}
               cancel={active ? () => setCreating(undefined) : undefined}
-              created={(id) => {
-                setSelected(id)
+              created={(row) => {
+                selectCreated(row)
                 setCreating(undefined)
               }}
             />
@@ -558,10 +581,13 @@ function SessionForm({
   latest?: RpgSession
   onUseLatest: (session: RpgSession) => void
   cancel?: () => void
-  created: (id: number) => void
+  created: (row: RpgSessionSummary) => void
 }) {
   const [title, setTitle] = useState("")
-  const write = useRpgWrite({ preserveRetryOnRefresh: !!source })
+  const write = useRpgWrite({
+    preserveRetryOnRefresh: !!source,
+    refreshOnSuccess: "lists"
+  })
   // Until the original save is reconciled, keep its checkpoint and retry key.
   const newer =
     !write.busy &&
@@ -576,7 +602,7 @@ function SessionForm({
         if (title.trim() && !newer)
           write.save(
             (key) => rpg.createSession(key, campaign, title.trim(), source),
-            (s) => created(s.id)
+            created
           )
       }}
     >

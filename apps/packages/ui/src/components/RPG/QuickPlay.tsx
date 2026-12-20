@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useState } from "react"
+import type { RpgCampaign } from "@/services/tldw/rpg"
 import { Button } from "@/components/Common/Button"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
@@ -15,7 +16,7 @@ export function QuickPlay({
   created,
   adapters
 }: {
-  created: (id: number) => void
+  created: (row: RpgCampaign) => void
   adapters: { adapter_key: string; display_name: string }[]
 }) {
   const [adventure, setAdventure] = useState(adventures[0])
@@ -38,9 +39,9 @@ export function QuickPlay({
     setBusy(true)
     setFailed(false)
     try {
-      const { campaignId } = await launch.current(manual)
-      created(campaignId)
-      await refresh()
+      const { campaign } = await launch.current(manual)
+      created(campaign)
+      await refresh("lists")
     } catch {
       setFailed(true)
     } finally {

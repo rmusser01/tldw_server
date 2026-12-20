@@ -85,11 +85,21 @@ export function useRpgList<T>(
   }
 }
 
+type RefreshScope = "all" | "lists"
+
 export function useRpgRefresh() {
   const client = useQueryClient()
   const revision = getAuthConnectionRevision()
-  return async () => {
+  return async (scope: RefreshScope = "all") => {
     const queryKey = ["rpg", revision]
+    // Creation only changes the lists. Refreshing the departing form or
+    // source session here starts reads that the next render will cancel.
+    if (scope === "lists")
+      return client.invalidateQueries({
+        queryKey,
+        predicate: ({ queryKey: [, , kind] }) =>
+          kind === "campaigns" || kind === "sessions"
+      })
     // A poll already in flight can return pre-write state. Let it settle, then
     // refresh that same active session without waiting for the next interval.
     const polls = client.getQueryCache().findAll({
@@ -164,7 +174,13 @@ export function ReadStatus({
 
 // Retain the original operation and idempotency key for an unconfirmed save.
 // A fresh form submission after a rejected write gets a fresh key.
-export function useRpgWrite({ preserveRetryOnRefresh = false } = {}) {
+export function useRpgWrite({
+  preserveRetryOnRefresh = false,
+  refreshOnSuccess = "all"
+}: {
+  preserveRetryOnRefresh?: boolean
+  refreshOnSuccess?: RefreshScope
+} = {}) {
   const refresh = useRpgRefresh()
   const revision = getAuthConnectionRevision()
   const mutation = useMutation({
@@ -176,7 +192,7 @@ export function useRpgWrite({ preserveRetryOnRefresh = false } = {}) {
     networkMode: "always",
     retry: false,
     gcTime: 0,
-    onSuccess: refresh,
+    onSuccess: () => refresh(refreshOnSuccess),
     onError: (error) => {
       if (statusOf(error) === 409) void refresh()
     }
