@@ -91,6 +91,7 @@ def test_supported_event_registry_exposes_v1_core_event_types():
             "atlas.set",
             "atlas.travel",
             "atlas.marked",
+            "combat.resolved",
             "quest.planned",
             "quest.step.completed",
             "faction.reputation.changed",

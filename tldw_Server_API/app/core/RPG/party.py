@@ -79,6 +79,7 @@ class PartyService:
         turn = encounter.get("current")
         passages = visible_passages(state, member["role"])
         return {
+            **({"tactical": True} if encounter.get("tactical") else {}),
             **({"atlas": public_atlas(state.atlas)} if state.atlas else {}),
             **({"adventure": passages} if passages else {}),
             "owner_id": self.owner, "session_id": sid, "role": member["role"],

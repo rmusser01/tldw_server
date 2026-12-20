@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.RPG_DB import (
     SnapshotRebuildResult,
 )
 from tldw_Server_API.app.core.RPG.authority import decide_authority
+from tldw_Server_API.app.core.RPG.combat import CombatAction, resolve_action
 from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
 from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
@@ -267,6 +268,27 @@ class RPGService:
             source_type=source_type,
         )
 
+    def resolve_combat(
+        self, session_id: int, command: CombatAction, idempotency_key: str, *, roller: DiceRoller | None = None,
+    ) -> dict[str, Any]:
+        """Lock the turn and persist a single resolution with its retry receipt."""
+        self._require_idempotency_key(idempotency_key)
+
+        def resolve(session: RPGSession) -> dict[str, Any]:
+            state = self.get_snapshot(session.id, session.current_snapshot_version).snapshot
+            action = resolve_action(state, command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller())
+            result = self.record_events(
+                session.id, [{"event_type": "combat.resolved", "event_payload": action}],
+                "user", command.expected_last_event_sequence, f"combat:{action['action_id']}",
+                internal_command="combat.resolved",
+            )
+            return {"event_id": result.committed_events[0].id, **action}
+
+        return self.repo.resolve_roll_once(
+            self.owner_user_id, session_id, "user", idempotency_key,
+            canonical_request_hash({"combat": command.model_dump()}), command.expected_last_event_sequence, resolve,
+        )
+
     def resolve_roll(
         self, session_id: int, command: RollRequest | CheckRequest, source_type: str,
         idempotency_key: str, *, roller: DiceRoller | None = None,
@@ -338,7 +360,7 @@ class RPGService:
             for event in events
         ]
         for offset, event in enumerate(normalized, start=1):
-            if event["event_type"] in {"adventure.published"} and event["event_type"] != internal_command:
+            if event["event_type"] in {"adventure.published", "combat.resolved"} and event["event_type"] != internal_command:
                 raise RPGValidationError("dedicated_command_required")
             if event["event_type"] == "journal.upserted":
                 event["event_payload"] = journal_payload(

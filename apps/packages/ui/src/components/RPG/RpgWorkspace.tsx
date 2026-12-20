@@ -46,6 +46,7 @@ import {
 } from "./workspace-data"
 import { AdventureLibrary } from "./AdventureLibrary"
 import { WorldAtlas } from "./WorldAtlas"
+import { TacticalActions } from "./TacticalActions"
 import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
@@ -573,6 +574,14 @@ function OwnerTable({
         )}
         {state && (
           <WorldAtlas
+            key={session.id}
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <TacticalActions
             key={session.id}
             session={session}
             state={state}

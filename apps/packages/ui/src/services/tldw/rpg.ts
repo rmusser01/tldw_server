@@ -47,6 +47,7 @@ export type Atlas = {
   route: { x: number; y: number }[]
 }
 export type PartyView = {
+  tactical?: boolean
   atlas?: Atlas
   adventure?: { kind: string; line: number; text: string }[]
   board?: SceneBoard | null
@@ -310,6 +311,12 @@ export const rpg = {
       expected_last_event_sequence: session.last_event_sequence,
       events: [event]
     }),
+  combat: (key: string, session: RpgSession, intent: Record<string, unknown>) =>
+    write<Record<string, unknown>>(
+      `/api/v1/rpg/sessions/${session.id}/combat`,
+      key,
+      { ...intent, expected_last_event_sequence: session.last_event_sequence }
+    ),
   roll: (
     key: string,
     session: RpgSession,

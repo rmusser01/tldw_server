@@ -33,3 +33,11 @@ In a reviewed passage, change Visible to when the party discovers a fact. Player
 ### Regional atlas
 
 Create one 2–20 by 2–20 region per timeline with an open northwest corner. Coordinates on screen start at 1. Events use zero-based x and y. Each orthogonal step costs 1 for plains, 2 for hills or 3 for water. Walls block movement. Travel commits up to 100 steps atomically, revealing visited cells, saving the last route and accumulating distance cost. Edit waypoints to annotate a square. Players and spectators see only explored terrain and explicitly shared annotations on explored cells. The GM sees the full map and controls travel. Continuing a session retains the region, separately from combat.
+
+### Tactical actions
+
+On an active encounter, place combatants on the tactical board and give each a character sheet. In Tactical actions the GM controls the current actor, including enemies. The first resolved action locks free board edits and movement until the encounter ends. Manual turn management remains available for passing, ending combat and adjudication. A move travels one open orthogonal square. Strike reaches one square. Shoot reaches four on an unobstructed row or column and consumes one `ammo` even on a miss. Stunned, incapacitated or unconscious actors cannot act. Rooted, restrained and immobilized actors cannot move.
+
+This is a lightweight combat profile using each adapter's existing checks. Choose a sheet attribute. The server uses DC 12 on either d20 adapter, target 2 on Fate, or the floor of the expected unmodified dice total for the pinned homebrew comparison. A hit spends one HP, Fate point or custom point. An exhausted target becomes unavailable. This profile omits full rulebook damage, armor, critical and stress mechanics.
+
+`POST /api/v1/rpg/sessions/{id}/combat` takes the expected event sequence, actor ID, action and either zero-based coordinates or a target ID and attribute. A single `combat.resolved` event holds the original outcome. The existing roll receipt transaction protects against rerolls and double spending on retries. Rebuild uses the stored outcome.

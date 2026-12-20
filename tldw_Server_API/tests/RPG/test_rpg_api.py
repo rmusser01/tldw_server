@@ -1348,3 +1348,13 @@ def test_adventure_publication_only_accepts_a_reviewed_source(monkeypatch):
         json={"expected_last_event_sequence": 1, "events": [forged]},
     )
     assert response.status_code in {400, 422}
+
+
+def test_tactical_action_requires_valid_encounter_and_rejects_client_results():
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "tactical")
+    url = f"/api/v1/rpg/sessions/{sid}/combat"
+    headers = _headers(**{"Idempotency-Key": "tactical-move"})
+    body = {"expected_last_event_sequence": 0, "action": "move", "actor_id": "a", "x": 1, "y": 0}
+    assert client.post(url, headers=headers, json={**body, "success": True}).status_code == 422
+    assert client.post(url, headers=headers, json=body).status_code == 400

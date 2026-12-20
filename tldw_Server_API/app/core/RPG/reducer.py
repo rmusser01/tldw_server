@@ -7,6 +7,7 @@ from typing import Any
 from tldw_Server_API.app.core.RPG.adventure import disclose, replace_source
 from tldw_Server_API.app.core.RPG.atlas import reduce_atlas
 from tldw_Server_API.app.core.RPG.calendar import CALENDAR_IDS, reduce_calendar
+from tldw_Server_API.app.core.RPG.combat import apply_action
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.events import validate_event_envelope
@@ -41,7 +42,11 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
     event_type = normalized["event_type"]
     payload = normalized["event_payload"]
 
+    if event_type == "combat.resolved":
+        return apply_action(snapshot, payload)
     if event_type in {"board.set", "board.moved"}:
+        if snapshot.encounter.get("active") and snapshot.encounter.get("tactical"):
+            raise RPGValidationError("use_tactical_movement")
         return reduce_board(snapshot, event_type, payload)
     if event_type in ENCOUNTER_FIELDS:
         return reduce_encounter(snapshot, event_type, payload)

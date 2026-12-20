@@ -254,7 +254,14 @@ function Scene({ access, board, current }: SceneProps) {
       mounted.current = false
     }
   }, [])
-  const owner = "session" in access && !access.readOnly ? access : null
+  const locked =
+    "view" in access
+      ? access.view.tactical
+      : record(access.encounter) &&
+        access.encounter.active === true &&
+        access.encounter.tactical === true
+  const owner =
+    "session" in access && !access.readOnly && !locked ? access : null
   if (editing && owner)
     return (
       <MapEditor
@@ -268,6 +275,7 @@ function Scene({ access, board, current }: SceneProps) {
     (t) => !("view" in access) || !t.hidden
   )
   const movable = tokens.filter((t) => {
+    if (locked) return false
     if ("session" in access) return !access.readOnly
     const { view } = access
     return (

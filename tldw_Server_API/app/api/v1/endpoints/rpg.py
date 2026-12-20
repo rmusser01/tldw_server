@@ -68,6 +68,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.RPG_DB import RPGRepository
 from tldw_Server_API.app.core.RPG import adventure
+from tldw_Server_API.app.core.RPG.combat import CombatAction
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, RollResponse
 from tldw_Server_API.app.core.RPG.party import PartyService
@@ -894,6 +895,20 @@ def propose_chat_events(
             chat_reply=(request.chat_id, request.assistant_message_id),
         )
         return RPGRecordEventsResponse(committed_events=[], proposal=_proposal_payload(result.proposal))
+    except Exception as exc:
+        raise _map_error(exc) from exc
+
+
+@router.post("/sessions/{session_id}/combat", dependencies=_write_dependencies(RPG_SESSIONS_MANAGE))
+def resolve_combat(
+    session_id: int,
+    request: CombatAction,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=256),
+    service: RPGService = Depends(_service),
+) -> dict[str, Any]:
+    """Resolve a GM-directed tactical action against the current turn."""
+    try:
+        return service.resolve_combat(session_id, request, idempotency_key)
     except Exception as exc:
         raise _map_error(exc) from exc
 
