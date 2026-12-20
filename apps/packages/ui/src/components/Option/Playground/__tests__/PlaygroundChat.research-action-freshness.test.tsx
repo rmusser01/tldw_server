@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
 }))
 
 const clients = vi.hoisted(() => ({
+  notifyError: vi.fn(),
   initialize: vi.fn().mockResolvedValue(undefined),
   listChatResearchRuns: vi.fn(),
   getResearchBundle: vi.fn().mockResolvedValue({
@@ -73,9 +74,9 @@ vi.mock("@tanstack/react-query", async () => {
   }
 })
 vi.mock("@plasmohq/storage/hook", () => ({ useStorage: (_key: string, fallback: unknown) => [fallback, vi.fn()] }))
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback || key }) }))
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string, fallback?: string | { defaultValue?: string }) => (typeof fallback === "string" ? fallback : fallback?.defaultValue) || key }) }))
 vi.mock("@/hooks/useConnectionState", () => ({ useIsConnected: () => false }))
-vi.mock("@/hooks/useAntdNotification", () => ({ useAntdNotification: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }) }))
+vi.mock("@/hooks/useAntdNotification", () => ({ useAntdNotification: () => ({ success: vi.fn(), error: clients.notifyError, info: vi.fn(), warning: vi.fn() }) }))
 vi.mock("@/hooks/useTTS", () => ({ useTTS: () => ({ cancel: vi.fn(), speak: vi.fn(), isSpeaking: false }) }))
 vi.mock("@/hooks/useFeedback", () => ({ useFeedback: () => ({ thumb: null, detail: "", sourceFeedback: {}, canSubmit: false, isSubmitting: false, showThanks: false }) }))
 vi.mock("@/hooks/useImplicitFeedback", () => ({ useImplicitFeedback: () => ({ trackDwellTime: vi.fn() }) }))
@@ -128,6 +129,7 @@ describe("research action freshness with real memoized message controls", () => 
     state.messageOptions.serverChatId = "chat-1"
     state.messageOptions.temporaryChat = false
     state.messageOptions.messages = [completionMessage]
+    clients.notifyError.mockClear()
     clients.listChatResearchRuns.mockReset()
     clients.initialize.mockReset().mockResolvedValue(undefined)
     clients.getResearchBundle.mockReset().mockResolvedValue(bundle)
@@ -312,6 +314,35 @@ describe("research action freshness with real memoized message controls", () => 
     await act(async () => { pending.resolve(phase === "bundle" ? bundle : undefined); await pending.promise })
     expect(attach).not.toHaveBeenCalled()
     if (phase === "initialize") expect(clients.getResearchBundle).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])("only explains research attachment failures for a current chat (current %s)", async current => {
+    let valid = true
+    state.selection = {
+      view: { owner_key: "owner-a", conversation_id: "chat-1" },
+      owner: { kind: "native", request_scope: requestScope, conversation_id: "chat-1", validate_lease: () => valid }
+    }
+    state.runs = [completedRun]
+    const pending = held<void>()
+    clients.getResearchBundle.mockImplementationOnce(async () => {
+      await pending.promise
+      throw Object.assign(new Error("private detail"), { status: 412, code: "request_config_scope_changed" })
+    })
+    const attach = vi.fn()
+    render(frame(<PlaygroundChat onAttachResearchContext={attach} />))
+    fireEvent.click(messageControls().getByRole("button", { name: "Use in Chat" }))
+    await waitFor(() => expect(clients.getResearchBundle).toHaveBeenCalledOnce())
+    valid = current
+    await act(async () => { pending.resolve(); await pending.promise })
+    expect(attach).not.toHaveBeenCalled()
+    if (current) {
+      expect(clients.notifyError).toHaveBeenCalledWith({
+        message: "Couldn't attach research context",
+        description: "Could not load the research results. The active server or account changed. Reopen the page and try again."
+      })
+    } else {
+      expect(clients.notifyError).not.toHaveBeenCalled()
+    }
   })
 
   it.each(["initialize", "bundle"] as const)("keeps same-owner Use in Chat working while %s is held", async phase => {

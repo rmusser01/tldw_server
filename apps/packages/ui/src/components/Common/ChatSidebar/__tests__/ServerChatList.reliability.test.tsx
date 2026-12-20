@@ -84,6 +84,7 @@ vi.mock("@tanstack/react-query", async (importOriginal) => {
 })
 
 vi.mock("antd", async (importOriginal) => ({
+  ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Dropdown: (await importOriginal<typeof import("antd")>()).Dropdown,
   Empty: ({ description }: { description?: React.ReactNode }) => (
@@ -840,6 +841,7 @@ describe("owned visible Server results for combined discovery", () => {
     render(
       <ServerChatList searchQuery="needle" onVisibleChatsChange={visible} />
     )
+    expect(screen.getByText("This list only shows chats outside workspaces. Some results are hidden.")).toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: "Select Recovered chat" })
     ).toBeNull()

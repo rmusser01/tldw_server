@@ -101,6 +101,59 @@ describe("sidebar model validation in the real Form", () => {
     }
   });
 
+  it("navigates the Casual picker from search and Sort without sending the draft", async () => {
+    const fixture = await mountReady({ model: "ready-model" });
+    try {
+      const trigger = await screen.findByRole("button", { name: /Change model/ });
+      await typeDraft("keep my draft");
+      fireEvent.click(trigger);
+      const search = await screen.findByRole("textbox", { name: "Search models" });
+      await waitFor(() => expect(search).toHaveFocus());
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+      const dialog = screen.getByRole("dialog", { name: "Choose model" });
+      expect(trigger).toHaveAttribute("aria-controls", dialog.id);
+      expect(dialog).toContainElement(search);
+      expect(dialog).toContainElement(screen.getByRole("menu", { name: "Model results" }));
+      const item = screen.getByRole("menuitem", { name: /ready-model/ });
+      fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 40, shiftKey: true });
+      expect(search).toHaveFocus();
+      fireEvent.keyDown(search, { key: "ArrowDown", keyCode: 40 });
+      expect(item).toHaveFocus();
+      fireEvent.keyDown(item, { key: "ArrowUp", keyCode: 38 });
+      expect(search).toHaveFocus();
+      const sort = screen.getByRole("combobox", { name: "Sort models" });
+      act(() => sort.focus());
+      fireEvent.keyDown(sort, { key: "ArrowDown", keyCode: 40 });
+      expect(item).toHaveFocus();
+      act(() => sort.focus());
+      fireEvent.mouseDown(sort);
+      await waitFor(() => expect(sort).toHaveAttribute("aria-expanded", "true"));
+      fireEvent.keyDown(sort, { key: "ArrowDown", keyCode: 40 });
+      expect(sort).toHaveFocus();
+      fireEvent.keyDown(sort, { key: "Escape", keyCode: 27 });
+      await waitFor(() => expect(sort).toHaveAttribute("aria-expanded", "false"));
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      fireEvent.keyDown(sort, { key: "Escape", keyCode: 27 });
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(trigger).not.toHaveAttribute("aria-controls");
+      fireEvent.click(trigger);
+      const reopened = await screen.findByRole("textbox", { name: "Search models" });
+      await waitFor(() => expect(reopened).toHaveFocus());
+      fireEvent.keyDown(reopened, { key: "ArrowDown", keyCode: 40 });
+      const result = screen.getByRole("menuitem", { name: /ready-model/ });
+      expect(result).toHaveFocus();
+      expect(fireEvent.keyDown(result, { key: "Enter", keyCode: 13 })).toBe(false);
+      await waitFor(() => expect(trigger).toHaveFocus());
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByTestId("chat-input")).toHaveValue("keep my draft");
+      expect(fixture.provider).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it.each(["removed-model"])(
     "offers the real Casual picker and sends the retained draft after selection %j",
     async (model) => {

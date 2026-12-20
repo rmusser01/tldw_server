@@ -1,4 +1,10 @@
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { ChatReplyAnnouncerProvider } from "@/components/Common/Playground/ChatReplyAnnouncer"
+import { ScrollToLatestButton } from "@/components/Common/ScrollToLatestButton"
+import { useSmartScroll } from "@/hooks/useSmartScroll"
+import { useTranscriptSkipTarget } from "@/components/Common/ChatTranscriptNavigation"
+import { ChatTranscriptLog } from "@/components/Common/ChatTranscriptLog"
 import { X } from "lucide-react"
 
 import { PlaygroundMessage, type MessageRecoveryAction } from "@/components/Common/Playground/Message"
@@ -7,6 +13,7 @@ import { useWorkspaceChatCheckpoint } from "@/hooks/chat/useWorkspaceChatCheckpo
 import type { HistoryTurnRecovery } from "@/db/dexie/types"
 import {
   type ChatSubmitResult,
+  chatSubmitFailed,
   isChatSubmitSuccess,
   normalizeChatSubmitResult
 } from "@/hooks/chat/chat-action-utils"
@@ -30,7 +37,7 @@ import type {
   EffectiveWorkspaceAssistantDefault,
   WorkspacePersonaMemoryMode
 } from "@/types/workspace"
-import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { describeChatHistoryLoadError, describeWorkspaceChatError } from "@/utils/server-error-message"
 import { isGreetingMessageType } from "@/utils/character-greetings"
 
 import { ContextStagingCard } from "./ContextStagingCard"
@@ -206,9 +213,14 @@ export const WorkspaceChatPanel = ({
   effectiveAssistantDefault,
   onRuntimeStateChange
 }: WorkspaceChatPanelProps) => {
+  const { t } = useTranslation("playground")
+  const transcriptLabel = workspaceName ? `${workspaceName} chat` : "Workspace chat"
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
+  const modelGroupRef = React.useRef<HTMLDivElement>(null)
+  const reloadModelsRef = React.useRef<HTMLButtonElement>(null)
   const retryModelRef = React.useRef<HTMLSelectElement>(null)
   const retryModelId = React.useId()
+  const composerHintId = React.useId()
   const requestInFlight = React.useRef(false)
   const activeTurnRef = React.useRef<FailedWorkspaceTurn | null>(null)
   const [draft, setDraftState] = React.useState("")
@@ -242,11 +254,8 @@ export const WorkspaceChatPanel = ({
     ? "#ffffff"
     : "#000000"
   const [modelsLoading, setModelsLoading] = React.useState(false)
-  const [modelsError, setModelsError] = React.useState<string | null>(null)
+  const [modelFailure, setModelFailure] = React.useState<{ error: unknown } | null>(null)
   const [detailRunId, setDetailRunId] = React.useState<string | null>(null)
-  const [macroStatusOverrides, setMacroStatusOverrides] = React.useState<
-    Record<string, string>
-  >({})
   const normalizedWorkspaceId = React.useMemo(
     () => normalizeWorkspaceId(workspaceId),
     [workspaceId]
@@ -301,8 +310,19 @@ export const WorkspaceChatPanel = ({
     serverChatAssistantId,
     serverChatId,
     serverChatLoadState,
-    serverChatLoadError
+    serverChatLoadError,
+    serverChatLoadRecovery
   } = chat
+  const replyBusy = Boolean(streaming || isProcessing)
+  const transcriptId = useTranscriptSkipTarget(messages.length > 0)
+  const {
+    containerRef, pauseAutoScroll, autoScrollToBottom, isAutoScrollToBottom, hasUnseenMessages
+  } = useSmartScroll(messages, replyBusy, 1, { pinOnContentResize: true })
+  const returnToLatest = () => {
+    // Move focus before the button disappears. Focusing the log pauses following.
+    containerRef.current?.querySelector<HTMLElement>(':scope > [role="log"]')?.focus({ preventScroll: true })
+    autoScrollToBottom()
+  }
   const checkpoint = useWorkspaceChatCheckpoint({
     workspaceId: normalizedWorkspaceId, workspaceReady, draft, setDraft: writeDraft, chat
   })
@@ -327,16 +347,22 @@ export const WorkspaceChatPanel = ({
   const checkpointStatus = checkpointSelection?.status
   const checkpointPending = checkpointStatus === "loading" ||
     checkpointStatus === "pending" || checkpointStatus === "pending_unknown"
-  const checkpointLoadError = checkpointStatus &&
+  const checkpointBlocked = checkpointStatus &&
     checkpointStatus !== "idle" && checkpointStatus !== "ready" && !checkpointPending
-    ? checkpointSelection?.error || checkpointStatus
-    : null
   const historyLoading = serverChatLoadState === "loading" || checkpoint.restoring || checkpointPending
-  const historyLoadError =
-    serverChatLoadError ||
-    (serverChatLoadState === "failed" ? "Chat history unavailable" : null) ||
-    (checkpoint.active ? checkpoint.restoreError : null) ||
-    checkpointLoadError
+  let historyLoadError: string | null = null
+  if (serverChatLoadError || serverChatLoadState === "failed") {
+    historyLoadError = serverChatLoadRecovery?.trim() || describeChatHistoryLoadError(serverChatLoadError, t).description
+  } else if (checkpoint.active && checkpoint.restoreError) {
+    historyLoadError = describeChatHistoryLoadError(checkpoint.restoreError, t).description
+  } else if (checkpointBlocked) {
+    historyLoadError = t("common:requestError.workspaceReviewHistory", {
+      defaultValue: "Review the chat history above before sending."
+    })
+  }
+  const historyHint = historyLoading
+    ? t("common:requestError.workspaceHistoryLoading", { defaultValue: "Wait for chat history to load before sending." })
+    : historyLoadError
   const sending = isLoading || isProcessing || preparationPending || recoveryPending
   const isSending = streaming || sending
   const historyReady = !historyLoading && !historyLoadError
@@ -380,7 +406,6 @@ export const WorkspaceChatPanel = ({
   React.useLayoutEffect(() => {
     if (!checkpoint.active) setDraft("")
     setSendError(null)
-    setMacroStatusOverrides({})
     setFailedTurn(null)
     setSettledAttempt(null)
     setModelPickerOpen(false)
@@ -429,29 +454,41 @@ export const WorkspaceChatPanel = ({
       return
     }
     setSettledAttempt(null)
-    setSendError(intentionalSkip ? null : result.status === "failed" ? result.errorMessage || "Send failed" : result.status === "skipped" ? result.reason : null)
+    const interrupted = !unreplacedTurn && turn.assistant?.generationInfo?.streamTransportInterrupted === true
+    let guidance: string | null = null
+    if (result.status === "failed") guidance = result.recoveryMessage?.trim() || null
+    if (!guidance && !intentionalSkip) {
+      if (interrupted) {
+        guidance = t("common:requestError.workspaceInterrupted", { defaultValue: "The reply was interrupted. Review the partial reply before trying again." })
+      } else if (result.status === "failed" || result.status === "skipped") {
+        guidance = describeWorkspaceChatError("send", result.status === "failed" ? result.errorMessage : result.reason, t)
+      }
+    }
+    setSendError(guidance)
     setFailedTurn(capturedTurn)
-  }, [assistantKey, messages, normalizedWorkspaceId, serverChatId, settledAttempt])
+  }, [assistantKey, messages, normalizedWorkspaceId, serverChatId, settledAttempt, t])
 
   React.useEffect(() => {
-    if (!modelPickerOpen) return
+    if (!modelPickerOpen || !modelsLoading) return
     let cancelled = false
-    setModelsLoading(true)
-    setModelsError(null)
+    modelGroupRef.current?.focus()
+    setModelFailure(null)
     setRetryModels([])
-    void fetchChatModels({ returnEmpty: true }).then((models) => {
+    void fetchChatModels({ requireFresh: true }).then((models) => {
       if (!cancelled) setRetryModels(models)
     }).catch((error) => {
-      if (!cancelled) setModelsError(sanitizeServerErrorMessage(error, "Unable to load models"))
+      if (!cancelled) setModelFailure({ error })
     }).finally(() => {
       if (!cancelled) setModelsLoading(false)
     })
     return () => { cancelled = true }
-  }, [modelPickerOpen])
+  }, [modelPickerOpen, modelsLoading])
 
   React.useEffect(() => {
-    if (modelPickerOpen && !modelsLoading) retryModelRef.current?.focus()
-  }, [modelPickerOpen, modelsLoading])
+    if (!modelPickerOpen || modelsLoading || document.activeElement !== modelGroupRef.current) return
+    const target = retryModels.length ? retryModelRef.current : reloadModelsRef.current
+    target?.focus()
+  }, [modelPickerOpen, modelsLoading, retryModels])
 
   React.useEffect(() => {
     onRuntimeStateChange?.({
@@ -603,10 +640,13 @@ export const WorkspaceChatPanel = ({
       }
       if (activeTurnRef.current !== attempt) return
       if (!attempt.request.requestOverrides.requestScope) {
-        setSendError(sanitizeServerErrorMessage(error, "Unable to resolve the server and account. Reconnect and retry."))
+        setSendError(describeWorkspaceChatError("scope", error, t))
         return
       }
-      setSettledAttempt({ attempt, result: { status: "failed", errorMessage: "Send failed" } })
+      setSettledAttempt({
+        attempt,
+        result: chatSubmitFailed("Send failed", { recoveryMessage: describeWorkspaceChatError("send", error, t) })
+      })
     } finally {
       if (!attempt || activeTurnRef.current === attempt) requestInFlight.current = false
       if (activeTurnRef.current === attempt) setPreparationPending(false)
@@ -633,6 +673,7 @@ export const WorkspaceChatPanel = ({
     setDraft,
     stagedSources,
     trimmedDraft,
+    t,
     temporaryChat,
     usingWorkspaceAssistant
   ])
@@ -690,8 +731,8 @@ export const WorkspaceChatPanel = ({
         regenerateFromMessage: failedAssistant,
         serverChatIdOverride: attempt.conversationId
       }))
-    } catch {
-      result = { status: "failed", errorMessage: "Send failed" }
+    } catch (error) {
+      result = chatSubmitFailed("Send failed", { recoveryMessage: describeWorkspaceChatError("send", error, t) })
     } finally {
       if (activeTurnRef.current === attempt) {
         requestInFlight.current = false
@@ -721,6 +762,7 @@ export const WorkspaceChatPanel = ({
           failedTurn?.request.requestOverrides.currentChatModelSettings.apiProvider ?? "",
           failedTurn?.request.requestOverrides?.selectedModel ?? ""
         ]))
+        setModelsLoading(true)
         setModelPickerOpen(true)
       }
     },
@@ -749,28 +791,6 @@ export const WorkspaceChatPanel = ({
     [submitMessage]
   )
 
-  const handleCancelMacroRun = React.useCallback(async (runId: string) => {
-    setSendError(null)
-    try {
-      const response = await cancelChatMacroRun(runId)
-      if (!response.ok || !response.data) {
-        setSendError(
-          sanitizeServerErrorMessage(
-            response.error,
-            `Unable to cancel macro run (${response.status})`
-          )
-        )
-        return
-      }
-      setMacroStatusOverrides((current) => ({
-        ...current,
-        [runId]: response.data.status
-      }))
-    } catch (error) {
-      setSendError(sanitizeServerErrorMessage(error, "Unable to cancel macro run"))
-    }
-  }, [])
-
   const handleOpenMacroRunDetail = React.useCallback((runId: string) => {
     setDetailRunId(runId)
   }, [])
@@ -780,88 +800,107 @@ export const WorkspaceChatPanel = ({
       aria-label="Chat workspace panel"
       className="flex h-full min-h-0 flex-col bg-bg text-text"
     >
-      <div className="shrink-0 border-b border-border px-4 py-3">
-        <h2 className="text-sm font-semibold">
-          {workspaceName ? `${workspaceName} chat` : "Workspace chat"}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <h2 className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">
+          {transcriptLabel}
         </h2>
+        {!isAutoScrollToBottom && messages.length > 0 && (
+          <ScrollToLatestButton
+            className="min-w-8"
+            onClick={returnToLatest}
+            replyInProgress={replyBusy}
+            hasUnseenMessages={hasUnseenMessages}
+          />
+        )}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+      <div
+        ref={containerRef}
+        onFocusCapture={pauseAutoScroll}
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3 [&>*]:shrink-0">
         {checkpoint.controller ? (
           <HistorySelectionReview selection={checkpoint.controller} onReprepareRecovery={reprepareRecovery} />
         ) : null}
-        {Array.isArray(messages) && messages.length > 0 ? (
-          messages.map((message: WorkspacePanelMessage, index: number) => {
-            const rawMacroMetadata = getChatMacroMetadata(message?.metadataExtra)
-            const macroMetadata = rawMacroMetadata
-              ? {
-                  ...rawMacroMetadata,
-                  status:
-                    macroStatusOverrides[rawMacroMetadata.run_id] ||
-                    rawMacroMetadata.status
+        <ChatReplyAnnouncerProvider>
+          <ChatTranscriptLog
+            id={transcriptId}
+            preserveScroll
+            label={transcriptLabel}
+            messages={messages}
+            isStreaming={replyBusy}
+            className="flex flex-col gap-3 [&>*:focus-visible]:ring-2 [&>*:focus-visible]:ring-focus">
+            {Array.isArray(messages) && messages.length > 0 ? (
+              messages.map((message: WorkspacePanelMessage, index: number) => {
+                const macroMetadata = getChatMacroMetadata(message?.metadataExtra)
+                if (macroMetadata && !isChatMacroStatusComplete(macroMetadata.status)) {
+                  return (
+                    <MacroStatusCard
+                      key={JSON.stringify([conversationInstanceId, checkpoint.referenceId, macroMetadata.run_id])}
+                      metadata={macroMetadata}
+                      turnPosition={t("aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+                        current: index + 1, total: messages.length
+                      })}
+                      onCancel={cancelChatMacroRun}
+                      onOpenDetail={handleOpenMacroRunDetail}
+                    />
+                  )
                 }
-              : null
-            if (macroMetadata && !isChatMacroStatusComplete(macroMetadata.status)) {
-              return (
-                <MacroStatusCard
-                  key={macroMetadata.run_id}
-                  metadata={macroMetadata}
-                  onCancel={handleCancelMacroRun}
-                  onOpenDetail={handleOpenMacroRunDetail}
-                />
-              )
-            }
 
-            const role = getMessageRole(message)
-            const messageText = getMessageText(message)
-            const messageId =
-              message?.id != null ? String(message.id) : `workspace-message-${index}`
+                const role = getMessageRole(message)
+                const messageText = getMessageText(message)
+                const messageId =
+                  message?.id != null ? String(message.id) : `workspace-message-${index}`
 
-            return (
-              <PlaygroundMessage
-                key={messageId}
-                conversationInstanceId={conversationInstanceId}
-                messageId={messageId}
-                message={messageText}
-                sources={message?.sources}
-                images={message?.images}
-                documents={message?.documents}
-                toolCalls={message?.toolCalls}
-                toolResults={message?.toolResults}
-                currentMessageIndex={index}
-                totalMessages={messages.length}
-                isBot={role !== "user"}
-                name={message?.name ?? (role === "user" ? "You" : "Assistant")}
-                role={role}
-                isProcessing={false}
-                isStreaming={Boolean(streaming && index === messages.length - 1)}
-                createdAt={message?.createdAt}
-                metadataExtra={message?.metadataExtra}
-                generationInfo={message?.generationInfo}
-                scope={scope}
-                recoveryActions={message.id === failedTurn?.assistantMessageId ? recoveryActions : []}
-                dynamicUISurface="workspace"
-                headingOffset={1}
-                hideEditAndRegenerate
-                hideContinue
-                hideSourceActions
-                onRegenerate={noop}
-                onEditFormSubmit={noop}
-                onContinue={noop}
-              />
-            )
-          })
-        ) : (
-          <p className="rounded-md border border-dashed border-border bg-surface px-3 py-2 text-sm text-text-muted">
-            Start a workspace chat from the composer below.
-          </p>
-        )}
+                return (
+                  <PlaygroundMessage
+                    key={messageId}
+                    conversationInstanceId={conversationInstanceId}
+                    messageId={messageId}
+                    message={messageText}
+                    sources={message?.sources}
+                    images={message?.images}
+                    documents={message?.documents}
+                    toolCalls={message?.toolCalls}
+                    toolResults={message?.toolResults}
+                    currentMessageIndex={index}
+                    totalMessages={messages.length}
+                    isBot={role !== "user"}
+                    name={message?.name ?? (role === "user" ? "You" : "Assistant")}
+                    role={role}
+                    isProcessing={Boolean(isProcessing && role === "assistant" && index === messages.length - 1)}
+                    isStreaming={Boolean(streaming && index === messages.length - 1)}
+                    createdAt={message?.createdAt}
+                    metadataExtra={message?.metadataExtra}
+                    generationInfo={message?.generationInfo}
+                    activeVariantIndex={message.activeVariantIndex}
+                    scope={scope}
+                    recoveryActions={message.id === failedTurn?.assistantMessageId ? recoveryActions : []}
+                    dynamicUISurface="workspace"
+                    headingOffset={1}
+                    hideEditAndRegenerate
+                    hideContinue
+                    hideSourceActions
+                    onRegenerate={noop}
+                    onEditFormSubmit={noop}
+                    onContinue={noop}
+                  />
+                )
+              })
+            ) : (
+              <p className="rounded-md border border-dashed border-border bg-surface px-3 py-2 text-sm text-text-muted">
+                Start a workspace chat from the composer below.
+              </p>
+            )}
+          </ChatTranscriptLog>
+        </ChatReplyAnnouncerProvider>
       </div>
 
       <div className="flex max-h-[75%] min-h-0 flex-col gap-3 overflow-y-auto border-t border-border bg-surface2/40 px-4 py-3">
         {modelPickerOpen && ownsFailedTurn && !usesProtectedRecovery ? (
           <div
             role="group"
+            ref={modelGroupRef}
+            tabIndex={-1}
             aria-label="Failed request model"
             className="flex flex-wrap items-end gap-2"
             onKeyDown={(event) => {
@@ -879,7 +918,7 @@ export const WorkspaceChatPanel = ({
                 value={retryModel}
                 onChange={(event) => setRetryModel(event.target.value)}
                 disabled={modelsLoading || recoveryDisabled}
-                className="min-h-11 w-full min-w-0 rounded-md border border-border bg-bg px-2 text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-11 w-full min-w-0 rounded-lg border border-border bg-bg px-2 text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <option value="">Select a model</option>
                 {retryModels.map((model) => (
@@ -896,7 +935,7 @@ export const WorkspaceChatPanel = ({
                 const model = retryModels.find((entry) => getRetryModelKey(entry) === retryModel)
                 if (model) void retryFailedTurn(model)
               }}
-              className="min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               Retry with selected model
             </button>
@@ -904,15 +943,33 @@ export const WorkspaceChatPanel = ({
               type="button"
               aria-label="Close model selector"
               title="Close model selector"
-              className="flex size-11 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="flex size-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               onClick={() => {
                 setModelPickerOpen(false)
                 composerRef.current?.focus()
               }}
             ><X size={18} aria-hidden="true" /></button>
-            {modelsLoading ? <p role="status" className="w-full text-sm">Loading models</p> : null}
-            {modelsError || (!modelsLoading && retryModels.length === 0) ? (
-              <p role="status" className="w-full text-sm">{modelsError || "No models available"}</p>
+            {modelsLoading ? (
+              <p role="status" className="w-full text-sm">
+                {t("common:requestError.workspaceLoadingModels", { defaultValue: "Loading models" })}
+              </p>
+            ) : retryModels.length === 0 ? (
+              <>
+                <p role="status" className="w-full break-words text-sm">
+                  {modelFailure
+                    ? describeWorkspaceChatError("models", modelFailure.error, t)
+                    : t("common:requestError.workspaceNoModels", { defaultValue: "No models available." })}
+                </p>
+                <button
+                  type="button"
+                  ref={reloadModelsRef}
+                  disabled={recoveryDisabled}
+                  onClick={() => setModelsLoading(true)}
+                  className="min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                >
+                  {t("common:requestError.workspaceReloadModels", { defaultValue: "Reload models" })}
+                </button>
+              </>
             ) : null}
           </div>
         ) : null}
@@ -925,14 +982,14 @@ export const WorkspaceChatPanel = ({
                   onClick={action.onClick}
                   disabled={action.disabled}
                   aria-description={action.disabledReason}
-                  className="min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 >{action.label}</button>
                 {action.disabledReason ? <span className="text-xs text-text-muted">{action.disabledReason}</span> : null}
               </span>
             ))}
           </div>
         ) : null}
-        {hasStagedContext || sendError || !workspaceReady ? (
+        {hasStagedContext || historyHint || sendError || !workspaceReady ? (
           <div className="min-h-20 overflow-y-auto p-1">
             {hasStagedContext ? (
               <ContextStagingCard
@@ -956,8 +1013,10 @@ export const WorkspaceChatPanel = ({
               />
             ) : null}
 
-            {sendError ? (
-              <p className="text-sm font-medium text-text" role="alert">
+            {historyHint ? (
+              <p id={composerHintId} className="break-words text-sm text-text">{historyHint}</p>
+            ) : sendError ? (
+              <p id={composerHintId} className="break-words text-sm font-medium text-text" role="alert">
                 {sendError}
               </p>
             ) : null}
@@ -980,7 +1039,7 @@ export const WorkspaceChatPanel = ({
             {streaming ? (
               <button
                 type="button"
-                className="inline-flex min-h-11 items-center rounded-md border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+                className="inline-flex min-h-11 items-center rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-text transition-colors hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
                 onClick={() => {
                   stopStreamingRequest()
                   composerRef.current?.focus()
@@ -997,7 +1056,8 @@ export const WorkspaceChatPanel = ({
           <textarea
             ref={composerRef}
             aria-label="Chat workspace message"
-            className="h-[88px] min-h-[64px] max-h-[25dvh] resize-y rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
+            aria-describedby={historyHint || sendError ? composerHintId : undefined}
+            className="h-[88px] min-h-[64px] max-h-[25dvh] resize-y rounded-lg border border-border bg-bg px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
             value={draft}
             onChange={(event) => {
               pendingReprepareUUID.current = null
@@ -1009,7 +1069,7 @@ export const WorkspaceChatPanel = ({
           <div className="flex justify-end">
             <button
               type="submit"
-              className="inline-flex min-h-11 items-center rounded-md bg-primaryStrong px-4 py-2 text-sm font-medium transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-9"
+              className="inline-flex min-h-11 items-center rounded-lg bg-primaryStrong px-4 py-2 text-sm font-medium transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-10 xl:[@media(pointer:coarse)]:min-h-11"
               style={{ color: primaryForeground }}
               disabled={sendDisabled}
               aria-label="Send message"

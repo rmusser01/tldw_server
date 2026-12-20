@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useStore } from "zustand"
 import { createStore } from "zustand/vanilla"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { AnnounceContext } from "@/hooks/useAnnounce"
 import { Modal } from "antd"
 import { MemoryRouter } from "react-router-dom"
 import { getDesignSystemState } from "@/design-system"
@@ -12,6 +13,8 @@ import { ChatPane } from "../ChatPane"
 import { fetchChatModels } from "@/services/tldw-server"
 import { buildUnknownResearchWorkspaceCapabilities } from "../research-workspace-capabilities"
 
+const announce = vi.fn()
+const { createShare, verifyClaims } = vi.hoisted(() => ({ createShare: vi.fn(), verifyClaims: vi.fn() }))
 const mockCheckConnectionOnce = vi.fn()
 const mockSaveWorkspaceChatSession = vi.fn()
 const mockGetWorkspaceChatSession = vi.fn()
@@ -26,6 +29,7 @@ const mockSetServerChatId = vi.fn()
 const mockSetStreaming = vi.fn()
 const mockSetIsProcessing = vi.fn()
 const mockStopStreamingRequest = vi.fn()
+const mockListChatCommands = vi.fn()
 const mockOnSubmit = vi.fn()
 const mockSetRagMediaIds = vi.fn()
 const mockSetChatMode = vi.fn()
@@ -339,6 +343,9 @@ vi.mock("../source-location-copy", () => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
+    createConversationShareLink: createShare,
+    ragSearch: verifyClaims,
+    listChatCommands: () => mockListChatCommands(),
     getChatLorebookDiagnostics: vi.fn(async () => ({
       chat_id: "chat",
       total_turns_with_diagnostics: 0,
@@ -364,13 +371,15 @@ function renderChatPane(props: Record<string, unknown> = {}) {
   return render(
     <MemoryRouter>
       <ChatPane {...props} />
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: ({ children }) => <AnnounceContext.Provider value={announce}>{children}</AnnounceContext.Provider> }
   )
 }
 
 describe("ChatPane Stage 1 reliability and controls", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockListChatCommands.mockResolvedValue([])
     reactiveLegacySession = false
     ownerRevision = 0
     mockSetMessages.mockReset()
@@ -437,6 +446,60 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     mockGetWorkspaceChatSession.mockImplementation((workspaceId: string) => {
       return workspaceSessions.get(workspaceId) ?? null
     })
+  })
+
+  async function openCommands() {
+    mockListChatCommands.mockResolvedValueOnce([
+      { name: "find", description: "Find sources" },
+      { name: "format", description: "Format answer" }
+    ])
+    renderChatPane()
+    const input = screen.getByRole("textbox", { name: "Chat message" })
+    act(() => input.focus())
+    fireEvent.change(input, { target: { value: "/f" } })
+    await screen.findByRole("listbox")
+    return input
+  }
+
+  it("links workspace slash suggestions and wraps selection without sending", async () => {
+    const input = await openCommands()
+    const list = screen.getByRole("listbox", { name: "Commands" })
+    expect(input).toHaveAttribute("aria-controls", list.id)
+    expect(input).toHaveAttribute("aria-autocomplete", "list")
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: /Find sources/ }).id)
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    const last = screen.getByRole("option", { selected: true })
+    expect(last).toHaveTextContent("Format answer")
+    expect(input).toHaveAttribute("aria-activedescendant", last.id)
+    await waitFor(() => expect(screen.getByTestId("suggestion-count-status")).toHaveTextContent("commands"))
+    fireEvent.keyDown(input, { key: "Tab" })
+    expect(input).toHaveValue("/format ")
+    expect(input).toHaveFocus()
+    expect(input).not.toHaveAttribute("aria-controls")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    expect(mockOnSubmit).not.toHaveBeenCalled()
+  })
+
+  it("protects workspace slash suggestions during composition and dismisses on Escape or blur", async () => {
+    const input = await openCommands()
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 })
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true })
+    expect(input).toHaveValue("/f")
+    expect(mockOnSubmit).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(screen.queryByRole("listbox")).toBeNull()
+    fireEvent.change(input, { target: { value: "/fi" } })
+    expect(screen.getByRole("listbox")).toBeInTheDocument()
+    act(() => input.blur())
+    expect(screen.queryByRole("listbox")).toBeNull()
+    act(() => input.focus())
+    const option = screen.getByRole("option")
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.click(option)
+    expect(input).toHaveValue("/find ")
+    expect(input).toHaveFocus()
+    expect(mockOnSubmit).not.toHaveBeenCalled()
   })
 
   it("waits for stored model hydration instead of claiming the catalog default", async () => {
@@ -1145,7 +1208,11 @@ describe("ChatPane Stage 1 reliability and controls", () => {
   it("keeps transcript as a scrollable flex region anchored above the composer", () => {
     renderChatPane()
 
-    const transcript = screen.getByRole("log", { name: "Chat messages" })
+    const log = screen.getByRole("log", { name: "Chat messages" })
+    expect(log).toBeEmptyDOMElement()
+    expect(log).not.toHaveAttribute("tabindex")
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    const transcript = log.closest("[data-chat-scroll-container]")
     expect((transcript as HTMLElement).className).toContain("overflow-y-auto")
     expect((transcript as HTMLElement).className).toContain("flex-1")
     expect((transcript as HTMLElement).className).toContain("min-h-0")
@@ -1185,6 +1252,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear chat" }))
 
     expect(confirmSpy).toHaveBeenCalled()
+    expect(announce.mock.calls.filter(([text]) => text === "Chat cleared. Undo")).toEqual([["Chat cleared. Undo", "polite"]])
     expect(mockSetMessages).toHaveBeenCalledWith([])
     expect(mockSetHistory).toHaveBeenCalledWith([])
     expect(mockSetHistoryId).toHaveBeenCalledWith(null, {
@@ -1331,6 +1399,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
 
     await waitFor(() => {
       expect(mockDeleteMessage).toHaveBeenCalledWith(0)
+      expect(announce).toHaveBeenCalledWith("Message deleted. Undo", "polite")
       expect(mockScheduleWorkspaceUndoAction).toHaveBeenCalledTimes(1)
       expect(mockSaveWorkspaceChatSession).toHaveBeenCalledWith("workspace-a", {
         messages: [
@@ -1387,6 +1456,121 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(screen.getAllByTestId("playground-message")).toHaveLength(2)
   })
 
+  const prepareAnswer = () => {
+    messageOptionState.serverChatId = "server-chat-a"
+    messageOptionState.messages = [{ id: "answer", isBot: true, name: "Assistant", message: "Answer", sources: [] }]
+  }
+
+  const prepareClaim = () => {
+    prepareAnswer()
+    workspaceStoreState.sources = [{ id: "s", mediaId: 42, title: "Book", type: "video", status: "ready" }]
+    workspaceStoreState.selectedSourceIds = ["s"]
+    workspaceStoreState.getSelectedSources = () => workspaceStoreState.sources
+  }
+
+  it("names the compact research link and keeps long claims and their status readable", async () => {
+    prepareClaim()
+    const longClaim = "unbroken".repeat(50)
+    verifyClaims.mockResolvedValueOnce({ claims: [{ text: longClaim, status: "supported" }] })
+    renderChatPane()
+    const link = screen.getByRole("link", { name: "Deep Research" })
+    expect(link).toHaveAttribute("href", "/research?from=research-workspace&source_workspace_id=workspace-a")
+    expect(link.closest("header")).toHaveClass("flex-wrap")
+    const strict = screen.getByRole("button", { name: "Strict (claim-checked)" })
+    fireEvent.click(strict)
+    expect(strict).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(screen.getByRole("button", { name: "Verify claims" }))
+    const claim = await screen.findByText(longClaim)
+    const details = claim.closest("details")!
+    fireEvent.click(details.querySelector("summary")!)
+    expect(claim).toBeVisible()
+    expect(claim.closest("li")).toHaveClass("flex-wrap")
+    expect(screen.getByText("supported")).toHaveClass("text-caption")
+  })
+
+  it("ignores a late claim failure when another chat reuses the message ID", async () => {
+    prepareClaim()
+    let reject!: (reason: Error) => void
+    verifyClaims.mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const view = renderChatPane()
+    fireEvent.click(screen.getByTestId("chat-verify-claims-btn-0"))
+    expect(verifyClaims).toHaveBeenCalledOnce()
+    messageOptionState.serverChatId = "server-chat-b"
+    view.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    await act(async () => reject(new Error("old failure")))
+    expect(screen.queryByText(/Could not verify claims/)).toBeNull()
+    expect(screen.getByTestId("chat-verify-claims-btn-0")).toBeEnabled()
+  })
+
+  it("reports permission failure without putting the diagnostic in the claim result", async () => {
+    prepareClaim()
+    verifyClaims.mockRejectedValueOnce(Object.assign(new Error("private diagnostic"), { status: 403 }))
+    renderChatPane()
+    fireEvent.click(screen.getByTestId("chat-verify-claims-btn-0"))
+    expect(await screen.findByText("Could not verify claims. Your account does not have permission for this action.")).toBeVisible()
+    expect(screen.queryByText(/private diagnostic/)).toBeNull()
+    expect(screen.getByTestId("chat-verify-claims-btn-0")).toBeEnabled()
+  })
+
+  it("announces a failed share request once without technical details", async () => {
+    prepareAnswer()
+    createShare.mockRejectedValueOnce({ status: 403, message: "private diagnostic" })
+    renderChatPane()
+    fireEvent.click(screen.getByRole("button", { name: "Share chat" }))
+    await waitFor(() => expect(announce).toHaveBeenCalledWith(
+      "Could not confirm that a share link was created. Your account does not have permission for this action.", "assertive"
+    ))
+    expect(announce).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/private diagnostic/)).toBeNull()
+  })
+
+  const withClipboard = async (run: (writeText: ReturnType<typeof vi.fn>) => Promise<void>) => {
+    const writeText = vi.fn()
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+    try {
+      await run(writeText)
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous)
+      else Reflect.deleteProperty(navigator, "clipboard")
+    }
+  }
+
+  it("does not copy a late share link into a different chat", async () => {
+    prepareAnswer()
+    let finish!: (result: { token: string }) => void
+    createShare.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await withClipboard(async writeText => {
+      const view = renderChatPane()
+      fireEvent.click(screen.getByRole("button", { name: "Share chat" }))
+      expect(createShare).toHaveBeenCalledOnce()
+      messageOptionState.serverChatId = "server-chat-b"
+      view.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+      await act(async () => finish({ token: "private-token" }))
+      expect(writeText).not.toHaveBeenCalled()
+      expect(announce).not.toHaveBeenCalled()
+    })
+  })
+
+  it("offers manual copying for a created link and hides it after an owner change", async () => {
+    prepareAnswer()
+    createShare.mockResolvedValueOnce({ token: "private-token" })
+    await withClipboard(async writeText => {
+      writeText.mockRejectedValueOnce(new Error("denied"))
+      const view = renderChatPane()
+      fireEvent.click(screen.getByRole("button", { name: "Share chat" }))
+      const input = await screen.findByRole("textbox", { name: "Share link to copy" })
+      expect(input).toHaveValue(window.location.origin + "/knowledge/shared/private-token")
+      expect(input).toHaveAttribute("readonly")
+      expect(writeText).toHaveBeenCalledOnce()
+      expect(createShare).toHaveBeenCalledOnce()
+      expect(announce.mock.calls).toEqual([["Share link created. Select the link below to copy it manually.", "polite"]])
+      ownerRevision++
+      view.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+      expect(screen.queryByRole("textbox", { name: "Share link to copy" })).toBeNull()
+    })
+  })
+
   it("shows connection banner and retries connection check", () => {
     connectionStoreState.state.phase = ConnectionPhase.ERROR
     connectionStoreState.state.lastError = "server-unreachable"
@@ -1394,7 +1578,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     renderChatPane()
 
     expect(screen.getByText(/Unable to reach server/).textContent).toBe(
-      "Unable to reach server: server-unreachable",
+      "Unable to reach server. Check the server connection and try again.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(mockCheckConnectionOnce).toHaveBeenCalledTimes(1)
@@ -1411,11 +1595,11 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
 
     await waitFor(() => {
-      expect(screen.getByText(/Unable to reach server/)).toBeInTheDocument()
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not complete the chat request.")
     })
 
     expect(screen.getByRole("textbox")).toBeDisabled()
-    expect(screen.getByRole("button", { name: /Server disconnected/i })).toBeDisabled()
+    expect(screen.getByRole("button", { name: /Chat unavailable/i })).toBeDisabled()
   })
 
   it("blocks chat from capability health without showing a connection failure", () => {

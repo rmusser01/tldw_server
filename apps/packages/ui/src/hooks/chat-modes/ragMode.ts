@@ -1,3 +1,5 @@
+import i18n from "i18next"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { captureNormalChatPreparation, runChatModeWithHistory, type HistoryChatModeParams } from "./normalChatMode"
 import type { ActorSceneSend } from "@/hooks/chat/actor-scene-source"
 import type { ActorSceneRead } from "@/services/actor-settings"
@@ -319,16 +321,19 @@ const getMetadataString = (
   return typeof value === "string" && value.trim() ? value.trim() : ""
 }
 
-const buildSelectedSourceNoEvidenceText = () => {
-  return "I couldn't find supporting evidence in the selected sources for that question. I did not send this as general chat because selected-source answers must be grounded in retrieved source evidence. Try rephrasing the question, selecting more ready sources, or checking ingestion and indexing status."
-}
+const translateRecovery = (key: string, { defaultValue }: { defaultValue: string }) =>
+  i18n.t(key, { defaultValue }) || defaultValue
+
+const buildSelectedSourceNoEvidenceText = () =>
+  translateRecovery("common:requestError.selectedSourcesEmpty", {
+    defaultValue: "I couldn't find supporting evidence in the selected sources. I did not send this as general chat. Try rephrasing your question or selecting different sources."
+  })
 
 const buildSelectedSourceRetrievalErrorText = (error: unknown) => {
-  const detail =
-    error instanceof Error && error.message.trim()
-      ? `\n\nDetails: ${error.message.trim()}`
-      : ""
-  return `I couldn't retrieve evidence from the selected sources, so I did not send this as general chat. Check that the sources are ready and indexed, then try again.${detail}`
+  const summary = translateRecovery("common:requestError.selectedSourcesFailed", {
+    defaultValue: "I couldn't retrieve evidence from the selected sources. I did not send this as general chat."
+  })
+  return formatServerRequestErrorToast(error, summary, translateRecovery, "checkSelectedSources")
 }
 
 const buildSelectedSourceGroundingResponse = (

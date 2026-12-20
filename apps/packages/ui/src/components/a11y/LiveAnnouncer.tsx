@@ -1,29 +1,35 @@
 import React from "react"
+import { toastErrorCopy } from "@/utils/toast-error-copy"
 import type { MessageInstance } from "antd/es/message/interface"
 import { AnnounceContext, type Announce, type AnnouncementPriority } from "@/hooks/useAnnounce"
 
 export { useAnnounce, type Announce } from "@/hooks/useAnnounce"
 
-type Announcement = { sequence: number; text: string }
+type Announcement = { sequence: number; text: string; expiresAt: number }
 const CLEAR_AFTER_MS = 4_000
 
 export function useLiveAnnouncement() {
   const [current, setCurrent] = React.useState<Announcement[]>([])
+  const sequence = React.useRef(0)
   const publish = React.useCallback((text: string) => {
     if (!text.trim()) return
-    setCurrent(previous => [
-      ...previous,
-      { sequence: (previous.at(-1)?.sequence ?? 0) + 1, text }
-    ])
+    // Clearing and publishing can be batched. An additions-only region needs a fresh node.
+    const entry = { sequence: ++sequence.current, text, expiresAt: performance.now() + CLEAR_AFTER_MS }
+    setCurrent(previous => [...previous, entry])
   }, [])
 
+  const nextExpiry = current[0]?.expiresAt
   React.useEffect(() => {
-    if (!current.length) return
-    const timer = setTimeout(() => setCurrent([]), CLEAR_AFTER_MS)
+    if (nextExpiry === undefined) return
+    const timer = setTimeout(() => {
+      const cutoff = Math.max(nextExpiry, performance.now())
+      setCurrent(entries => entries.filter(entry => entry.expiresAt > cutoff))
+    }, Math.ceil(nextExpiry - performance.now()))
     return () => clearTimeout(timer)
-  }, [current])
+  }, [nextExpiry])
 
-  return [current, publish] as const
+  const clear = React.useCallback(() => setCurrent(entries => entries.length ? [] : entries), [])
+  return [current, publish, clear] as const
 }
 
 /** A stable region that announces each new entry as it is added. */
@@ -73,7 +79,8 @@ export function showAnnouncedMessage(
   content: MessageContent,
   announce?: Announce
 ) {
-  message[kind](content)
-  const text = typeof content === "string" ? content : content.content
+  const raw = typeof content === "string" ? content : content.content
+  const text = kind === "error" ? toastErrorCopy(raw) : raw
+  message[kind](typeof content === "string" ? text : { ...content, content: text })
   announce?.(text, kind === "error" ? "assertive" : "polite")
 }

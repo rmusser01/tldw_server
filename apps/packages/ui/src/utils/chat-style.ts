@@ -29,7 +29,7 @@ const CHAT_TEXT_FONT_CLASS: Record<ChatTextFontOption, string> = {
 const CHAT_TEXT_SIZE_CLASS: Record<ChatTextSizeOption, string> = {
   sm: "text-body",
   md: "text-message",
-  lg: "text-lg"
+  lg: "text-xl"
 }
 
 export const buildChatTextClass = (

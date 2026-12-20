@@ -1,7 +1,10 @@
 import React from "react"
-import { message, Tooltip, Modal } from "antd"
+import { message as staticMessage, Tooltip, Modal } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
+import { useWorkspaceSearchInput } from "@/hooks/useWorkspaceSearchInput"
+import { useWorkspaceListDensity } from "@/components/Common/WorkspaceListDensity"
 import { useQueryClient } from "@tanstack/react-query"
-import { showAnnouncedMessage, useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   ChevronLeft,
   Circle,
@@ -44,7 +47,7 @@ import { exportServerChat } from "@/services/chat-transcript-export"
 import { describeUnverifiedChatExport, runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
 import { toChatMatchPreview } from "@/utils/plain-text-preview"
-import { ConversationMenuButton } from "./ConversationMenuButton"
+import { ConversationMenuButton, ConversationMenuRow } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import { describeChatDeleteRequestErrors, describeChatRestoreRequestErrors, describeChatTitleDeviceCopyFailure, describeChatTitleRequestError, UndoOutcomeError } from "@/utils/server-error-message"
 import {
@@ -158,7 +161,7 @@ const SidebarMetaRow: React.FC<{
     <div className="mt-0.5 flex flex-wrap items-center gap-1">
       {normalizedTopic && (
         <span
-          className="max-w-[140px] truncate rounded-full border border-border/60 bg-surface2/70 px-1.5 py-0.5 text-[10px] font-medium text-text-subtle"
+          className="max-w-[140px] truncate rounded-full border border-border/60 bg-surface2/70 px-1.5 py-0.5 text-caption font-medium text-text-subtle"
           title={normalizedTopic}
         >
           {topicLabel}
@@ -171,7 +174,7 @@ const SidebarMetaRow: React.FC<{
             return (
               <span
                 key={folder.id}
-                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px] font-medium"
+                className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-caption font-medium"
                 style={{
                   backgroundColor: `${color}20`,
                   color: color
@@ -183,7 +186,7 @@ const SidebarMetaRow: React.FC<{
             )
           })}
           {folders.length > 3 && (
-            <span className="text-[10px] text-text-muted">
+            <span className="text-caption text-text-muted">
               +{folders.length - 3}
             </span>
           )}
@@ -255,6 +258,7 @@ export const SidepanelChatSidebar = ({
   onClose
 }: SidepanelChatSidebarProps) => {
   const { t } = useTranslation(["common", "sidepanel"])
+  const message = useAnnouncingMessage(staticMessage)
   const announce = useAnnounce()
   const queryClient = useQueryClient()
   const togglePinned = useSidepanelChatTabsStore(
@@ -515,6 +519,7 @@ export const SidepanelChatSidebar = ({
         if (!result || !isCurrent()) return true
         renameTab(tabId, result.title)
         if (result.deviceCopyFailed) message.warning(describeChatTitleDeviceCopyFailure(t))
+        else announce(t("common:chatTitleUpdated", "Chat title updated."))
         return true
       } catch (error) {
         if (!isCurrent()) return true
@@ -526,7 +531,7 @@ export const SidepanelChatSidebar = ({
         }
       }
     },
-    [owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
+    [announce, message, owner, queryClient, renameTab, t, tabIsCurrent, tabs, unverifiedAccountMessage]
   )
 
   const handleDeleteTab = React.useCallback(
@@ -587,6 +592,7 @@ export const SidepanelChatSidebar = ({
       return true
     },
     [
+      message,
       offerTabUndo,
       onCloseTab,
       owner,
@@ -611,6 +617,7 @@ export const SidepanelChatSidebar = ({
     setOrganizationPicker(null)
   }, [])
 
+  const searchInput = useWorkspaceSearchInput(searchQuery, onSearchQueryChange)
   const debouncedSearchQuery = useDebounce(searchQuery, 250)
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const hasSearch = normalizedQuery.length > 0
@@ -787,7 +794,7 @@ export const SidepanelChatSidebar = ({
     }
     organizationPickerRef.current = picker
     setOrganizationPicker(picker)
-  }, [owner, tabIsCurrent, unverifiedAccountMessage])
+  }, [message, owner, tabIsCurrent, unverifiedAccountMessage])
 
   const handleAddToFolder = React.useCallback((tabId: string) => {
     const tab = tabs.find((item) => item.id === tabId)
@@ -806,15 +813,15 @@ export const SidepanelChatSidebar = ({
       const { serverChatId, historyId } = tab
       const chatId = serverChatId || historyId
       if (!chatId) {
-        showAnnouncedMessage(message, "error", t(
+        message.error(t(
           "sidepanel:contextMenu.exportUnsaved",
           "This chat isn't saved yet, so there is nothing to export."
-        ), announce)
+        ))
         return
       }
       const requestScope = owner?.isCurrent() ? owner.snapshot.requestScope : undefined
       if (serverChatId && !requestScope) {
-        showAnnouncedMessage(message, "error", describeUnverifiedChatExport(t), announce)
+        message.error(describeUnverifiedChatExport(t))
         return
       }
       const isCurrent = () => menuIsMounted() && tabIsCurrent(tab)
@@ -829,10 +836,15 @@ export const SidepanelChatSidebar = ({
           : format === "json" ? exportTabToJSON(historyId, isCurrent) : exportTabToMarkdown(historyId, isCurrent)
       })
     },
-    [announce, owner, tabIsCurrent, tabs, t]
+    [announce, message, owner, tabIsCurrent, tabs, t]
   )
   const isPro = uiMode === "pro"
-  const itemClass = isPro ? "px-2 py-1 text-caption" : "px-3 py-2 text-body"
+  const density = useWorkspaceListDensity()
+  const itemClass = classNames(
+    isPro ? "px-2 text-caption" : "px-3 text-body",
+    isPro ? (density.compact ? "py-0" : "py-1") : (density.compact ? "py-1" : "py-2"),
+    "[@media(pointer:coarse)]:[&_button]:min-h-11"
+  )
   const groupGap = isPro ? "gap-1" : "gap-2"
   const groupSpacing = isPro ? "mb-3" : "mb-4"
 
@@ -863,7 +875,7 @@ export const SidepanelChatSidebar = ({
     (tab: SidepanelChatTab) => {
       const isSelected = selectedTabIds.includes(tab.id)
       const row = (
-        <div
+        <ConversationMenuRow
           key={tab.id}
           className={classNames(
             "flex items-center justify-between rounded-md",
@@ -875,18 +887,21 @@ export const SidepanelChatSidebar = ({
           )}
         >
           {selectionMode && (
-            <input
-              type="checkbox"
-              checked={isSelected}
-              onChange={() => toggleTabSelected(tab.id)}
-              onClick={(e) => e.stopPropagation()}
-              className="mr-2 size-3 rounded border-border text-primary accent-primary"
-              aria-label={t("sidepanel:multiSelect.toggle", "Toggle selection")}
-            />
+            <label className="mr-2 inline-flex shrink-0 items-center justify-center [@media(pointer:coarse)]:size-11">
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onChange={() => toggleTabSelected(tab.id)}
+                onClick={(e) => e.stopPropagation()}
+                className="size-3 rounded border-border text-primary accent-primary"
+                aria-label={t("sidepanel:multiSelect.toggle", "Toggle selection")}
+              />
+            </label>
           )}
           <button
             type="button"
             onClick={() => handleRowClick(tab.id)}
+            aria-current={tab.id === activeTabId ? "true" : undefined}
             className="flex-1 min-w-0 text-left"
             title={tab.label}
           >
@@ -900,7 +915,7 @@ export const SidepanelChatSidebar = ({
             />
           </button>
           {!selectionMode && (
-            <div className="flex items-center gap-1 flex-shrink-0">
+            <div className="flex items-center gap-1 flex-shrink-0 [@media(pointer:coarse)]:[&_button]:min-w-11 [@media(pointer:coarse)]:[&_button]:grid [@media(pointer:coarse)]:[&_button]:place-items-center">
               <ConversationMenuButton />
               <Tooltip title={tab.pinned ? t("common:unpin", "Unpin") : t("common:pin", "Pin")}>
                 <button
@@ -909,7 +924,7 @@ export const SidepanelChatSidebar = ({
                     e.stopPropagation()
                     togglePinned(tab.id)
                   }}
-                  className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                  className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   aria-label={tab.pinned ? t("common:unpin", "Unpin") : t("common:pin", "Pin")}
                   title={tab.pinned ? t("common:unpin", "Unpin") : t("common:pin", "Pin")}
                 >
@@ -923,7 +938,7 @@ export const SidepanelChatSidebar = ({
                     e.stopPropagation()
                     onCloseTab(tab.id)
                   }}
-                  className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                  className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   aria-label={t("common:close", "Close")}
                   title={t("common:close", "Close")}
                 >
@@ -932,7 +947,7 @@ export const SidepanelChatSidebar = ({
               </Tooltip>
             </div>
           )}
-        </div>
+        </ConversationMenuRow>
       )
 
       if (selectionMode) {
@@ -1013,13 +1028,13 @@ export const SidepanelChatSidebar = ({
           </div>
           {snippet && (
             <div
-              className="mt-0.5 truncate text-[11px] text-text-subtle"
+              className="mt-0.5 truncate text-caption text-text-subtle"
               title={snippet}
             >
               {snippet}
             </div>
           )}
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-text-subtle">
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-caption text-text-subtle">
             <span>{metaLabel}</span>
             {topic && (
               <span className="truncate max-w-[140px]">#{topic}</span>
@@ -1225,6 +1240,7 @@ export const SidepanelChatSidebar = ({
       const failedConversationIds = new Set<string>()
       if (selectedConversationIds.length > 0) {
         const result = await runBulkDelete({
+          message,
           selectedConversationIds,
           deleteConversation: (id) => moveServerChatToTrash(id, owner.snapshot.requestScope),
           t,
@@ -1338,7 +1354,7 @@ export const SidepanelChatSidebar = ({
               type="button"
               data-testid="sidepanel-sidebar-new-chat"
               onClick={onNewTab}
-              className="rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text"
+              className="rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text"
               aria-label={t("common:chatSidebar.newChat", "New Chat")}
               title={t("common:chatSidebar.newChat", "New Chat")}
             >
@@ -1356,7 +1372,7 @@ export const SidepanelChatSidebar = ({
               type="button"
               onClick={toggleSelectionMode}
               className={classNames(
-                "rounded-md p-2",
+                "rounded-lg p-2",
                 selectionMode
                   ? "bg-surface2 text-text"
                   : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -1377,7 +1393,7 @@ export const SidepanelChatSidebar = ({
                 type="button"
                 aria-label={t("common:chatSidebar.collapse", "Collapse sidebar")}
                 onClick={() => onClose?.()}
-                className="rounded-md p-2 text-text-muted hover:bg-surface2 hover:text-text"
+                className="rounded-lg p-2 text-text-muted hover:bg-surface2 hover:text-text"
                 title={t("common:chatSidebar.collapse", "Collapse sidebar")}
               >
                 <ChevronLeft className="size-4" />
@@ -1392,8 +1408,7 @@ export const SidepanelChatSidebar = ({
           <Search className="size-4 text-text-subtle" aria-hidden="true" />
           <input
             type="text"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
+            {...searchInput}
             placeholder={t('common:chatSidebar.search', 'Search chats...')}
             aria-label={t('common:chatSidebar.searchLabel', 'Search chats')}
             data-testid="sidepanel-sidebar-search"
@@ -1401,6 +1416,7 @@ export const SidepanelChatSidebar = ({
             ref={searchInputRef}
           />
         </label>
+        {density.toggle}
       </div>
 
       {selectionMode && (
@@ -1435,7 +1451,7 @@ export const SidepanelChatSidebar = ({
             <button
               type="button"
               onClick={openBulkFolderPicker}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
               disabled={selectedTabIds.length === 0}
             >
               <FolderPlus className="size-3.5" />
@@ -1444,7 +1460,7 @@ export const SidepanelChatSidebar = ({
             <button
               type="button"
               onClick={openBulkTagPicker}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
               disabled={selectedTabIds.length === 0}
             >
               <Tag className="size-3.5" />
@@ -1453,7 +1469,7 @@ export const SidepanelChatSidebar = ({
             <button
               type="button"
               onClick={requestBulkDelete}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
+              className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
               disabled={selectedTabIds.length === 0}
               aria-label={t("common:delete", "Delete")}
               title={t("common:delete", "Delete")}

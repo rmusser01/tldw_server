@@ -397,6 +397,7 @@ describe("NotesManagerPage stage 49 wikilink rename offer", { timeout: 60_000 },
     await createNote("Old title")
     await renameNote("New title", 2)
 
+    expect((await screen.findByTestId(PROMPT)).closest('[role="status"]')).toBeInTheDocument()
     fireEvent.click(await screen.findByTestId(CONFIRM))
 
     expect(await screen.findByText("Updated links in 1 note")).toBeInTheDocument()

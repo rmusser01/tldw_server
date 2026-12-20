@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
+import { createPortal } from "react-dom"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
@@ -50,9 +51,12 @@ vi.mock("../CharacterSelect", () => ({
   }: {
     selectedCharacterId: string | null
   }) => (
-    <button type="button" data-testid="mock-character-select">
-      Character slot {selectedCharacterId ?? "none"}
-    </button>
+    <>
+      <button type="button" data-testid="mock-character-select">
+        Character slot {selectedCharacterId ?? "none"}
+      </button>
+      {createPortal(<input aria-label="Find an assistant" />, document.body)}
+    </>
   )
 }))
 
@@ -168,6 +172,33 @@ const buildBlankComposition = (): ConversationContextComposition => ({
 })
 
 describe("ConversationContextPopover", () => {
+  it("lets a portaled assistant picker handle Escape before restoring context focus", async () => {
+    render(
+      <ConversationContextPopover
+        chatId="chat-1"
+        selectedCharacterId="42"
+        setSelectedCharacterId={vi.fn()}
+        composition={buildComposition()}
+        compositionStatus="ready"
+        worldBookOptions={[]}
+        dictionaryOptions={[]}
+      />
+    )
+    const trigger = screen.getByTestId("conversation-context-trigger")
+    fireEvent.click(trigger)
+    const dialog = screen.getByRole("dialog", { name: "Conversation context" })
+    expect(trigger).toHaveAttribute("aria-controls", dialog.id)
+    await waitFor(() => expect(dialog).toHaveFocus())
+    const search = screen.getByLabelText("Find an assistant")
+    search.focus()
+    fireEvent.keyDown(search, { key: "Escape" })
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(screen.getByTestId("mock-character-select"), { key: "Escape" })
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    expect(trigger).toHaveFocus()
+  })
+
   it("renders character selection as one slot inside conversation context", () => {
     render(
       <ConversationContextPopover
@@ -233,7 +264,7 @@ describe("ConversationContextPopover", () => {
       />
     )
     expect(screen.getByText("Character lore not previewed")).toBeInTheDocument()
-    expect(screen.getByText("Not previewed")).toBeInTheDocument()
+    expect(screen.getByText("Not previewed")).toHaveClass("bg-warn/10", "text-warn")
   })
 
   it("does not block blank chat when no context assets are selected", () => {
@@ -282,8 +313,10 @@ describe("ConversationContextPopover", () => {
     const readyClassName = screen.getByTestId(
       "conversation-context-trigger"
     ).className
-    expect(loadingClassName).toContain("min-w-[44px]")
-    expect(readyClassName).toContain("min-w-[44px]")
+    expect(loadingClassName).toContain("sm:min-h-10")
+    expect(readyClassName).toContain("min-h-11")
+    expect(loadingClassName).toContain("min-w-11")
+    expect(readyClassName).toContain("min-w-11")
     expect(loadingClassName).toContain("sm:min-w-[104px]")
     expect(readyClassName).toContain("sm:min-w-[104px]")
   })

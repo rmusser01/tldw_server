@@ -11,6 +11,7 @@
  * user picks one.
  */
 import { bgRequest } from "@/services/background-proxy"
+import { ApiError } from "@/services/tldw/api-error"
 import { apiSend } from "@/services/api-send"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
 
@@ -250,6 +251,11 @@ async function readOwnedServerPrompt(
     ...payload,
     recipePersistence: { mode: "owner", expectedOwnerId }
   })
-  if (!response.ok) throw new Error(response.error || "Prompt library is unavailable")
+  if (!response.ok) {
+    throw new ApiError(response.error || "Prompt library is unavailable", {
+      status: response.status || undefined,
+      errorCode: response.code
+    })
+  }
   return response.data
 }

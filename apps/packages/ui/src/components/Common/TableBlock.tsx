@@ -8,100 +8,53 @@ import {
 } from "lucide-react"
 import { FC, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { CopyStatus } from "./CopyStatus"
+import { useCopyFeedback } from "./useCopyFeedback"
 import { IconButton } from "./IconButton"
 import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useUiModeStore } from "@/store/ui-mode"
 import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
+import { useTableReflow } from "./useTableReflow"
 import { useHorizontalOverflow } from "./useHorizontalOverflow"
 
-interface TableProps {
-  children: React.ReactNode
-}
+const TABLE_CLASS = "markdown-table my-0 table-auto text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-normal [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0"
+
+type TableProps = { enableArtifactAction?: boolean } & (
+  | { children: React.ReactNode; sourceTable?: never }
+  | { children?: never; sourceTable: HTMLTableElement }
+)
 
 interface TableData {
   headers: string[]
   rows: string[][]
 }
 
-/** Header cells named in a table region's label; more are left out. */
-const LABEL_COLUMN_LIMIT = 4
-
-/** The table's first column headers, joined for its region label. */
-function columnSummary(table: HTMLTableElement | null): string {
-  if (!table) return ""
-  const headers = Array.from(table.querySelectorAll("thead th"))
-    .map((cell) => (cell.textContent || "").trim())
-    .filter(Boolean)
-  const shown = headers.slice(0, LABEL_COLUMN_LIMIT).join(", ")
-  return headers.length > LABEL_COLUMN_LIMIT ? `${shown}, …` : shown
-}
-
-/** The table's caption when it has one, otherwise its columns. */
-function tableRegionName(table: HTMLTableElement | null): string {
-  const caption = table?.querySelector("caption")?.textContent?.replace(/\s+/g, " ").trim()
-  return caption || columnSummary(table)
-}
-
-function syncStackedTable(table: HTMLTableElement): void {
-  const head = table.tHead
-  const headerRow = head?.rows[0]
-  const headers = Array.from(headerRow?.cells ?? [])
-  const groups = Array.from(table.tBodies)
-  const rows = groups.flatMap((group) => Array.from(group.rows))
-  const labels = headers.map((cell) => cell.textContent?.replace(/\s+/g, " ").trim() ?? "")
-  const isUnmerged = (cell: HTMLTableCellElement) => cell.colSpan === 1 && cell.rowSpan === 1
-
-  // Only ordinary text headings can become labels. Rich or interactive headers
-  // keep their original display and scope in the scroll layout.
-  const canStack = head?.rows.length === 1 &&
-    headerRow !== undefined &&
-    !table.tFoot &&
-    !head.querySelector("th :not(code, del, em, mark, strong), [tabindex], [contenteditable]") &&
-    headers.length > 0 &&
-    headers.every((cell) =>
-      cell.localName === "th" && isUnmerged(cell) && (!cell.scope || cell.scope === "col")) &&
-    labels.every(Boolean) &&
-    rows.length > 0 &&
-    rows.every((row) => row.cells.length === headers.length &&
-      Array.from(row.cells).every((cell) => cell.localName === "td" && isUnmerged(cell)))
-
-  table.toggleAttribute("data-stackable", canStack)
-  if (!canStack) return
-
-  // Explicit roles retain the native structure when the narrow CSS changes display.
-  head.setAttribute("role", "rowgroup")
-  headerRow.setAttribute("role", "row")
-  headers.forEach((cell) => {
-    cell.setAttribute("role", "columnheader")
-    cell.scope ||= "col"
-  })
-  groups.forEach((group) => group.setAttribute("role", "rowgroup"))
-  rows.forEach((row) => {
-    row.setAttribute("role", "row")
-    Array.from(row.cells).forEach((cell, column) => {
-      cell.setAttribute("role", "cell")
-      cell.dataset.columnLabel = labels[column]
-    })
-  })
-}
-
-export const TableBlock: FC<TableProps> = ({ children }) => {
-  const [copyStatus, setCopyStatus] = useState<string>("")
+export const TableBlock: FC<TableProps> = ({ children, sourceTable, enableArtifactAction = true }) => {
+  const content = sourceTable ?? children
+  const { status, attempt, copied, failed, copy } = useCopyFeedback(3000, content)
   const [artifactOriginId, setArtifactOriginId] = useState<string | null>(null)
   const { t } = useTranslation("common")
-  const ref = useRef<HTMLTableElement>(null)
-  const scrollRegionRef = useRef<HTMLDivElement>(null)
+  const copyLabel = t("table.copyCsv", "Copy as CSV")
+  const failureHint = t("table.copyCsvFailedHint", "Use Download CSV to save the table.")
+  const ref = useRef<HTMLTableElement | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (ref.current) syncStackedTable(ref.current)
-  }, [children])
+    if (!sourceTable || !containerRef.current) return
+    // Preserve the sanitized table's attributes and descendants without
+    // serializing its contents back to HTML.
+    const table = sourceTable.cloneNode(true) as HTMLTableElement
+    table.classList.add(...TABLE_CLASS.split(" "))
+    table.setAttribute("role", "table")
+    containerRef.current.append(table)
+    ref.current = table
+    return () => {
+      table.remove()
+      ref.current = null
+    }
+  }, [sourceTable])
+  const scrollRegionRef = useRef<HTMLDivElement>(null)
+  const regionName = useTableReflow(ref, content)
   const { hasMoreRight } = useHorizontalOverflow(scrollRegionRef)
-  // Several tables in one answer need distinct region names (AX-10, XS-14),
-  // so the label uses the caption, or else the columns once they render.
-  const [tableLabel, setTableLabel] = useState("")
-  useEffect(() => {
-    const next = tableRegionName(ref.current)
-    setTableLabel((current) => (current === next ? current : next))
-  })
   const { openArtifact, isPinned } = useArtifactsStore()
   const uiMode = useUiModeStore((state) => state.mode)
   const [developerToolsEnabled] = useChatDeveloperTools()
@@ -174,13 +127,6 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
     return csvRows.join("\n")
   }
 
-  const handleCopyCSV = () => {
-    const csvContent = convertToCSV()
-    navigator.clipboard.writeText(csvContent)
-    setCopyStatus("csv")
-    setTimeout(() => setCopyStatus(""), 3000)
-  }
-
   const handleDownloadCSV = () => {
     const csvContent = convertToCSV()
     // eslint-disable-next-line react-hooks/purity -- TASK-12116: this click handler timestamps the download when requested, never during render.
@@ -198,11 +144,12 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
   }
 
   useEffect(() => {
+    if (!enableArtifactAction) return
     const tableData = parseData()
     if (!tableData) return
     const nextOriginId = `artifact-origin-${buildArtifactId(tableData)}`
     setArtifactOriginId((prev) => (prev === nextOriginId ? prev : nextOriginId))
-  }, [children])
+  }, [content, enableArtifactAction])
 
   const handleOpenArtifact = () => {
     const tableData = parseData()
@@ -219,7 +166,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
   }
 
   useEffect(() => {
-    if (!isProMode || isPinned) {
+    if (!enableArtifactAction || !isProMode || isPinned) {
       return
     }
     const tableData = parseData()
@@ -243,9 +190,9 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
       { auto: true }
     )
     autoOpenStateMap.set(artifactId, true)
-    // `children` re-runs this as rows stream in; the id guard above stops
+    // `content` re-runs this as rows stream in; the id guard above stops
     // repeat opens of the same table state.
-  }, [autoOpenStateMap, children, isPinned, isProMode, openArtifact, t])
+  }, [autoOpenStateMap, content, enableArtifactAction, isPinned, isProMode, openArtifact, t])
 
   const downloadFile = (
     content: string,
@@ -265,43 +212,45 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
 
   return (
     <div
-      id={artifactOriginId || undefined}
+      id={enableArtifactAction ? artifactOriginId ?? undefined : undefined}
       data-artifact-origin={
-        artifactOriginId ? artifactOriginId.replace("artifact-origin-", "") : undefined
+        enableArtifactAction && artifactOriginId ? artifactOriginId.replace("artifact-origin-", "") : undefined
       }
       className="not-prose"
     >
       <div className="my-4 bg-surface rounded-xl border border-border overflow-hidden">
-        <div className="flex flex-row px-4 py-2 rounded-t-xl bg-surface2 border-b border-border">
-          <div className="flex min-w-0 items-center gap-2 flex-1">
+        <div className="flex flex-wrap items-center gap-2 px-4 py-2 rounded-t-xl bg-surface2 border-b border-border">
+          <div className="flex min-w-0 flex-1 basis-28 flex-wrap items-center gap-2">
             <TableIcon className="size-4 text-text-muted" />
             <span className="font-mono text-xs text-text-muted">
               Table
             </span>
             {hasMoreRight && (
-              <span className="truncate text-[11px] text-text-muted">
+              <span className="text-caption [overflow-wrap:anywhere] text-text-muted">
                 {t("table.scrollForMore", "Scroll for more columns →")}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
-            <Tooltip title={t("view", "View")}>
-              <button
-                type="button"
-                onClick={handleOpenArtifact}
-                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-1 text-[11px] font-medium text-text-muted hover:text-text"
-                aria-label={t("view", "View")}>
-                <ExpandIcon className="size-3" />
-                <span>{t("view", "View")}</span>
-              </button>
-            </Tooltip>
-            <Tooltip title={t('table.copyCsv', 'Copy as CSV')}>
+          <div className="flex flex-wrap items-center gap-1">
+            {enableArtifactAction && (
+              <Tooltip title={t("view", "View")}>
+                <button
+                  type="button"
+                  onClick={handleOpenArtifact}
+                  className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-control [@media(pointer:coarse)]:min-h-11 font-medium text-text-muted hover:text-text"
+                  aria-label={t("view", "View")}>
+                  <ExpandIcon className="size-3" />
+                  <span>{t("view", "View")}</span>
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip title={failed ? failureHint : copyLabel}>
               <IconButton
-                ariaLabel={t('table.copyCsv', 'Copy as CSV') as string}
-                onClick={handleCopyCSV}
-                className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
-                {copyStatus === "csv" ? (
+                ariaLabel={copyLabel}
+                onClick={() => void copy(convertToCSV())}
+                className="flex gap-1.5 items-center rounded-lg bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
+                {copied ? (
                   <CopyCheckIcon className="size-4 text-success" />
                 ) : (
                   <CopyIcon className="size-4" />
@@ -326,12 +275,18 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
                 <IconButton
                   ariaLabel={t('table.downloadCsv', 'Download CSV') as string}
                   onClick={handleDownloadCSV}
-                  className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
+                  className="flex gap-1.5 items-center rounded-lg bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
                   <DownloadIcon className="size-4" />
                 </IconButton>
               </Tooltip>
             </ConfigProvider>
           </div>
+          <CopyStatus
+            status={status}
+            attempt={attempt}
+            failureHint={failureHint}
+            className={failed ? "basis-full [overflow-wrap:anywhere]" : "sr-only"}
+          />
         </div>
 
         <div className="relative">
@@ -341,23 +296,15 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
             ref={scrollRegionRef}
             data-testid="table-scroll-region"
             role="region"
-            aria-label={
-              tableLabel
-                ? t("table.labelWithColumns", {
-                    defaultValue: "Table: {{columns}}",
-                    columns: tableLabel
-                  })
-                : t("table.label", "Table")
-            }
+            aria-label={regionName}
             tabIndex={0}
             className="markdown-table-scroll-region overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
-            <div className="prose dark:prose-invert max-w-none">
-              <table
-                ref={ref}
-                role="table"
-                className="markdown-table my-0 table-fixed text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th:nth-child(1)]:w-1/2 [&_th:nth-child(2)]:w-1/2 [&_th:nth-child(3)]:w-1/3 [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-nowrap [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0">
-                {children}
-              </table>
+            <div ref={containerRef} className="prose dark:prose-invert max-w-none">
+              {!sourceTable && (
+                <table ref={ref} role="table" className={TABLE_CLASS}>
+                  {children}
+                </table>
+              )}
             </div>
           </div>
           {hasMoreRight && (

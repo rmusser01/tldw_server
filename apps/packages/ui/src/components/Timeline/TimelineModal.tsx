@@ -7,9 +7,12 @@
 
 import React, { useEffect, useCallback } from 'react'
 import { Modal, Spin } from 'antd'
+import { useTranslation } from 'react-i18next'
+import { translateRequestRecovery } from '@/utils/server-error-message'
 import { useTimelineStore } from '@/store/timeline'
 import { Alert } from '@/components/ui/primitives'
 import { GraphCanvas } from './GraphCanvas'
+import { TimelineTranscript } from './TimelineTranscript'
 import { TimelineToolbar } from './TimelineToolbar'
 import { NodeInfoPanel } from './NodeInfoPanel'
 
@@ -18,6 +21,8 @@ import { NodeInfoPanel } from './NodeInfoPanel'
 // ============================================================================
 
 export const TimelineModal: React.FC = () => {
+  const [reading, setReading] = React.useState(false)
+  const { t } = useTranslation('common')
   const {
     isOpen,
     isLoading,
@@ -36,7 +41,7 @@ export const TimelineModal: React.FC = () => {
 
       // Escape to close
       if (e.key === 'Escape') {
-        if (selectedNodeId) {
+        if (!reading && selectedNodeId) {
           // First escape clears selection
           selectNode(null)
         } else {
@@ -55,7 +60,7 @@ export const TimelineModal: React.FC = () => {
         e.preventDefault()
       }
     },
-    [isOpen, selectedNodeId, selectNode, closeTimeline]
+    [isOpen, reading, selectedNodeId, selectNode, closeTimeline]
   )
 
   useEffect(() => {
@@ -70,7 +75,8 @@ export const TimelineModal: React.FC = () => {
     <Modal
       open={isOpen}
       onCancel={closeTimeline}
-      title={null}
+      classNames={{ header: 'sr-only' }}
+      title={t('common:timeline.title', { defaultValue: 'Chat timeline' })}
       footer={null}
       width="100vw"
       style={{
@@ -92,14 +98,21 @@ export const TimelineModal: React.FC = () => {
     >
       <div className="timeline-container">
         {/* Toolbar */}
-        <TimelineToolbar />
+        <TimelineToolbar
+          reading={reading}
+          onToggleReading={() => {
+            selectNode(null)
+            setReading(current => !current)
+          }}
+        />
 
         {/* Main content area */}
         <div className="timeline-content">
           {/* Loading state */}
           {isLoading && (
-            <div className="timeline-loading">
-              <Spin size="large" tip="Building conversation tree..." />
+            <div className="timeline-loading flex-col gap-2" role="status">
+              <span aria-hidden="true"><Spin size="large" /></span>
+              {t('common:timeline.loading', { defaultValue: 'Loading chat timeline…' })}
             </div>
           )}
 
@@ -108,16 +121,16 @@ export const TimelineModal: React.FC = () => {
             <div className="timeline-error">
               <Alert
                 variant="error"
-                title="Failed to load timeline"
+                title={t('common:timeline.loadFailed', { defaultValue: 'Could not load the chat timeline' })}
               >
-                {error}
+                {translateRequestRecovery(error, t)}
               </Alert>
             </div>
           )}
 
           {/* Graph canvas */}
           {graph && !isLoading && !error && (
-            <GraphCanvas />
+            reading ? <TimelineTranscript graph={graph} /> : <GraphCanvas />
           )}
 
           {/* Empty state */}
@@ -125,21 +138,21 @@ export const TimelineModal: React.FC = () => {
             <div className="timeline-empty">
               <Alert
                 variant="info"
-                title="No conversation data"
+                title={t('common:timeline.emptyTitle', { defaultValue: 'No messages yet' })}
               >
-                This conversation doesn't have any messages yet.
+                {t('common:timeline.emptyHint', { defaultValue: 'Send a message in this chat to start the timeline.' })}
               </Alert>
             </div>
           )}
         </div>
 
         {/* Info panel (shown when node selected) */}
-        {selectedNodeId && (
+        {!reading && graph && !error && !isLoading && selectedNodeId && (
           <NodeInfoPanel />
         )}
 
         {/* Legend */}
-        {settings.showLegend && graph && !isLoading && (
+        {!reading && settings.showLegend && graph && !isLoading && !error && (
           <div className="timeline-legend">
             <div className="legend-item">
               <span

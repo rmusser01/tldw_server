@@ -375,6 +375,30 @@ describe("useNotesListManagement authority boundaries", () => {
 
   it.each([
     {
+      action: "remove",
+      method: "DELETE",
+      path: "/api/v1/notes/moodboards/20/notes/note%2Fid",
+      error: Object.assign(new Error("Private removal details"), { status: 429 }),
+      summary: "notesSearch.moodboardRemoveNoteError",
+      recovery: "rateLimited"
+    },
+    {
+      action: "rules",
+      method: "PATCH",
+      path: "/api/v1/notes/moodboards/20",
+      error: Object.assign(new Error("Private rules details"), { status: 409 }),
+      summary: "notesSearch.moodboardRulesUpdateError",
+      recovery: "reloadNoteCollections"
+    },
+    {
+      action: "migrate",
+      method: "POST",
+      path: "/api/v1/notes/moodboards",
+      error: Object.assign(new Error("Private filter details"), { status: 403 }),
+      summary: "notesSearch.notebookMigrateError",
+      recovery: "forbidden"
+    },
+    {
       action: "create",
       method: "POST",
       path: "/api/v1/notes/moodboards",
@@ -411,6 +435,7 @@ describe("useNotesListManagement authority boundaries", () => {
   }) => {
     mocks.bgRequest.mockImplementation(async (request: { path: string; method?: string }) => {
       if (request.path === path && request.method === method) throw error
+      if (request.path.startsWith("/api/v1/notes/collections")) return notebookResponse(10, "Research")
       if (request.path.startsWith("/api/v1/notes/moodboards?")) {
         return { moodboards: [{ id: 20, name: "Current board", version: 7 }] }
       }
@@ -422,14 +447,22 @@ describe("useNotesListManagement authority boundaries", () => {
     })
     await waitFor(() => expect(result.current.selectedMoodboardId).toBe(20))
 
+    if (action === "migrate") {
+      await waitFor(() => expect(result.current.notebookOptions).toHaveLength(1))
+      act(() => result.current.setSelectedNotebookId(10))
+    }
     const change = {
+      remove: () => result.current.removeNoteFromMoodboard("note/id"),
+      rules: () => result.current.updateMoodboardRules({ description: "Keep this edit" }),
+      migrate: result.current.migrateSelectedNotebookToMoodboard,
       create: result.current.createMoodboard,
       rename: result.current.renameMoodboard,
       delete: result.current.deleteMoodboard,
       add: () => result.current.addNoteToMoodboard("note/id")
     }[action]
     await act(async () => {
-      await change()
+      const saved = await change()
+      if (action === "rules") expect(saved).toBe(false)
     })
 
     expect(mocks.message.error).toHaveBeenCalledExactlyOnceWith(
@@ -439,9 +472,51 @@ describe("useNotesListManagement authority boundaries", () => {
     const target = mocks.bgRequest.mock.calls.find(([request]) =>
       request.path === path && request.method === method
     )?.[0]
-    if (action === "rename" || action === "delete") {
+    if (action === "rename" || action === "delete" || action === "rules") {
       expect(target?.headers).toEqual({ "expected-version": "7" })
     }
+  })
+
+  it("keeps the saved filter when smart collection creation has no confirmed ID", async () => {
+    mocks.bgRequest.mockImplementation(async ({ path, method }) => {
+      if (path.startsWith("/api/v1/notes/collections")) return notebookResponse(10, "Research")
+      if (path === "/api/v1/notes/moodboards" && method === "POST") return {}
+      return notesResponse("current-note")
+    })
+    const { result } = renderList("scope-a")
+    await waitFor(() => expect(result.current.notebookOptions).toHaveLength(1))
+    act(() => result.current.setSelectedNotebookId(10))
+    await act(async () => { await result.current.migrateSelectedNotebookToMoodboard() })
+
+    expect(mocks.message.error).toHaveBeenCalledExactlyOnceWith(
+      "option:notesSearch.requestErrors.collectionChangeUnconfirmed common:requestError.reviewNoteCollectionChange"
+    )
+    expect(result.current.listViewMode).not.toBe("moodboard")
+    expect(mocks.message.success).not.toHaveBeenCalled()
+  })
+
+  it("warns about a failed refresh after the server accepts collection rules", async () => {
+    let saved = false
+    mocks.bgRequest.mockImplementation(async ({ path, method }) => {
+      if (path === "/api/v1/notes/moodboards/20" && method === "PATCH") {
+        saved = true
+        return {}
+      }
+      if (path.startsWith("/api/v1/notes/moodboards?")) {
+        if (saved) throw new Error("private refresh diagnostic")
+        return moodboardResponse(20, "Current board")
+      }
+      return notesResponse("current-note")
+    })
+    const { result } = renderList("scope-a")
+    act(() => result.current.setListViewMode("moodboard"))
+    await waitFor(() => expect(result.current.selectedMoodboardId).toBe(20))
+    await act(async () => {
+      expect(await result.current.updateMoodboardRules({ description: "Saved" })).toBe(true)
+    })
+    expect(mocks.message.warning).toHaveBeenCalledExactlyOnceWith("option:notesSearch.requestErrors.collectionRefreshFailed")
+    expect(mocks.message.error).not.toHaveBeenCalled()
+    expect(mocks.message.success).not.toHaveBeenCalled()
   })
 
   it("reports an unconfirmed open note addition when the acknowledgement is incomplete", async () => {

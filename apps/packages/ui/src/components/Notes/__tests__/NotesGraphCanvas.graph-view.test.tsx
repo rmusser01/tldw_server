@@ -978,12 +978,98 @@ describe("NotesGraphToolbar controls", () => {
 
   beforeEach(() => vi.clearAllMocks())
 
+  it("browses loaded nodes without moving focus or accepting a composing Enter", () => {
+    render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    const list = screen.getByRole("listbox", { name: "Search loaded nodes" })
+    const [alpha, beta] = within(list).getAllByRole("option")
+    input.focus()
+    expect(input).toHaveAttribute("aria-controls", list.id)
+    expect(input).toHaveAttribute("aria-expanded", "true")
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(input).toHaveAttribute("aria-activedescendant", alpha.id)
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    expect(input).toHaveAttribute("aria-activedescendant", beta.id)
+    expect(beta).toHaveAttribute("aria-selected", "true")
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true })
+    expect(toolbarProps.onSelectSearchResult).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(toolbarProps.onSelectSearchResult).toHaveBeenCalledWith("note:b")
+    expect(input).toHaveAttribute("aria-expanded", "false")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    expect(input).not.toHaveAttribute("aria-controls")
+  })
+
+  it("keeps editing and composition keys out of graph navigation", () => {
+    render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    const first = input.getAttribute("aria-activedescendant")
+    for (const init of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }, { keyCode: 229 }]) {
+      for (const key of ["ArrowDown", "Enter", "Escape"]) {
+        expect(fireEvent.keyDown(input, { key, ...init })).toBe(true)
+      }
+    }
+    fireEvent.compositionStart(input)
+    for (const key of ["ArrowUp", "Enter", "Escape"]) {
+      expect(fireEvent.keyDown(input, { key })).toBe(true)
+    }
+    fireEvent.compositionEnd(input)
+    expect(input).toHaveAttribute("aria-activedescendant", first)
+    expect(toolbarProps.onSelectSearchResult).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(toolbarProps.onSelectSearchResult).toHaveBeenCalledExactlyOnceWith("note:a")
+  })
+
+  it("tracks reordered graph results but retires a removed choice", () => {
+    const { rerender } = render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    const [alpha, beta] = toolbarProps.searchResults
+    rerender(<NotesGraphToolbar {...toolbarProps} searchResults={[beta, alpha]} />)
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByText(beta.label).id)
+    rerender(<NotesGraphToolbar {...toolbarProps} searchResults={[alpha]} />)
+    rerender(<NotesGraphToolbar {...toolbarProps} />)
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(toolbarProps.onSelectSearchResult).not.toHaveBeenCalled()
+  })
+
+  it("dismisses results, reopens for keyboard or pointer use and announces no matches", () => {
+    const { rerender } = render(<NotesGraphToolbar {...toolbarProps} />)
+    const input = screen.getByRole("combobox", { name: "Search loaded nodes" })
+    input.focus()
+    fireEvent.keyDown(input, { key: "ArrowDown" })
+    expect(fireEvent.keyDown(input, { key: "Escape" })).toBe(false)
+    expect(screen.queryByRole("listbox")).toBeNull()
+    expect(input).toHaveValue("load")
+    fireEvent.keyDown(input, { key: "ArrowUp" })
+    expect(input).toHaveAttribute("aria-activedescendant", screen.getByText("Loaded beta").id)
+    fireEvent.blur(input)
+    expect(screen.queryByRole("listbox")).toBeNull()
+    fireEvent.focus(input)
+    fireEvent.click(screen.getByRole("option", { name: "Loaded alpha" }))
+    expect(toolbarProps.onSelectSearchResult).toHaveBeenCalledWith("note:a")
+    rerender(<NotesGraphToolbar {...toolbarProps} search="absent" searchResults={[]} />)
+    expect(screen.getByTestId("notes-graph-search-empty")).toHaveAttribute("role", "status")
+    expect(input).not.toHaveAttribute("aria-controls")
+    expect(input).not.toHaveAttribute("aria-activedescendant")
+  })
+
   it("keeps icon controls stable and exposes labels for search, focus, expansion, zoom, refresh, and fit", () => {
     render(<NotesGraphToolbar {...toolbarProps} />)
 
     expect(
-      screen.getByRole("searchbox", { name: "Search loaded nodes" })
-    ).toHaveClass("h-9")
+      screen.getByRole("combobox", { name: "Search loaded nodes" })
+    ).toHaveClass("min-h-11", "sm:min-h-8", "text-control")
+    for (const name of ["Canvas", "Relationships", "Graph controls", "Focused", "All notes", "Graph settings"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass(
+        "text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11"
+      )
+    }
     const iconLabels = [
       "Focus current note",
       "Expand graph",
@@ -994,8 +1080,8 @@ describe("NotesGraphToolbar controls", () => {
     ]
     iconLabels.forEach((label) => {
       expect(screen.getByRole("button", { name: label })).toHaveClass(
-        "min-h-[44px]",
-        "min-w-[44px]"
+        "h-11", "w-11", "sm:h-8", "sm:w-8", "rounded-lg",
+        "[@media(pointer:coarse)]:h-11", "[@media(pointer:coarse)]:w-11"
       )
       expect(screen.getByRole("button", { name: label })).toHaveAttribute(
         "title",
@@ -1013,6 +1099,40 @@ describe("NotesGraphToolbar controls", () => {
     expect(toolbarProps.onExpand).toHaveBeenCalled()
     expect(toolbarProps.onRefresh).toHaveBeenCalled()
     expect(toolbarProps.onFit).toHaveBeenCalled()
+  })
+
+  it("returns Escape from edge checkboxes to their trigger before closing graph controls", () => {
+    render(<NotesGraphToolbar {...toolbarProps} search="" />)
+    const controls = screen.getByRole("button", { name: "Graph controls" })
+    Object.defineProperty(controls, "offsetWidth", { value: 44 })
+    fireEvent.click(controls)
+    const edges = screen.getByRole("button", { name: "Edge visibility" })
+    fireEvent.click(edges)
+    const manual = screen.getByRole("checkbox", { name: "Manual links" })
+    manual.focus()
+    fireEvent.keyDown(manual, { key: "Escape" })
+    expect(edges).toHaveFocus()
+    expect(edges).toHaveAttribute("aria-expanded", "false")
+    expect(controls).toHaveAttribute("aria-expanded", "true")
+    fireEvent.keyDown(edges, { key: "Escape" })
+    expect(controls).toHaveFocus()
+    expect(controls).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("keeps edge checkboxes open for internal navigation and dismisses on exit", () => {
+    render(<NotesGraphToolbar {...toolbarProps} search="" />)
+    const edges = screen.getByRole("button", { name: "Edge visibility" })
+    const outside = screen.getByRole("button", { name: "Fit graph to view" })
+    fireEvent.click(edges)
+    screen.getByRole("checkbox", { name: "Manual links" }).focus()
+    screen.getByRole("checkbox", { name: "Suggestions" }).focus()
+    expect(edges).toHaveAttribute("aria-expanded", "true")
+    act(() => outside.focus())
+    expect(outside).toHaveFocus()
+    expect(edges).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(edges)
+    fireEvent.pointerDown(outside)
+    expect(edges).toHaveAttribute("aria-expanded", "false")
   })
 
   it("uses bounded radius, node-limit, layout, and edge-filter controls", () => {
@@ -1081,6 +1201,9 @@ describe("NotesGraphToolbar controls", () => {
     expect(settings).toHaveAttribute("aria-controls", panel.id)
     expect(within(panel).getByText("Distance from focus")).toBeInTheDocument()
     expect(within(panel).getByText("Most items shown")).toBeInTheDocument()
+    for (const field of panel.querySelectorAll("select, input")) {
+      expect(field).toHaveClass("rounded-lg", "text-control", "min-h-11", "sm:min-h-8", "[@media(pointer:coarse)]:min-h-11")
+    }
     const distanceOptions = within(
       within(panel).getByRole("combobox", { name: "Distance from focus note" })
     ).getAllByRole("option")

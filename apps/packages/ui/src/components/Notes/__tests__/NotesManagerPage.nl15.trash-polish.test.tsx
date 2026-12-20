@@ -42,6 +42,9 @@ const {
   mockConfirmDanger,
   mockGetSetting,
   mockClearSetting,
+  mockMessageError,
+  mockSuccess,
+  mockWarning,
   mockMessageDestroy,
   responsiveState
 } = vi.hoisted(() => ({
@@ -50,6 +53,9 @@ const {
   mockConfirmDanger: vi.fn(),
   mockGetSetting: vi.fn(),
   mockClearSetting: vi.fn(),
+  mockMessageError: vi.fn(),
+  mockSuccess: vi.fn(),
+  mockWarning: vi.fn(),
   mockMessageDestroy: vi.fn(),
   responsiveState: { isMobile: false }
 }))
@@ -104,9 +110,9 @@ vi.mock("@/components/Common/confirm-danger", () => ({
 
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({
-    success: vi.fn(),
-    error: vi.fn(),
-    warning: vi.fn(),
+    success: mockSuccess,
+    error: mockMessageError,
+    warning: mockWarning,
     info: vi.fn(),
     open: vi.fn(),
     destroy: mockMessageDestroy
@@ -250,6 +256,62 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     expect(screen.queryByText(/deleted permanently after/)).not.toBeInTheDocument()
   })
 
+  const scopeChanged = { status: 412, details: { detail: { code: "request_config_scope_changed" } } }
+  const scopeHint = "The active server or account changed. Reopen the page and try again."
+  const emptySummary = "Could not confirm whether Trash was emptied."
+  it.each([
+    ["notes-trash-purge-n-trash", scopeChanged, "Could not confirm permanent deletion of the note. " + scopeHint],
+    ["notes-trash-empty-button", scopeChanged, emptySummary + " " + scopeHint],
+    ["notes-trash-empty-button", { status: 500 }, emptySummary + " Refresh Trash and check which notes remain before trying again."],
+    ["notes-trash-purge-n-trash", { status: 409 }, "The note changed. Refresh Trash before deleting it permanently."]
+  ] as const)("gives recovery guidance for %s (%j)", async (button, failure, expected) => {
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async (request: { path?: string }) => {
+      if (request.path === "/api/v1/notes/n-trash/purge" || request.path === "/api/v1/notes/trash/empty") {
+        throw Object.assign(new Error("internal request detail"), failure)
+      }
+      return fallback(request)
+    })
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    await screen.findByTestId("notes-trash-purge-n-trash", undefined, { timeout: 10_000 })
+    fireEvent.click(screen.getByTestId(button))
+    await waitFor(() => expect(mockMessageError).toHaveBeenCalled())
+    expect(mockMessageError).toHaveBeenCalledWith(expected)
+  })
+
+  const reviewTrash = "Refresh Trash and check which notes remain before trying again."
+  it.each([
+    ["empty", { purged_count: 2, skipped_count: 1, failed_count: 3, sync_queued_count: 1 }, "warning",
+      "Permanently deleted 2 notes. 1 deletion is waiting to sync. Skipped 1 changed note. Could not delete 3 notes. " + reviewTrash],
+    ["empty", { purged_count: 0, skipped_count: 2 }, "warning",
+      "No notes were deleted. Skipped 2 changed notes. " + reviewTrash],
+    ["empty", { purged_count: 0 }, "success", "Trash is already empty."],
+    ["empty", { purged_count: 1, sync_tombstone_published: true }, "success",
+      "Permanently deleted 1 note. Synced devices will delete their copies."],
+    ["empty", { purged_count: 2, sync_queued_count: 2 }, "success",
+      "Permanently deleted 2 notes. 2 deletions are waiting to sync."],
+    ["empty", { purged_count: -1 }, "warning", emptySummary + " " + reviewTrash],
+    ["empty", { purged_count: 1, failed_count: "unknown" }, "warning", emptySummary + " " + reviewTrash],
+    ["purge", { purged: true, note_id: "n-trash", sync_tombstone_queued: true }, "success",
+      "Note permanently deleted. 1 deletion is waiting to sync."],
+    ["purge", { purged: true, note_id: "n-trash", sync_tombstone_queued: "false" }, "success",
+      "Note permanently deleted. Synced devices may take time to remove their copies."],
+    ["empty", { purged_count: 1, sync_queued_count: 2 }, "warning", emptySummary + " " + reviewTrash],
+    ["purge", { purged: false }, "warning", "Could not confirm permanent deletion of the note. " + reviewTrash],
+    ["purge", { purged: true, note_id: "other" }, "warning", "Could not confirm permanent deletion of the note. " + reviewTrash]
+  ] as const)("announces one %s result for %j", async (action, result, kind, expected) => {
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => request.path.endsWith("/" + action)
+      ? { ...result, message: "internal request detail" } : fallback(request))
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId(action === "empty" ? "notes-trash-empty-button" : "notes-trash-purge-n-trash"))
+    await waitFor(() => expect(mockSuccess.mock.calls.length + mockWarning.mock.calls.length).toBe(1))
+    expect(kind === "success" ? mockSuccess : mockWarning).toHaveBeenCalledWith(expected)
+    expect(mockMessageError).not.toHaveBeenCalled()
+  })
+
   it("says permanent delete also removes synced copies (R2-SAF-01)", async () => {
     mockConfirmDanger.mockResolvedValue(false)
     renderPage()
@@ -259,7 +321,10 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
 
     await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
     const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
+    expect(mockConfirmDanger.mock.calls[0][0].title).toBe('Delete “Old draft” permanently?')
     expect(content).toContain("Synced devices remove their copies too.")
+    expect(content).toContain("This can't be undone.")
+    expect(mockBgRequest.mock.calls.some(([request]) => request.path?.endsWith("/purge"))).toBe(false)
     expect(content).not.toMatch(/cloud backup|retention policy/)
   })
 
@@ -277,7 +342,41 @@ describe("NotesManagerPage NL-15 Trash polish", { timeout: 60_000 }, () => {
     fireEvent.click(emptyTrash)
     await waitFor(() => expect(mockConfirmDanger).toHaveBeenCalled())
     const { content } = mockConfirmDanger.mock.calls[0][0] as { content: string }
-    expect(content).toContain("All 1 notes in Trash are permanently deleted.")
+    expect(content).toContain("The note in Trash is permanently deleted.")
+    expect(content).toContain("This can't be undone.")
+    expect(mockBgRequest.mock.calls.some(([request]) => request.path?.endsWith("/trash/empty"))).toBe(false)
+  })
+
+  it("uses a generic question for an untitled note", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => request.path.startsWith("/api/v1/notes/trash?")
+      ? { items: [{ ...trashedNote, title: "  " }], total: 1 } : fallback(request))
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-trash-purge-n-trash"))
+    expect(mockConfirmDanger.mock.calls[0][0].title).toBe("Delete note permanently?")
+  })
+
+  it("counts all pages and warns that Empty Trash also deletes notes hidden by search", async () => {
+    mockConfirmDanger.mockResolvedValue(false)
+    const fallback = mockBgRequest.getMockImplementation()!
+    mockBgRequest.mockImplementation(async request => request.path.startsWith("/api/v1/notes/trash?")
+      ? { items: [trashedNote], total: request.path.includes("query=draft") ? 1 : 54 } : fallback(request))
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-mode-trash"))
+    fireEvent.click(await screen.findByTestId("notes-trash-empty-button"))
+    expect(mockConfirmDanger.mock.calls[0][0].content).toContain("All 54 notes in Trash are permanently deleted.")
+    const search = screen.getByTestId("notes-trash-search")
+    fireEvent.change(search, { target: { value: "draft" } })
+    fireEvent.keyDown(search, { key: "Enter", code: "Enter", keyCode: 13 })
+    await waitFor(() => expect(screen.getByTestId("notes-trash-empty-button")).toHaveTextContent(/^Empty Trash$/))
+    fireEvent.click(screen.getByTestId("notes-trash-empty-button"))
+    const { content } = mockConfirmDanger.mock.calls[1][0]
+    expect(content).toContain("including notes hidden by this search")
+    expect(content).toContain("Synced devices remove their copies too.")
+    expect(content).toContain("This can't be undone.")
+    expect(mockBgRequest.mock.calls.some(([request]) => request.path?.endsWith("/trash/empty"))).toBe(false)
   })
 
   it("goes back to the notes from the Trash guidance", async () => {

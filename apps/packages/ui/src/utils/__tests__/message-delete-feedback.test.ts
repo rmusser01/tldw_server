@@ -20,6 +20,7 @@ describe("saved message Delete recovery", () => {
     [{ detail: { error_code: "message_changed" } }, "changed"],
     [{ code: "response_in_progress" }, "busy"],
     [{ code: "request_config_scope_changed" }, "scope"],
+    [{ cause: { status: 412, details: { code: "request_config_scope_changed" } } }, "scope"],
     [{ detail: "unsupported_native_sync_delete" }, "sync"],
     [{ status: 404 }, "unavailable"],
     ["message_delete_refresh_failed", "refreshFailed"]

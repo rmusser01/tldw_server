@@ -11,7 +11,7 @@ interface ChatStateBadgeProps {
 
 // Each state reads in words, with a dot in its own colour (CS-08).
 const STATE_PRESENTATION: Record<
-  ConversationState,
+  ConversationState | "archived",
   { dotClassName: string; labelKey: string; defaultLabel: string }
 > = {
   "in-progress": {
@@ -29,6 +29,11 @@ const STATE_PRESENTATION: Record<
     labelKey: "common:chatSidebar.state.backlog",
     defaultLabel: "Backlog"
   },
+  archived: {
+    dotClassName: "bg-text-subtle",
+    labelKey: "common:chatSidebar.filter.archived",
+    defaultLabel: "Archived"
+  },
   "non-viable": {
     dotClassName: "bg-danger",
     labelKey: "common:chatSidebar.state.nonViable",
@@ -37,7 +42,10 @@ const STATE_PRESENTATION: Record<
 }
 
 export function ChatStateBadge({ state, t }: ChatStateBadgeProps) {
-  const displayState = normalizeConversationState(state)
+  // History can return "archived" even though it is not an editable lifecycle state.
+  const displayState = String(state ?? "").toLowerCase() === "archived"
+    ? "archived"
+    : normalizeConversationState(state)
   const presentation = STATE_PRESENTATION[displayState]
   const label = t
     ? String(t(presentation.labelKey, presentation.defaultLabel))

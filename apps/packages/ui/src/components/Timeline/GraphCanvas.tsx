@@ -10,6 +10,7 @@ import cytoscape, { Core, NodeSingular, EdgeSingular } from 'cytoscape'
 import dagre from 'cytoscape-dagre'
 import { useTimelineStore } from '@/store/timeline'
 import type { TimelineNode, TimelineEdge } from '@/services/timeline'
+import { toPlainPreview } from '@/utils/plain-text-preview'
 import { getComputedTokens } from '@/themes/runtime-tokens'
 
 // Register dagre layout
@@ -32,7 +33,7 @@ const getCytoscapeStyles = (settings: ReturnType<typeof useTimelineStore.getStat
       'label': 'data(label)',
       'text-valign': 'center',
       'text-halign': 'center',
-      'font-size': '10px',
+      'font-size': getComputedStyle(document.documentElement).getPropertyValue('--font-size-caption').trim() || '12px',
       'color': colors.surface,
       'text-wrap': 'ellipsis',
       'text-max-width': `${settings.nodeWidth - 20}px`,
@@ -221,7 +222,7 @@ export const GraphCanvas: React.FC = () => {
     const nodeElements = visibleNodes.map((node) => ({
       data: {
         id: node.id,
-        label: truncateText(node.content, 50),
+        label: toPlainPreview(node.content, { maxLength: 49, multiline: true }),
         type: node.type,
         role: node.role,
         is_current: String(node.is_current),
@@ -469,17 +470,6 @@ export const GraphCanvas: React.FC = () => {
       }}
     />
   )
-}
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-function truncateText(text: string, maxLength: number): string {
-  if (!text) return ''
-  const cleaned = text.replace(/\s+/g, ' ').trim()
-  if (cleaned.length <= maxLength) return cleaned
-  return cleaned.slice(0, maxLength - 3) + '...'
 }
 
 export default GraphCanvas

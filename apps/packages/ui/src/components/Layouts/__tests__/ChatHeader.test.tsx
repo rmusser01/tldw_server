@@ -57,6 +57,7 @@ const createProps = (
   isEditingTitle: false,
   onTitleChange: vi.fn(),
   onTitleEditStart: vi.fn(),
+  onTitleCancel: vi.fn(),
   onTitleCommit: vi.fn(),
   onToggleSidebar: vi.fn(),
   sidebarCollapsed: false,
@@ -262,6 +263,7 @@ describe("ChatHeader shortcut toggle", () => {
     render(<ChatHeader {...createProps({ temporaryChat: false })} />)
 
     const badge = screen.getByTestId("chat-header-persistence-badge")
+    expect(badge).toHaveClass("text-caption", "max-w-full")
     expect(badge).toHaveTextContent("Saved on this device")
     expect(badge).toHaveAttribute(
       "title",
@@ -349,6 +351,50 @@ describe("ChatHeader shortcut toggle", () => {
     expect(screen.queryByText("Chat title")).not.toBeInTheDocument()
   })
 
+  it.each(["Escape", "Enter"])("returns focus after title %s and ignores composition", async key => {
+    const props = createProps()
+    function EditableHeader() {
+      const [editing, setEditing] = React.useState(false)
+      return (
+        <ChatHeader
+          {...props}
+          isEditingTitle={editing}
+          onTitleEditStart={() => setEditing(true)}
+          onTitleCancel={() => {
+            props.onTitleCancel()
+            setEditing(false)
+          }}
+          onTitleCommit={value => {
+            props.onTitleCommit(value)
+            setEditing(false)
+          }}
+        />
+      )
+    }
+    render(<EditableHeader />)
+    const title = () => screen.getByRole("button", { name: "Chat title" })
+    expect(title()).toHaveAccessibleDescription("Rename chat")
+    await userEvent.click(title())
+    const field = screen.getByRole("textbox", { name: "Rename chat" })
+    fireEvent.keyDown(field, { key, isComposing: true })
+    expect(props.onTitleCancel).not.toHaveBeenCalled()
+    expect(props.onTitleCommit).not.toHaveBeenCalled()
+    await userEvent.keyboard("{" + key + "}")
+    expect(props.onTitleCancel).toHaveBeenCalledTimes(key === "Escape" ? 1 : 0)
+    expect(props.onTitleCommit).toHaveBeenCalledTimes(key === "Enter" ? 1 : 0)
+    expect(title()).toHaveFocus()
+  })
+
+  it("commits a title on Tab without moving focus back", async () => {
+    const props = createProps()
+    const { rerender } = render(<ChatHeader {...props} isEditingTitle />)
+    await userEvent.tab()
+    const destination = document.activeElement
+    expect(props.onTitleCommit).toHaveBeenCalledExactlyOnceWith("Chat title")
+    rerender(<ChatHeader {...props} />)
+    expect(document.activeElement).toBe(destination)
+  })
+
   it("labels the title editor and keeps an untitled placeholder visible", () => {
     const props = createProps({
       chatTitle: "",
@@ -358,7 +404,7 @@ describe("ChatHeader shortcut toggle", () => {
     render(<ChatHeader {...props} />)
 
     const titleInput = screen.getByRole("textbox", {
-      name: "Rename conversation"
+      name: "Rename chat"
     })
     expect(titleInput).toHaveAttribute("placeholder", "Untitled")
   })
@@ -373,7 +419,7 @@ describe("ChatHeader shortcut toggle", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Share conversation (2 active link(s))"
+        name: "Share chat (2 active link(s))"
       })
     )
 
@@ -544,4 +590,46 @@ describe("ChatHeader per-chat actions (CS-09)", () => {
     expect(screen.queryByRole("menuitem", { name: /^Export/ })).toBeNull()
     expect(screen.queryByRole("menuitem", { name: "Add to folder…" })).toBeNull()
   })
+})
+
+const trial = vi.hoisted(() => ({ enabled: false, title: false }))
+vi.mock("@plasmohq/storage/hook", () => ({
+  useStorage: (key: string, fallback: unknown) => [
+    key === "ff_workspaceSaveDetails" ? trial.enabled : key === "ff_workspaceTitle" ? trial.title : fallback, vi.fn()
+  ]
+}))
+
+it("lets keyboard users inspect the acknowledged save location in the workspace trial", async () => {
+  trial.enabled = true
+  try {
+    const user = userEvent.setup()
+    render(<ChatHeader {...createProps({ persistenceKind: "server" })} />)
+    const status = screen.getByRole("button", { name: "Saved on server" })
+    expect(status).toHaveAttribute("aria-expanded", "false")
+    status.focus()
+    await user.keyboard("{Enter}")
+    expect(status).toHaveAttribute("aria-expanded", "true")
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Saved on your tldw server and on this device.")
+    expect(status).toHaveAccessibleDescription("Saved on your tldw server and on this device.")
+    await user.keyboard("{Escape}")
+    expect(status).toHaveFocus()
+    expect(status).toHaveAttribute("aria-expanded", "false")
+  } finally {
+    trial.enabled = false
+  }
+})
+
+it("shows a keyboard edit affordance on the saved Chat workspace heading", async () => {
+  trial.title = true
+  try {
+    const props = createProps()
+    render(<ChatHeader {...props} />)
+    const button = screen.getByRole("button", { name: "Chat title" })
+    expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true")
+    button.focus()
+    await userEvent.keyboard("{Enter}")
+    expect(props.onTitleEditStart).toHaveBeenCalledOnce()
+  } finally {
+    trial.title = false
+  }
 })

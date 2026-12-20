@@ -16,10 +16,10 @@ export type ContextStagingCardProps = {
 }
 
 const actionButtonClass =
-  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
+  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
 const primaryButtonClass =
-  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-primaryStrong px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
+  "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-primaryStrong px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 xl:min-h-8"
 
 export const ContextStagingCard = ({
   sources,
@@ -70,7 +70,7 @@ export const ContextStagingCard = ({
                     {source.title}
                   </span>
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted">
+                    <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted">
                       {source.availability}
                     </span>
                     {onRemoveSource ? (

@@ -1,4 +1,5 @@
 import React from "react"
+import { describeSavedChatFileError } from "./saved-chat-file-feedback"
 import { useTranslation } from "react-i18next"
 import { Paperclip } from "lucide-react"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
@@ -24,7 +25,7 @@ export function SavedChatFileComposer({
   controller: HistorySelectionController
   busy: boolean
 }) {
-  const { t } = useTranslation("playground")
+  const { t } = useTranslation(["playground", "common"])
   const input = React.useRef<HTMLInputElement>(null)
   const [draft, setDraft] = React.useState<{
     files: File[]
@@ -53,6 +54,7 @@ export function SavedChatFileComposer({
     const current = controller.fence()
     if (!current?.() || !state.view || state.capture?.status !== "captured")
       return
+    let stage: "prepare" | "save" = "prepare"
     setProgress(true)
     setError("")
     setReceipt("")
@@ -61,9 +63,14 @@ export function SavedChatFileComposer({
         requestScope: owner.request_scope
       })
       if (!current()) return
-      if (!supportsSavedChatDownloads(spec))
-        throw new Error("This server does not advertise saved Chat originals.")
+      if (!supportsSavedChatDownloads(spec)) {
+        setError(t("common:requestError.originalsUnsupported", {
+          defaultValue: "This server does not support saving original files in Chat."
+        }))
+        return
+      }
       const { inputs, metadata } = await prepareSavedChatFiles(selected.files)
+      if (!current()) return
       const selection = finalizeHistorySelection(
         owner,
         state.capture,
@@ -73,6 +80,7 @@ export function SavedChatFileComposer({
         ),
         state.view
       )
+      stage = "save"
       await appendSelectedUser(
         owner,
         selection,
@@ -105,16 +113,13 @@ export function SavedChatFileComposer({
         message_id: selected.id
       })
     } catch (e) {
-      if (current())
-        setError(
-          e instanceof Error ? e.message : "Could not save the original files."
-        )
+      if (current()) setError(describeSavedChatFileError(e, stage, t))
     } finally {
       setProgress(false)
     }
   }
   return (
-    <div className="flex w-full flex-wrap items-center gap-2 text-sm text-text-muted">
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere] text-control text-text-muted">
       <input
         type="file"
         multiple
@@ -133,19 +138,19 @@ export function SavedChatFileComposer({
       />
       <button
         type="button"
-        className="inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-surface"
+        className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 py-1 hover:bg-surface"
         disabled={busy || progress}
         onClick={() => input.current?.click()}
       >
-        <Paperclip className="h-4 w-4" aria-hidden="true" />
+        <Paperclip className="h-4 w-4 shrink-0" aria-hidden="true" />
         {t("chat.attachOriginals", "Attach original files")}
       </button>
       {selected && (
         <>
-          <span>{selected.files.map((f) => f.name).join(", ")}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{selected.files.map((f) => f.name).join(", ")}</span>
           <button
             type="button"
-            className="rounded border border-border px-2 py-1 text-text"
+            className="min-h-8 rounded-lg border border-border px-2 py-1 text-text"
             disabled={busy || progress || state.capture?.status !== "captured"}
             onClick={() => void save()}
           >
@@ -153,6 +158,7 @@ export function SavedChatFileComposer({
           </button>
           <button
             type="button"
+            className="min-h-8"
             disabled={progress}
             onClick={() => {
               setDraft(null)

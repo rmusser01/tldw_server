@@ -86,7 +86,7 @@ describe("NotesSidebar toggle and help-button accessibility", () => {
     render(<NotesSidebar {...baseProps} showLargeListPaginationHint />)
 
     const hint = screen.getByTestId("notes-large-list-pagination-hint")
-    expect(hint).toHaveClass("text-[11px]", "text-text-muted")
+    expect(hint).toHaveClass("text-caption", "text-text-muted")
     expect(hint.className).not.toMatch(/ant-typography/)
   })
 

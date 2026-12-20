@@ -1,5 +1,5 @@
 import React from "react"
-import { Button, Popover, Space, Tooltip } from "antd"
+import { Button, Space, Tooltip, type MenuProps } from "antd"
 import {
   BookOpen,
   ChevronDown,
@@ -56,69 +56,56 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           )
         : null
 
-    const menuContent = (
-      <div className="flex w-56 flex-col gap-1 p-1">
-        <button
-          type="button"
-          onClick={onDocumentUpload}
-          title={t("tooltip.uploadDocuments") as string}
-          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
-        >
-          <span className="flex flex-col items-start">
-            <span>
-              {t("playground:actions.attachDocument", "Attach document")}
-            </span>
-            <span className="text-caption text-text-muted">
-              {t(
-                "playground:actions.attachDocumentHint",
-                "PDF/DOCX/TXT/CSV/MD"
-              )}
-            </span>
-          </span>
-          <PaperclipIcon className="h-4 w-4" />
-        </button>
-        {onInsertSavedPrompt ? (
-          <button
-            type="button"
-            onClick={onInsertSavedPrompt}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
-          >
-            <span className="flex flex-col items-start">
-              <span>
-                {t("playground:actions.insertSavedPrompt", "Insert saved prompt…")}
-              </span>
-              <span className="text-[10px] text-text-muted">
-                {t("playground:actions.insertSavedPromptHint", "/prompt")}
-              </span>
-            </span>
-            <BookOpen className="h-4 w-4" aria-hidden="true" />
-          </button>
-        ) : null}
-        {onBuildFromRecipe ? (
-          <button
-            type="button"
-            onClick={onBuildFromRecipe}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
-          >
-            <span>{t("playground:actions.buildFromRecipe", "Build from recipe…")}</span>
-            <ListChecks className="h-4 w-4" aria-hidden="true" />
-          </button>
-        ) : null}
-        <div className="border-t border-border my-1" />
-        <button
-          type="button"
-          onClick={() => onOpenKnowledgePanel("context")}
-          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
-        >
-          <span>
-            {t(
-              "playground:attachments.manageContext",
-              "Manage in Search & Context"
-            )}
-          </span>
-          <Settings2 className="h-4 w-4" />
-        </button>
-      </div>
+    const menuLabel = t("playground:actions.attachMore", "More attachments")
+    const actionLabel = (label: string, Icon: typeof BookOpen, hint?: string) => (
+      <span className="flex w-56 max-w-full items-center justify-between gap-2 whitespace-normal text-body [overflow-wrap:anywhere]">
+        <span className="flex min-w-0 flex-col">
+          <span>{label}</span>
+          {hint && <span className="text-caption text-text-muted">{hint}</span>}
+        </span>
+        <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      </span>
+    )
+    const items: MenuProps["items"] = [
+      {
+        key: "document",
+        title: t("tooltip.uploadDocuments"),
+        label: actionLabel(
+          t("playground:actions.attachDocument", "Attach document"),
+          PaperclipIcon,
+          t("playground:actions.attachDocumentHint", "PDF/DOCX/TXT/CSV/MD")
+        ),
+        onClick: () => onDocumentUpload()
+      }
+    ]
+    if (onInsertSavedPrompt) {
+      items.push({
+        key: "prompt",
+        label: actionLabel(
+          t("playground:actions.insertSavedPrompt", "Insert saved prompt…"),
+          BookOpen,
+          t("playground:actions.insertSavedPromptHint", "/prompt")
+        ),
+        onClick: () => onInsertSavedPrompt()
+      })
+    }
+    if (onBuildFromRecipe) {
+      items.push({
+        key: "recipe",
+        label: actionLabel(t("playground:actions.buildFromRecipe", "Build from recipe…"), ListChecks),
+        onClick: () => onBuildFromRecipe()
+      })
+    }
+    items.push(
+      { type: "divider" },
+      {
+        key: "context",
+        label: actionLabel(
+          t("playground:attachments.manageContext", "Manage in Search & Context"),
+          Settings2
+        ),
+        onClick: () => onOpenKnowledgePanel("context")
+      }
     )
 
     // Toolbar size tokens: 32px desktop, 44px touch (decision [3]).
@@ -158,35 +145,29 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
             </button>
           </span>
         </Tooltip>
-        <Popover
-          trigger="click"
-          placement="topRight"
-          content={menuContent}
-          classNames={{ root: "playground-attachment-menu" }}
+        <MenuButton
           open={attachmentMenuOpen}
           onOpenChange={onAttachmentMenuChange}
+          placement="topRight"
+          classNames={{ root: "playground-attachment-menu" }}
+          menu={{
+            "aria-label": menuLabel,
+            className: "max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto",
+            items
+          }}
         >
-          <button
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={attachmentMenuOpen}
-            aria-label={
-              t(
-                "playground:actions.attachMore",
-                "More attachments"
-              ) as string
-            }
-            title={
-              t(
-                "playground:actions.attachMore",
-                "More attachments"
-              ) as string
-            }
-            className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} -ml-px rounded-l-none border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
-          >
-            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </Popover>
+          {(trigger) => (
+            <button
+              {...trigger}
+              type="button"
+              aria-label={menuLabel}
+              title={menuLabel}
+              className={`${COMPOSER_TOOLBAR_TOKENS.iconButton} -ml-px rounded-l-none border border-border bg-transparent text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus`}
+            >
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </MenuButton>
       </div>
     )
   })
@@ -318,7 +299,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
       : isHistorySelectionPending
         ? (t(
             "playground:composer.historySelectionPending",
-            "Conversation history isn't ready yet. Wait for it to load, or start a new chat."
+            "Chat history isn't ready yet. Wait for it to load, or start a new chat."
           ) as string)
       : shouldQueuePrimaryAction
         ? (t("playground:composer.queue.primaryWhileBusy", "Sends your message after the current reply finishes.") as string)

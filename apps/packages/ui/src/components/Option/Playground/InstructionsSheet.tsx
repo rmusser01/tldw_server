@@ -7,6 +7,8 @@ import { useTranslation } from "react-i18next"
 import { matchesLocalPromptSearch } from "@/components/Common/prompt-select-library"
 import type { Prompt } from "@/db/dexie/types"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { toPlainPreview } from "@/utils/plain-text-preview"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
 import {
   InstructionsSourceError,
@@ -17,7 +19,7 @@ import {
   type InstructionsPromptRef,
   type InstructionsSummary,
   type InstructionsWrite,
-  type ServerInstructionsPick
+  type ServerInstructionsUse
 } from "./instructions-state"
 import { PROMPT_TEMPLATES, getPromptTemplateById } from "./SystemPromptTemplates"
 
@@ -62,12 +64,12 @@ export type InstructionsSheetProps = {
     bodyTarget: HTMLElement | null
   }) => React.ReactNode
   /**
-   * Rendered under My library. Call `beginUse` when a Use starts; the stager
-   * it returns is void once the draft has changed since.
+   * Rendered under My library. Call `beginUse` when a Use starts; the result
+   * belongs to this draft only until the next edit or selection.
    */
   renderServerLibrary?: (args: {
     search: string
-    beginUse: () => (picked: ServerInstructionsPick) => void
+    beginUse: () => ServerInstructionsUse
   }) => React.ReactNode
 }
 
@@ -164,16 +166,20 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     draftRevision.current += 1
     setDraft((prev) => (prev ? { ...prev, text } : prev))
   }, [])
-  const beginUse = () => {
+  const beginUse = (): ServerInstructionsUse => {
     const revision = ++draftRevision.current
-    return ({ serverPromptId, title, systemText }: ServerInstructionsPick) => {
-      if (draftRevision.current !== revision) return
-      changeDraft({
-        text: systemText,
-        templateId: null,
-        libraryId: null,
-        serverPrompt: { id: serverPromptId, title, text: systemText }
-      })
+    const isCurrent = () => draftRevision.current === revision
+    return {
+      isCurrent,
+      stage: ({ serverPromptId, title, systemText }) => {
+        if (!isCurrent()) return
+        changeDraft({
+          text: systemText,
+          templateId: null,
+          libraryId: null,
+          serverPrompt: { id: serverPromptId, title, text: systemText }
+        })
+      }
     }
   }
 
@@ -191,16 +197,16 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     inUse: summary?.kind === "template" && draft?.templateId === entry.id,
     onUse: () => changeDraft({ text: entry.content, templateId: entry.id, libraryId: null })
   }))
-  const libraryRows: Row[] = libraryPrompts
+  const libraryRows = React.useMemo<Row[]>(() => libraryPrompts
     .filter((prompt) => matchesLocalPromptSearch(prompt, search))
     .map((prompt) => ({
       key: prompt.id,
       title: prompt.title,
-      description: promptSystemText(prompt).split("\n")[0] ?? "",
+      description: toPlainPreview(promptSystemText(prompt)),
       inUse: summary?.kind === "library" && draft?.libraryId === prompt.id,
       onUse: () =>
         changeDraft({ text: promptSystemText(prompt), templateId: null, libraryId: prompt.id })
-    }))
+    })), [libraryPrompts, search, summary?.kind, draft?.libraryId, changeDraft])
 
   const [saving, setSaving] = React.useState(false)
   // A server prompt's copy is made during Save: Cancel then would not cancel it.
@@ -215,12 +221,13 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
       await onSave(resolveInstructionsSave(draft, refFor(draft), { savedCharacterChat: characterNote?.saved }))
     } catch (error) {
       setSaving(false)
-      let message = t("playground:instructions.saveFailed", "Couldn't save the instructions. Try again.")
-      if (error instanceof InstructionsSourceError) {
-        message = error.reason === "readFailed"
+      const message = error instanceof InstructionsSourceError
+        ? error.reason === "readFailed"
           ? t("playground:instructions.readFailed", "Couldn't load the selected prompt. Reopen Instructions to try again.")
           : t("playground:instructions.serverChanged", "The server prompt changed. Select it again to review the latest text before saving.")
-      }
+        : formatServerRequestErrorToast(
+            error, t("playground:instructions.saveFailed", "Couldn't save the instructions."), t
+          )
       notification.error({ message })
       return
     }

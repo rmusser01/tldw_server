@@ -152,6 +152,31 @@ describe("NotesDockPanel stage 4 cross-surface cache sync", () => {
     vi.unstubAllGlobals()
   })
 
+  it("explains an archive scope change without exposing server details", async () => {
+    mockBgRequest.mockRejectedValue({
+      status: 412,
+      details: { detail: { code: "request_config_scope_changed", message: "private detail" } }
+    })
+    render(<NotesDockPanel />)
+    await waitFor(() => expect(stableMessageApi.error).toHaveBeenCalledWith(
+      "Could not load notes. The active server or account changed. Reopen the page and try again."
+    ))
+  })
+
+  it("keeps the draft and suggests checking Notes after an uncertain save", async () => {
+    mockBgRequest.mockImplementation(async ({ method }) => {
+      if (method === "PUT") throw new Error("private detail")
+      return { items: [] }
+    })
+    render(<NotesDockPanel />)
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+    await waitFor(() => expect(stableMessageApi.error).toHaveBeenCalledWith(
+      "Could not confirm the note was saved. Check Notes before trying again."
+    ))
+    expect(useNotesDockStore.getState().notes[0].isDirty).toBe(true)
+    expect(stableMessageApi.success).not.toHaveBeenCalled()
+  })
+
   it("invalidates notes queries after successful dock save", async () => {
     const invalidateSpy = vi
       .spyOn(getQueryClient(), "invalidateQueries")

@@ -1,3 +1,4 @@
+import { toolbar } from "@/styles/tokens/toolbar"
 import React from "react"
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -179,7 +180,9 @@ describe("useModelSelector capability rendering", () => {
 
     render(<>{firstItem?.label}</>)
 
-    expect(screen.getByText("Vision")).toBeInTheDocument()
+    expect(screen.getByText("Vision")).toHaveClass("text-caption", "whitespace-normal", "[overflow-wrap:anywhere]")
+    expect(screen.getByText("$0.15/$0.60")).toHaveClass("text-caption")
+    expect(screen.getByRole("button", { name: "Add to favorites" })).toHaveClass(toolbar.iconButton)
     expect(screen.getByText("Tools")).toBeInTheDocument()
     expect(screen.getByText("Streaming")).toBeInTheDocument()
     expect(screen.getByText("8k ctx")).toBeInTheDocument()
@@ -257,7 +260,7 @@ describe("useModelSelector capability rendering", () => {
     )
     const catalogItem = items.find((item: any) => item?.key === "anthropic:claude-catalog")
     render(<>{catalogItem?.label}</>)
-    expect(screen.getByText("Not set up")).toBeInTheDocument()
+    expect(screen.getByText("Not set up")).toHaveClass("text-caption", "whitespace-normal")
 
     act(() => {
       result.current.setModelListScope("configured")

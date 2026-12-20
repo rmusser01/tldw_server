@@ -58,7 +58,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
     const lines = [
       modelLabel && `${t("playground:tokens.model", "Model")}: ${modelLabel}`,
       `${t("playground:tokens.draft", "This message")}: ~${formatNumber(draftTokens)} ${t("playground:tokens.tokenUnit", "tokens")}`,
-      `${t("playground:tokens.conversation", "Conversation")}: ${formatNumber(conversationTokens)} ${t("playground:tokens.tokenUnit", "tokens")}`,
+      `${t("playground:tokens.conversation", "Chat")}: ${formatNumber(conversationTokens)} ${t("playground:tokens.tokenUnit", "tokens")}`,
       maxTokens && `${t("playground:tokens.contextWindow", "Context window")}: ${formatNumber(maxTokens)} ${t("playground:tokens.tokenUnit", "tokens")}`,
       maxTokens && `${t("playground:tokens.remaining", "Remaining")}: ${formatNumber(maxTokens - totalTokens)} ${t("playground:tokens.tokenUnit", "tokens")}`,
       isInteractive &&

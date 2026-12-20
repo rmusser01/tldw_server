@@ -1,6 +1,7 @@
 import type { ChatCreationRecovery } from "@/services/pending-chat-promotion"
 import { Button } from "@/components/Common/Button"
 import { useStoreMessageOption } from "@/store/option"
+import { clipPlainText, toPlainPreview } from "@/utils/plain-text-preview"
 import type { ChatDraftAddress } from "@/utils/chat-draft-address"
 import { Modal } from "antd"
 import React from "react"
@@ -207,7 +208,7 @@ export function ChatDraftRecovery({
                   )
                 : text(
                     "creationHelp",
-                    "The server may have created this chat. Review conversations before starting again; another chat may create a duplicate. Your original attempted text is retained."
+                    "The server may have created this chat. Check your chat history first because starting another chat may create a duplicate. Your original text is still available."
                   )}
           </p>
           {creationRecovery.active.state !== "settled" && (
@@ -251,7 +252,7 @@ export function ChatDraftRecovery({
           <div className="mt-2 flex flex-wrap gap-2">
             {onFindConversations && (
               <Button size="sm" onClick={onFindConversations}>
-                {text("findConversations", "Find conversations")}
+                {text("findConversations", "Find chats")}
               </Button>
             )}
             {(creationRecovery.active.chatId ||
@@ -303,7 +304,7 @@ export function ChatDraftRecovery({
         <p className="mb-3 text-sm text-text-muted">
           {text(
             "help",
-            "Opening a draft starts a fresh conversation in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and conversation messages are not included."
+            "Opening a draft starts a fresh chat in its original mode, using your current chat setup. Your current unsent text stays available. Review retained text before sending it again. Attachments and chat messages are not included."
           )}
         </p>
         {busy && <p role="status">{text("loading", "Loading drafts…")}</p>}
@@ -336,7 +337,7 @@ export function ChatDraftRecovery({
                   type="button"
                   disabled={busy}
                   onClick={() => void recover(draft)}
-                  className="w-full rounded border border-border p-3 text-left text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">
+                  className="w-full rounded-lg border border-border p-3 text-left text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">
                   <span className="block text-sm font-medium">
                     {draft.creationAttempt?.state === "settled"
                       ? text("savedChatDraft", "Retained message for a saved chat")
@@ -346,8 +347,8 @@ export function ChatDraftRecovery({
                   </span>
                   {draft.creationAttempt && <span className="block text-sm text-text-muted">{["acknowledged", "bound", "settled"].includes(draft.creationAttempt.state) ? text("creationBound", "Chat already created") : draft.creationAttempt.state === "prepared" ? text("creationPrepared", "Chat creation not started") : text("creationUnconfirmed", "Server save unconfirmed")}. {text("creationDraftHelp", "Open this draft to review its creation before sending. Starting another chat may create a duplicate.")}</span>}
                   <span className="block break-words text-sm">
-                    {draft.content.slice(0, 160)}
-                    {draft.content.length > 160 ? "…" : ""}
+                    {toPlainPreview(draft.content, { maxLength: 160, multiline: true }) ||
+                      clipPlainText(draft.content.trim(), 160)}
                   </span>
                   <time
                     className="block text-xs text-text-muted"

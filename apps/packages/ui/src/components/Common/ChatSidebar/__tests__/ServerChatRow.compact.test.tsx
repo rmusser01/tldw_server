@@ -12,7 +12,8 @@ import type { TFunction } from "i18next"
 
 import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
 
-vi.mock("antd", () => ({
+vi.mock("antd", async (importOriginal) => ({
+  ConfigProvider: (await importOriginal<typeof import("antd")>()).ConfigProvider,
   Dropdown: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
   Tooltip: ({ children }: { children?: React.ReactNode }) => <>{children}</>
 }))
@@ -35,12 +36,13 @@ const createChat = (overrides: Partial<ServerChatHistoryItem> = {}): ServerChatH
   ...overrides
 })
 
-const renderRow = (chat: ServerChatHistoryItem) =>
+const renderRow = (chat: ServerChatHistoryItem, isArchivedView = false) =>
   render(
     <ServerChatRow
       chat={chat}
       selectionMode={false}
       isTrashView={false}
+      isArchivedView={isArchivedView}
       isPinned={false}
       isActive={false}
       openMenuFor={null}
@@ -58,6 +60,17 @@ const renderRow = (chat: ServerChatHistoryItem) =>
   )
 
 describe("ServerChatRow compact layout (CS-08)", () => {
+  it.each([
+    ["archived", "Archived"],
+    ["ARCHIVED", "Archived"],
+    ["resolved", "Resolved"]
+  ])("keeps the recorded %s status in the archive view", (state, label) => {
+    renderRow(createChat({ state }), true)
+    const meta = screen.getByTestId("server-chat-row-meta")
+    expect(meta).toHaveTextContent(label)
+    expect(meta).not.toHaveTextContent("In progress")
+  })
+
   it.each([
     ["in-progress", "In progress"],
     ["resolved", "Resolved"],

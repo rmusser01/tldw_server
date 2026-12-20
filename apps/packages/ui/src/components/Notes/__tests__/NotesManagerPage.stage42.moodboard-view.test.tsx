@@ -348,6 +348,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
 
     const error = await screen.findByTestId("notes-collection-list-error")
+    expect(error).toHaveClass("bg-danger/5", "border-danger/30")
     expect(error).toHaveAttribute("role", "alert")
     expect(error).toHaveTextContent("Could not load collections. Your account does not have permission for this action.")
     expect(screen.queryByText("No collections yet")).not.toBeInTheDocument()

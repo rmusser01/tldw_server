@@ -101,7 +101,7 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={onDiscardQueuedOnEpoch}
-                className="min-h-7 rounded-md border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-7 rounded-lg border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Clear queued
               </button>
@@ -110,7 +110,7 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={onAdoptContextEpoch}
-                className="min-h-7 rounded-md bg-primary px-2.5 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="min-h-7 rounded-lg bg-primary px-2.5 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 Adopt new context
               </button>
@@ -164,7 +164,7 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
                       aria-pressed={active}
                       onClick={() => onSendModeChange(mode.id)}
                       className={cn(
-                        "inline-flex min-h-7 items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
+                        "inline-flex min-h-7 items-center gap-1 rounded-lg px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                         active
                           ? "bg-primary text-primary-foreground"
                           : "text-text-muted hover:text-text"
@@ -182,7 +182,7 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={() => onToggleDispatchHold(!dispatchHeld)}
-                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-border bg-surface2 px-2 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 {dispatchHeld ? (
                   <>
@@ -202,7 +202,7 @@ export const AgentLiveRunBar: React.FC<AgentLiveRunBarProps> = ({
               <button
                 type="button"
                 onClick={onStop}
-                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                className="inline-flex min-h-7 items-center gap-1 rounded-lg border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
                 <Square className="size-3 shrink-0" aria-hidden="true" />
                 Stop

@@ -135,12 +135,12 @@ describe("current message edit recovery", () => {
     {
       name: "changed edit",
       outcome: { status: "skipped", reason: "stale_selection" },
-      expected: /conversation or edited text changed/i
+      expected: /chat or edited text changed/i
     },
     {
       name: "setup",
       outcome: { status: "skipped", reason: "validation_failed" },
-      expected: /review the conversation setup/i
+      expected: /review the chat setup/i
     },
     {
       name: "unknown receipt",
@@ -174,7 +174,7 @@ describe("current message edit recovery", () => {
   it("unknown write recovery requires checking saved state before another save", async () => {
     mount(new Error("Lost response"), true)
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /reload this conversation to check.*before saving again/i
+      /reload this chat to check.*before saving again/i
     )
   })
   it("a changed source requires reloading the conversation instead of reopening a stale editor", async () => {
@@ -184,7 +184,7 @@ describe("current message edit recovery", () => {
       <EditMessageForm {...view.props} value="Changed saved source" />
     )
     expect(screen.getByRole("alert")).toHaveTextContent(
-      /reload this conversation/i
+      /reload this chat/i
     )
     expect(screen.getByRole("textbox")).toHaveValue(draft)
   })

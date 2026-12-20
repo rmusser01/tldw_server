@@ -49,7 +49,7 @@
   },
   "packages/ui/src/components/Common/CommandPalette.tsx": {
     "react-hooks/set-state-in-effect": {
-      "count": 4
+      "count": 2
     }
   },
   "packages/ui/src/components/Common/CommandPaletteHost.tsx": {
@@ -141,11 +141,6 @@
   "packages/ui/src/components/Common/Playground/Message.tsx": {
     "@typescript-eslint/no-explicit-any": {
       "count": 22
-    }
-  },
-  "packages/ui/src/components/Common/Playground/MessageActionsBar.tsx": {
-    "react-hooks/refs": {
-      "count": 1
     }
   },
   "packages/ui/src/components/Common/Playground/MessageSource.tsx": {
@@ -477,16 +472,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/components/Folders/FolderPicker.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "packages/ui/src/components/Folders/FolderToolbar.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Icons/AliBaBaCloud.tsx": {
     "react/no-unknown-property": {
       "count": 2
@@ -495,11 +480,6 @@
   "packages/ui/src/components/Icons/TencentCloud.tsx": {
     "react/no-unknown-property": {
       "count": 3
-    }
-  },
-  "packages/ui/src/components/Knowledge/QASearchTab/SourceChunksList.tsx": {
-    "react-hooks/rules-of-hooks": {
-      "count": 1
     }
   },
   "packages/ui/src/components/Knowledge/hooks/useKnowledgeSearch.ts": {
@@ -694,19 +674,6 @@
       "count": 2
     }
   },
-  "packages/ui/src/components/Notes/NotesAttachmentsPanel.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 4
-    }
-  },
-  "packages/ui/src/components/Notes/NotesConflictDiffModal.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    },
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
   "packages/ui/src/components/Notes/NotesGraphCanvas.tsx": {
     "react-hooks/refs": {
       "count": 6
@@ -714,23 +681,18 @@
   },
   "packages/ui/src/components/Notes/NotesManagerPage.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 28
+      "count": 21
     },
     "no-restricted-imports": {
       "count": 1
     },
     "no-restricted-syntax": {
-      "count": 15
+      "count": 13
     }
   },
   "packages/ui/src/components/Notes/NotesSidebar.tsx": {
     "react-hooks/refs": {
       "count": 9
-    }
-  },
-  "packages/ui/src/components/Notes/NotesTasksWorkspace.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 7
     }
   },
   "packages/ui/src/components/Notes/NotesTrashSearch.tsx": {
@@ -771,7 +733,7 @@
   },
   "packages/ui/src/components/Notes/hooks/useNotesExport.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 3
+      "count": 2
     },
     "no-restricted-syntax": {
       "count": 2
@@ -2023,7 +1985,7 @@
   },
   "packages/ui/src/components/Option/Playground/PlaygroundCompareCluster.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 22
+      "count": 21
     }
   },
   "packages/ui/src/components/Option/Playground/PlaygroundComposerNotices.tsx": {
@@ -3708,7 +3670,7 @@
   },
   "packages/ui/src/hooks/useSpeechRecognition.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 9
+      "count": 7
     },
     "react-hooks/immutability": {
       "count": 1

@@ -2,6 +2,7 @@ import React from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import Markdown from "../Markdown"
+import { useUiModeStore } from "@/store/ui-mode"
 import { useArtifactsStore } from "@/store/artifacts"
 import { toPlainPreview } from "@/utils/plain-text-preview"
 import { MarkdownPreview } from "../MarkdownPreview"
@@ -19,6 +20,11 @@ vi.mock("@plasmohq/storage/hook", () => ({
 
 beforeAll(async () => {
   await import("../Markdown")
+})
+
+it("preserves authored heading levels outside a nested preview", async () => {
+  render(<MarkdownPreview content="# Title" variant="document" />)
+  expect(await screen.findByRole("heading", { level: 1, name: "Title" })).toBeInTheDocument()
 })
 
 it("keeps the same Markdown semantics in Chat and Notes previews", async () => {
@@ -138,6 +144,23 @@ it("does not offer artifacts in a hostless MarkdownPreview", async () => {
   expect(
     screen.queryByRole("button", { name: /view code/i })
   ).not.toBeInTheDocument()
+})
+
+it("keeps preview tables out of the artifact panel even in Pro mode", async () => {
+  const previous = useUiModeStore.getState().mode
+  const openArtifact = vi.spyOn(useArtifactsStore.getState(), "openArtifact").mockImplementation(() => {})
+  useUiModeStore.setState({ mode: "pro" })
+  try {
+    const { unmount } = render(<MarkdownPreview content={"| Column |\n| --- |\n| Value |"} />)
+    await screen.findByRole("table")
+    expect(openArtifact).not.toHaveBeenCalled()
+    expect(screen.queryByRole("button", { name: "View" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Copy as CSV" })).toBeVisible()
+    unmount()
+  } finally {
+    openArtifact.mockRestore()
+    useUiModeStore.setState({ mode: previous })
+  }
 })
 
 it("preserves default Markdown manual code artifacts", () => {

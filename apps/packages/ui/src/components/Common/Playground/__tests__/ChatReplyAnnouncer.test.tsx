@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import { act, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
@@ -31,6 +32,23 @@ afterEach(() => {
 // AX-11: the transcript's one completion announcement, outside the log. The
 // log itself reads the reply; this only says it finished.
 describe("ChatReplyAnnouncerProvider", () => {
+  it("adds one shared entry per completion, including identical consecutive announcements", () => {
+    render(
+      <LiveAnnouncer>
+        <ChatReplyAnnouncerProvider><Capture /></ChatReplyAnnouncerProvider>
+      </LiveAnnouncer>
+    )
+    const region = screen.getByTestId("live-announcer-polite")
+    expect(screen.queryByTestId("chat-reply-announcer")).not.toBeInTheDocument()
+    act(() => {
+      announce!.announceComplete("first")
+      announce!.announceComplete("first")
+      announce!.announceComplete("second")
+    })
+    expect(Array.from(region.children, node => node.textContent)).toEqual(["Response complete", "Response complete"])
+    expect(screen.getByTestId("live-announcer-assertive")).toBeEmptyDOMElement()
+  })
+
   it("says a reply finished once per reply, then clears", () => {
     vi.useFakeTimers()
     render(

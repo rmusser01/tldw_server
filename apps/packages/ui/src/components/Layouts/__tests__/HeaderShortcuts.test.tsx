@@ -110,6 +110,68 @@ describe("HeaderShortcuts launcher modal", () => {
     })
   })
 
+  it.each(["current", "legacy"] as const)(
+    "tracks the active page from search in the %s view",
+    (view) => {
+      mockState.launcherView = view
+      const close = vi.fn()
+      renderWithRouter(<HeaderShortcuts expanded onExpandedChange={close} />)
+      const search = screen.getByRole("combobox", { name: /Search pages/ })
+      search.focus()
+      const list = screen.getByRole("listbox")
+      const options = within(list).getAllByRole("option")
+      expect(search).toHaveAttribute("aria-controls", list.id)
+      expect(search).toHaveAttribute("aria-expanded", "true")
+      expect(options[0].id).toBeTruthy()
+      expect(search).toHaveAttribute("aria-activedescendant", options[0].id)
+      fireEvent.keyDown(search, { key: "ArrowDown" })
+      expect(search).toHaveFocus()
+      expect(search).toHaveAttribute("aria-activedescendant", options[1].id)
+      expect(options[1]).toHaveAttribute("aria-selected", "true")
+      expect(options[1]).toHaveAttribute("tabindex", "-1")
+      // Scrolling an option under a stationary pointer must not redirect Enter.
+      fireEvent.mouseEnter(options[0])
+      expect(search).toHaveAttribute("aria-activedescendant", options[1].id)
+      fireEvent.mouseMove(options[0])
+      expect(search).toHaveAttribute("aria-activedescendant", options[0].id)
+      for (const flags of [{ isComposing: true }, { keyCode: 229 }]) {
+        for (const key of ["ArrowDown", "Enter", "Escape", "Tab"]) {
+          expect(fireEvent.keyDown(search, { key, ...flags })).toBe(true)
+        }
+        expect(fireEvent.keyDown(search, { key: "1", ctrlKey: true, ...flags })).toBe(true)
+        expect(search).toHaveFocus()
+        expect(search).toHaveAttribute("aria-activedescendant", options[0].id)
+      }
+      expect(close).not.toHaveBeenCalled()
+      fireEvent.change(search, { target: { value: "xyznonexistent" } })
+      expect(screen.getByRole("status")).toHaveTextContent("No pages match")
+      expect(search).toHaveAttribute("aria-expanded", "false")
+      expect(search).not.toHaveAttribute("aria-controls")
+      expect(search).not.toHaveAttribute("aria-activedescendant")
+      fireEvent.change(search, { target: { value: "explainer" } })
+      expect(search).toHaveAttribute("aria-activedescendant", screen.getByRole("option").id)
+      fireEvent.keyDown(search, { key: "Enter" })
+      expect(close).toHaveBeenCalledWith(false)
+    }
+  )
+
+  it("leaves Enter to the focused category and view controls and tabs past options", () => {
+    const close = vi.fn()
+    renderWithRouter(<HeaderShortcuts expanded onExpandedChange={close} />)
+    const research = screen.getByRole("button", { name: "Research" })
+    const toggle = screen.getByRole("button", { name: "Legacy sheet view" })
+    for (const control of [research, toggle]) {
+      control.focus()
+      expect(fireEvent.keyDown(control, { key: "Enter" })).toBe(true)
+    }
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.keyDown(toggle, { key: "Tab", shiftKey: true })
+    expect(screen.getByRole("navigation")).toContainElement(document.activeElement as HTMLElement)
+    fireEvent.click(research)
+    expect(research).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByRole("combobox")).toHaveFocus()
+  })
+
   it("renders nothing when closed (expanded=false)", () => {
     const { container } = renderWithRouter(
       <HeaderShortcuts expanded={false} onExpandedChange={vi.fn()} />

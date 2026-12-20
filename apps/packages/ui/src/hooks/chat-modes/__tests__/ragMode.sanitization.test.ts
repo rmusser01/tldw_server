@@ -711,7 +711,23 @@ describe("ragMode sanitizer", () => {
       fullText: expect.stringContaining("couldn't find supporting evidence")
     })
     expect(response?.fullText).toContain("did not send this as general chat")
+    expect(response?.fullText).toContain("Try rephrasing your question or selecting different sources.")
     expect(response?.fullText).not.toContain("Could you clarify")
+  })
+
+  it.each([
+    [new Error("retrieval_failed [details](https://example.org)"), "Check that the selected sources are ready, then try again."],
+    [new TypeError("Failed to fetch"), "Check the server connection and try again."]
+  ] as const)("explains selected-source retrieval failure %s without rendering provider details", async (error, hint) => {
+    mocks.ragSearch.mockRejectedValueOnce(error)
+    const response = await __testing__.ragModeDefinition.preflight?.(createRagContext())
+    expect(response).toMatchObject({
+      handled: true,
+      saveToDb: false,
+      skipHistoryAppend: true,
+      fullText: "I couldn't retrieve evidence from the selected sources. I did not send this as general chat. " + hint,
+      generationInfo: { reason: "selected_source_retrieval_failed", retrievalError: error.message }
+    })
   })
 
   it("does not convert a selected-source scope rejection into a handled response", async () => {
@@ -729,6 +745,7 @@ describe("ragMode sanitizer", () => {
   })
 
   it.each([
+    ["cancelled", Object.assign(new Error("Stopped"), { name: "AbortError" })],
     ["transport", Object.assign(new Error("Cannot reach server"), { status: 0 })],
     [
       "provider",

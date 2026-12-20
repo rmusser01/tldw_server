@@ -8,13 +8,20 @@ export const useAntdNotification = (): NotificationInstance => {
   const base = typeof notification?.open === "function" ? notification : staticNotification
 
   return useMemo(() => {
-    const normalize = (config: ArgsProps) => normalizeNotificationConfig(config) as ArgsProps
+    const normalize = (config: ArgsProps, type = config.type): ArgsProps => {
+      const notice = normalizeNotificationConfig(config, type) as ArgsProps
+      // Ant renders its own live region. Keep routine updates polite without speaking twice.
+      if (!notice.role && (type === "success" || type === "info")) {
+        return { ...notice, role: "status" }
+      }
+      return notice
+    }
     const method = (type: "success" | "info" | "warning" | "error") =>
       (config: ArgsProps) => {
         if (typeof base[type] === "function") {
-          base[type](normalize(config))
+          base[type](normalize(config, type))
         } else {
-          base.open({ ...normalize(config), type })
+          base.open({ ...normalize(config, type), type })
         }
       }
     return {

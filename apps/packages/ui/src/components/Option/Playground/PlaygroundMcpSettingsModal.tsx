@@ -119,7 +119,7 @@ export const PlaygroundMcpSettingsModal: React.FC<PlaygroundMcpSettingsModalProp
         }}
         title={t(
           "playground:composer.mcpSettingsTitle",
-          "MCP tool settings"
+          "Model tool settings"
         )}
       >
         <div className="flex flex-col gap-4">
@@ -128,7 +128,7 @@ export const PlaygroundMcpSettingsModal: React.FC<PlaygroundMcpSettingsModalProp
             <div className="text-sm text-text-muted">
               {t(
                 "playground:composer.mcpToolsUnavailable",
-                "MCP tools unavailable"
+                "Model tools unavailable"
               )}
             </div>
           ) : (

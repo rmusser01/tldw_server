@@ -611,6 +611,8 @@ describe("OptionLayout bypass block (#2889)", () => {
     const main = view.container.querySelector("main")
     expect(main).toHaveAttribute("id", "main-content")
     expect(main).toHaveAttribute("tabindex", "-1")
+    expect(fireEvent.click(firstFocusable)).toBe(false)
+    expect(main).toHaveFocus()
   })
 })
 

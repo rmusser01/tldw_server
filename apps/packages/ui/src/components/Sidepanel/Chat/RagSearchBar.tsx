@@ -1,10 +1,12 @@
+import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
+import { toSearchResultPreview } from "@/utils/plain-text-preview"
+import { MenuButton } from "@/components/a11y/MenuButton"
 import React from "react"
 import type { InputRef } from "antd"
 import {
   Button,
   Checkbox,
   Collapse,
-  Dropdown,
   Input,
   List,
   Modal,
@@ -530,7 +532,7 @@ export const RagSearchBar: React.FC<Props> = ({
       t("sidepanel:rag.enableClaims", "Enable claims") as string,
       t("sidepanel:rag.claimExtractor", "Claim extractor") as string,
       t("sidepanel:rag.claimVerifier", "Claim verifier") as string,
-      t("sidepanel:rag.claimsTopK", "Claims top_k") as string,
+      t("sidepanel:rag.claimsTopK", "Claim result limit") as string,
       t("sidepanel:rag.claimsThreshold", "Confidence threshold") as string,
       t("sidepanel:rag.claimsMax", "Claims max") as string,
       t("sidepanel:rag.claimsConcurrency", "Concurrency") as string,
@@ -556,8 +558,8 @@ export const RagSearchBar: React.FC<Props> = ({
                 filter.renderSelect(t("sidepanel:rag.claimExtractor", "Claim extractor"), search.draftSettings.claim_extractor, (next) => search.updateSetting("claim_extractor", next as any), CLAIM_EXTRACTOR_OPTIONS)}
               {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimVerifier", "Claim verifier") as string) &&
                 filter.renderSelect(t("sidepanel:rag.claimVerifier", "Claim verifier"), search.draftSettings.claim_verifier, (next) => search.updateSetting("claim_verifier", next as any), CLAIM_VERIFIER_OPTIONS)}
-              {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsTopK", "Claims top_k") as string) &&
-                filter.renderNumberInput(t("sidepanel:rag.claimsTopK", "Claims top_k"), search.draftSettings.claims_top_k, (next) => search.updateSetting("claims_top_k", next), { min: 1 })}
+              {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsTopK", "Claim result limit") as string) &&
+                filter.renderNumberInput(t("sidepanel:rag.claimsTopK", "Claim result limit"), search.draftSettings.claims_top_k, (next) => search.updateSetting("claims_top_k", next), { min: 1 })}
               {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsThreshold", "Confidence threshold") as string) &&
                 filter.renderNumberInput(t("sidepanel:rag.claimsThreshold", "Confidence threshold"), search.draftSettings.claims_conf_threshold, (next) => search.updateSetting("claims_conf_threshold", next), { min: 0, max: 1, step: 0.05 })}
               {matchesAny(t("sidepanel:rag.claims", "Claims & factuality") as string, t("sidepanel:rag.claimsMax", "Claims max") as string) &&
@@ -872,7 +874,7 @@ export const RagSearchBar: React.FC<Props> = ({
   ].filter(Boolean) as any[]
 
   const renderResultItem = (item: any) => {
-    const snippet = getResultText(item).slice(0, 240)
+    const snippet = toSearchResultPreview(getResultText(item), 240)
     const title = getResultTitle(item)
     const scoreLabel = formatScore(getResultScore(item))
     const typeLabel = getResultType(item)
@@ -881,26 +883,33 @@ export const RagSearchBar: React.FC<Props> = ({
     return (
       <List.Item
         className={search.draftSettings.highlight_results ? "bg-surface2/40" : undefined}
+        styles={{ actions: { display: "flex", flexWrap: "wrap", rowGap: 8 } }}
         actions={[
           <button key="insert" type="button" onClick={() => resultsDisplay.handleInsert(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.insert", "Insert")}</button>,
           <button key="ask" type="button" onClick={() => resultsDisplay.handleAsk(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.ask", "Ask")}</button>,
           <button key="preview" type="button" onClick={() => resultsDisplay.setPreviewItem(toPinnedResult(item))} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.preview", "Preview")}</button>,
           <button key="open" type="button" onClick={() => resultsDisplay.handleOpen(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.open", "Open")}</button>,
-          <Dropdown key="copy" menu={resultsDisplay.copyMenu(item)}><button type="button" className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.copy", "Copy")}</button></Dropdown>,
+          <MenuButton key="copy" menu={resultsDisplay.copyMenu(item)}>
+            {(triggerProps) => (
+              <button {...triggerProps} type="button" className="text-primary hover:text-primaryStrong">
+                {t("sidepanel:rag.actions.copy", "Copy")}
+              </button>
+            )}
+          </MenuButton>,
           <button key="pin" type="button" onClick={() => resultsDisplay.handlePin(item)} className="text-primary hover:text-primaryStrong">{t("sidepanel:rag.actions.pin", "Pin")}</button>
         ]}
       >
         <List.Item.Meta
           title={
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-text">{title || t("sidepanel:rag.untitled", "Untitled")}</span>
+              <span className="min-w-0 text-sm font-medium text-text [overflow-wrap:anywhere]">{title || t("sidepanel:rag.untitled", "Untitled")}</span>
               {scoreLabel && <span className="text-caption text-text-muted">{scoreLabel}</span>}
             </div>
           }
           description={
             <div className="space-y-1">
               {metaText && <div className="text-caption text-text-muted">{metaText}</div>}
-              <div className="text-xs text-text-muted line-clamp-3">
+              <div className="text-caption text-text-muted line-clamp-3 [overflow-wrap:anywhere]">
                 {search.draftSettings.highlight_query_terms ? highlightText(snippet, search.resolvedQuery) : snippet}
               </div>
             </div>
@@ -934,11 +943,11 @@ export const RagSearchBar: React.FC<Props> = ({
             </div>
           )}
           {!search.ragHintSeen && !search.hasAttemptedSearch && (
-            <div className="mb-2 flex items-start gap-2 rounded border-l-2 border-primary bg-surface2 p-2">
+            <div className="mb-2 flex items-start gap-2 rounded bg-surface2 p-2">
               <div className="flex-1">
                 <p className="text-xs text-text">{t("sidepanel:rag.hint.message", "Search your knowledge base and insert results into your message.")}</p>
               </div>
-              <button type="button" onClick={() => search.setRagHintSeen(true)} className="rounded p-1 text-text-subtle hover:bg-surface" aria-label={t("sidepanel:rag.hint.dismiss", "Dismiss")} title={t("sidepanel:rag.hint.dismiss", "Dismiss")}>
+              <button type="button" onClick={() => search.setRagHintSeen(true)} className="rounded-lg p-1 text-text-subtle hover:bg-surface" aria-label={t("sidepanel:rag.hint.dismiss", "Dismiss")} title={t("sidepanel:rag.hint.dismiss", "Dismiss")}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -1025,7 +1034,7 @@ export const RagSearchBar: React.FC<Props> = ({
                   {search.draftSettings.enable_reranking && (
                     <>
                       {filter.renderSelect(t("sidepanel:rag.rerankStrategy", "Strategy"), search.draftSettings.reranking_strategy, (next) => search.updateSetting("reranking_strategy", next as any), RERANK_STRATEGY_OPTIONS)}
-                      {filter.renderNumberInput(t("sidepanel:rag.rerankTopK", "Rerank top_k"), search.draftSettings.rerank_top_k, (next) => search.updateSetting("rerank_top_k", next), { min: 1 })}
+                      {filter.renderNumberInput(t("sidepanel:rag.rerankTopK", "Results to rerank"), search.draftSettings.rerank_top_k, (next) => search.updateSetting("rerank_top_k", next), { min: 1 })}
                       {filter.renderTextInput(t("sidepanel:rag.rerankingModel", "Reranking model"), search.draftSettings.reranking_model, (next) => search.updateSetting("reranking_model", next))}
                       {filter.renderNumberInput(t("sidepanel:rag.rerankMinProb", "Min relevance prob"), search.draftSettings.rerank_min_relevance_prob, (next) => search.updateSetting("rerank_min_relevance_prob", next), { min: 0, max: 1, step: 0.05 })}
                       {filter.renderNumberInput(t("sidepanel:rag.rerankSentinel", "Sentinel margin"), search.draftSettings.rerank_sentinel_margin, (next) => search.updateSetting("rerank_sentinel_margin", next), { min: 0, max: 1, step: 0.05 })}
@@ -1058,8 +1067,8 @@ export const RagSearchBar: React.FC<Props> = ({
                       </div>
                       {search.draftSettings.enable_abstention && filter.renderSelect(t("sidepanel:rag.abstentionBehavior", "Abstention behavior"), search.draftSettings.abstention_behavior, (next) => search.updateSetting("abstention_behavior", next as any), ABSTENTION_OPTIONS)}
                       <div className="flex items-center gap-2">
-                        <Switch checked={search.draftSettings.enable_multi_turn_synthesis} onChange={(checked) => search.updateSetting("enable_multi_turn_synthesis", checked)} aria-label={t("sidepanel:rag.enableSynthesis", "Multi-turn synthesis")} />
-                        <span className="text-xs text-text">{t("sidepanel:rag.enableSynthesis", "Multi-turn synthesis")}</span>
+                        <Switch checked={search.draftSettings.enable_multi_turn_synthesis} onChange={(checked) => search.updateSetting("enable_multi_turn_synthesis", checked)} aria-label={t("sidepanel:rag.enableSynthesis", "Refine answers in multiple steps")} />
+                        <span className="text-xs text-text">{t("sidepanel:rag.enableSynthesis", "Refine answers in multiple steps")}</span>
                       </div>
                       {search.draftSettings.enable_multi_turn_synthesis && (
                         <>
@@ -1230,12 +1239,12 @@ export const RagSearchBar: React.FC<Props> = ({
                     {search.batchResults.map((group) => (
                       <div key={group.query}>
                         <div className="mb-2 text-xs font-semibold text-text">{group.query}</div>
-                        <List size="small" dataSource={group.results} renderItem={renderResultItem} />
+                        <List itemLayout="vertical" size="small" dataSource={group.results} renderItem={renderResultItem} />
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <List size="small" dataSource={search.results} renderItem={renderResultItem} />
+                  <List itemLayout="vertical" size="small" dataSource={search.results} renderItem={renderResultItem} />
                 )}
               </>
             )}
@@ -1367,15 +1376,28 @@ export const RagSearchBar: React.FC<Props> = ({
         title={resultsDisplay.previewItem?.title || t("sidepanel:rag.preview", "Preview")}
       >
         {resultsDisplay.previewItem && (
-          <div className="space-y-3">
+          <div className="space-y-3 [overflow-wrap:anywhere]">
             <div className="text-xs text-text-muted">{resultsDisplay.previewItem.source || resultsDisplay.previewItem.url}</div>
-            <div className="text-sm text-text whitespace-pre-wrap">{resultsDisplay.previewItem.snippet}</div>
-            <div className="flex items-center gap-2">
+            <MarkdownPreview content={resultsDisplay.previewItem.snippet} variant="document" headingOffset={2} allowExternalImages={false} />
+            <div className="flex flex-wrap items-center gap-2">
               <Button size="small" onClick={() => { void (async () => { const resolvedPinned = await withFullMediaTextIfAvailable(resultsDisplay.previewItem!); onInsert(formatRagResult(resolvedPinned, "markdown")) })() }}>{t("sidepanel:rag.actions.insert", "Insert")}</Button>
               <Button size="small" onClick={() => resultsDisplay.handleAsk({ content: resultsDisplay.previewItem!.snippet, metadata: { url: resultsDisplay.previewItem!.url, source: resultsDisplay.previewItem!.source, title: resultsDisplay.previewItem!.title } })}>{t("sidepanel:rag.actions.ask", "Ask")}</Button>
-              <Dropdown menu={resultsDisplay.copyMenu({ content: resultsDisplay.previewItem.snippet, metadata: { url: resultsDisplay.previewItem.url, source: resultsDisplay.previewItem.source, title: resultsDisplay.previewItem.title } })}>
-                <Button size="small">{t("sidepanel:rag.actions.copy", "Copy")}</Button>
-              </Dropdown>
+              <MenuButton
+                menu={resultsDisplay.copyMenu({
+                  content: resultsDisplay.previewItem.snippet,
+                  metadata: {
+                    url: resultsDisplay.previewItem.url,
+                    source: resultsDisplay.previewItem.source,
+                    title: resultsDisplay.previewItem.title
+                  }
+                })}
+              >
+                {(triggerProps) => (
+                  <Button {...triggerProps} size="small">
+                    {t("sidepanel:rag.actions.copy", "Copy")}
+                  </Button>
+                )}
+              </MenuButton>
             </div>
           </div>
         )}

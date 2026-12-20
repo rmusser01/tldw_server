@@ -143,6 +143,7 @@ describe("SplitBriefV3", () => {
     )
     const root = container.querySelector("[data-variant='v3']")
     expect(root?.getAttribute("data-density")).toBe("compact")
+    expect(screen.getByRole("textbox", { name: "Question" })).toHaveClass("text-control")
   })
 
   it("exposes the Brief as a role=group for AT", () => {

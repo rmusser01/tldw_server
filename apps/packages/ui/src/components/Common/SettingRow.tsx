@@ -10,6 +10,8 @@ export interface SettingRowProps {
   description?: string
   /** The control element (Switch, Select, Input, etc.) */
   control: React.ReactNode
+  /** Let wide fields move below the label when space is limited. */
+  wrapControl?: boolean
   /** Keyboard shortcut hint (e.g., "⌘E") */
   shortcut?: string
   /** Whether this setting has been modified from default */
@@ -36,6 +38,7 @@ export function SettingRow({
   label,
   description,
   control,
+  wrapControl,
   shortcut,
   modified,
   onReset,
@@ -50,13 +53,14 @@ export function SettingRow({
       className={cn(
         "group flex items-start justify-between gap-4 py-3 px-1",
         "border-b border-border last:border-0",
+        wrapControl && "flex-wrap [overflow-wrap:anywhere]",
         disabled && "opacity-50 pointer-events-none",
         modified && "bg-warn/10 -mx-2 px-3 rounded-lg",
         className
       )}
     >
       {/* Left side: label and description */}
-      <div className="flex-1 min-w-0">
+      <div className={cn("flex-1 min-w-0", wrapControl && "basis-48")}>
         <div className="flex items-center gap-2">
           {icon && (
             <span className="text-text-subtle">{icon}</span>
@@ -89,7 +93,7 @@ export function SettingRow({
       </div>
 
       {/* Right side: shortcut, reset, and control */}
-      <div className="flex items-center gap-3 shrink-0">
+      <div className={cn("flex items-center gap-3 shrink-0", wrapControl && "max-w-full")}>
         {shortcut && (
           <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-border bg-surface2 px-1.5 py-0.5 text-xs text-text-subtle">
             {shortcut}
@@ -106,7 +110,7 @@ export function SettingRow({
             </button>
           </Tooltip>
         )}
-        <div id={id}>{control}</div>
+        <div id={id} className={wrapControl ? "min-w-0" : undefined}>{control}</div>
       </div>
     </div>
   )

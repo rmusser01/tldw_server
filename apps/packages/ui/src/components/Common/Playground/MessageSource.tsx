@@ -241,7 +241,7 @@ export const MessageSource: React.FC<Props> = ({
           onClick={() => {
             onSourceNavigate && onSourceNavigate(source)
           }}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface2 px-2 py-1 text-caption text-text opacity-80 transition-shadow duration-200 ease-in-out hover:bg-surface hover:opacity-100 hover:shadow-md">
           <span className="text-caption">{label}</span>
           {verificationBadgeLabel && (
             <span
@@ -366,7 +366,7 @@ export const MessageSource: React.FC<Props> = ({
                 onClick={() => {
                   onSourceNavigate && onSourceNavigate(source)
                 }}
-                className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
+                className="rounded-lg border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
               >
                 {link.label}
               </a>
@@ -378,7 +378,7 @@ export const MessageSource: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenKnowledgePanel}
-              className="rounded-md border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
+              className="rounded-lg border border-border bg-surface2 px-2 py-0.5 text-text-subtle hover:text-text"
             >
               {t("sourceOpenKnowledgePanel", "Open Search & Context")}
             </button>

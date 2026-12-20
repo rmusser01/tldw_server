@@ -1,3 +1,5 @@
+import { ChatErrorDetails } from "./ChatErrorDetails"
+import { MARKDOWN_BASE_CLASSES } from "./turn-presentation"
 import React from "react"
 import { Image } from "antd"
 import { RotateCcw, Trash2 } from "lucide-react"
@@ -23,9 +25,6 @@ const MarkdownHeadingScope = React.lazy(() =>
   }))
 )
 
-const MARKDOWN_BASE_CLASSES =
-  "prose break-words text-message dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
-
 const ErrorBubble: React.FC<{
   payload: ChatErrorPayload
   toggleLabels: { show: string; hide: string }
@@ -35,50 +34,33 @@ const ErrorBubble: React.FC<{
     onClick: () => void
   }>
 }> = ({ payload, toggleLabels, recoveryActions = [] }) => {
-  const [showDetails, setShowDetails] = React.useState(false)
-
   return (
     <div
-      role="alert"
-      aria-live="assertive"
       className="rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-text">
-      <p className="font-semibold">{payload.summary}</p>
-      {payload.hint && (
-        <p className="mt-1 text-xs text-text">
-          {payload.hint}
-        </p>
-      )}
+      <div role="alert" aria-live="assertive">
+        <p className="font-semibold">{payload.summary}</p>
+        {payload.hint && <p className="mt-1 text-xs text-text">{payload.hint}</p>}
+        {recoveryActions.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="sr-only">
+              Recommended next actions:{" "}
+              {recoveryActions.map((action) => action.label).join(", ")}
+            </span>
+            {recoveryActions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                onClick={action.onClick}
+                className="min-h-11 rounded-lg border border-danger/40 bg-surface px-2 py-1 text-control font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {payload.detail && (
-        <button
-          type="button"
-          onClick={() => setShowDetails((prev) => !prev)}
-          title={showDetails ? toggleLabels.hide : toggleLabels.show}
-          className="mt-2 min-h-11 text-xs font-medium text-text underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8">
-          {showDetails ? toggleLabels.hide : toggleLabels.show}
-        </button>
-      )}
-      {showDetails && payload.detail && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-danger/10 p-2 text-xs text-text">
-          {payload.detail}
-        </pre>
-      )}
-      {recoveryActions.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <span className="sr-only">
-            Recommended next actions:{" "}
-            {recoveryActions.map((action) => action.label).join(", ")}
-          </span>
-          {recoveryActions.map((action) => (
-            <button
-              key={action.id}
-              type="button"
-              onClick={action.onClick}
-              className="min-h-11 rounded border border-danger/40 bg-surface px-2 py-1 text-[11px] font-medium text-text transition hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus xl:min-h-8"
-            >
-              {action.label}
-            </button>
-          ))}
-        </div>
+        <ChatErrorDetails key={payload.detail} detail={payload.detail} labels={toggleLabels} />
       )}
     </div>
   )
@@ -202,7 +184,7 @@ export const MessageContent = React.memo(function MessageContent(
             ) : shouldRenderStreamingPlainText ? (
               <p
                 data-testid="playground-streaming-plain-text"
-                className={`text-body text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
+                className={`text-text-muted whitespace-pre-wrap ${assistantTextClass}`}
               >
                 {message}
               </p>
@@ -225,7 +207,7 @@ export const MessageContent = React.memo(function MessageContent(
               <React.Suspense
                 fallback={
                   <p
-                    className={`text-body text-text-muted ${assistantTextClass}`}>
+                    className={`text-text-muted ${assistantTextClass}`}>
                     {t("loading.content")}
                   </p>
                 }>
@@ -271,7 +253,7 @@ export const MessageContent = React.memo(function MessageContent(
                       key={`message-${i}`}
                       fallback={
                         <p
-                          className={`text-body text-text-muted ${assistantTextClass}`}>
+                          className={`text-text-muted ${assistantTextClass}`}>
                           {t("loading.content")}
                         </p>
                       }>
@@ -292,7 +274,7 @@ export const MessageContent = React.memo(function MessageContent(
             <p
               className={`prose max-w-none dark:prose-invert whitespace-pre-line prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark ${chatTextClass} ${
                 message_type &&
-                "italic text-text-muted text-body"
+                "italic text-text-muted"
               }
               `}>
               {searchQuery
@@ -329,7 +311,7 @@ export const MessageContent = React.memo(function MessageContent(
                       {canRegenerateImage && (
                         <button
                           type="button"
-                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-surface2 hover:text-text"
+                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-surface2 hover:text-text"
                           aria-label={t(
                             "playground:imageGeneration.regenerateImage",
                             "Regenerate image"
@@ -353,7 +335,7 @@ export const MessageContent = React.memo(function MessageContent(
                       {onDeleteImage && (
                         <button
                           type="button"
-                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition hover:bg-danger/10 hover:text-danger"
+                          className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg text-text-muted transition hover:bg-danger/10 hover:text-danger"
                           aria-label={t(
                             "playground:imageGeneration.deleteImage",
                             "Delete image"

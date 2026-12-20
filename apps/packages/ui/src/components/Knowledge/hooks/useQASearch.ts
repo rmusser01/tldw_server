@@ -1,4 +1,6 @@
 import React from "react"
+import { describeKnowledgeRequestError } from "@/utils/server-error-message"
+import { writeClipboardText } from "@/utils/write-clipboard-text"
 import { useTranslation } from "react-i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
@@ -70,6 +72,7 @@ export type UseQASearchReturn = {
   response: QASearchResponse | null
   timedOut: boolean
   hasAttemptedSearch: boolean
+  searchError: string | null
   queryError: string | null
   /** An answer is being generated for the shown sources (CC-10). */
   answerLoading: boolean
@@ -292,6 +295,7 @@ export function useQASearch({
   const [response, setResponse] = React.useState<QASearchResponse | null>(null)
   const [timedOut, setTimedOut] = React.useState(false)
   const [hasAttemptedSearch, setHasAttemptedSearch] = React.useState(false)
+  const [searchError, setSearchError] = React.useState<string | null>(null)
   const [queryError, setQueryError] = React.useState<string | null>(null)
   const [answerLoading, setAnswerLoading] = React.useState(false)
   const [answerError, setAnswerError] = React.useState<string | null>(null)
@@ -318,6 +322,7 @@ export function useQASearch({
       }
 
       setQueryError(null)
+      setSearchError(null)
       if (!hasAttemptedSearch) {
         setHasAttemptedSearch(true)
       }
@@ -350,7 +355,9 @@ export function useQASearch({
       } catch (e) {
         if (runId !== searchRunRef.current) return
         setResponse(null)
-        setTimedOut(isTimeoutError(e))
+        const timeout = isTimeoutError(e)
+        setTimedOut(timeout)
+        if (!timeout) setSearchError(describeKnowledgeRequestError(e, t, "search"))
       } finally {
         if (runId === searchRunRef.current) setLoading(false)
       }
@@ -378,39 +385,27 @@ export function useQASearch({
       })
       if (runId !== searchRunRef.current) return
       const normalized = normalizeQAResponse(rawResponse, lastSearch.query)
-      // The answer was written from this response's sources, so show those.
-      setResponse(normalized)
-      if (!normalized.generatedAnswer) {
+      if (!normalized.generatedAnswer?.trim()) {
         setAnswerError(
-          t(
-            "sidepanel:qaSearch.noAnswerGenerated",
-            "No answer was generated from these sources."
-          ) as string
+          normalized.errors.length
+            ? describeKnowledgeRequestError(normalized.errors, t, "answer")
+            : t("sidepanel:qaSearch.noAnswerGenerated", "No answer was generated from these sources.")
         )
+        return
       }
-    } catch {
+      // Only replace the original sources when we have an answer grounded in new ones.
+      setResponse(normalized)
+    } catch (error) {
       if (runId !== searchRunRef.current) return
-      setAnswerError(
-        t(
-          "sidepanel:qaSearch.generateAnswerFailed",
-          "Couldn't generate an answer. Try again, or check the model in Settings."
-        ) as string
-      )
+      setAnswerError(describeKnowledgeRequestError(error, t, "answer"))
     } finally {
       if (runId === searchRunRef.current) setAnswerLoading(false)
     }
   }, [draftSettings, t])
 
   const copyAnswer = React.useCallback(async () => {
-    if (!response?.generatedAnswer) return
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(response.generatedAnswer)
-    } catch (error) {
-      console.error("Failed to copy answer to clipboard:", error)
-    }
+    if (!response?.generatedAnswer) throw new Error("No answer to copy")
+    await writeClipboardText(response.generatedAnswer)
   }, [response])
 
   const insertAnswer = React.useCallback(() => {
@@ -431,14 +426,7 @@ export function useQASearch({
     async (doc: QADocument, format: RagCopyFormat = "markdown") => {
       const ragResult = qaDocumentToRagResult(doc)
       const pinned = toPinnedResult(ragResult)
-      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-        return
-      }
-      try {
-        await navigator.clipboard.writeText(formatRagResult(pinned, format))
-      } catch (error) {
-        console.error("Failed to copy chunk to clipboard:", error)
-      }
+      await writeClipboardText(formatRagResult(pinned, format))
     },
     []
   )
@@ -456,6 +444,7 @@ export function useQASearch({
     response,
     timedOut,
     hasAttemptedSearch,
+    searchError,
     queryError,
     answerLoading,
     answerError,

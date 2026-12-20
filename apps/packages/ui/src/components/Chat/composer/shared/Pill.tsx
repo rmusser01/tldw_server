@@ -25,7 +25,7 @@ export interface PillProps {
 }
 
 const BASE_CLASS =
-  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono text-caption whitespace-nowrap border transition-colors"
+  "inline-flex items-center gap-1.5 px-2.5 py-1 font-mono text-caption whitespace-nowrap border transition-colors"
 
 const VARIANT_CLASS: Record<PillVariant, string> = {
   default:
@@ -46,7 +46,8 @@ export const Pill: React.FC<PillProps> = ({
   disabled,
 }) => {
   const Element = as ?? (onClick ? "button" : "span")
-  const cls = `${BASE_CLASS} ${VARIANT_CLASS[variant]}${
+  const radius = Element === "button" || onClick ? "rounded-lg" : "rounded-pill"
+  const cls = `${BASE_CLASS} ${radius} ${VARIANT_CLASS[variant]}${
     disabled ? " opacity-50 cursor-not-allowed" : onClick ? " cursor-pointer" : ""
   }${className ? ` ${className}` : ""}`
 

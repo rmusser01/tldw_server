@@ -9,6 +9,7 @@ import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt
 import type { WorkspaceSourcePreviewResponse } from "@/services/tldw/domains/workspace-api"
 import type { WorkspaceSource } from "@/types/workspace"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { getRequestRecovery, translateRequestRecovery } from "@/utils/server-error-message"
 import { parseHttpOrigin } from "@/utils/absolute-url-guard"
 import { useWorkspaceStore } from "@/store/workspace"
 
@@ -59,10 +60,12 @@ type PreviewRequest = {
   controller: AbortController
 }
 
+class PreviewValidationError extends Error {}
+
 type PreviewLoadState = {
   request: PreviewRequest
   loading: boolean
-  error: string | null
+  error: { message: string } | { recovery: ReturnType<typeof getRequestRecovery>; details?: string } | null
   data: WorkspaceSourcePreviewResponse | null
 }
 
@@ -86,6 +89,9 @@ export const WorkspaceSourcePreview = ({
   children
 }: WorkspaceSourcePreviewProps) => {
   const { t } = useTranslation(["playground", "common"])
+  const contentHeading = React.useRef<HTMLHeadingElement>(null)
+  const contentId = React.useId()
+  const evidenceId = React.useId()
   const capturedWorkspaceId = workspaceId?.trim() || null
   const sourceId = previewSource?.id ?? null
   const mediaId = previewSource?.mediaId ?? null
@@ -216,7 +222,7 @@ export const WorkspaceSourcePreview = ({
         })
         if (!isCurrent()) return
         if (typeof tldwClient.getWorkspaceSourcePreview !== "function") {
-          throw new Error("Source preview API is unavailable.")
+          throw new PreviewValidationError("Source preview API is unavailable.")
         }
         const data = await tldwClient.getWorkspaceSourcePreview(
           request.workspaceId,
@@ -242,12 +248,12 @@ export const WorkspaceSourcePreview = ({
               snippet.media_id !== data.media_id
           )
         ) {
-          throw new Error(
+          throw new PreviewValidationError(
             "Source preview did not match the captured workspace source."
           )
         }
         if (request.capturePin && data.document_version_number !== request.captureVersionNumber) {
-          throw new Error("Exact capture version unavailable")
+          throw new PreviewValidationError("Exact capture version unavailable")
         }
         setLoadState({ request, loading: false, error: null, data })
       } catch (error) {
@@ -260,10 +266,12 @@ export const WorkspaceSourcePreview = ({
           request,
           loading: false,
           data: null,
-          error:
-            error instanceof Error
-              ? error.message
-              : "Source preview could not load."
+          error: error instanceof PreviewValidationError
+            ? { message: error.message }
+            : {
+                recovery: getRequestRecovery(error),
+                details: error instanceof Error ? error.message : undefined
+              }
         })
       }
     }
@@ -364,7 +372,7 @@ export const WorkspaceSourcePreview = ({
               : null
 
           return (
-            <div className="space-y-4">
+            <div className="space-y-4 [overflow-wrap:anywhere]">
               <div className="rounded border border-border bg-surface2/40 p-3">
                 <p className="text-sm font-semibold text-text">
                   {previewData ? previewData.title : previewSource.title}
@@ -385,15 +393,15 @@ export const WorkspaceSourcePreview = ({
               </div>
 
               <div className="rounded border border-border bg-surface/50 p-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold uppercase text-text-muted">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h3 id={contentId} ref={contentHeading} tabIndex={-1} className="text-xs font-semibold uppercase text-text-muted">
                     {t(
                       "playground:sources.capturedContent",
                       "Captured content"
                     )}
-                  </p>
+                  </h3>
                   {previewData?.readiness?.citation_ready && (
-                    <span className="rounded bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                    <span className="rounded bg-success/10 px-2 py-0.5 text-caption font-medium text-success">
                       {t("playground:sources.citationReady", "Citation ready")}
                     </span>
                   )}
@@ -414,7 +422,7 @@ export const WorkspaceSourcePreview = ({
                 ) : previewError ? (
                   <div className="space-y-2">
                     <div role="alert" aria-live="assertive" aria-atomic="true" className="space-y-2">
-                      <div className="flex items-start gap-2 text-sm text-warning">
+                      <div className="flex items-start gap-2 text-sm text-warn">
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                         <span>
                           {t(
@@ -423,16 +431,25 @@ export const WorkspaceSourcePreview = ({
                           )}
                         </span>
                       </div>
-                      <p className="break-words rounded border border-border bg-surface2/40 p-2 font-mono text-xs text-warning">
-                        {previewError}
+                      <p className="text-sm text-text">
+                        {"message" in previewError
+                          ? previewError.message
+                          : translateRequestRecovery(previewError.recovery, (key, options) => t(key, options.defaultValue))}
                       </p>
                     </div>
+                    {"details" in previewError && previewError.details && (
+                      <details className="text-caption text-text-muted">
+                        <summary className="cursor-pointer">{t("common:requestDetails", "Request details")}</summary>
+                        <code className="mt-1 block whitespace-pre-wrap font-mono">{previewError.details}</code>
+                      </details>
+                    )}
                     <Button
                       size="small"
-                      icon={<RefreshCw className="h-3.5 w-3.5" />}
-                      onClick={() =>
+                      icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                      onClick={() => {
+                        contentHeading.current?.focus()
                         setPreviewReloadNonce((value) => value + 1)
-                      }
+                      }}
                     >
                       {t("playground:sources.retryPreview", "Retry preview")}
                     </Button>
@@ -440,9 +457,9 @@ export const WorkspaceSourcePreview = ({
                 ) : previewData?.content_available &&
                   previewData.text_preview ? (
                   <div className="space-y-2">
-                    <p className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded border border-border bg-surface2/40 p-2 text-sm leading-6 text-text">
+                    <div role="region" aria-labelledby={contentId} tabIndex={0} className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded border border-border bg-surface2/40 p-2 text-sm leading-6 text-text">
                       {previewData.text_preview}
-                    </p>
+                    </div>
                     {previewCharacterSummary && (
                       <p className="text-xs text-text-muted">
                         {previewCharacterSummary}
@@ -462,12 +479,12 @@ export const WorkspaceSourcePreview = ({
               </div>
 
               <div className="rounded border border-border bg-surface/50 p-3">
-                <p className="mb-2 text-xs font-semibold uppercase text-text-muted">
+                <h3 id={evidenceId} className="mb-2 text-xs font-semibold uppercase text-text-muted">
                   {t(
                     "playground:sources.evidenceSnippets",
                     "Evidence snippets"
                   )}
-                </p>
+                </h3>
                 {sourcePreviewSnippets.length === 0 ? (
                   <p className="text-xs text-text-muted">
                     {t(
@@ -476,13 +493,13 @@ export const WorkspaceSourcePreview = ({
                     )}
                   </p>
                 ) : (
-                  <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                  <div role="region" aria-labelledby={evidenceId} tabIndex={0} className="max-h-48 space-y-2 overflow-y-auto pr-1">
                     {sourcePreviewSnippets.map((snippet) => (
                       <div
                         key={snippet.id}
                         className="rounded border border-border bg-surface2/40 p-2"
                       >
-                        <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+                        <div className="mb-1 flex flex-wrap items-center gap-2 text-caption text-text-muted">
                           <span>
                             {snippet.kind === "chunk"
                               ? t("playground:sources.chunkLabel", "Chunk")

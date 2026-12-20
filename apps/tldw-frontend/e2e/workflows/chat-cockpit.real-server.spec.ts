@@ -421,10 +421,18 @@ const extractConfiguredProviders = (payload: any): any[] => {
   });
 };
 
-const normalizeCockpitProviderKey = (provider: string): string => {
+// Match modelSelectorUtils for row identity. API aliases are only for comparing providers.
+const pickerProviderKey = (provider: string): string => {
   const normalized = provider.trim().toLowerCase();
-  if (normalized === 'llama.cpp' || normalized === 'llama') return 'llamacpp';
+  if (normalized === 'llama.cpp') return 'llamacpp';
   if (normalized === 'local-llm') return 'local';
+  return normalized;
+};
+
+const normalizeCockpitProviderKey = (provider: string): string => {
+  const normalized = pickerProviderKey(provider);
+  if (normalized === 'llama' || normalized === 'llamacpp') return 'llama.cpp';
+  if (normalized === 'local') return 'local-llm';
   if (normalized === 'custom_openai_api') return 'custom-openai-api';
   return normalized;
 };
@@ -493,14 +501,14 @@ const buildConfiguredChatModelSelection = (payload: any, metadata: unknown): Rea
   return {
     provider: providerName,
     model,
-    key: `${configuredProvider}:${matches[0].id}`,
+    key: `${pickerProviderKey(matches[0].provider)}:${matches[0].id}`,
   };
 };
 
-// The composition preview names the model as "model (Provider)" (CC-06); the
+// The request preview names the model as "model (Provider)" (CC-06); the
 // raw provider:model route is shown only in the runtime inspector.
-const compositionScopeText = (modelKey: string): string =>
-  `Scope: ${modelKey.slice(modelKey.indexOf(':') + 1)} (`;
+const previewModelText = (modelKey: string): string =>
+  `Model · ${modelKey.slice(modelKey.indexOf(':') + 1)} (`;
 
 const getConfiguredChatModelSelection = async (
   request: APIRequestContext
@@ -898,7 +906,7 @@ const getDesktopCompositionPreview = async (page: Page): Promise<Locator> => {
   const context = getDesktopContextRail(page);
   const expand = context.getByRole('button', { name: 'Expand Request preview', exact: true });
   if (await expand.isVisible()) await expand.click();
-  return context.getByRole('region', { name: 'Next message composition' });
+  return context.getByRole('region', { name: 'Request preview' });
 };
 
 const getDesktopRuntimeInspector = (page: Page): Locator =>
@@ -972,7 +980,7 @@ const ensureDesktopCockpitRailsVisible = async (page: Page) => {
 };
 
 const assertRuntimeProviderSummary = async (runtimeInspector: Locator) => {
-  const modelRoute = runtimeInspector.getByRole('region', { name: 'Model route', exact: true });
+  const modelRoute = runtimeInspector.getByRole('region', { name: 'Model selection', exact: true });
   await expect(modelRoute.getByRole('heading', { name: 'Model & settings', exact: true })).toBeVisible();
   await expect(modelRoute.getByText('Provider', { exact: true })).toBeVisible();
   await expect(modelRoute.getByText('Model', { exact: true })).toBeVisible();
@@ -983,21 +991,21 @@ const assertRuntimeProviderSummary = async (runtimeInspector: Locator) => {
 };
 
 const assertRuntimeMcpRailState = async (runtimeInspector: Locator) => {
-  await expect(runtimeInspector.getByRole('button', { name: 'Configure MCP tools' })).toBeVisible();
+  await expect(runtimeInspector.getByRole('button', { name: 'Configure model tools' })).toBeVisible();
 
   const autoToolChoice = runtimeInspector.getByRole('button', {
-    name: 'MCP tool choice Auto',
+    name: 'Model tool choice Auto',
   });
 
   if (await autoToolChoice.isVisible().catch(() => false)) {
     await expect(autoToolChoice).toBeVisible();
     await expect(
-      runtimeInspector.getByRole('button', { name: 'MCP tool choice Required' })
+      runtimeInspector.getByRole('button', { name: 'Model tool choice Required' })
     ).toBeVisible();
     await expect(
-      runtimeInspector.getByRole('button', { name: 'MCP tool choice None' })
+      runtimeInspector.getByRole('button', { name: 'Model tool choice None' })
     ).toBeVisible();
-    const stateCounts = runtimeInspector.getByLabel('MCP tool state counts');
+    const stateCounts = runtimeInspector.getByLabel('Model tool state counts');
     if (await stateCounts.isVisible().catch(() => false)) {
       await expect(stateCounts).toContainText('Discovered');
       await expect(stateCounts).toContainText('Executable');
@@ -1007,8 +1015,8 @@ const assertRuntimeMcpRailState = async (runtimeInspector: Locator) => {
     return;
   }
 
-  await expect(runtimeInspector.getByRole('region', { name: 'MCP tools' })).toContainText(
-    /No MCP tools available|MCP tools unavailable|MCP tools are offline|Loading MCP tools|Loading tools|MCP unavailable|Not checked yet/i
+  await expect(runtimeInspector.getByRole('region', { name: 'Model tools' })).toContainText(
+    /No model tools available|Model tools unavailable|Model tools are offline|Loading Model tools|Loading tools|Tools unavailable|Not checked yet/i
   );
 };
 
@@ -1252,7 +1260,7 @@ const assertProviderQualifiedPayload = async (page: Page, responseOrRequest: Res
     expect(payload.model).toBe(model);
     expect(routedProvider).toBeTruthy();
     if (provider !== 'tldw') {
-      expect(routedProvider).toBe(provider);
+      expect(routedProvider).toBe(normalizeCockpitProviderKey(provider));
     }
   }
 };
@@ -1263,17 +1271,14 @@ const escapeCssAttrValue = (value: string): string =>
 const selectConfiguredCockpitModel = async (
   page: Page,
   selection: RealChatModelSelection
-): Promise<string> => {
+): Promise<void> => {
   await ensureComposerOptionsVisible(page);
   await page.getByTestId('model-selector').first().click();
 
   const optionReadinessDeadline = Date.now() + 30_000;
-  const modelKey = `${normalizeCockpitProviderKey(selection.provider)}:${selection.model}`;
-  const option = page
-    .locator(
-      `[data-testid="model-selector-option"][data-model-key="${escapeCssAttrValue(modelKey)}"]`
-    )
-    .first();
+  const option = page.locator(
+    `[data-testid="model-selector-option"][data-model-key="${escapeCssAttrValue(selection.key)}"]`
+  );
   // Wait for the configured rows before they expand and reposition the popup
   // beneath a scope-control pointer click. Both row checks share one budget.
   await expect(option).toBeVisible({
@@ -1299,8 +1304,6 @@ const selectConfiguredCockpitModel = async (
     timeout: Math.max(1, optionReadinessDeadline - Date.now()),
   });
   await option.click();
-
-  return modelKey;
 };
 
 const openDesktopChatCockpit = async (
@@ -1467,7 +1470,7 @@ const selectAssistantFromContextRail = async (
   await expect(assistantButton).toBeVisible({ timeout: 30_000 });
   if (options.applyAsOverlay) {
     await expect(assistantButton).toBeDisabled();
-    await panel.getByRole('button', { name: 'Use a persona prompt overlay' }).click();
+    await panel.getByRole('button', { name: 'Use a persona as a reply style' }).click();
     await expect(assistantButton).toBeEnabled();
   }
   await assistantButton.click();
@@ -1772,6 +1775,16 @@ test.describe('/chat cockpit real-server parity', () => {
     });
   });
 
+  test('preserves the picker catalog key when the configured provider uses an alias', () => {
+    const selection = buildConfiguredChatModelSelection({
+      providers: [{ name: 'custom-openai-api', is_configured: true, models: ['gpt-4.1-mini'] }],
+    }, { models: [{ name: 'gpt-4.1-mini', provider: 'custom_openai_api' }] });
+    expect(selection.key).toBe('custom_openai_api:gpt-4.1-mini');
+    expect(normalizeCockpitProviderKey(selection.key.split(':')[0])).toBe('custom-openai-api');
+    expect(normalizeCockpitProviderKey('llamacpp')).toBe('llama.cpp');
+    expect(normalizeCockpitProviderKey('local')).toBe('local-llm');
+  });
+
   test('rejects missing or ambiguous configured model catalog entries', () => {
     const providers = { providers: [{ name: 'openai', is_configured: true, models: ['gpt-4.1-mini'] }] };
     expect(() => buildConfiguredChatModelSelection(providers, { models: [] })).toThrow(/unique.*catalog/i);
@@ -1923,7 +1936,7 @@ test.describe('/chat cockpit real-server parity', () => {
     const modeSummary = page.getByTestId('playground-cockpit-mode-summary');
     await expect(modeSummary).toHaveText('Context and runtime visible.');
     await expect(await getDesktopCompositionPreview(page)).toContainText(
-      compositionScopeText(chatModelSelection.key)
+      previewModelText(chatModelSelection.key)
     );
 
     await page
@@ -1957,7 +1970,7 @@ test.describe('/chat cockpit real-server parity', () => {
     const contextRail = getDesktopContextRail(page);
     const runtimeInspector = getDesktopRuntimeInspector(page);
     await assertRuntimeProviderSummary(runtimeInspector);
-    await expect(runtimeInspector.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+    await expect(runtimeInspector.getByRole('heading', { name: 'Model tools' })).toBeVisible();
     await expect(
       runtimeInspector.getByRole('button', { name: 'Open model settings' })
     ).toBeVisible();
@@ -2027,7 +2040,7 @@ test.describe('/chat cockpit real-server parity', () => {
     expect(toolsBeforePointerFocus).not.toBeNull();
     await toolsTrigger.click();
     const toolsPopup = page.locator('.playground-more-tools:visible');
-    await expect(toolsPopup.getByRole('button', { name: 'Clear conversation', exact: true })).toBeVisible();
+    await expect(toolsPopup.getByRole('button', { name: 'Clear chat', exact: true })).toBeVisible();
     const toolsAfterPointerFocus = await toolsTrigger.boundingBox();
     expect(toolsAfterPointerFocus).not.toBeNull();
     expect(Math.abs(toolsAfterPointerFocus!.y - toolsBeforePointerFocus!.y)).toBeLessThanOrEqual(1);
@@ -2035,7 +2048,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(toolsPopup).toBeHidden();
     await expect(toolsTrigger).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(toolsPopup.getByRole('button', { name: 'Clear conversation', exact: true })).toBeVisible();
+    await expect(toolsPopup.getByRole('button', { name: 'Clear chat', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(toolsPopup).toBeHidden();
     await expect(toolsTrigger).toBeFocused();
@@ -2049,9 +2062,9 @@ test.describe('/chat cockpit real-server parity', () => {
     await modelSettingsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(modelSettingsDialog).toBeHidden();
 
-    await runtimeInspector.getByRole('button', { name: 'Configure MCP tools' }).click();
+    await runtimeInspector.getByRole('button', { name: 'Configure model tools' }).click();
     const mcpSettingsDialog = page.getByRole('dialog', {
-      name: 'MCP tool settings',
+      name: 'Model tool settings',
     });
     await expect(mcpSettingsDialog).toBeVisible();
     await mcpSettingsDialog
@@ -2062,7 +2075,7 @@ test.describe('/chat cockpit real-server parity', () => {
 
     await switchChatLayoutMode(page, 'focus');
     await expect(modeSummary).toHaveText(
-      'Focus mode hides rails. Chat and composer remain active.'
+      'Focus mode hides the side panels. You can still read and write messages.'
     );
     await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
     await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
@@ -2129,7 +2142,7 @@ test.describe('/chat cockpit real-server parity', () => {
       .click();
     await expect(page.getByTestId('playground-cockpit-left-rail')).toHaveCount(0);
     await expect(page.getByTestId('playground-cockpit-right-rail')).toHaveCount(0);
-    await expect(modeSummary).toHaveText('Cockpit rails hidden. Chat and composer remain active.');
+    await expect(modeSummary).toHaveText('Side panels hidden. You can still read and write messages.');
     await page.getByTestId('playground-workbench-inspect-trigger').click();
     const inspector = page.getByTestId('playground-conversation-inspector');
     await expect(inspector.getByTestId('playground-context-rail')).toBeVisible();
@@ -2238,9 +2251,9 @@ test.describe('/chat cockpit real-server parity', () => {
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toBeVisible();
       await expect(compositionPreview).toContainText(promptName);
-      await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
+      await expect(compositionPreview).toContainText(/Model · [^()]+ \([^()]+\)/);
       await expect(compositionPreview).toContainText(
-        /MCP tools|MCP unavailable|MCP tools managed from composer/
+        /Model tools|Tools unavailable|Model tools managed from composer/
       );
       // Prompt and assistant summaries have dedicated controls and are excluded
       // from the document source list. Check the saved selection in both views.
@@ -2320,7 +2333,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const mcpSettingsTrigger = runtimeInspector.locator('[data-cockpit-mcp-settings-trigger]');
       await mcpSettingsTrigger.click();
       const mcpSettingsDialog = page.getByRole('dialog', {
-        name: 'MCP tool settings',
+        name: 'Model tool settings',
       });
       await expect(mcpSettingsDialog).toBeVisible();
       const mcpSelector = mcpSettingsDialog.getByTestId('mcp-tool-selector');
@@ -2343,7 +2356,7 @@ test.describe('/chat cockpit real-server parity', () => {
         }
       } else {
         await expect(mcpSettingsDialog).toContainText(
-          /MCP tools unavailable|MCP tools are offline|No MCP tools discovered|Loading tools/i
+          /Model tools unavailable|Model tools are offline|No model tools discovered|Loading tools/i
         );
       }
       await mcpSettingsDialog
@@ -2422,13 +2435,13 @@ test.describe('/chat cockpit real-server parity', () => {
     await switchChatLayoutMode(page, 'cockpit');
     let mobileRails = await waitForMobileCockpitPanel(page, 'context');
     await expect(mobileRails.getByTestId('playground-cockpit-mobile-panel-summary')).toHaveText(
-      'Context panel active. Composer draft remains available below.'
+      'Context panel open. Your draft is still available below.'
     );
     await expectMobileDraftPreserved();
     await expectMobileComposerFooter();
     const contextButton = mobileRails.getByRole('button', { name: 'Context', exact: true });
     const runtimeButton = mobileRails.getByRole('button', { name: 'Runtime', exact: true });
-    await expect(mobileRails.getByRole('group', { name: 'Mobile cockpit panels' })).toBeVisible();
+    await expect(mobileRails.getByRole('group', { name: 'Chat panels' })).toBeVisible();
     await expect(mobileRails.getByRole('tab')).toHaveCount(0);
     const initialContextPanel = await panelControlledByButton('context');
     const initialRuntimePanel = await panelControlledByButton('runtime');
@@ -2446,7 +2459,7 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(initialRuntimePanel).toBeHidden();
       await expect(mobileRails.getByRole('region')).toHaveCount(0);
       await expect(mobileRails.getByTestId('playground-cockpit-mobile-panel-summary')).toHaveText(
-        'Cockpit panels hidden. Composer draft remains available below.'
+        'Panels hidden. Your draft is still available below.'
       );
       await expect(page.getByTestId('playground-cockpit-shell')).toHaveAttribute(
         'data-left-rail',
@@ -2539,11 +2552,11 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(runtimePanel).toBeVisible();
     await expect(contextPanelTarget).toBeHidden();
     await expect(mobileRails.getByTestId('playground-cockpit-mobile-panel-summary')).toHaveText(
-      'Runtime panel active. Composer draft remains available below.'
+      'Runtime panel open. Your draft is still available below.'
     );
     await expectMobileDraftPreserved();
     await assertRuntimeProviderSummary(runtimePanel);
-    await expect(runtimePanel.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+    await expect(runtimePanel.getByRole('heading', { name: 'Model tools' })).toBeVisible();
     const mobileModelSettingsTrigger = runtimePanel.getByRole('button', {
       name: 'Open model settings',
     });
@@ -2551,7 +2564,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(
       runtimePanel.getByRole('button', { name: 'Select character or persona' })
     ).toHaveCount(0);
-    await expect(runtimePanel.getByRole('button', { name: 'Configure MCP tools' })).toBeVisible();
+    await expect(runtimePanel.getByRole('button', { name: 'Configure model tools' })).toBeVisible();
     await assertNoHorizontalOverflow(page);
     await assertMobileComposerDraftVisible(page);
     await expect(runtimeButton).toBeFocused();
@@ -2575,9 +2588,9 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(modelSettingsDialog).toBeHidden();
     await expect(mobileModelSettingsTrigger).toBeFocused({ timeout: 5_000 });
     await expectMobileDraftPreserved();
-    await runtimePanel.getByRole('button', { name: 'Configure MCP tools' }).click();
+    await runtimePanel.getByRole('button', { name: 'Configure model tools' }).click();
     const mcpSettingsDialog = page.getByRole('dialog', {
-      name: 'MCP tool settings',
+      name: 'Model tool settings',
     });
     await expect(mcpSettingsDialog).toBeVisible();
     await mcpSettingsDialog
@@ -2669,9 +2682,9 @@ test.describe('/chat cockpit real-server parity', () => {
       const draft = 'Keep this draft while MCP tools arrive.';
       await fillEditableComposer(page, draft);
       await waitForPlaygroundDraftSaved(page);
-      const trigger = runtimePanel.getByRole('button', { name: 'Configure MCP tools' });
+      const trigger = runtimePanel.getByRole('button', { name: 'Configure model tools' });
       await trigger.click();
-      const dialog = page.getByRole('dialog', { name: 'MCP tool settings' });
+      const dialog = page.getByRole('dialog', { name: 'Model tool settings' });
       const close = dialog
         .getByTestId('mcp-settings-modal-footer')
         .getByRole('button', { name: 'Close' });
@@ -2728,13 +2741,13 @@ test.describe('/chat cockpit real-server parity', () => {
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     const rails = await waitForMobileCockpitPanel(page, 'runtime');
     const panel = rails.getByRole('region', { name: 'Runtime', exact: true });
-    await expect(panel.getByRole('heading', { name: 'MCP tools' })).toBeVisible();
+    await expect(panel.getByRole('heading', { name: 'Model tools' })).toBeVisible();
     await fillEditableComposer(page, 'Keep this short-screen draft.');
     await assertMobileComposerDraftVisible(page);
     await assertNoMobilePanelComposerOverlap(page, 'runtime', 'short mobile runtime panel should leave composer space');
     await expect(page.getByTestId('chat-input')).toHaveValue('Keep this short-screen draft.');
-    await panel.getByRole('button', { name: 'Configure MCP tools' }).focus();
-    await expect(panel.getByRole('button', { name: 'Configure MCP tools' })).toBeFocused();
+    await panel.getByRole('button', { name: 'Configure model tools' }).focus();
+    await expect(panel.getByRole('button', { name: 'Configure model tools' })).toBeFocused();
     await assertNoHorizontalOverflow(page);
   });
 
@@ -2898,7 +2911,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const contextRail = getDesktopContextRail(page);
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toContainText(characterName);
-      await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
+      await expect(compositionPreview).toContainText(/Model · [^()]+ \([^()]+\)/);
       const assistantContextSource = assistantRegion.filter({ hasText: characterName });
       await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(characterName)).toHaveCount(0);
       await expect(assistantContextSource).toContainText('Character');
@@ -3039,7 +3052,7 @@ test.describe('/chat cockpit real-server parity', () => {
       const contextRail = getDesktopContextRail(page);
       const compositionPreview = await getDesktopCompositionPreview(page);
       await expect(compositionPreview).toContainText(String(selectedPersona.name));
-      await expect(compositionPreview).toContainText(/Scope: [^()]+ \([^()]+\)/);
+      await expect(compositionPreview).toContainText(/Model · [^()]+ \([^()]+\)/);
       const personaContextSource = assistantRegion.filter({ hasText: String(selectedPersona.name) });
       await expect(contextRail.getByRole('list', { name: 'Context sources' }).getByText(String(selectedPersona.name))).toHaveCount(0);
       await expect(personaContextSource).toContainText('Persona');
@@ -3207,8 +3220,8 @@ test.describe('/chat cockpit real-server parity', () => {
         const choice = panel.getByRole('button', { name: persona.name, exact: true });
         await expect(choice).toBeVisible({ timeout: 30_000 });
         await expect(choice).toBeDisabled();
-        await expect(choice).toHaveAccessibleDescription(/tracked persona chat.*unavailable.*overlay/i);
-        await expect(panel.getByRole('status')).toContainText('choose a character for tracked chat');
+        await expect(choice).toHaveAccessibleDescription(/persona chats.*unavailable.*reply style/i);
+        await expect(panel.getByRole('status')).toContainText('choose a character to start a new chat');
         await choice.evaluate((element: HTMLButtonElement) => element.click());
         await expect(choice).toBeDisabled();
         await expect(panel).toBeVisible();
@@ -3217,8 +3230,10 @@ test.describe('/chat cockpit real-server parity', () => {
         expect(await page.getByRole('log', { name: /chat messages/i }).textContent()).toBe(originalMessages);
         await assertAssistantCleared(assistant);
         expect(writes).toEqual([]);
-        await panel.getByRole('button', { name: 'Use a persona prompt overlay' }).click();
+        await panel.getByRole('button', { name: 'Use a persona as a reply style' }).press('Enter');
         await expect(choice).toBeEnabled();
+        await expect(panel.locator('[data-picker-result]:enabled').first()).toBeFocused();
+        expect(writes).toEqual([]);
         await choice.click();
         await expect(panel).toBeHidden();
       } finally {
@@ -3261,14 +3276,23 @@ test.describe('/chat cockpit real-server parity', () => {
     });
     await assertNoBlockingServerDialog(page);
 
-    const modelKey = await selectConfiguredCockpitModel(page, chatModelSelection);
+    await selectConfiguredCockpitModel(page, chatModelSelection);
+    const modelKey = chatModelSelection.key;
     const runtimeInspector = getDesktopRuntimeInspector(page);
     const compositionPreview = await getDesktopCompositionPreview(page);
 
-    await expect(compositionPreview).toContainText(compositionScopeText(modelKey));
-    expect(modelKey).toBe(chatModelSelection.key);
+    await expect(compositionPreview).toContainText(previewModelText(modelKey));
+    await expect(compositionPreview.getByRole('heading', { name: 'Request preview', exact: true })).toBeVisible();
+    const details = compositionPreview.getByRole('button', { name: 'Show request details' });
+    await details.press('Enter');
+    await expect(compositionPreview.getByText('Message context', { exact: true })).toBeVisible();
+    const hideDetails = compositionPreview.getByRole('button', { name: 'Hide request details' });
+    await expect(hideDetails).toBeFocused();
+    await hideDetails.press('Space');
+    await expect(details).toBeFocused();
+    await expect(compositionPreview.getByText('Message context', { exact: true })).toBeHidden();
     await assertRuntimeProviderSummary(runtimeInspector);
-    const modelRoute = runtimeInspector.getByRole('region', { name: 'Model route', exact: true });
+    const modelRoute = runtimeInspector.getByRole('region', { name: 'Model selection', exact: true });
     const routeValues = modelRoute.locator('dl').first().locator('dd');
     // Plain names (CC-06): the provider's display name ("Custom OpenAI API"
     // for custom-openai-api), never a raw key, route or the empty fallback.
@@ -3424,7 +3448,7 @@ test.describe('/chat cockpit real-server parity', () => {
         .filter(row => row.conversation_id === originalChatId).flatMap(row => Object.values(row.pending_turns ?? {}));
       const stoppedInput = originalRecoveries.find(turn => turn.input_text === prompt);
       expect(stoppedInput).toBeDefined();
-      if (emptyResponse) await expect(page.getByText('The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.', { exact: true })).toBeVisible();
+      if (emptyResponse) await expect(page.getByText('The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review chat history before trying again. Nothing is sent again automatically.', { exact: true })).toBeVisible();
       else expect(stoppedInput!.result_text.trim()).not.toBe('');
       const automaticTurnAttempts: string[] = [];
       const observeAutomaticTurn = (hit: Request) => {
@@ -3441,7 +3465,7 @@ test.describe('/chat cockpit real-server parity', () => {
           .filter(row => row.conversation_id === originalChatId).flatMap(row => Object.values(row.pending_turns ?? {}))
           .find(turn => turn.operation_id === stoppedInput!.operation_id);
         expect(coldRecovery).toEqual(stoppedInput);
-        await page.getByRole('button', { name: 'Review conversation history', exact: true }).click();
+        await page.getByRole('button', { name: 'Review chat history', exact: true }).click();
         const savedSource = page.getByRole('list', { name: 'All messages in this chat', exact: true });
         await expect(savedSource).toBeVisible();
         const reloaded = await apiGet<{ messages: ServerChatMessage[] }>(request, messagesPath);
@@ -3596,7 +3620,7 @@ test('refreshes a real empty native source after late settlement without replay 
   const refresh = page.getByRole('button', { name: 'Refresh history', exact: true });
   await expect(refresh).toBeVisible();
   await expect(page.getByText("Save status unconfirmed", { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Review conversation history', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Review chat history', exact: true })).toHaveCount(0);
   const attempts: string[] = [];
   const observe = (hit: Request) => { const path = new URL(hit.url()).pathname; if (hit.method() === 'POST' && (path.endsWith('/messages') || path.endsWith('/completions') || path.endsWith('/complete-v2'))) attempts.push(path); };
   page.on('request', observe);
@@ -3611,9 +3635,9 @@ test('refreshes a real empty native source after late settlement without replay 
     const current = await (await refreshed).json();
     expect(current.snapshot.nodes).toHaveLength(2);
     expect(current.view.cursor).toEqual({ kind: 'empty' });
-    await expect(page.getByRole("button", { name: "Review conversation history", exact: true })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Review chat history", exact: true })).toBeFocused();
     await expect(page.getByText("Save status unconfirmed", { exact: true }).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Review conversation history', exact: true }).click();
+    await page.getByRole('button', { name: 'Review chat history', exact: true }).click();
     await expect(page.getByRole('list', { name: 'All messages in this chat', exact: true }).locator('[data-history-message-id]')).toHaveCount(2);
     const records = ((await readStore(page, 'historySelections')) as HistoryBookmark[]).filter(row => row.conversation_id === id);
     expect(records.flatMap(row => Object.values(row.pending_turns ?? {})).find(turn => turn.operation_id === recovery.operation_id)).toEqual(recovery);

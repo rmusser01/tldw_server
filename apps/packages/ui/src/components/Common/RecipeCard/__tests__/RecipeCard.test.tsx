@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
 import { RecipeCard } from "../RecipeCard"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import type { RecipeCardPayload } from "@/types/recipe-card"
 
 vi.mock("react-i18next", () => ({
@@ -55,6 +56,28 @@ const payload: RecipeCardPayload = {
 }
 
 describe("RecipeCard", () => {
+  it.each([
+    [2, "Decrease servings", "1 serving"],
+    [49, "Increase servings", "50 servings"]
+  ] as const)("keeps focus and announces only a real change from %s servings", async (value, name, label) => {
+    const user = userEvent.setup()
+    const recipe = { ...payload.recipe, servings: { value, label: String(value) } }
+    const view = render(<LiveAnnouncer><RecipeCard payload={{ ...payload, recipe }} /></LiveAnnouncer>)
+    const live = screen.getByTestId("live-announcer-polite")
+    expect(live).toBeEmptyDOMElement()
+    const button = screen.getByRole("button", { name })
+    button.focus()
+    await user.keyboard("{Enter}")
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute("aria-disabled", "true")
+    expect(live.textContent).toBe(label)
+    await user.keyboard(" ")
+    await user.click(button)
+    view.rerender(<LiveAnnouncer><RecipeCard payload={{ ...payload, recipe: { ...recipe, servings: { value: 3, label: "3" } } }} /></LiveAnnouncer>)
+    expect(live.textContent).toBe(label)
+    expect(button).not.toHaveAttribute("aria-disabled", "true")
+  })
+
   it("renders title, counts, and ingredients", () => {
     render(<RecipeCard payload={payload} />)
 

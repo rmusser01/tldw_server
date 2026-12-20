@@ -1,7 +1,9 @@
+import { WorkspaceFilterChips } from "@/components/Common/WorkspaceFilterChips"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Empty, Skeleton, Input, Modal, Select, message } from "antd"
+import { Empty, Skeleton, Input, Modal, Select, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { useStorage } from "@plasmohq/storage/hook"
 import { FolderPlus, RotateCcw, Tag, Trash2 } from "lucide-react"
 import { browser } from "wxt/browser"
@@ -89,6 +91,7 @@ const EMPTY_UNREAD_MAP: Record<string, unknown> = {}
 type BulkConfirmAction = "trash" | "hard_delete"
 
 interface ServerChatListProps {
+  compact?: boolean
   searchQuery: string
   className?: string
   selectionMode?: boolean
@@ -118,6 +121,7 @@ type UpdateChatRequestPayload = {
 }
 
 export function ServerChatList({
+  compact = false,
   searchQuery,
   className,
   selectionMode: selectionModeProp,
@@ -133,7 +137,9 @@ export function ServerChatList({
     "playground",
     "dataTables"
   ])
+  const filterId = React.useId()
   const announce = useAnnounce()
+  const message = useAnnouncingMessage(staticMessage)
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
   const queryClient = useQueryClient()
   const confirmDanger = useConfirmDanger()
@@ -667,7 +673,7 @@ export function ServerChatList({
           )
         })
     },
-    [t]
+    [message, t]
   )
 
   const { openBulkFolderPicker, openBulkTagPicker } =
@@ -761,7 +767,7 @@ export function ServerChatList({
         )
       }
     },
-    [addSource, captureAction, openExtensionUrl, resetWizard, setWizardStep, t]
+    [message, addSource, captureAction, openExtensionUrl, resetWizard, setWizardStep, t]
   )
 
   React.useEffect(() => {
@@ -850,7 +856,7 @@ export function ServerChatList({
     } finally {
       if (action.isViewCurrent()) invalidateServerChatHistory()
     }
-  }, [invalidateServerChatHistory, t])
+  }, [message, invalidateServerChatHistory, t])
 
   const handleRenameSubmit = async () => {
     if (renameLoading) return
@@ -1022,7 +1028,8 @@ export function ServerChatList({
           total === 1
             ? t("common:chatRestored", { defaultValue: "Chat restored." })
             : t("sidepanel:multiSelect.restoreSuccess", { defaultValue: "Chats restored." })
-        message.success(restoredText)
+        // The inline Undo status already announces this result.
+        staticMessage.success(restoredText)
         return restoredText
       }
       const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : [])
@@ -1110,6 +1117,7 @@ export function ServerChatList({
       captureAction,
       clearChat,
       deleteServerChat,
+      message,
       offerTrashUndo,
       pinnedChatIds,
       queryClient,
@@ -1147,7 +1155,7 @@ export function ServerChatList({
       reconcileTrashUndo(undoAction, [chat])
       void queryClient.invalidateQueries({ queryKey: ["serverChatHistory"] })
     },
-    [accountStillCurrent, captureAction, queryClient, reconcileTrashUndo, t]
+    [message, accountStillCurrent, captureAction, queryClient, reconcileTrashUndo, t]
   )
 
   const handleHardDeleteChat = React.useCallback(
@@ -1187,6 +1195,7 @@ export function ServerChatList({
       captureAction,
       clearChat,
       deleteServerChat,
+      message,
       confirmDanger,
       queryClient,
       reconcileTrashUndo,
@@ -1271,32 +1280,31 @@ export function ServerChatList({
       archiveChatAction(attentionOwnerKey, chat.id)
       setOpenMenuFor(null)
       const noticeKey = `chat-archive-${chat.id}`
+      const archived = t("common:chatSidebar.archivedNotice", { defaultValue: "Chat archived." })
+      const undo = t("common:undo.action", { defaultValue: "Undo" })
       message.open({
         key: noticeKey,
+        announcement: `${archived} ${undo}`,
         type: "info",
         duration: 6,
         content: (
           <span className="inline-flex items-center gap-2">
-            <span>
-              {t("common:chatSidebar.archivedNotice", {
-                defaultValue: "Chat archived."
-              })}
-            </span>
+            <span>{archived}</span>
             <button
               type="button"
               onClick={() => {
                 unarchiveChatAction(attentionOwnerKey, chat.id)
                 message.destroy(noticeKey)
               }}
-              className="rounded px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="rounded-lg px-1.5 py-0.5 text-xs font-semibold text-primaryStrong underline hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              {t("common:undo.action", { defaultValue: "Undo" })}
+              {undo}
             </button>
           </span>
         )
       })
     },
-    [archiveChatAction, attentionOwnerKey, captureAction, t, unarchiveChatAction]
+    [message, archiveChatAction, attentionOwnerKey, captureAction, t, unarchiveChatAction]
   )
 
   const handleUnarchiveChat = React.useCallback(
@@ -1310,7 +1318,7 @@ export function ServerChatList({
         })
       )
     },
-    [attentionOwnerKey, captureAction, t, unarchiveChatAction]
+    [message, attentionOwnerKey, captureAction, t, unarchiveChatAction]
   )
 
   const handleRowClick = React.useCallback(
@@ -1413,7 +1421,7 @@ export function ServerChatList({
       managementAction.current = action
       setFolderChatId(chat.id)
     },
-    [captureAction, folderApiAvailable, t]
+    [message, captureAction, folderApiAvailable, t]
   )
 
   const handleBulkTagPickerClose = React.useCallback(() => {
@@ -1469,7 +1477,7 @@ export function ServerChatList({
     } finally {
       if (action.isCurrent()) setIsBulkDeleting(false)
     }
-  }, [accountStillCurrent, captureAction, getRestoreProgress, queryClient, reconcileTrashUndo, selectedChats, selectedConversationIds, t])
+  }, [message, accountStillCurrent, captureAction, getRestoreProgress, queryClient, reconcileTrashUndo, selectedChats, selectedConversationIds, t])
 
   const handleBulkDelete = React.useCallback(async (
     target: BulkDeleteTarget,
@@ -1484,6 +1492,7 @@ export function ServerChatList({
     setIsBulkDeleting(true)
     try {
       const result = await runBulkDelete({
+        message,
         selectedConversationIds: Array.from(targets.keys()),
         deleteConversation: async (id) => {
           const chat = targets.get(id)
@@ -1515,7 +1524,7 @@ export function ServerChatList({
     } finally {
       if (action.isCurrent()) setIsBulkDeleting(false)
     }
-  }, [clearChat, deleteServerChat, isBulkDeleting, offerTrashUndo, pinnedChatIds, queryClient, reconcileTrashUndo, serverChatId, setPinnedChatIds, t])
+  }, [message, clearChat, deleteServerChat, isBulkDeleting, offerTrashUndo, pinnedChatIds, queryClient, reconcileTrashUndo, serverChatId, setPinnedChatIds, t])
 
   // Moving chats to Trash happens at once and offers Undo (XP-17); only the
   // permanent delete in Trash still asks first.
@@ -1546,54 +1555,65 @@ export function ServerChatList({
     />
   )
 
+  const filterOptions = [
+    {
+      value: "all",
+      label: t("common:chatSidebar.filter.allChats", {
+        defaultValue: "All Chats"
+      })
+    },
+    {
+      value: "character",
+      label: t("common:chatSidebar.filter.characterChats", {
+        defaultValue: "Character Chats"
+      })
+    },
+    {
+      value: "non_character",
+      label: t("common:chatSidebar.filter.nonCharacterChats", {
+        defaultValue: "Non-Character Chats"
+      })
+    },
+    {
+      value: "archived",
+      label: t("common:chatSidebar.filter.archived", {
+        defaultValue: "Archived"
+      })
+    },
+    {
+      value: "trash",
+      label: t("common:chatSidebar.filter.trash", {
+        defaultValue: "Trash"
+      })
+    }
+  ] satisfies { value: SidebarServerChatFilterValue; label: string }[]
+  const activeFilter = filterOptions.find(option => option.value === chatTypeFilter && option.value !== "all")
+  // Keep the focused selector mounted when a cleared filter brings back results.
   const filterControl = (
-    <div className="px-2 pt-1">
-      <label id="chat-sidebar-type-filter-label" className="sr-only">
+    <div key="chat-type-filter" className="px-2 pt-1">
+      <label id={`${filterId}-label`} className="sr-only">
         {t("common:chatSidebar.filter.label", {
           defaultValue: "Chat type filter"
         })}
       </label>
       <Select<SidebarServerChatFilterValue>
+        id={filterId}
         value={chatTypeFilter}
         onChange={(value) => {
           void setChatTypeFilter(value)
         }}
         size="small"
         className="w-full"
-        aria-labelledby="chat-sidebar-type-filter-label"
-        options={[
-          {
-            value: "all",
-            label: t("common:chatSidebar.filter.allChats", {
-              defaultValue: "All Chats"
-            })
-          },
-          {
-            value: "character",
-            label: t("common:chatSidebar.filter.characterChats", {
-              defaultValue: "Character Chats"
-            })
-          },
-          {
-            value: "non_character",
-            label: t("common:chatSidebar.filter.nonCharacterChats", {
-              defaultValue: "Non-Character Chats"
-            })
-          },
-          {
-            value: "archived",
-            label: t("common:chatSidebar.filter.archived", {
-              defaultValue: "Archived"
-            })
-          },
-          {
-            value: "trash",
-            label: t("common:chatSidebar.filter.trash", {
-              defaultValue: "Trash"
-            })
-          }
-        ]}
+        aria-labelledby={`${filterId}-label`}
+        options={filterOptions}
       />
+      {activeFilter && (
+        <WorkspaceFilterChips
+          labels={[activeFilter.label]}
+          onRemove={() => void setChatTypeFilter("all")}
+          focusFilter={() => document.getElementById(filterId)?.focus()}
+        />
+      )}
     </div>
   )
   const recoveryActions = (
@@ -1605,14 +1625,14 @@ export function ServerChatList({
       <button
         type="button"
         onClick={retry}
-        className="rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+        className="rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
         {t("common:retry", { defaultValue: "Retry" })}
       </button>
       {freshResults && canLoadNextPage && (
         <button
           type="button"
           onClick={handleNextPage}
-          className="rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+          className="rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
           {t("common:next", { defaultValue: "Next" })}
         </button>
       )}
@@ -1620,7 +1640,7 @@ export function ServerChatList({
         <button
           type="button"
           onClick={handlePreviousPage}
-          className="rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+          className="rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
           {t("common:previous", { defaultValue: "Previous" })}
         </button>
       )}
@@ -1632,6 +1652,7 @@ export function ServerChatList({
     <ServerChatRow
       key={chat.id}
       chat={chat}
+      compact={compact}
       showReference={pagedChats.some(
         (other) => other.id !== chat.id && other.title === chat.title
       )}
@@ -1697,15 +1718,15 @@ export function ServerChatList({
         {filterControl}
         {t("common:chatSidebar.loadServerChatsHint", {
           defaultValue:
-            "Load server conversations on demand to keep the chat page lighter."
+            "Load saved chats from the server when you need them."
         })}
         <button
           type="button"
           data-testid="server-history-engage-button"
           onClick={() => markPanelEngaged("server-history")}
-          className="rounded-md border border-border px-3 py-2 text-sm">
+          className="rounded-lg border border-border px-3 py-2 text-sm">
           {t("common:chatSidebar.loadServerChats", {
-            defaultValue: "Load conversations"
+            defaultValue: "Load chats"
           })}
         </button>
       </div>
@@ -1762,7 +1783,7 @@ export function ServerChatList({
           <p role="alert">
             {t("common:chatSidebar.discovery.foreignScope", {
               defaultValue:
-                "Some Server results were excluded because they belong to a different chat scope."
+                "This list only shows chats outside workspaces. Some results are hidden."
             })}
           </p>
         )}
@@ -1770,7 +1791,7 @@ export function ServerChatList({
           <button
             type="button"
             onClick={onClearSearch}
-            className="mt-2 rounded-md border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
+            className="mt-2 rounded-lg border border-border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-focus">
             {t("common:chatSidebar.clearSearch", { defaultValue: "Clear search" })}
           </button>
         )}
@@ -1796,7 +1817,7 @@ export function ServerChatList({
         <p role="alert" className="p-3 text-sm">
           {t("common:chatSidebar.discovery.foreignScope", {
             defaultValue:
-              "Some Server results were excluded because they belong to a different chat scope."
+              "This list only shows chats outside workspaces. Some results are hidden."
           })}
         </p>
       )}
@@ -1911,7 +1932,7 @@ export function ServerChatList({
                       openBulkFolderPicker()
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
                   disabled={
                     readOnly || !freshResults || selectedChatIds.length === 0
                   }>
@@ -1927,7 +1948,7 @@ export function ServerChatList({
                       openBulkTagPicker()
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
                   disabled={
                     readOnly || !freshResults || selectedChatIds.length === 0
                   }>
@@ -1937,7 +1958,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={moveSelectedToTrash}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
                   disabled={
                     readOnly ||
                     !freshResults ||
@@ -1954,7 +1975,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={handleBulkRestore}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2"
                   disabled={
                     readOnly ||
                     !freshResults ||
@@ -1967,7 +1988,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={openBulkHardDeleteConfirm}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-danger hover:bg-surface2"
                   disabled={
                     readOnly || !freshResults || selectedChatIds.length === 0 || isBulkDeleting
                   }>
@@ -2037,14 +2058,14 @@ export function ServerChatList({
                   type="button"
                   onClick={handlePreviousPage}
                   disabled={currentPageSafe <= 1}
-                  className="rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
                   {t("common:previous", { defaultValue: "Previous" })}
                 </button>
                 <button
                   type="button"
                   onClick={handleNextPage}
                   disabled={!canLoadNextPage || isFetching}
-                  className="rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
                   {t("common:next", { defaultValue: "Next" })}
                 </button>
                 <span className="text-xs text-text-subtle">
@@ -2067,7 +2088,7 @@ export function ServerChatList({
                 <button
                   type="button"
                   onClick={handleJumpToPage}
-                  className="rounded-md border border-border px-2 py-1 text-xs text-text hover:bg-surface2">
+                  className="rounded-lg border border-border px-2 py-1 text-xs text-text hover:bg-surface2">
                   {t("common:go", { defaultValue: "Go" })}
                 </button>
               </div>

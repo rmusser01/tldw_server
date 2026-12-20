@@ -11,6 +11,6 @@ it("offers the three message views with their purpose and changes only the view 
   expect(screen.getByRole("combobox", { name: "Message view" })).toHaveAttribute("aria-expanded", "true")
   expect(screen.getByText("For roleplay and character chat")).toBeInTheDocument()
   expect(screen.getByText("For sources and detailed review")).toBeInTheDocument()
-  fireEvent.click(screen.getByText("Conversation"))
+  fireEvent.click(screen.getByText("Roleplay"))
   expect(change).toHaveBeenCalledWith("conversation")
 })

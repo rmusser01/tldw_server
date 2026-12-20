@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 
 import { useClearChat } from "../useClearChat"
+import { RouteLeaveActions, type LeaveActions } from "@/context/route-leave-actions"
 import { HistorySelectionProvider } from "../useHistorySelection"
 import { useWorkspaceChatCheckpoint } from "../useWorkspaceChatCheckpoint"
 import { useStoreMessageOption } from "@/store/option"
@@ -321,6 +322,28 @@ describe("useClearChat settings navigation", () => {
     act(() => expect(result.current()).toBe(false));
     expect(useStoreChatModelSettings.getState()).toBe(before);
   });
+
+  it.each([true, false])("defers reset until Notes approves and the chat is still current (%s)", current => {
+    window.history.replaceState({}, "", "/notes")
+    const actions: LeaveActions = {
+      guarding: true, pending: null, settling: false
+    }
+    const { result } = renderHook(() => useClearChat(), {
+      wrapper: ({ children }) => (
+        <RouterWrapper>
+          <RouteLeaveActions.Provider value={{ current: actions }}>{children}</RouteLeaveActions.Provider>
+        </RouterWrapper>
+      )
+    })
+    act(() => expect(result.current()).toBe(true))
+    expect(navigateMock).toHaveBeenCalledWith("/chat")
+    expect(optionState.startNewChatDraft).not.toHaveBeenCalled()
+    expect(baseState.setMessages).not.toHaveBeenCalled()
+    if (!current) optionState.serverChatId = "another-chat"
+    act(() => expect(actions.pending?.commit()).toBe(current))
+    expect(optionState.startNewChatDraft).toHaveBeenCalledTimes(current ? 1 : 0)
+    expect(navigateMock).toHaveBeenCalledTimes(1)
+  })
 
   it("does nothing when the mounted settings editor declines navigation", () => {
     const declineNavigation = vi.fn((event: Event) => event.preventDefault())

@@ -69,7 +69,7 @@ const playgroundBasics: TutorialDefinition = {
       titleFallback: "Start Fresh",
       contentKey: "tutorials:playground.basics.newChatContentV2",
       contentFallback:
-        "Start a new conversation from the sidebar or with the New chat shortcut listed in keyboard help. Saved conversations can be reopened with Find conversations. A Temporary conversation asks before you discard it.",
+        "Start a chat from the sidebar or use the New chat shortcut in keyboard help. Choose Find chats to reopen a saved chat. You’ll be asked before discarding a Temporary chat.",
       placement: "bottom"
     }
   ]

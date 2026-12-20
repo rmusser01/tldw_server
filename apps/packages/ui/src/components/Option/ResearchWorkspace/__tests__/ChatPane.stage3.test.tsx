@@ -963,7 +963,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
       const { store, originalVersion } = await setupRealCapture()
       if (failure === "transport")
         mockVersion.mockRejectedValue(
-          new Error("Exact read unavailable. Retry.")
+          new Error("private exact-read diagnostic")
         )
       else
         mockVersion.mockResolvedValue({
@@ -984,7 +984,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
       expect(mockOnSubmit).not.toHaveBeenCalled()
       if (failure === "transport") {
         expect(
-          screen.getByText(/Exact read unavailable\. Retry\./)
+          screen.getByText(/Could not check the selected sources\. Try again\./)
         ).toBeInTheDocument()
         expect(isWorkspaceSourceSelectable(store.getState().sources[0])).toBe(
           true
@@ -1031,7 +1031,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
   it("transient head read failure leaves the capture selectable for a legitimate retry", async () => {
     const { store } = await setupRealCapture()
     mockMediaVersions.mockRejectedValueOnce(
-      new Error("Service temporarily unavailable. Retry.")
+      new Error("private transport diagnostic")
     )
     renderChatPane()
     sendQuestion()
@@ -1043,12 +1043,12 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     ])
     expect(isWorkspaceSourceSelectable(store.getState().sources[0])).toBe(true)
     expect(
-      screen.getByText(/Service temporarily unavailable\. Retry\./)
+      screen.getByText(/Could not check the selected sources\. Try again\./)
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     await waitFor(() =>
       expect(
-        screen.queryByText(/Service temporarily unavailable\. Retry\./)
+        screen.queryByText(/Could not check the selected sources\. Try again\./)
       ).toBeNull()
     )
     sendQuestion()

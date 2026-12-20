@@ -134,7 +134,7 @@ export const RolePlaySetupPreview: React.FC<RolePlaySetupPreviewProps> = ({
           <button
             type="button"
             onClick={onRevert}
-            className="rounded-md px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-text">
+            className="rounded-lg px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-text">
             {t("common:revert", "Revert")}
           </button>
         ) : null}

@@ -4,13 +4,15 @@ import React from "react"
 import { act, render, renderHook, waitFor } from "@testing-library/react"
 import ts from "typescript"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { describeChatDocumentHandoffError } from "@/utils/server-error-message"
 import { useSimpleForm } from "@/hooks/useSimpleForm"
 import { useStoreMessageOption } from "@/store/option"
 import type { SidepanelWebUiOpenSource } from "../form"
 
 const api = { createDocumentUploadDraft: vi.fn() }
 const notification = { error: vi.fn() }
-const t = (key: string, fallback?: string) => fallback ?? key
+const t = (key: string, fallback?: string | { defaultValue: string }) =>
+  typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key
 const source = readFileSync(path.resolve(__dirname, "../form.tsx"), "utf8")
 const ast = ts.createSourceFile("form.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const nodes: ts.Node[] = []
@@ -39,8 +41,8 @@ const compiled = ts.transpileModule(`function useHandoff(contextFiles, onOpenCha
   const open = ${callback.getText(ast)};
   return open;
 }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
-const useHandoff = new Function("React", "tldwClient", "useStoreMessageOption", "notification", "t",
-  `${compiled}; return useHandoff;`)(React, api, useStoreMessageOption, notification, t) as (
+const useHandoff = new Function("React", "tldwClient", "useStoreMessageOption", "notification", "t", "describeChatDocumentHandoffError",
+  `${compiled}; return useHandoff;`)(React, api, useStoreMessageOption, notification, t, describeChatDocumentHandoffError) as (
     files: string[], onOpen: (overrides: { chatDocumentDraftId: string } | undefined, source: SidepanelWebUiOpenSource) => Promise<void>,
     selection: React.MutableRefObject<string>, text: { form: ReturnType<typeof useSimpleForm> }, ready: boolean, selectionIsCurrent: () => boolean
   ) => () => Promise<boolean>
@@ -128,12 +130,35 @@ describe("production compact WebUI document handoff", () => {
     expect(api.createDocumentUploadDraft).not.toHaveBeenCalled()
   })
 
-  it("reports a current preparation failure without opening a partial handoff", async () => {
-    api.createDocumentUploadDraft.mockRejectedValue(new Error("Document preparation failed"))
+  it("ignores a failed request after the document selection changes", async () => {
+    let reject!: (error: Error) => void
+    api.createDocumentUploadDraft.mockImplementation(() => new Promise((_, fail) => { reject = fail }))
+    const view = mount()
+    const pending = view.result.current()
+    view.selection.current = "new-selection"
+    reject(new Error("request_config_scope_changed"))
+    expect(await pending).toBe(false)
+    expect(notification.error).not.toHaveBeenCalled()
+    expect(view.onOpen).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [new Error("request_config_scope_changed"), "The active server or account changed. Reopen the page and try again."],
+    [{ status: 401 }, "Sign in again or check your API key in Settings."],
+    [{ status: 403 }, "Your account does not have permission for this action."],
+    [{ status: 413 }, "Try again with less content."],
+    [{ status: 429 }, "Wait a moment and try again."],
+    [new TypeError("Failed to fetch"), "Check the server connection and try again."],
+    [new Error("internal upload diagnostic"), "Try again, or remove the files and open chat without them."]
+  ] as const)("explains a current preparation failure without opening a partial handoff (%s)", async (error, description) => {
+    api.createDocumentUploadDraft.mockRejectedValue(error)
     const view = mount()
     await act(async () => { await view.result.current() })
     expect(view.onOpen).not.toHaveBeenCalled()
-    expect(notification.error).toHaveBeenCalledOnce()
+    expect(notification.error).toHaveBeenCalledExactlyOnceWith({
+      message: "Could not open documents in chat",
+      description
+    })
   })
 })
 

@@ -9,6 +9,7 @@ import {
   useNavigate
 } from "react-router-dom"
 import { RouteLeaveGuard } from "../route-leave-guard"
+import { RouteLeaveActions, type LeaveActions } from "@/context/route-leave-actions"
 
 // RouteLeaveGuard holds an in-app navigation away from a page until async
 // work (the Notes leave flush, #3102 NS-01) says whether to continue.
@@ -39,7 +40,7 @@ const GuardedPage = ({ when, onLeave }: { when: boolean; onLeave: () => Promise<
   )
 }
 
-const renderInDataRouter = (when: boolean, onLeave: () => Promise<boolean>) => {
+const renderInDataRouter = (when: boolean, onLeave: () => Promise<boolean>, actions: LeaveActions | null = null) => {
   const router = createMemoryRouter(
     [
       { path: "/notes", element: <GuardedPage when={when} onLeave={onLeave} /> },
@@ -47,11 +48,30 @@ const renderInDataRouter = (when: boolean, onLeave: () => Promise<boolean>) => {
     ],
     { initialEntries: ["/notes"] }
   )
-  render(<RouterProvider router={router} />)
+  render(<RouteLeaveActions.Provider value={actions ? { current: actions } : null}><RouterProvider router={router} /></RouteLeaveActions.Provider>)
   return router
 }
 
 describe("RouteLeaveGuard", () => {
+  it.each([
+    { approve: true, current: true, path: "/chat" },
+    { approve: false, current: true, path: "/notes" },
+    { approve: true, current: false, path: "/notes" }
+  ])("holds the reset until approval ($approve) and checks the current chat ($current)", async ({ approve, current, path }) => {
+    const leave = deferred()
+    const commit = vi.fn(() => current)
+    const actions = { guarding: false, settling: false, pending: { destination: "/chat", commit } }
+    const router = renderInDataRouter(true, () => leave.promise, actions)
+    fireEvent.click(screen.getByText("go to chat"))
+    await waitFor(() => expect(actions.settling).toBe(true))
+    expect(commit).not.toHaveBeenCalled()
+    await act(async () => { leave.resolve(approve) })
+    expect(actions.pending).toBeNull()
+    expect(actions.settling).toBe(false)
+    expect(commit).toHaveBeenCalledTimes(approve ? 1 : 0)
+    expect(router.state.location.pathname).toBe(path)
+  })
+
   it("holds navigation to another page until the leave work allows it", async () => {
     const leave = deferred()
     const onLeave = vi.fn(() => leave.promise)

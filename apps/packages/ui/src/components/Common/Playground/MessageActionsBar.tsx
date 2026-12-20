@@ -1,6 +1,7 @@
+import { isComposerComposing } from "@/hooks/useComposerCombobox"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import React from "react"
-import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
+import { useMenuTriggerKeys } from "@/components/a11y/useMenuTriggerKeys"
 import { dismissMenuOnKeyDown, moveMenuFocus } from "@/utils/menu-keyboard"
 import type { TFunction } from "i18next"
 import { Popover, Tooltip } from "antd"
@@ -46,7 +47,7 @@ import type { QuickMessageAction } from "./quick-message-actions"
 const MENU_ITEMS = "[role='menuitem']:not(:disabled), [role='menuitemcheckbox']:not(:disabled)"
 
 const ACTION_BUTTON_CLASS =
-  "flex items-center justify-center rounded-full border border-border bg-surface2 text-text-muted hover:bg-surface hover:text-text transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-focus min-w-[44px] min-h-[44px]"
+  "flex items-center justify-center border border-border bg-surface2 text-text-muted hover:bg-surface hover:text-text transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-focus min-w-[44px] min-h-[44px]"
 
 const ActionButtonWithLabel: React.FC<{
   icon: React.ReactNode
@@ -57,7 +58,7 @@ const ActionButtonWithLabel: React.FC<{
   <span className={`inline-flex items-center gap-1 ${className}`}>
     {icon}
     {showLabel && (
-      <span className="text-label text-text-subtle">{label}</span>
+      <span className="text-caption text-text-subtle">{label}</span>
     )}
   </span>
 )
@@ -97,7 +98,7 @@ const OverflowMenuItem: React.FC<{
         aria-disabled={disabled || undefined}
         aria-describedby={reason ? reasonId : undefined}
         title={reason ?? undefined}
-        className={`flex min-h-[44px] min-w-[44px] w-full items-center gap-2 rounded-md px-3 py-2 text-xs transition hover:bg-surface2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
+        className={`flex min-h-[44px] min-w-[44px] w-full shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-start text-control transition hover:bg-surface2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${
           danger
             ? "text-danger hover:text-danger"
             : active
@@ -105,15 +106,15 @@ const OverflowMenuItem: React.FC<{
               : "text-text hover:text-text"
         }`}
       >
-        <span className="flex h-4 w-4 items-center justify-center text-text-subtle">{icon}</span>
-        <span>{label}</span>
+        <span className="flex h-4 w-4 shrink-0 items-center justify-center text-text-subtle">{icon}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
       </button>
       {reason ? (
         <p
           id={reasonId}
           // Read as the item's description, not as a child of the menu.
           role="none"
-          className="-mt-1 max-w-[240px] px-3 pb-2 pl-9 text-caption leading-snug text-text-muted"
+          className="-mt-1 max-w-[240px] [overflow-wrap:anywhere] px-3 pb-2 ps-9 text-caption leading-snug text-text-muted"
         >
           {reason}
         </p>
@@ -124,7 +125,7 @@ const OverflowMenuItem: React.FC<{
 
 /** Thin divider between groups of overflow actions. */
 const OverflowMenuDivider: React.FC = () => (
-  <div role="separator" className="my-1 h-px bg-border" />
+  <div role="separator" className="my-1 h-px shrink-0 bg-border" />
 )
 
 /** Joins non-empty groups of overflow actions with dividers. */
@@ -275,27 +276,20 @@ export function MessageActionsBar({
   onTogglePinned,
   onQuickMessageAction
 }: MessageActionsBarProps) {
-  const actionButtonClass = `${messageView ? "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors duration-200" : ACTION_BUTTON_CLASS} ${
+  const actionButtonClass = `${messageView ? "inline-flex min-h-11 min-w-11 items-center justify-center text-text-muted hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors duration-200" : ACTION_BUTTON_CLASS} ${
     isProMode ? "h-11 px-3" : "h-11 w-11"
   }`
 
   const [overflowOpen, setOverflowOpen] = React.useState(false)
   const actionTriggerRef = React.useRef<HTMLButtonElement>(null)
   const actionMenuRef = React.useRef<HTMLDivElement>(null)
-  const actionMenuOpenRef = React.useRef(overflowOpen)
-  actionMenuOpenRef.current = overflowOpen
   const actionMenuId = React.useId()
   const changeActionMenu = (open: boolean) => {
     const restoreFocus = !open && actionMenuRef.current?.contains(document.activeElement)
     setOverflowOpen(open)
     if (restoreFocus) actionTriggerRef.current?.focus()
   }
-  React.useEffect(() => {
-    const menu = actionMenuRef.current
-    if (!overflowOpen || !menu) return
-    scheduleFocusFirstVisibleElement(MENU_ITEMS, menu, () =>
-      actionMenuOpenRef.current && actionMenuRef.current === menu && menu.isConnected)
-  }, [overflowOpen])
+  const onTriggerKeyDown = useMenuTriggerKeys(overflowOpen, actionMenuId, MENU_ITEMS)
   const showLeftFeedback = !editMode && showFeedbackControls
   const copyFailedHint = useCopyFailedHint()
 
@@ -593,7 +587,7 @@ export function MessageActionsBar({
               title={t("playground:actions.previousVariant", "Previous response") as string}
               onClick={() => canSwipePrev && onSwipePrev?.()}
               disabled={!canSwipePrev}
-              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg transition-colors ${
                 canSwipePrev ? "text-text-subtle hover:text-text" : "text-text-muted/50"
               }`}
             >
@@ -612,7 +606,7 @@ export function MessageActionsBar({
               title={t("playground:actions.nextVariant", "Next response") as string}
               onClick={() => canSwipeNext && onSwipeNext?.()}
               disabled={!canSwipeNext}
-              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition-colors ${
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg transition-colors ${
                 canSwipeNext ? "text-text-subtle hover:text-text" : "text-text-muted/50"
               }`}
             >
@@ -717,7 +711,7 @@ export function MessageActionsBar({
                 ref={actionMenuRef}
                 role="menu"
                 aria-label={t("common:moreActions", "More actions") as string}
-                className="flex min-w-[180px] flex-col py-1"
+                className="flex max-h-[calc(50dvh-48px)] w-max min-w-[180px] max-w-[min(22rem,calc(100vw-48px))] flex-col overflow-y-auto overscroll-contain py-1"
                 onClick={() => changeActionMenu(false)}
                 onBlur={event => {
                   // Focus left the menu: close it. Clicking the trigger
@@ -729,7 +723,10 @@ export function MessageActionsBar({
                 }}
                 onKeyDown={event => {
                   // Arrow, Home and End move between actions (AX-02).
-                  if (moveMenuFocus(event.currentTarget, event.key)) {
+                  if (event.defaultPrevented || isComposerComposing(event)) return
+                  if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+                      moveMenuFocus(event.currentTarget, event.key)) {
+                    event.stopPropagation()
                     event.preventDefault()
                     return
                   }
@@ -741,6 +738,7 @@ export function MessageActionsBar({
           >
             <IconButton
               ref={actionTriggerRef}
+              onKeyDown={onTriggerKeyDown}
               ariaLabel={t("common:moreActions", "More actions") as string}
               hasPopup="menu"
               ariaExpanded={overflowOpen}

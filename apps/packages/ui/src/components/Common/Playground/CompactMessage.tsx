@@ -1,5 +1,9 @@
+import { borderRadius } from "@/styles/tokens/borders"
+import { getMessageEditFeedback } from "@/utils/message-edit-feedback"
+import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react"
-import { Tooltip, Avatar, Modal, Image, message as antdMessage } from "antd"
+import { Tooltip, Avatar, Modal, Image, message as staticMessage } from "antd"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import {
   Check,
   Copy,
@@ -69,7 +73,7 @@ interface CompactMessageProps {
   sendStatus?: "sending" | "sent" | "delivered" | "error"
   /** Timestamp of the message */
   timestamp?: number
-  onDelete?: () => void | Promise<void>
+  onDelete?: () => void | boolean | Promise<void | boolean>
   characterIdentity?: Character | null
   characterIdentityEnabled?: boolean
   showFeedbackControls?: boolean
@@ -129,7 +133,9 @@ export function CompactMessage({
   onOpenDetails,
 }: CompactMessageProps) {
   const { t, i18n } = useTranslation(["common", "playground"])
-  const { status: copyStatus, attempt: copyAttempt, copied, failed: copyFailed, run: runCopy } = useCopyFeedback(2000)
+  const antdMessage = useAnnouncingMessage(staticMessage)
+  const copySource = useMemo(() => ({ message, currentMessageIndex }), [message, currentMessageIndex])
+  const { status: copyStatus, attempt: copyAttempt, copied, failed: copyFailed, run: runCopy } = useCopyFeedback(2000, copySource)
   const copyFailedHint = useCopyFailedHint()
   const [editMode, setEditMode] = useState(false)
   const [editedText, setEditedText] = useState(message)
@@ -231,7 +237,7 @@ export function CompactMessage({
         <button
           type="button"
           onClick={() => setIsAvatarPreviewOpen(true)}
-          className="rounded-full focus:outline-none focus:ring-2 focus:ring-focus"
+          className={`${borderRadius.full} focus:outline-none focus:ring-2 focus:ring-focus`}
           aria-label={t("playground:previewCharacterAvatar", {
             defaultValue: "Preview character avatar"
           }) as string}
@@ -316,16 +322,15 @@ export function CompactMessage({
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          await onDelete()
-          antdMessage.success(t("common:deleted", "Deleted"))
+          const accepted = await onDelete()
+          if (accepted !== false) antdMessage.success(t("common:deleted", "Deleted"))
         } catch (err) {
-          const fallback = t("common:deleteFailed", "Delete failed")
-          const errorMessage = err instanceof Error ? err.message : ""
-          antdMessage.error(errorMessage || fallback)
+          const copy = getMessageDeleteFeedback(err instanceof Error && err.cause ? err.cause : err)
+          antdMessage.error(t(`common:${copy.key}`, copy.fallback))
         }
       }
     })
-  }, [onDelete, t])
+  }, [antdMessage, onDelete, t])
 
   const handleSaveEdit = useCallback(async () => {
     if (!onEditFormSubmit) {
@@ -337,14 +342,8 @@ export function CompactMessage({
       setSaveError(null)
       setEditMode(false)
     } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error("Failed to save edited message:", error)
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : t("common:saveFailed", "Failed to save message")
-      setSaveError(errorMessage)
-      antdMessage.error(errorMessage)
+      const copy = getMessageEditFeedback(error)
+      setSaveError(t(`common:${copy.key}`, copy.fallback))
     }
   }, [onEditFormSubmit, editedText, t])
 
@@ -453,6 +452,7 @@ export function CompactMessage({
           {editMode ? (
             <div className="mt-1">
               <textarea
+                aria-label={t("common:edit", "Edit")}
                 value={editedText}
                 onChange={(e) => {
                   setEditedText(e.target.value)
@@ -460,7 +460,7 @@ export function CompactMessage({
                     setSaveError(null)
                   }
                 }}
-                className="w-full rounded border border-border bg-surface p-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-focus"
+                className="w-full rounded-lg border border-border bg-surface p-2 text-sm text-text focus:outline-none focus:ring-2 focus:ring-focus"
                 rows={3}
                 autoFocus
               />
@@ -468,20 +468,20 @@ export function CompactMessage({
                 <button
                   onClick={handleSaveEdit}
                   title={t("common:save", "Save") as string}
-                  className="rounded bg-primary px-3 py-1 text-xs text-surface hover:bg-primaryStrong"
+                  className="rounded-lg bg-primary px-3 py-1 text-xs text-surface hover:bg-primaryStrong"
                 >
                   {t("common:save", "Save")}
                 </button>
                 <button
                   onClick={() => setEditMode(false)}
                   title={t("common:cancel", "Cancel") as string}
-                  className="rounded px-3 py-1 text-xs text-text-muted hover:bg-surface2 hover:text-text"
+                  className="rounded-lg px-3 py-1 text-xs text-text-muted hover:bg-surface2 hover:text-text"
                 >
                   {t("common:cancel", "Cancel")}
                 </button>
               </div>
               {saveError && (
-                <div className="mt-1 text-xs text-danger">
+                <div role="alert" className="mt-1 text-xs text-danger">
                   {saveError}
                 </div>
               )}
@@ -579,7 +579,7 @@ export function CompactMessage({
                         key={idx}
                         onClick={() => onSourceClick?.(source)}
                         title={label}
-                        className="block w-full rounded bg-surface2 p-2 text-left text-xs hover:bg-surface"
+                        className="block w-full rounded-lg bg-surface2 p-2 text-left text-xs hover:bg-surface"
                       >
                         <div className="truncate font-medium text-text">
                           {label}
@@ -631,7 +631,7 @@ export function CompactMessage({
                 <button
                   onClick={handleCopy}
                   aria-label={t("common:copy", "Copy")}
-                  className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                  className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                 >
                   {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
                 </button>
@@ -643,11 +643,12 @@ export function CompactMessage({
                 <Tooltip title={t("common:edit", "Edit")}>
                   <button
                     onClick={() => {
+                      setSaveError(null)
                       setEditedText(message)
                       setEditMode(true)
                     }}
                     aria-label={t("common:edit", "Edit")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     <Edit3 className="size-3.5" />
                   </button>
@@ -660,7 +661,7 @@ export function CompactMessage({
                   <button
                     onClick={onRegenerate}
                     aria-label={t("common:regenerate", "Regenerate")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     <RotateCcw className="size-3.5" />
                   </button>
@@ -673,7 +674,7 @@ export function CompactMessage({
                   <button
                     onClick={handleSpeak}
                     aria-label={isSpeaking ? t("common:stop", "Stop") : t("common:speak", "Speak")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     {isSpeaking ? <Square className="size-3.5" /> : <Volume2 className="size-3.5" />}
                   </button>
@@ -686,7 +687,7 @@ export function CompactMessage({
                   <button
                     onClick={onNewBranch}
                     aria-label={t("common:branch", "Create branch")}
-                    className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text"
+                    className="rounded-lg p-1 text-text-subtle hover:bg-surface2 hover:text-text"
                   >
                     <GitBranch className="size-3.5" />
                   </button>
@@ -699,7 +700,7 @@ export function CompactMessage({
                   <button
                     onClick={onStopStreaming}
                     aria-label={t("common:stop", "Stop")}
-                    className="rounded p-1 text-danger hover:bg-surface2"
+                    className="rounded-lg p-1 text-danger hover:bg-surface2"
                   >
                     <Square className="size-3.5" />
                   </button>
@@ -712,7 +713,7 @@ export function CompactMessage({
                   <button
                     onClick={handleDelete}
                     aria-label={t("common:delete", "Delete")}
-                    className="rounded p-1 text-danger hover:bg-surface2"
+                    className="rounded-lg p-1 text-danger hover:bg-surface2"
                   >
                     <Trash2 className="size-3.5" />
                   </button>

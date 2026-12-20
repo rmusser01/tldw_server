@@ -1,7 +1,6 @@
+import { useMermaidSourceCopy } from "./useMermaidSourceCopy"
 import { Modal, Tooltip } from "antd"
 import {
-  CopyCheckIcon,
-  CopyIcon,
   DownloadIcon,
   MoveIcon,
   RotateCcwIcon,
@@ -59,8 +58,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
 }) => {
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState<PanState>({ x: 0, y: 0 })
-  const [copied, setCopied] = useState(false)
-  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const { copyButton, copyFeedback } = useMermaidSourceCopy(source, open)
   const dragRef = useRef<DragState | null>(null)
   const hasGeneratedSvg = Boolean(generatedSvg)
 
@@ -71,38 +69,8 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
     dragRef.current = null
   }, [generatedSvg, open, source])
 
-  useEffect(() => {
-    return () => {
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current)
-      }
-    }
-  }, [])
-
   const zoomLabel = useMemo(() => `${Math.round(zoom * 100)}%`, [zoom])
   const canvasTransform = `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`
-
-  const handleCopySource = useCallback(async () => {
-    const writeText = navigator.clipboard?.writeText
-    if (!writeText) {
-      setCopied(false)
-      return
-    }
-
-    try {
-      await writeText.call(navigator.clipboard, source)
-      setCopied(true)
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current)
-      }
-      copyTimeoutRef.current = setTimeout(() => {
-        setCopied(false)
-        copyTimeoutRef.current = null
-      }, 2000)
-    } catch {
-      setCopied(false)
-    }
-  }, [source])
 
   const handleDownloadSvg = useCallback(() => {
     if (!generatedSvg) return
@@ -211,7 +179,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 aria-label="Zoom out"
                 disabled={!hasGeneratedSvg || zoom <= MIN_ZOOM}
                 onClick={handleZoomOut}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ZoomOutIcon className="size-4" />
               </button>
@@ -222,7 +190,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 aria-label="Zoom in"
                 disabled={!hasGeneratedSvg || zoom >= MAX_ZOOM}
                 onClick={handleZoomIn}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ZoomInIcon className="size-4" />
               </button>
@@ -233,32 +201,19 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 aria-label="Reset zoom and pan"
                 disabled={!hasGeneratedSvg}
                 onClick={handleReset}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCcwIcon className="size-4" />
               </button>
             </Tooltip>
-            <Tooltip title="Copy Mermaid source">
-              <button
-                type="button"
-                aria-label="Copy Mermaid source"
-                onClick={handleCopySource}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
-              >
-                {copied ? (
-                  <CopyCheckIcon className="size-4 text-success" />
-                ) : (
-                  <CopyIcon className="size-4" />
-                )}
-              </button>
-            </Tooltip>
+            {copyButton}
             {hasGeneratedSvg && (
               <Tooltip title="Download Mermaid SVG">
                 <button
                   type="button"
                   aria-label="Download Mermaid SVG"
                   onClick={handleDownloadSvg}
-                  className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                  className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text"
                 >
                   <DownloadIcon className="size-4" />
                 </button>
@@ -269,7 +224,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
                 type="button"
                 aria-label="Close Mermaid preview"
                 onClick={onClose}
-                className="inline-flex size-8 items-center justify-center rounded text-text-muted hover:bg-surface2 hover:text-text"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface2 hover:text-text"
               >
                 <XIcon className="size-4" />
               </button>
@@ -277,6 +232,7 @@ export const MermaidPreviewDialog: React.FC<MermaidPreviewDialogProps> = ({
           </div>
         </div>
 
+        {copyFeedback}
         {generatedSvg ? (
           <div
             aria-label="Mermaid diagram viewport"

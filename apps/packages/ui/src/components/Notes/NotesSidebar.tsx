@@ -1,6 +1,10 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
+import { WorkspaceFilterChips } from '@/components/Common/WorkspaceFilterChips'
 import React from 'react'
+import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
+import { firstPreviewCharacter, toPlainPreview } from '@/utils/plain-text-preview'
 import type { InputRef } from 'antd'
-import { Input, Pagination, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
+import { Input, Pagination, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
   Plus as PlusIcon,
   Search as SearchIcon,
@@ -37,7 +41,8 @@ import {
   NOTES_SEARCH_INPUT_ATTR,
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
-import { focusActiveNotesListRow, isImeComposing } from './notes-list-keyboard'
+import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { useWorkspaceSearchInput } from '@/hooks/useWorkspaceSearchInput'
 import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
 import { NOTES_MAX_FILTER_TOKENS, limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 
@@ -226,6 +231,18 @@ export interface NotesSidebarProps {
 // Component
 // ---------------------------------------------------------------------------
 
+const collectionPreview = (note: NoteListItem) => {
+  // The server can cut a provenance comment mid-line when it appends "..." at 280 characters.
+  const excerpt = note.content_preview
+    ? note.content_preview.replace(/^<!-- tldw-knowledge:v1:[^\s]*\.\.\.$/m, '')
+    : note.content
+  return toPlainPreview(stripKnowledgeNoteProvenance(excerpt ?? ''), {
+    skipLine: note.title,
+    multiline: true,
+    maxLength: 280
+  })
+}
+
 const NotesSidebar: React.FC<NotesSidebarProps> = ({
   undoBanner,
   // Layout
@@ -376,6 +393,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   onOpenHealth,
 }) => {
   const { t } = useTranslation(['option', 'common'])
+  const untitled = untitledNoteLabel(t)
+  const labels = React.useMemo(() => noteLabelsById(
+    listViewMode === 'timeline' ? timelineSections.flatMap(section => section.notes) :
+      listViewMode === 'moodboard' ? visibleNotes : [],
+    untitled
+  ), [listViewMode, timelineSections, visibleNotes, untitled])
+  const recentLabels = noteLabelsById(recentNotes, untitled)
+  const searchInput = useWorkspaceSearchInput(queryInput, setQueryInput)
   const controlsRef = React.useRef<HTMLDivElement>(null)
   const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
@@ -410,6 +435,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     ],
     picked: keywordTokens
   })
+  // A picked tag also required by Inbox or a saved filter can satisfy Any on its own.
+  const requiredCount = tagLimit.tokens.length - tagLimit.pickedApplied
+  const applied = new Set(tagLimit.tokens.slice(tagMatch === 'any' ? 0 : requiredCount))
+  const required = new Set(tagLimit.tokens.slice(0, requiredCount))
+  const picked = new Map(keywordTokens.map(tag => [tag.trim().toLowerCase(), tag]))
+  const removableTags = [...picked].filter(([token]) => applied.has(token)).map(([, label]) => label)
+  const overlappingTags = removableTags.filter(tag => required.has(tag.trim().toLowerCase()))
+  const tagMatchLabel = tagMatch === 'any'
+    ? t('option:notesSearch.tagMatchAny', { defaultValue: 'Any of these tags' })
+    : t('option:notesSearch.tagMatchAll', { defaultValue: 'All these tags' })
+  const chipDescription = [
+    removableTags.length > 1 && tagMatchLabel,
+    overlappingTags.length > 0 && t('option:notesSearch.tagAlreadyRequired', {
+      defaultValue: '{{tags}} (already required by this view)', tags: overlappingTags.join(', ')
+    })
+  ].filter(Boolean).join(' ')
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
   // A refetch of a loaded empty list keeps its count.
   const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
@@ -463,6 +504,16 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     setPage(1)
   }
 
+  const retryFromList = () => {
+    // Retry disappears on success. Keep keyboard focus in the list without opening a touch keyboard.
+    const aside = offCanvas.asideRef.current
+    if (aside?.querySelector('button:focus-visible')) {
+      const search = aside.querySelector<HTMLInputElement>(`[${NOTES_SEARCH_INPUT_ATTR}]`)
+      ;(search ?? aside).focus({ preventScroll: true })
+    }
+    retryList()
+  }
+
   const listErrorState = hasListError ? (
     <div
       className="rounded-md border border-danger/30 bg-danger/5 px-3 py-4 text-sm text-text"
@@ -484,7 +535,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           })}
         />
       </div>
-      <Button size="small" className="mt-3" onClick={retryList}>
+      <Button size="small" className="mt-3" onClick={retryFromList}>
         {t('common:retry', { defaultValue: 'Retry' })}
       </Button>
     </div>
@@ -609,21 +660,18 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         defaultValue: 'Search notes... (use quotes for exact match)'
                       })}
                       prefix={(<SearchIcon className="w-4 h-4 text-text-subtle" aria-hidden="true" />)}
-                      value={queryInput}
+                      {...searchInput}
                       aria-label={t('option:notesSearch.searchInputAriaLabel', {
                         defaultValue: 'Search notes'
                       })}
-                      onChange={(e) => {
-                        setQueryInput(e.target.value)
-                      }}
                       onPressEnter={() => {
                         clearSearchQueryTimeout()
                         setQuery(queryInput)
                         setPage(1)
                       }}
                       onKeyDown={(event) => {
-                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
-                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05).
+                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
                           if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
                           return
                         }
@@ -647,6 +695,17 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
                     />
                   </div>
+                  {removableTags.length > 0 && listViewMode !== 'moodboard' && listViewMode !== 'tasks' && (
+                    <WorkspaceFilterChips
+                      labels={removableTags}
+                      description={chipDescription}
+                      onRemove={label => handleKeywordFilterChange(keywordTokens.filter(
+                        tag => tag.trim().toLowerCase() !== label.trim().toLowerCase()
+                      ))}
+                      focusFilter={() => offCanvas.asideRef.current
+                        ?.querySelector<HTMLInputElement>(`[${NOTES_SEARCH_INPUT_ATTR}]`)?.focus()}
+                    />
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-caption text-text-muted">
                       {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
@@ -824,9 +883,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         })}
                       </Button>
                     ) : null}
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
+                    <MetaText
+                      className="block"
                       data-testid="notes-notebook-helper-text"
                     >
                       {selectedNotebook
@@ -843,12 +901,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             defaultValue:
                               'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
                           })}
-                    </Typography.Text>
+                    </MetaText>
                     {selectedNotebook?.droppedKeywords?.length ? (
                       // An older filter trimmed to the search's 20 tags on load (W7-4).
-                      <Typography.Text
-                        type="secondary"
-                        className="block text-caption text-text-muted"
+                      <MetaText
+                        className="block"
                         data-testid="notes-notebook-trimmed-notice"
                       >
                         {t('option:notesSearch.notebookTrimmedNotice', {
@@ -858,7 +915,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           max: NOTES_MAX_FILTER_TOKENS,
                           tags: selectedNotebook.droppedKeywords.join(', ')
                         })}
-                      </Typography.Text>
+                      </MetaText>
                     ) : null}
                   </div>
                 )}
@@ -971,15 +1028,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </Tooltip>
                       </div>
                       {availableKeywords.length > 0 && (
-                        <Typography.Text
-                          type="secondary"
-                          className="text-caption text-text-muted"
-                        >
+                        <MetaText>
                           {t('option:notesSearch.keywordsBrowseCount', {
                             defaultValue: '{{count}} available',
                             count: availableKeywords.length
                           })}
-                        </Typography.Text>
+                        </MetaText>
                       )}
                     </div>
                     {activeFilterSummary && (
@@ -1009,15 +1063,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         ) : null}
                       </div>
                     )}
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
+                    <MetaText
+                      className="block"
                       data-testid="notes-in-note-search-guidance"
                     >
                       {t('option:notesSearch.inNoteSearchGuidance', {
                         defaultValue: 'For in-note search, use browser Ctrl/Cmd+F.'
                       })}
-                    </Typography.Text>
+                    </MetaText>
                     {hasActiveFilters && (
                       <Button
                         size="small"
@@ -1050,13 +1103,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           <button
                             key={recent.id}
                             type="button"
-                            className="block w-full truncate rounded px-2 py-1 text-left text-xs text-text hover:bg-elevated"
+                            className="block w-full truncate rounded-lg px-2 py-1 text-left text-xs text-text hover:bg-elevated"
                             onClick={() => {
                               void handleSelectNote(recent.id)
                             }}
                             data-testid={`notes-recent-item-${recent.id.replace(/[^a-z0-9_-]/gi, '_')}`}
                           >
-                            {recent.title}
+                            {recentLabels.get(String(recent.id)) ?? untitled}
                           </button>
                         ))}
                       </div>
@@ -1065,14 +1118,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 </>
               ) : (
                 <>
-                  <Typography.Text
-                    type="secondary"
-                    className="text-caption text-text-muted block"
-                  >
+                  <MetaText className="block">
                     {t('option:notesSearch.trashHelpText', {
                       defaultValue: 'Restore notes from trash to edit them again.'
                     })}
-                  </Typography.Text>
+                  </MetaText>
                 </>
               )}
             </div>
@@ -1154,7 +1204,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                                   void handleSelectNote(note.id)
                                 }}
                                 data-testid={`notes-timeline-item-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
-                                className={`w-full rounded-md border px-3 py-2 text-left transition-colors ${
+                                className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
                                   isSelected
                                     ? 'border-primary bg-primary/10'
                                     : 'border-border bg-surface hover:bg-surface2'
@@ -1162,7 +1212,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               >
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="truncate text-sm font-medium text-text">
-                                    {String(note.title || `Note ${noteId}`)}
+                                    {labels.get(noteId) ?? untitled}
                                   </span>
                                   {pinnedNoteIdSet.has(noteId) && (
                                     <span className="text-caption uppercase tracking-[0.08em] text-primary">
@@ -1286,7 +1336,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {visibleNotes.map((note) => {
                         const noteId = String(note.id)
                         const isSelected = selectedId != null && String(selectedId) === noteId
-                        const preview = String(note.content_preview || note.content || '').trim()
+                        const preview = collectionPreview(note)
                         const membership = String(note.membership_source || 'manual')
                         const membershipLabel =
                           membership === 'both'
@@ -1314,20 +1364,20 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {note.cover_image_url ? (
                                 <img
                                   src={note.cover_image_url}
-                                  alt={String(note.title || `Note ${noteId}`)}
+                                  alt=""
                                   className="h-32 w-full object-cover"
                                 />
                               ) : (
-                                <div className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
-                                  {String(note.title || '').trim().slice(0, 1).toUpperCase() || '#'}
+                                <div aria-hidden="true" className="flex h-20 w-full items-center justify-center bg-elevated text-xl font-semibold text-text-muted">
+                                  {firstPreviewCharacter(String(note.title || '').trim()).toUpperCase() || '#'}
                                 </div>
                               )}
                               <div className="space-y-2 p-3 pb-2">
                                 <div className="line-clamp-2 text-sm font-medium text-text">
-                                  {String(note.title || `Note ${noteId}`)}
+                                  {labels.get(noteId) ?? untitled}
                                 </div>
                                 {preview ? (
-                                  <div className="line-clamp-4 text-xs text-text-muted">{preview}</div>
+                                  <div className="line-clamp-4 text-caption text-text-muted [overflow-wrap:anywhere]">{preview}</div>
                                 ) : null}
                               </div>
                             </button>
@@ -1348,11 +1398,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               {removeNoteFromMoodboard && membership !== 'smart' ? (
                                 <button
                                   type="button"
-                                  className="min-h-6 rounded px-1.5 py-0.5 text-caption text-danger hover:bg-danger/10"
+                                  className="min-h-7 min-w-7 max-w-full rounded-lg px-1.5 py-0.5 text-caption text-danger [overflow-wrap:anywhere] hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                                   data-testid={`notes-moodboard-remove-${noteId.replace(/[^a-z0-9_-]/gi, '_')}`}
                                   aria-label={t('option:notesSearch.moodboardRemoveNoteAria', {
                                     defaultValue: 'Remove {{title}} from collection',
-                                    title: String(note.title || `Note ${noteId}`)
+                                    title: labels.get(noteId) ?? untitled
                                   })}
                                   onClick={() => {
                                     void removeNoteFromMoodboard(note.id)
@@ -1370,18 +1420,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-surface px-3 py-2"
                       data-testid="notes-moodboard-pagination"
                     >
-                      <Typography.Text
-                        type="secondary"
-                        className="text-xs text-text-muted"
-                        data-testid="notes-moodboard-page-summary"
-                      >
+                      <MetaText data-testid="notes-moodboard-page-summary">
                         {t('option:notesSearch.moodboardPageSummary', {
                           defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
                           start: moodboardRangeStart,
                           end: moodboardRangeEnd,
                           total
                         })}
-                      </Typography.Text>
+                      </MetaText>
                       <div className="flex items-center gap-2">
                         <Select
                           value={pageSize}
@@ -1414,8 +1460,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             defaultValue: 'Prev'
                           })}
                         </Button>
-                        <Typography.Text
-                          className="text-xs text-text"
+                        <span
+                          className="text-caption text-text"
                           data-testid="notes-moodboard-page-index"
                         >
                           {t('option:notesSearch.pageIndexLabel', {
@@ -1423,7 +1469,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                             page,
                             pages: moodboardTotalPages
                           })}
-                        </Typography.Text>
+                        </span>
                         <Button
                           size="small"
                           onClick={() => setPage((current) => Math.min(moodboardTotalPages, current + 1))}
@@ -1480,7 +1526,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   setPageSize(normalizedPageSize)
                   setPage(sizeChanged ? 1 : nextPage)
                 }}
-                onRetry={retryList}
+                onRetry={retryFromList}
                 onClearFilters={listMode === 'trash' && setTrashQuery ? () => setTrashQuery('') : handleClearFilters}
                 onCreateNote={() => {
                   void handleNewNote()
@@ -1525,12 +1571,12 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               className="flex-shrink-0 border-t border-border px-4 py-1.5"
               data-testid="notes-sidebar-offline-status"
             >
-              <Typography.Text className="text-caption text-text-muted">
+              <MetaText>
                 {t('option:notesSearch.sidebarOfflineDrafts', {
                   defaultValue: '{{count}} draft(s) pending sync',
                   count: queuedOfflineDraftCount
                 })}
-              </Typography.Text>
+              </MetaText>
             </div>
           )}
 

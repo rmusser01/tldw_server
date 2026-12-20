@@ -1,6 +1,8 @@
+import { noteLabelsById, untitledNoteLabel } from './note-labels'
 import React from 'react'
-import { Button, Spin, Typography } from 'antd'
+import { Button, Spin } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { focusActiveNotesListRow } from './notes-list-keyboard'
 import { useAnnounce } from '@/components/a11y/LiveAnnouncer'
 import type { NotesBulkAction, NotesBulkFailures, NotesBulkProgress } from './hooks/useNotesBulkRun'
 import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelection'
@@ -38,8 +40,6 @@ const fill = (text: string, values: Record<string, string | number>) =>
 // failures show there, not in Trash.
 const actionMode = (action: NotesBulkAction): 'active' | 'trash' => (action === 'restore' ? 'trash' : 'active')
 
-const noteLabel = (note: { id: string | number; title?: string | null }) => note.title || `Note ${note.id}`
-
 /**
  * The sticky bar under the notes list: the selection, its actions, a running
  * action's n/N progress, and the notes the last action could not change, with
@@ -61,6 +61,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const announce = useAnnounce()
   const progress = run?.progress ?? null
   const failures = run?.failures && actionMode(run.failures.action) === listMode ? run.failures : null
+  const untitled = untitledNoteLabel(t)
+  const failureLabels = React.useMemo(() => noteLabelsById(failures?.notes ?? [], untitled), [failures, untitled])
   const running = progress != null
   // Actions wait while "Select all matching" is still reading the matches.
   const actionsLocked = running || Boolean(selection?.selectingAllMatching)
@@ -92,12 +94,29 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
     announce(selectionText)
   }, [announce, selectionText])
 
+  const retryRef = React.useRef<HTMLButtonElement>(null)
+  const focusOrigin = React.useRef<HTMLElement | null>(null)
+  const rememberFocus = (event: React.MouseEvent<HTMLElement>) => {
+    const button = event.currentTarget
+    focusOrigin.current = button === document.activeElement ? button.closest('aside') : null
+  }
+  React.useEffect(() => {
+    const list = focusOrigin.current
+    if (!list || running) return
+    focusOrigin.current = null
+    // Undo or the user may already have chosen a new focus target.
+    if (document.activeElement !== document.body || !list.isConnected ||
+        list.closest('[inert], [aria-hidden="true"]')) return
+    if (retryRef.current) retryRef.current.focus()
+    else if (!focusActiveNotesListRow(list)) list.focus()
+  }, [running, failures, selectedCount])
+
   if (!hasSelection && !running && !failures) return null
 
   const progressText = (value: NotesBulkProgress) => {
     const values = { done: value.done, total: value.total }
     const text = {
-      delete: () => t('option:notesSearch.bulkProgressDelete', { defaultValue: 'Deleting {{done}}/{{total}}…', ...values }),
+      delete: () => t('option:notesSearch.bulkProgressDelete', { defaultValue: 'Moving to Trash {{done}}/{{total}}…', ...values }),
       addTags: () => t('option:notesSearch.bulkProgressAddTags', { defaultValue: 'Adding tags {{done}}/{{total}}…', ...values }),
       restore: () => t('option:notesSearch.bulkProgressRestore', { defaultValue: 'Restoring {{done}}/{{total}}…', ...values }),
       undoDelete: () => t('option:notesSearch.bulkProgressRestore', { defaultValue: 'Restoring {{done}}/{{total}}…', ...values })
@@ -107,10 +126,10 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const failureText = (value: NotesBulkFailures) => {
     const values = { count: value.notes.length }
     const text = {
-      delete: () => t('option:notesSearch.bulkFailedDelete', { defaultValue: 'Delete failed for {{count}}:', ...values }),
-      addTags: () => t('option:notesSearch.bulkFailedAddTags', { defaultValue: 'Adding tags failed for {{count}}:', ...values }),
-      restore: () => t('option:notesSearch.bulkFailedRestore', { defaultValue: 'Restore failed for {{count}}:', ...values }),
-      undoDelete: () => t('option:notesSearch.bulkFailedRestore', { defaultValue: 'Restore failed for {{count}}:', ...values })
+      delete: () => t('option:notesSearch.bulkFailedDelete', { defaultValue: 'Moves to check ({{count}})', ...values }),
+      addTags: () => t('option:notesSearch.bulkFailedAddTags', { defaultValue: 'Tag changes to check ({{count}})', ...values }),
+      restore: () => t('option:notesSearch.bulkRestoreCheck', { defaultValue: 'Restores to check ({{count}})', ...values }),
+      undoDelete: () => t('option:notesSearch.bulkRestoreCheck', { defaultValue: 'Restores to check ({{count}})', ...values })
     }[value.action]()
     return fill(text, values)
   }
@@ -158,17 +177,18 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
     >
       {hasSelection && (
         <div className="flex items-center justify-between gap-2">
-          <Typography.Text
-            className="text-xs font-medium text-text"
+          <span
+            className="text-caption font-medium text-text"
             data-testid="notes-bulk-selected-count"
           >
             {countText}
-          </Typography.Text>
+          </span>
           <Button
             size="small"
             type="link"
             className="!px-0 text-xs"
             disabled={running}
+            onClickCapture={rememberFocus}
             onClick={onClearSelection}
             data-testid="notes-bulk-clear-selection"
           >
@@ -193,6 +213,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
               size="small"
               type="link"
               className="!px-0 text-xs"
+              onClickCapture={rememberFocus}
               onClick={run.onCancel}
               data-testid="notes-bulk-cancel"
             >
@@ -208,6 +229,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
             type="primary"
             className={buttonClass}
             disabled={actionsLocked || !onRestore}
+            onClickCapture={rememberFocus}
             onClick={onRestore}
             data-testid="notes-bulk-restore"
           >
@@ -230,6 +252,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
             size="small"
             className={`flex-1 ${buttonClass}`}
             disabled={actionsLocked}
+            onClickCapture={rememberFocus}
             onClick={onAddTags}
             data-testid="notes-bulk-assign-keywords"
           >
@@ -240,6 +263,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
             className={`w-full ${buttonClass}`}
             danger
             disabled={actionsLocked}
+            onClickCapture={rememberFocus}
             onClick={onDelete}
             data-testid="notes-bulk-delete"
           >
@@ -252,13 +276,12 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
           className="mt-2 rounded border border-warn/30 bg-warn/10 px-2 py-1.5 text-xs text-text"
           data-testid="notes-bulk-failures"
         >
-          <span className="font-medium" role="status" aria-live="polite">
-            {failureText(failures)}
-          </span>
+          {/* The shared warning or Undo offer announces the outcome. */}
+          <span className="font-medium">{failureText(failures)}</span>
           <ul className="mt-0.5 flex flex-wrap gap-x-2 text-text-muted">
             {failures.notes.slice(0, MAX_LISTED_FAILURES).map((note) => (
               <li key={String(note.id)} className="max-w-full truncate">
-                {noteLabel(note)}
+                {failureLabels.get(String(note.id)) ?? untitled}
               </li>
             ))}
             {failures.notes.length > MAX_LISTED_FAILURES && (
@@ -279,6 +302,8 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
               type="link"
               className="!px-0 text-xs"
               disabled={running}
+              onClickCapture={rememberFocus}
+              ref={retryRef}
               onClick={run?.onRetryFailures}
               data-testid="notes-bulk-retry"
             >
@@ -288,6 +313,7 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
               size="small"
               type="link"
               className="!px-0 text-xs"
+              onClickCapture={rememberFocus}
               onClick={run?.onDismissFailures}
               data-testid="notes-bulk-dismiss-failures"
             >

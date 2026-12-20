@@ -1,3 +1,5 @@
+import { WorkspaceSaveDetails } from "@/components/Common/WorkspaceSaveDetails"
+import { useOptionalAnnounce } from '@/hooks/useAnnounce'
 import React from 'react'
 import { Tooltip } from 'antd'
 import { useTranslation } from 'react-i18next'
@@ -41,23 +43,41 @@ const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
   }, [state, lastSavedAt])
   const config = statusConfig(state, lastSavedAt, t)
   const announcesOutcome = ANNOUNCED_STATES.has(state) && (state !== 'saved' || announceSaved)
-  const announcement = announcesOutcome && config ? config.text : ''
+  const announce = useOptionalAnnounce()
+  // Only the visible pill should change when the relative timestamp advances.
+  const announcement = !announcesOutcome ? '' : state === 'saved'
+    ? t('option:notesSearch.saveStatusSaved', { defaultValue: 'Saved' })
+    : config?.text ?? ''
+  const savedAt = state === 'saved' ? lastSavedAt : null
+  const previous = React.useRef<{ text: string; savedAt?: string | null } | null>(null)
+  React.useEffect(() => {
+    if (previous.current?.text === announcement && previous.current.savedAt === savedAt) return
+    previous.current = { text: announcement, savedAt }
+    if (announcement) announce?.(announcement)
+  }, [announce, announcement, savedAt])
   const showRetry = !hideInlineRetry && (state === 'error' || state === 'retrying') && Boolean(onRetry)
+
+  const label = (tabIndex?: number) => (
+    <span className="inline-flex min-w-0 items-center gap-1.5" tabIndex={tabIndex}>
+      <span className={`inline-block w-1.5 h-1.5 shrink-0 rounded-full ${config?.dotClass}`} aria-hidden="true" />
+      <span>{config?.text}</span>
+    </span>
+  )
 
   return (
     <>
       <span
-        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-caption ${config?.textClass ?? ''}`}
+        className={`inline-flex shrink-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-caption [overflow-wrap:anywhere] ${config?.textClass ?? ''}`}
         data-testid="notes-save-status"
         data-state={state}
       >
         {config ? (
-          <Tooltip title={detail || undefined}>
-            <span className="inline-flex items-center gap-1.5" tabIndex={detail ? 0 : undefined}>
-              <span className={`inline-block w-1.5 h-1.5 rounded-full ${config.dotClass}`} aria-hidden="true" />
-              <span>{config.text}</span>
-            </span>
-          </Tooltip>
+          <WorkspaceSaveDetails
+            detail={detail ?? ''}
+            fallback={<Tooltip title={detail || undefined}>{label(detail ? 0 : undefined)}</Tooltip>}
+          >
+            {label()}
+          </WorkspaceSaveDetails>
         ) : null}
         {detail ? (
           <span className="sr-only" data-testid="notes-editor-revision-meta">
@@ -75,15 +95,17 @@ const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
           </button>
         )}
       </span>
-      <span
-        className="sr-only"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="notes-save-status-announcement"
-      >
-        {announcement}
-      </span>
+      {!announce && (
+        <span
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="notes-save-status-announcement"
+        >
+          {announcement}
+        </span>
+      )}
     </>
   )
 }

@@ -1,3 +1,4 @@
+import { posix } from "node:path"
 import ts from "typescript"
 import postcss from "postcss"
 import colors from "tailwindcss/colors.js"
@@ -7,7 +8,7 @@ import { JSDOM } from "jsdom"
 /** @typedef {"shared-ui" | "webui" | "extension" | "admin-ui"} Surface */
 /** @typedef {{path:string, code:string, message:string, severity:"error"|"coverage", line?:number, column?:number}} Diagnostic */
 /** @typedef {{path:string, start:number, end:number, owner:string, kind:string}} Definition */
-/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
+/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size"|"control-height"|"control-radius", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
 /** @typedef {{findings:Finding[], definitions:Definition[], diagnostics:Diagnostic[]}} Analysis */
 /** @typedef {{surfaces:Record<Surface, {semanticColors:Set<string>, semanticTextColors?:Set<string>, declaredColorNames?:Set<string>, nonColorUtilityNames?:Set<string>, cssVariables:Set<string>, radiusClasses:Set<string>, radiusValues:Set<string>, definitionPaths:string[]}>, definitionScopes:Definition[], diagnostics:Diagnostic[]}} Authority */
 
@@ -30,15 +31,31 @@ const allowed = new Set([
 ])
 const colorFunctions = new Set(["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark"])
 const compositions = new Set(["cn", "clsx", "classNames", "cva"])
-const jsxStylingProps = new Set(["className", "class", "style"])
+const isJsxStylingProp = name =>
+  name === "class" || name === "className" || name === "classNames" || name === "style" || name.endsWith("ClassName")
 const classWhitespace = /[ \t\n\r\f]/
 const layoutProperty = /^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|(?:margin|padding|inset)(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|(?:row-|column-)?gap|top|right|bottom|left|z-index|grid-template(?:-columns|-rows|-areas)?)$/
 const radiusProperty = /^border-(?:(?:top-left|top-right|bottom-left|bottom-right|start-start|start-end|end-start|end-end)-)?radius$/
 const colorProperty = /^(?:color|background(?:-color|-image)?|(?:border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|outline|text-decoration|column-rule)(?:-color)?|(?:box|text)-shadow|fill|stroke|(?:caret|accent|stop|flood|lighting)-color|text-emphasis(?:-color)?)$/
 const colorUtility = /^(text|bg|border(?:-[trblxyse])?|ring(?:-offset)?|outline|divide(?:-[xy])?|placeholder|decoration|fill|stroke|shadow|from|via|to)-(.+)$/
 const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min-|max-)?[wh]|size|inset(?:-[xy])?|top|right|bottom|left|start|end|z|grid-cols|grid-rows|auto-cols|auto-rows)-\[/
-const pixelFontSize = /^\[(?:length:)?(?:\d*\.)?\d+px\]$/i
+const fixedLength = /^((?:\d*\.)?\d+)(px|rem)$/i
+// Default controls are 28/32/40px. Preserve the 44px touch target (AX-16).
+const controlHeights = new Set([28, 32, 40, 44])
+const controlsByModule = new Map([
+  ["antd", new Set(["Button", "Input", "Input.Password", "Input.Search", "Input.TextArea", "InputNumber", "Radio.Button", "Segmented", "Select"])],
+  ["react-router-dom", new Set(["Link", "NavLink"])]
+])
+const inputTypes = new Set(["text", "search", "email", "password", "tel", "url", "number", "submit", "reset", "button"])
+function nativeControlKind(tag, type) {
+  if (tag === "textarea") return "multiline"
+  const single = tag === "button" || tag === "select" || tag === "a" || tag === "summary" ||
+    (tag === "input" && inputTypes.has(type?.toLowerCase()))
+  return single ? "single" : null
+}
 const findingReasons = {
+  "control-radius": "Use the theme radius (rounded-lg) on controls. Flatten only joined edges.",
+  "control-height": "Review against the 28, 32 and 40px control scale. Preserve larger touch targets.",
   "literal-color": "Literal color needs semantic token review.",
   "palette-color": "Direct palette color bypasses semantic color tokens.",
   "custom-radius": "Radius is outside the surface's documented scale.",
@@ -65,6 +82,32 @@ function split(value, separators = /\s/) {
     }
   }
   return parts
+}
+
+function fixedLengthPx(value) {
+  const fixed = fixedLength.exec(value)
+  if (!fixed) return undefined
+  return Number(fixed[1]) * (fixed[2].toLowerCase() === "rem" ? 16 : 1)
+}
+
+function utilityHeightPx(base) {
+  const step = /^(?:h|min-h|size)-(\d+(?:\.\d+)?)$/.exec(base)?.[1]
+  if (step && Object.hasOwn(defaultTheme.spacing, step)) return Number(step) * 4
+
+  const length = /^(?:(?:h|min-h|size)-\[(?:length:)?|\[(?:min-)?height:)(.+)\]$/i.exec(base)?.[1]
+  return length && fixedLengthPx(length)
+}
+
+/** Compare inline lengths and Tailwind spacing at the design scale's 16px root. */
+export function controlHeightPx(value) {
+  const base = split(value, /:/).at(-1)?.value.replace(/^!|!$/g, "") ?? ""
+  return fixedLengthPx(value) ?? utilityHeightPx(base)
+}
+
+function targetsControlRoot({ value }) {
+  // A standalone at-rule keeps the utility on the control unless it wraps a selector.
+  if (value.startsWith("[")) return /^\[@[^{}&]+\]$/.test(value)
+  return !/^(?:\*|before$|after$|file$)/.test(value)
 }
 
 function isNamedColor(value) {
@@ -102,10 +145,10 @@ function maskCssComments(value) {
 }
 
 /** Analyze styling syntax only; analyzed application code is never evaluated.
- * @param {{path:string, source:string, authority:Authority}} input
+ * @param {{path:string, source:string, authority:Authority, onUtility?:(base:string, line:number, control:boolean, parts:ReadonlyArray<{value:string}>, prefix:string) => void}} input
  * @returns {Analysis}
  */
-export function analyzeDriftSource({ path, source, authority }) {
+export function analyzeDriftSource({ path, source, authority, onUtility }) {
   const surface = path.startsWith("apps/tldw-frontend/") ? "webui" : path.startsWith("apps/extension/") ? "extension" : path.startsWith("admin-ui/") ? "admin-ui" : "shared-ui"
   const tokens = authority.surfaces[surface]
   const otherColorNames = new Set(Object.values(authority.surfaces)
@@ -115,7 +158,7 @@ export function analyzeDriftSource({ path, source, authority }) {
   const result = { findings: [], definitions: [...definitions].sort((a, b) => a.start - b.start || a.end - b.end), diagnostics: [] }
   const seen = new Set()
   const scriptKind = /\.(?:tsx|jsx|js)$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  const ast = path.endsWith(".css") ? null : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, scriptKind)
+  const ast = /\.(?:css|html)$/.test(path) ? null : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, scriptKind)
   const lineStarts = [0]
   if (!ast) for (let i = 0; i < source.length; i++) if (source[i] === "\n") lineStarts.push(i + 1)
   function location(offset) {
@@ -143,7 +186,7 @@ export function analyzeDriftSource({ path, source, authority }) {
     const key = `${rule}:${offset}:${value}`
     if (seen.has(key)) return
     seen.add(key)
-    const classification = rule === "layout-value" ? "layout-review" : rule === "custom-radius" ? "radius-review" : "token-review"
+    const classification = rule === "layout-value" ? "layout-review" : rule.endsWith("-radius") ? "radius-review" : "token-review"
     result.findings.push({ path, surface, ...location(offset), rule, value, owner, classification, reason: findingReasons[rule] })
   }
   const radii = new Set([...tokens.radiusValues].map(normalizeRadius))
@@ -220,9 +263,18 @@ export function analyzeDriftSource({ path, source, authority }) {
     }
   }
 
-  function radius(value, offset, owner, utility) {
+  function radius(value, offset, owner, utility, controlProperty) {
     const at = positionAt(offset)
-    for (const part of split(value, /[\s/]/)) {
+    const parts = split(value, /[\s/]/)
+    if (controlProperty && parts.length) {
+      // A literal 8px still overrides custom themes. Zero can join adjacent controls.
+      const lengths = parts.map(part => normalizeRadius(part.value))
+      const flat = controlProperty === "border-radius" && lengths.every(length => length === "0")
+      if (flat || lengths.some(length => fixedLength.test(length))) {
+        finding("control-radius", utility ?? value.trim(), at(utility ? 0 : parts[0].start), owner)
+      }
+    }
+    for (const part of parts) {
       const normalized = normalizeRadius(part.value)
       if (radii.has(normalized) || allowed.has(normalized.toLowerCase())) continue
       const variable = normalized.match(/^var\(\s*(--[\w-]+)\s*\)$/)
@@ -237,24 +289,43 @@ export function analyzeDriftSource({ path, source, authority }) {
     }
   }
 
-  function declaration(property, value, offset, owner, utility) {
+  function declaration(property, value, offset, owner, utility, control = Boolean(controlContext)) {
     if (!property.startsWith("--")) property = property.toLowerCase()
     if (property.startsWith("--")) colorsIn(value, offset, owner, utility, false)
     else if (colorProperty.test(property)) colorsIn(value, offset, owner, utility)
-    else if (radiusProperty.test(property)) radius(value, offset, owner, utility)
+    else if (radiusProperty.test(property)) radius(value, offset, owner, utility, control && property)
+    else if (property === "font-size" && (utility || ast
+      ? fixedLength.test(value.trim())
+      : /^(?:\d*\.)?\d+px$/i.test(value.trim()))) {
+      const start = utility ? 0 : value.length - value.trimStart().length
+      finding("arbitrary-font-size", utility ?? value.trim(), positionAt(offset)(start), owner)
+    }
     else if (layoutProperty.test(property)) {
+      if (controlContext === "single" && !utility && (property === "height" || property === "min-height")) {
+        const length = value.trim()
+        checkControlHeight(fixedLengthPx(length), length, positionAt(offset)(value.length - value.trimStart().length), owner)
+      }
       variables(value, offset)
       if (!allowed.has(value.toLowerCase()) && !/^var\(\s*--[\w-]+\s*\)$/.test(value)) finding("layout-value", utility ?? value, positionAt(offset)(0), owner)
     }
   }
 
+  // Class expressions can resolve to declarations outside the consuming JSX element.
+  let controlContext = null
+  function checkControlHeight(height, value, offset, owner) {
+    if (height && !controlHeights.has(height)) finding("control-height", value, offset, owner)
+  }
   function classes(value, offsetAt, owner, separators = classWhitespace, skip) {
-    for (const part of split(value, separators)) {
+    const parts = split(value, separators)
+    for (const part of parts) {
       if (skip?.(part)) continue
       const raw = part.value
       const offset = offsetAt(part.start)
       const variants = split(raw, /:/)
       const base = variants.at(-1)?.value.replace(/^!|!$/g, "") ?? ""
+      const control = Boolean(controlContext) && variants.slice(0, -1).every(targetsControlRoot)
+      onUtility?.(base, location(offset).line, control, parts, raw.slice(0, variants.at(-1)?.start ?? 0))
+      if (control && controlContext === "single") checkControlHeight(utilityHeightPx(base), raw, offset, owner)
       if (layoutUtility.test(base)) {
         const value = base.slice(base.indexOf("[") + 1, base.lastIndexOf("]")).replace(/_/g, " ")
         variables(value, () => offset)
@@ -273,13 +344,13 @@ export function analyzeDriftSource({ path, source, authority }) {
       if (base.startsWith("[") && base.endsWith("]")) {
         const body = base.slice(1, -1)
         const colon = body.indexOf(":")
-        if (colon > 0) declaration(body.slice(0, colon), body.slice(colon + 1).replace(/_/g, " "), offset, owner, raw)
+        if (colon > 0) declaration(body.slice(0, colon), body.slice(colon + 1).replace(/_/g, " "), offset, owner, raw, control)
         continue
       }
       const match = base.match(colorUtility)
       if (!match) continue
       const color = split(match[2], /\//)[0]?.value ?? ""
-      if (match[1] === "text" && pixelFontSize.test(color)) {
+      if (match[1] === "text" && fixedLength.test(color.match(/^\[(?:length:)?(.+)\]$/)?.[1] ?? "")) {
         finding("arbitrary-font-size", raw, offset, owner)
         continue
       }
@@ -305,7 +376,19 @@ export function analyzeDriftSource({ path, source, authority }) {
     }
   }
 
-  if (!ast) {
+  if (path.endsWith(".html")) {
+    // JSDOM parses markup without executing scripts or loading external resources.
+    const dom = new JSDOM(source, { includeNodeLocations: true })
+    for (const element of dom.window.document.querySelectorAll("[class]")) {
+      const attr = dom.nodeLocation(element)?.attrs?.class
+      if (!attr) continue
+      const value = element.getAttribute("class")
+      const index = source.slice(attr.startOffset, attr.endOffset).indexOf(value)
+      controlContext = nativeControlKind(element.localName, element.getAttribute("type") ?? "text")
+      classes(value, i => index < 0 ? attr.startOffset : attr.startOffset + index + i, element.localName)
+    }
+    dom.window.close()
+  } else if (!ast) {
     try {
       const root = postcss.parse(source, { from: path })
       const cssOwner = node => {
@@ -356,6 +439,7 @@ export function analyzeDriftSource({ path, source, authority }) {
         const statements = ts.isSourceFile(scope) || ts.isBlock(scope) ? scope.statements : null
         if (!statements) continue
         for (const statement of statements) {
+          if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name?.text === name) return null
           if (!ts.isVariableStatement(statement)) continue
           for (const decl of statement.declarationList.declarations) {
             if (boundName(decl.name, name)) return constInitializer(decl)
@@ -466,7 +550,7 @@ export function analyzeDriftSource({ path, source, authority }) {
             properties.clear()
             unknown = true
           } else {
-            if (context === "JSX prop" && jsxStylingProps.has(name)) jsxPropertyMembers.add(prop)
+            if (context === "JSX prop" && isJsxStylingProp(name)) jsxPropertyMembers.add(prop)
             properties.set(name, prop)
           }
         }
@@ -484,6 +568,34 @@ export function analyzeDriftSource({ path, source, authority }) {
       return value.kind === ts.SyntaxKind.FalseKeyword || value.kind === ts.SyntaxKind.NullKeyword || ts.isVoidExpression(value)
     }
 
+    function isAddition(node) {
+      return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+    }
+
+    // Expand runtime selections only at class use sites. A later .title, for
+    // example, must still filter out sibling labels in every size variant.
+    function* classAlternatives(node, visited) {
+      node = unwrap(node)
+      if (!node || visited.has(node) || mutated.has(node)) return
+      const next = new Set([...visited, node])
+      if (ts.isIdentifier(node)) {
+        yield* classAlternatives(lookup(node), next)
+      } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+        const key = ts.isPropertyAccessExpression(node) ? node.name : resolve(node.argumentExpression, next)
+        const name = key && (ts.isPropertyAccessExpression(node) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) ? key.text : null
+        for (const object of classAlternatives(node.expression, next)) {
+          if (!ts.isObjectLiteralExpression(object)) continue
+          for (const [field, prop] of effectiveProperties(object, next).properties) {
+            if (name !== null && field !== name) continue
+            if (ts.isPropertyAssignment(prop)) yield* classAlternatives(prop.initializer, next)
+            else if (ts.isShorthandPropertyAssignment(prop)) yield* classAlternatives(prop.name, next)
+          }
+        }
+      } else {
+        yield node
+      }
+    }
+
     function classExpression(node, visited = new Set(), mode = "classes", separators = classWhitespace) {
       node = unwrap(node)
       if (!node) return
@@ -496,7 +608,12 @@ export function analyzeDriftSource({ path, source, authority }) {
         if (ts.isIdentifier(node) && node.text === "undefined") return
         const resolved = resolve(node, visited)
         if (resolved && resolved !== node) classExpression(resolved, nextVisited, mode, separators)
-        else unresolved(node, "class")
+        else {
+          unresolved(node, "class")
+          for (const value of new Set(classAlternatives(node, visited))) {
+            classExpression(value, nextVisited, mode, separators)
+          }
+        }
       } else if (ts.isCallExpression(node)) {
         const name = ts.isIdentifier(node.expression) ? node.expression.text : ""
         if (compositions.has(name)) {
@@ -525,7 +642,9 @@ export function analyzeDriftSource({ path, source, authority }) {
         for (const [name, prop] of effectiveProperties(node, visited).properties) {
           if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) { unresolved(prop, "class map"); continue }
           const value = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name
-          if (mode === "options") {
+          // Ant Design classNames maps semantic slots to classes, unlike a cn() condition map.
+          if (mode === "slots") classExpression(value, nextVisited, "slots", separators)
+          else if (mode === "options") {
             if (name === "variants") classExpression(value, nextVisited, "variants", separators)
             else if (name === "compoundVariants") classExpression(value, nextVisited, "compound", separators)
           } else if (mode === "variants") classExpression(value, nextVisited, "variant-values", separators)
@@ -538,22 +657,37 @@ export function analyzeDriftSource({ path, source, authority }) {
             else classes(name, i => key.getStart(ast) + i, owner(key), separators)
           }
         }
-      } else if (ts.isTemplateExpression(node)) {
-        const fragments = [node.head, ...node.templateSpans.map(span => span.literal)]
-        // Keep delimiter state across interpolation holes without treating their text as static.
+      } else if (ts.isTemplateExpression(node) || isAddition(node)) {
+        // Split only after reassembling static text. Dynamic holes can be
+        // checked independently only when they occupy a whole class token.
         const holes = new Map()
         const offsets = []
         let value = ""
-        for (let i = 0; i < fragments.length; i++) {
-          if (i) {
-            holes.set(value.length, node.templateSpans[i - 1].expression)
-            value += "\0"
-            offsets.push(fragments[i].getStart(ast))
-          }
-          const text = stringContent(fragments[i])
+        function appendText(fragment) {
+          const text = stringContent(fragment)
           value += text.value
           for (let j = 0; j < text.value.length; j++) offsets.push(text.offsetAt(j))
         }
+        function appendHole(expression) {
+          holes.set(value.length, expression)
+          value += "\0"
+          offsets.push(expression.getStart(ast))
+        }
+        function append(part) {
+          part = unwrap(part)
+          if (isAddition(part)) {
+            append(part.left)
+            append(part.right)
+          } else if (ts.isTemplateExpression(part)) {
+            appendText(part.head)
+            for (const span of part.templateSpans) {
+              appendHole(span.expression)
+              appendText(span.literal)
+            }
+          } else if (ts.isStringLiteralLike(part)) appendText(part)
+          else appendHole(part)
+        }
+        append(node)
         let standalone = 0
         classes(value, index => offsets[index], owner(node), separators, part => {
           for (let i = part.value.indexOf("\0"); i !== -1; i = part.value.indexOf("\0", i + 1)) {
@@ -567,7 +701,7 @@ export function analyzeDriftSource({ path, source, authority }) {
           }
           return false
         })
-        if (standalone !== holes.size) unresolved(node, "class template")
+        if (standalone !== holes.size) unresolved(node, "class expression")
       } else if (![ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.NullKeyword, ts.SyntaxKind.NumericLiteral].includes(node.kind)) unresolved(node, "class")
     }
 
@@ -610,25 +744,77 @@ export function analyzeDriftSource({ path, source, authority }) {
         if (name === undefined) { unresolved(prop, "style key"); return null }
         if (overwritten.has(name)) continue
         overwritten.add(name)
-        if (!ts.isPropertyAssignment(prop)) { unresolved(prop, "style property"); continue }
+        if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) { unresolved(prop, "style property"); continue }
         const property = name.startsWith("--") ? name : kebab(name)
-        if (!property.startsWith("--") && !colorProperty.test(property) && !radiusProperty.test(property) && !layoutProperty.test(property)) continue
-        styleValue(prop.initializer, property, nextVisited)
+        if (property !== "font-size" && !property.startsWith("--") && !colorProperty.test(property) && !radiusProperty.test(property) && !layoutProperty.test(property)) continue
+        styleValue(ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer, property, nextVisited)
       }
       return overwritten
     }
+    function inputType(prop) {
+      if (!prop) return undefined
+      const value = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer
+      const resolved = value && resolve(ts.isJsxExpression(value) ? value.expression : value, new Set())
+      return resolved && ts.isStringLiteralLike(resolved) ? resolved.text : undefined
+    }
+    // Map each local import to its allowed member paths. An empty path means
+    // the binding itself is a control.
+    const controlImports = new Map()
+    for (const statement of ast.statements) {
+      if (!ts.isImportDeclaration(statement)) continue
+      const clause = statement.importClause
+      if (!clause || clause.isTypeOnly) continue
+      const source = statement.moduleSpecifier.text
+      const target = source.startsWith(".") ? posix.join(posix.dirname(path), source) : source
+      const shared = /^(?:@|apps\/packages\/ui\/src)\/components\/Common\/(IconButton|Button)$/.exec(target)?.[1]
+      const controls = controlsByModule.get(source)
+      if ((shared || source === "next/link") && clause.name) controlImports.set(clause.name.text, new Set([""]))
+      const bindings = clause.namedBindings
+      if (!bindings || (!shared && !controls)) continue
+      if (ts.isNamespaceImport(bindings)) {
+        if (controls) controlImports.set(bindings.name.text, controls)
+        continue
+      }
+      for (const specifier of bindings.elements) {
+        if (specifier.isTypeOnly) continue
+        const name = (specifier.propertyName ?? specifier.name).text
+        const members = new Set()
+        if (name === shared || controls?.has(name)) members.add("")
+        for (const control of controls ?? []) {
+          if (control.startsWith(name + ".")) members.add(control.slice(name.length + 1))
+        }
+        if (members.size) controlImports.set(specifier.name.text, members)
+      }
+    }
+    function importedControl(tag) {
+      const members = []
+      while (ts.isPropertyAccessExpression(tag)) {
+        members.unshift(tag.name.text)
+        tag = tag.expression
+      }
+      if (!ts.isIdentifier(tag) || !controlImports.get(tag.text)?.has(members.join(".")) ||
+          lookup(tag, false) !== false) return null
+      return members.at(-1) === "TextArea" ? "multiline" : "single"
+    }
     function jsxAttributes(node) {
+      const tag = node.parent.tagName.getText(ast)
+      let type = "text"
       const properties = new Map()
       for (const prop of node.properties) {
         if (ts.isJsxSpreadAttribute(prop)) {
           const spread = effectiveProperties(prop.expression, new Set(), "JSX prop")
-          if (spread.unknown) properties.clear()
+          if (spread.unknown) {
+            properties.clear()
+            type = undefined
+          }
+          if (tag === "input" && spread.properties.has("type")) type = inputType(spread.properties.get("type"))
           for (const [name, member] of spread.properties) {
-            if (jsxStylingProps.has(name)) properties.set(name, member)
+            if (isJsxStylingProp(name)) properties.set(name, member)
           }
         } else {
           const name = prop.name.getText(ast)
-          if (jsxStylingProps.has(name)) properties.set(name, prop)
+          if (tag === "input" && name === "type") type = inputType(prop)
+          if (isJsxStylingProp(name)) properties.set(name, prop)
         }
       }
       for (const [name, prop] of properties) {
@@ -640,8 +826,13 @@ export function analyzeDriftSource({ path, source, authority }) {
         } else if (ts.isPropertyAssignment(prop)) value = prop.initializer
         else if (ts.isShorthandPropertyAssignment(prop)) value = prop.name
         else { unresolved(prop, "JSX prop"); continue }
+        controlContext = name === "style" || name === "className" || name === "class"
+          ? nativeControlKind(tag, type) || importedControl(node.parent.tagName)
+          : null
         if (name === "style") styleExpression(value)
+        else if (name === "classNames") classExpression(value, new Set(), "slots")
         else classExpression(value)
+        controlContext = null
       }
     }
     const compositionCalls = []
@@ -656,7 +847,7 @@ export function analyzeDriftSource({ path, source, authority }) {
       let parent = call.parent
       for (; parent; parent = parent.parent) {
         if (jsxPropertyMembers.has(parent) || ts.isJsxSpreadAttribute(parent) ||
-          ts.isJsxAttribute(parent) && jsxStylingProps.has(parent.name.getText(ast))) break
+          ts.isJsxAttribute(parent) && isJsxStylingProp(parent.name.getText(ast))) break
       }
       if (!parent) classExpression(call)
     }

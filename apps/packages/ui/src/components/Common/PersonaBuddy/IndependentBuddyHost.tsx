@@ -1,3 +1,4 @@
+import { useAvatarError } from "./useAvatarError"
 import React from "react"
 import { BuddyCharacterArtwork } from "./BuddyCharacterArtwork"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
@@ -88,7 +89,7 @@ export const IndependentBuddySession = ({
     () => ({ drafts, setDrafts, requestKeys }),
     [drafts]
   )
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = useAvatarError()
   const [revision, setRevision] = React.useState(0)
   const [attention, setAttention] = React.useState(0)
   const [visualState, setVisualState] =
@@ -241,7 +242,7 @@ export const IndependentBuddySession = ({
       } catch (e) {
         if (active) {
           const message = e instanceof Error ? e.message : "Avatar unavailable"
-          setError(message)
+          setError("avatarsLoadFailed", e)
           setConversations([])
           // The same failure again (Buddies disabled, forbidden, server down)
           // backs off like an unchanged read instead of polling every 5 s.
@@ -262,7 +263,7 @@ export const IndependentBuddySession = ({
       active = false
       poll?.stop()
     }
-  }, [revision, profilePages, conversationPages, setAttached])
+  }, [revision, profilePages, conversationPages, setAttached, setError])
   React.useEffect(() => {
     useBuddyManagementStore.getState().setHostReady(true)
     return () => {
@@ -335,7 +336,7 @@ export const IndependentBuddySession = ({
       if (alive.current) refresh()
     } catch (e) {
       if (alive.current)
-        setError(e instanceof Error ? e.message : "Could not save display mode")
+        setError("displayModeFailed", e)
     }
   }
   const detach = async () => {
@@ -348,7 +349,7 @@ export const IndependentBuddySession = ({
       refresh()
     } catch (e) {
       if (alive.current)
-        setError(e instanceof Error ? e.message : "Could not detach avatar")
+        setError("detachFailed", e)
     }
   }
   return (
@@ -376,7 +377,7 @@ export const IndependentBuddySession = ({
             type="button"
             onClick={() => setOpen(true)}
             aria-label={`${label("open", "Open")} ${profile.name} — ${targetName}`}
-            className="flex min-h-24 w-28 items-center justify-center rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            className="flex min-h-24 w-28 items-center justify-center rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           >
             <AvatarPat
               key={bindingKey}
@@ -429,7 +430,7 @@ export const IndependentBuddySession = ({
               "moveHint",
               "Drag to move, or focus and use arrow keys. Home resets position."
             )}
-            className="mt-1 touch-none cursor-move rounded bg-surface p-1 text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            className="mt-1 touch-none cursor-move rounded-lg bg-surface p-1 text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
             onPointerDown={(event) => {
               if (event.button !== 0) return
               event.preventDefault()
@@ -490,7 +491,7 @@ export const IndependentBuddySession = ({
       {attachment.unavailable_reason && !management.open ? (
         <button
           type="button"
-          className="fixed bottom-4 right-4 z-40 rounded-md border border-border bg-surface p-3 text-sm text-text"
+          className="fixed bottom-4 right-4 z-40 rounded-lg border border-border bg-surface p-3 text-sm text-text"
           onClick={() => management.show()}
         >
           {label("repair", "Avatar attachment needs attention")}
@@ -532,7 +533,7 @@ export const IndependentBuddySession = ({
             <p className="text-sm text-text-muted">
               {binding.scope_type === "workspace"
                 ? label("workspaceScope", "Attached to workspace")
-                : label("conversationScope", "Attached to conversation")}
+                : label("conversationScope", "Attached to chat")}
               : {targetName}
             </p>
             {error ? (
@@ -546,16 +547,16 @@ export const IndependentBuddySession = ({
                   htmlFor={replyTargetId}
                   className="block text-sm text-text"
                 >
-                  {label("replyTarget", "Reply to conversation")}
+                  {label("replyTarget", "Reply to chat")}
                 </label>
                 <select
                   id={replyTargetId}
-                  className="mt-1 block w-full rounded-md border border-border bg-surface p-2 text-text"
+                  className="mt-1 block w-full rounded-lg border border-border bg-surface p-2 text-text"
                   value={selectedId}
                   onChange={(e) => setSelectedId(e.target.value)}
                 >
                   <option value="">
-                    {label("chooseConversation", "Choose a conversation")}
+                    {label("chooseConversation", "Choose a chat")}
                   </option>
                   {conversations.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -569,7 +570,7 @@ export const IndependentBuddySession = ({
                     loading={fetching}
                     onClick={() => setConversationPages((pages) => pages + 1)}
                   >
-                    {label("moreConversations", "Load more conversations")}
+                    {label("moreConversations", "Load more chats")}
                   </Button>
                 ) : null}
               </div>
@@ -614,7 +615,7 @@ export const IndependentBuddySession = ({
                   onChange={(e) =>
                     void changeMode(e.target.value as "static" | "dynamic")
                   }
-                  className="rounded border border-border bg-surface p-2"
+                  className="rounded-lg border border-border bg-surface p-2"
                 >
                   <option value="dynamic">{label("dynamic", "Dynamic")}</option>
                   <option value="static">{label("static", "Static")}</option>

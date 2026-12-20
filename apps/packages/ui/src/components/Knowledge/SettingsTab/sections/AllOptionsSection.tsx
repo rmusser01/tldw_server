@@ -165,8 +165,8 @@ function AutoArrayInput({
         onBlur={commitDraft}
         className={cn(error ? "border-danger" : "")}
       />
-      <p className="text-[11px] text-text-muted">Comma-separated values</p>
-      {error ? <p className="text-[11px] text-danger">{error}</p> : null}
+      <p className="text-caption text-text-muted">Comma-separated values</p>
+      {error ? <p className="text-caption text-danger">{error}</p> : null}
     </div>
   )
 }
@@ -273,7 +273,7 @@ function AutoOptionRow({
     <div className="p-3 flex items-start justify-between gap-4">
       <div className="min-w-0">
         <div className="text-sm font-medium font-mono break-all">{fieldKey}</div>
-        <div className="text-[11px] text-text-muted">{valueType}</div>
+        <div className="text-caption text-text-muted">{valueType}</div>
       </div>
       {control}
     </div>

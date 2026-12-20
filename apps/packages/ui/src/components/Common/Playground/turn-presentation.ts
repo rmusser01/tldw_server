@@ -1,5 +1,9 @@
 import type { CSSProperties } from "react"
 
+// The role-specific size comes from buildChatTextClass. A second size here can override it.
+export const MARKDOWN_BASE_CLASSES =
+  "prose break-words dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark max-w-none"
+
 /** The name a reply carries when nothing better is known about who wrote it. */
 export const GENERIC_ASSISTANT_NAME = "Assistant"
 

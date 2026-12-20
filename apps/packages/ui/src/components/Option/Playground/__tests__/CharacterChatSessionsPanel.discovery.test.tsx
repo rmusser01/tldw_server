@@ -137,10 +137,10 @@ const setConnected = (connected: boolean) =>
 const fullView = async () => {
   fireEvent.click(
     await screen.findByRole("button", {
-      name: "All sessions for this character",
+      name: "All chats for this character",
     }),
   );
-  await screen.findByRole("button", { name: "Back to recent sessions" });
+  await screen.findByRole("button", { name: "Back to recent chats" });
 };
 
 beforeEach(() => {
@@ -190,7 +190,7 @@ describe("owned complete character-session discovery", () => {
     expect(
       await screen.findAllByRole("button", { name: /^Resume Campfire/ }),
     ).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "Next sessions page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next page of chats" }));
     expect(await screen.findByText("Session mira-31")).toBeInTheDocument();
     expect(screen.queryByText("Campfire")).not.toBeInTheDocument();
     expect(io.list).toHaveBeenCalledWith(
@@ -198,7 +198,7 @@ describe("owned complete character-session discovery", () => {
       expect.anything(),
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Previous sessions page" }),
+      screen.getByRole("button", { name: "Previous page of chats" }),
     );
     const duplicateActions = await screen.findAllByRole("button", {
       name: /^Resume Campfire/,
@@ -206,11 +206,11 @@ describe("owned complete character-session discovery", () => {
     expect(
       duplicateActions.map((button) => button.getAttribute("aria-label")),
     ).toEqual([
-      "Resume Campfire, session mira-0",
-      "Resume Campfire, session mira-1",
+      "Resume Campfire, chat mira-0",
+      "Resume Campfire, chat mira-1",
     ]);
-    expect(screen.getByText("Session mira-0")).toBeVisible();
-    expect(screen.getByText("Session mira-1")).toBeVisible();
+    expect(screen.getByText("Chat mira-0")).toBeVisible();
+    expect(screen.getByText("Chat mira-1")).toBeVisible();
     fireEvent.click(duplicateActions[1]);
     expect(io.select).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: "mira-1" }),
@@ -227,7 +227,7 @@ describe("owned complete character-session discovery", () => {
     mount();
     await fullView();
     await screen.findByText("Session mira-24");
-    fireEvent.click(screen.getByRole("button", { name: "Next sessions page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next page of chats" }));
     expect(await screen.findByText("Session mira-31")).toBeInTheDocument();
   });
 
@@ -236,17 +236,17 @@ describe("owned complete character-session discovery", () => {
     mount();
     await fullView();
     await screen.findByText("Session mira-24");
-    fireEvent.click(screen.getByRole("button", { name: "Next sessions page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next page of chats" }));
     expect(
       await screen.findByText(
-        "No sessions on this page. Return to the previous page to see earlier results.",
+        "No chats on this page. Return to the previous page to see earlier results.",
       ),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("button", { name: "Previous sessions page" }),
+      screen.getByRole("button", { name: "Previous page of chats" }),
     );
     expect(await screen.findByText("Session mira-24")).toBeInTheDocument();
   });
@@ -330,7 +330,7 @@ describe("owned complete character-session discovery", () => {
     expect(screen.queryByText("Session persona")).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        "Some sessions in this page could not be verified for this character. Retry to refresh.",
+        "Some chats on this page could not be verified for this character. Retry to refresh.",
       ),
     ).toBeInTheDocument();
   });
@@ -348,14 +348,14 @@ describe("owned complete character-session discovery", () => {
     mount();
     expect(
       await screen.findByText(
-        "Some sessions in this page could not be verified for this character. Retry to refresh.",
+        "Some chats on this page could not be verified for this character. Retry to refresh.",
       ),
     ).toBeInTheDocument();
     expect(
       screen.queryByText("Session workspace-secret"),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -363,10 +363,10 @@ describe("owned complete character-session discovery", () => {
     rows = [];
     mount();
     expect(
-      await screen.findByText("No conversations with this character yet."),
+      await screen.findByText("No chats with this character yet."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("No character conversations yet."),
+      screen.queryByText("No character chats yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -374,11 +374,11 @@ describe("owned complete character-session discovery", () => {
     io.list.mockReturnValue(new Promise(() => {}));
     mount();
     expect(
-      await screen.findByText("Loading character sessions..."),
+      await screen.findByText("Loading character chats..."),
     ).toBeInTheDocument();
     expect(screen.queryByText("None")).not.toBeInTheDocument();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -396,18 +396,18 @@ describe("owned complete character-session discovery", () => {
       await fullView();
       await screen.findByText("Session mira-24");
       fireEvent.click(
-        screen.getByRole("button", { name: "Next sessions page" }),
+        screen.getByRole("button", { name: "Next page of chats" }),
       );
       const retry = await screen.findByRole(
         "button",
-        { name: "Retry character sessions" },
+        { name: "Retry character chats" },
         { timeout: 4000 },
       );
       expect(
-        screen.queryByText("No conversations with this character yet."),
+        screen.queryByText("No chats with this character yet."),
       ).not.toBeInTheDocument();
       expect(
-        screen.getByRole("button", { name: "Previous sessions page" }),
+        screen.getByRole("button", { name: "Previous page of chats" }),
       ).toBeEnabled();
       fails = false;
       fireEvent.click(retry);
@@ -426,12 +426,12 @@ describe("owned complete character-session discovery", () => {
     });
     expect(
       await screen.findByText(
-        "Showing character sessions from the last successful refresh.",
+        "Showing character chats from the last successful refresh.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("Session mira-0")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Retry character sessions" }),
+      screen.getByRole("button", { name: "Retry character chats" }),
     ).toBeEnabled();
   });
 
@@ -441,7 +441,7 @@ describe("owned complete character-session discovery", () => {
     setConnected(false);
     expect(
       await screen.findByText(
-        "Reconnect to load or resume character sessions. Showing the last loaded page.",
+        "Reconnect to load or resume character chats. Showing the last loaded page.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -461,7 +461,7 @@ describe("owned complete character-session discovery", () => {
       await screen.findByText("Verifying your server account..."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("Connect to your server to view character sessions."),
+      screen.queryByText("Connect to your server to view character chats."),
     ).not.toBeInTheDocument();
     expect(io.list).not.toHaveBeenCalled();
   });
@@ -489,12 +489,12 @@ describe("owned complete character-session discovery", () => {
     mount();
     expect(
       await screen.findByText(
-        "Connect to your server to view character sessions.",
+        "Connect to your server to view character chats.",
       ),
     ).toBeInTheDocument();
     expect(io.list).not.toHaveBeenCalled();
     expect(
-      screen.queryByText("No conversations with this character yet."),
+      screen.queryByText("No chats with this character yet."),
     ).not.toBeInTheDocument();
   });
 
@@ -502,12 +502,12 @@ describe("owned complete character-session discovery", () => {
     mount({ activeCharacterId: "local-card-uuid" });
     expect(
       await screen.findByText(
-        "Server sessions are available for characters saved on this server.",
+        "Save this character on the server to see its chats.",
       ),
     ).toBeInTheDocument();
     expect(io.list).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("button", { name: "All sessions for this character" }),
+      screen.queryByRole("button", { name: "All chats for this character" }),
     ).not.toBeInTheDocument();
   });
 
@@ -535,7 +535,7 @@ describe("owned complete character-session discovery", () => {
       await fullView();
       await screen.findByText("Session mira-24");
       fireEvent.click(
-        screen.getByRole("button", { name: "Next sessions page" }),
+        screen.getByRole("button", { name: "Next page of chats" }),
       );
       await screen.findByText("Session mira-31");
       fireEvent.click(
@@ -552,7 +552,7 @@ describe("owned complete character-session discovery", () => {
       else setAccount("B");
       expect(
         await screen.findByRole("button", {
-          name: "All sessions for this character",
+          name: "All chats for this character",
         }),
       ).toBeInTheDocument();
       expect(
@@ -648,7 +648,7 @@ describe("owned complete character-session discovery", () => {
     );
     const rendered = mount();
     const retry = await screen.findByRole("button", {
-      name: "Retry character sessions",
+      name: "Retry character chats",
     });
     const calls = io.list.mock.calls.length;
     rendered.rerenderPanel({ enabled: false });
@@ -673,12 +673,12 @@ describe("owned complete character-session discovery", () => {
   it("keeps view-switch focus on its persistent control", async () => {
     mount();
     const button = await screen.findByRole("button", {
-      name: "All sessions for this character",
+      name: "All chats for this character",
     });
     button.focus();
     fireEvent.click(button);
     expect(
-      await screen.findByRole("button", { name: "Back to recent sessions" }),
+      await screen.findByRole("button", { name: "Back to recent chats" }),
     ).toHaveFocus();
   });
 });
@@ -711,9 +711,9 @@ it("discovers all six interleaved character histories across a 2000-conversation
     await screen.findByText(`Session ${selected[0].id}`)
     await fullView()
     await screen.findByText(`Session ${selected[24].id}`)
-    const pagination = screen.getByRole("navigation", { name: "Character sessions pages" })
+    const pagination = screen.getByRole("navigation", { name: "Character chat pages" })
     for (let offset = 25; offset < selected.length; offset += 25) {
-      fireEvent.click(within(pagination).getByRole("button", { name: "Next sessions page" }))
+      fireEvent.click(within(pagination).getByRole("button", { name: "Next page of chats" }))
       await screen.findByText(`Session ${selected[offset].id}`)
     }
     const last = selected.at(-1)!

@@ -101,6 +101,125 @@ describe("SharedResearchWorkspace accessibility", () => {
     expect(screen.getByRole("log", { name: "Shared workspace messages" })).toBeInTheDocument()
   })
 
+  it("skips to the active mobile log and nests message headings under the speaker", async () => {
+    const user = userEvent.setup()
+    const bootstrap = buildBootstrap()
+    bootstrap.conversation.messages[0].content = "# Summary\n\n## Evidence\n\n### Detail"
+    api.bootstrap.mockResolvedValue(bootstrap)
+    renderWorkspace()
+    const tab = await screen.findByRole("tab", { name: "Chat" })
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    await user.click(tab)
+    await user.tab()
+    expect(screen.getByRole("link", { name: "Skip to messages" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByRole("log")).toHaveFocus()
+    expect(screen.getByRole("heading", { level: 2, name: "Chat" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 3, name: /Assistant/ })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { level: 4, name: "Summary" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 5, name: "Evidence" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 6, name: "Detail" })).toBeVisible()
+  })
+
+  it("registers the desktop skip link only once a message arrives", async () => {
+    window.innerWidth = 1440
+    const bootstrap = buildBootstrap()
+    bootstrap.conversation.messages = []
+    bootstrap.conversation.next_before = null
+    api.bootstrap.mockResolvedValue(bootstrap)
+    renderWorkspace()
+    const composer = await screen.findByLabelText("Ask about shared sources")
+    expect(screen.queryByRole("link", { name: "Skip to messages" })).toBeNull()
+    fireEvent.change(composer, { target: { value: "Explain" } })
+    fireEvent.click(screen.getByRole("button", { name: "Ask shared workspace" }))
+    const skip = await screen.findByRole("link", { name: "Skip to messages" })
+    expect(skip.compareDocumentPosition(screen.getByTestId("shared-workspace-sources-pane")) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(skip)
+    expect(screen.getByRole("log")).toHaveFocus()
+  })
+
+  it("keeps pagination outside keyboard-navigable, named transcript turns", async () => {
+    const user = userEvent.setup()
+    renderWorkspace()
+    await user.click(await screen.findByRole("tab", { name: "Chat" }))
+    const log = screen.getByRole("log", { name: "Shared workspace messages" })
+    expect(log).not.toContainElement(screen.getByRole("button", { name: "Load older messages" }))
+    expect(log).toHaveAttribute("aria-live", "off")
+    expect(log).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown")
+    log.focus()
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}")
+    const time = new Date("2026-08-21T11:30:00Z").toLocaleTimeString([], {
+      hour: "numeric", minute: "2-digit"
+    })
+    expect(screen.getByRole("article", {
+      name: `Assistant, ${time}, Chat item 1 of 1`
+    })).toHaveFocus()
+    await user.type(screen.getByLabelText("Ask about shared sources"), "Explain")
+    await user.click(screen.getByRole("button", { name: "Ask shared workspace" }))
+    const answer = await screen.findByRole("article", { name: /Assistant, .*Chat item 3 of 3/ })
+    log.focus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(answer).toHaveFocus()
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}")
+    expect(screen.getByRole("article", { name: /You, .*Chat item 2 of 3/ })).toHaveFocus()
+  })
+
+  it("keeps keyboard focus through history failure, retry and the last page", async () => {
+    const user = userEvent.setup()
+    const older = { ...buildBootstrap().conversation.messages[0], message_id: "older" }
+    api.listMessages.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
+      messages: [older], next_before: null
+    })
+    renderWorkspace()
+    await user.click(await screen.findByRole("tab", { name: "Chat" }))
+    screen.getByRole("button", { name: "Load older messages" }).focus()
+    await user.keyboard("{Enter}")
+    expect(await screen.findByRole("button", { name: "Retry older messages" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("data-message-id", "older"))
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}")
+    expect(document.activeElement).toHaveAttribute("data-message-id", "message-existing")
+    expect(api.listMessages).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(["composer", "body"])("ignores repeated requests and respects focus moved to %s during a history fetch", async (destination) => {
+    const user = userEvent.setup()
+    let resolvePage!: (value: unknown) => void
+    api.listMessages.mockImplementation(() => new Promise(resolve => { resolvePage = resolve }))
+    renderWorkspace()
+    await user.click(await screen.findByRole("tab", { name: "Chat" }))
+    const load = screen.getByRole("button", { name: "Load older messages" })
+    load.focus()
+    await user.keyboard("{Enter}{Enter}")
+    expect(api.listMessages).toHaveBeenCalledTimes(1)
+    expect(load).toHaveAttribute("aria-busy", "true")
+    const composer = screen.getByLabelText("Ask about shared sources")
+    if (destination === "composer") composer.focus()
+    else load.blur()
+    resolvePage({ messages: [], next_before: null })
+    await waitFor(() => expect(load).not.toBeInTheDocument())
+    expect(destination === "composer" ? composer : document.body).toHaveFocus()
+  })
+
+  it("hands focus to Show older when the fetched page falls outside the render window", async () => {
+    const user = userEvent.setup()
+    const bootstrap = buildBootstrap()
+    const existing = bootstrap.conversation.messages[0]
+    bootstrap.conversation.messages = Array.from({ length: 200 }, (_, i) => ({
+      ...existing, message_id: String(i)
+    }))
+    api.bootstrap.mockResolvedValue(bootstrap)
+    api.listMessages.mockResolvedValue({ messages: [existing], next_before: null })
+    renderWorkspace()
+    await user.click(await screen.findByRole("tab", { name: "Chat" }))
+    screen.getByRole("button", { name: "Load older messages" }).focus()
+    await user.keyboard("{Enter}")
+    expect(await screen.findByRole("button", { name: "Show older messages" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(document.activeElement).toHaveAttribute("data-message-id", existing.message_id)
+  })
+
   it("opens sources and citations from the keyboard and returns preview focus", async () => {
     const user = userEvent.setup()
     renderWorkspace()
