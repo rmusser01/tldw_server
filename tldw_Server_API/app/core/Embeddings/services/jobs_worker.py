@@ -35,9 +35,8 @@ import contextlib
 import json
 import os
 import tempfile
-from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -70,6 +69,7 @@ from tldw_Server_API.app.core.Embeddings.media_embeddings import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -98,6 +98,16 @@ _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 )
 
 
+class _ProgressGuard(TypedDict, total=False):
+    active_only: bool
+    delivery_token: str | None
+
+
+class _CompletionGuard(TypedDict, total=False):
+    completion_token: str
+    expected_uuid: str
+
+
 class EmbeddingsJobError(RuntimeError):
     def __init__(self, message: str, *, retryable: bool = False, backoff_seconds: int | None = None) -> None:
         super().__init__(message)
@@ -108,8 +118,11 @@ class EmbeddingsJobError(RuntimeError):
 
 def _policy_job_error(exc: HTTPException) -> EmbeddingsJobError:
     """An admin denial fails the job with its code and message; only a store outage (503) is retried (ADR-086)."""
+    detail: object = exc.detail
+    if not isinstance(detail, dict):
+        raise exc
     return EmbeddingsJobError(
-        f"{exc.detail['error_code']}: {exc.detail['message']}",
+        f"{detail['error_code']}: {detail['message']}",
         retryable=exc.status_code >= 500,
     )
 
@@ -191,13 +204,6 @@ def _get_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
     return str(owner)
 
 
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
-
-
 def _coerce_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value
@@ -254,7 +260,7 @@ def _update_root_job(
         return None
     if not root:
         return False
-    options = {}
+    options: _CompletionGuard = {}
     if delivery_token:
         from tldw_Server_API.app.core.Embeddings.redis_pipeline import recover_dispatch_root
 
@@ -268,14 +274,12 @@ def _update_root_job(
         options = {"completion_token": delivery_token, "expected_uuid": root_uuid}
     root_id = int(root["id"])
     if status == "completed":
-        progress_guard = {"active_only": True, "delivery_token": delivery_token} if delivery_token else {}
+        progress_guard: _ProgressGuard = {"active_only": True, "delivery_token": delivery_token} if delivery_token else {}
         jm.update_job_progress(root_id, progress_percent=100.0, **progress_guard)
         applied = jm.complete_job(root_id, result=result, enforce=False, **options)
     elif status == "failed":
-        if delivery_token:
-            options["error_code"] = "embeddings_stage_failed"
         applied = jm.fail_job(root_id, error=error or "Embeddings stage failed", retryable=False,
-                              enforce=False, **options)
+                              error_code="embeddings_stage_failed" if delivery_token else None, enforce=False, **options)
     else:
         return False
     if delivery_token and not applied:
@@ -514,12 +518,13 @@ def _update_root_progress(
         return
     if not root:
         return
-    root_id = int(root.get("id"))
+    root_id = int(root["id"])
+    guard: _ProgressGuard = {"active_only": True, "delivery_token": delivery_token} if active_only else {}
     jm.update_job_progress(
         root_id,
         progress_percent=progress_percent,
         progress_message=progress_message,
-        **({"active_only": True, "delivery_token": delivery_token} if active_only else {}),
+        **guard,
     )
 
 
@@ -539,9 +544,10 @@ def _update_root_result(
         return
     if not root:
         return
-    root_id = int(root.get("id"))
+    root_id = int(root["id"])
+    guard: _ProgressGuard = {"active_only": True, "delivery_token": delivery_token} if active_only else {}
     try:
-        jm.update_job_result(root_id, result=result, merge=True, **({"active_only": True, "delivery_token": delivery_token} if active_only else {}))
+        jm.update_job_result(root_id, result=result, merge=True, **guard)
     except _EMBEDDINGS_JOB_NONCRITICAL_EXCEPTIONS:
         return
 
@@ -1436,10 +1442,12 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
             root_uuid=root_uuid,
         )
         _update_root_job(root_uuid, status="completed", result=result)
-        if _should_track_media_state(job_type, payload):
+        if media_id is not None and _should_track_media_state(job_type, payload):
             _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
         return result
 
+    if media_id is None:
+        raise EmbeddingsJobError("Missing media_id in job payload", retryable=False)
     if job_type == _EMBEDDINGS_CHUNKING_JOB_TYPE:
         result, skip = await _handle_chunking_job(
             job,
@@ -1548,6 +1556,8 @@ def _publish_terminal_failure(job: dict[str, Any], exc: Exception) -> None:
                 resolve_exc,
             )
             return
+        if media_id is None:
+            return
         _project_job_error(
             payload=payload,
             user_id=user_id,
@@ -1586,7 +1596,10 @@ async def main() -> None:
         await _enter_override_store(stack, standalone_llm_provider_overrides())
         sdk = WorkerSDK(_jobs_manager(), cfg)
         logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
-        await sdk.run(handler=_handle_job, on_failed=partial(asyncio.to_thread, _publish_terminal_failure))
+        async def publish_failure(job: dict[str, Any], exc: Exception) -> None:
+            await asyncio.to_thread(_publish_terminal_failure, job, exc)
+
+        await sdk.run(handler=_handle_job, on_failed=publish_failure)
 
 
 if __name__ == "__main__":

@@ -431,6 +431,8 @@ def _log_failure(
 async def _fetch_response(dependencies: ArticleDependencies, request: FetchRequest) -> FetchResponse:
     if dependencies.parent is not None:
         dependencies.parent.check()
+        if dependencies.request_context is None:
+            raise ValueError("Missing parent request context")
         request = replace(
             request,
             timeout=dependencies.parent.cap_timeout(request.timeout),
@@ -1283,7 +1285,10 @@ def start_page(
     loop = asyncio.get_running_loop()
     owner = PhysicalWork()
     if transform is not None:
-        owner.drained.add_done_callback(lambda _done, callback=transform: None)
+        def retain_transform(_done: asyncio.Future[None], callback=transform) -> None:
+            """Retain the transform until the last physical operation drains."""
+
+        owner.drained.add_done_callback(retain_transform)
     parent = PageControls(controls)
     cookies = _snapshot_cookies(custom_cookies)
     configuration = _snapshot_config(configuration) if configuration is not None else None

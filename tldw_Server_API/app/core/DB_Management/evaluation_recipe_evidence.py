@@ -34,7 +34,7 @@ def _same_json_value(left: Any, right: Any) -> bool:
         )
     if isinstance(left, float) and left == right == 0.0:
         return copysign(1.0, left) == copysign(1.0, right)
-    return left == right
+    return bool(left == right)
 
 
 def compact_recipe_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -90,7 +90,7 @@ def recover_recipe_evidence(recipe_id: str, metadata: dict[str, Any]) -> dict[st
     if not isinstance(inputs, dict):
         return metadata
     if recipe_id == "persona_dialogue_tree_robustness":
-        fields = _PERSONA
+        fields: tuple[tuple[str, str], ...] = _PERSONA
     elif recipe_id in _CANDIDATE_RECIPES:
         fields = (_CANDIDATE,)
     else:

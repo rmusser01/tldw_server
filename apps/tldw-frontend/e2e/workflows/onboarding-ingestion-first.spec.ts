@@ -233,6 +233,14 @@ async function installCompletedFirstRunApi(page: Page): Promise<void> {
     await json(route, { items: [], total: 0, page: 1, results_per_page: 1 })
   })
 
+  // The minimal CI server omits Reading. Its 404 puts a degraded-service notice
+  // ahead of the first-source prompt on Home.
+  await page.route(/\/api\/v1\/reading\/items(?:\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback()
+    const pagination = { total: 0, offset: 0, limit: 25, has_more: false, next_offset: null }
+    await json(route, { items: [], page: 1, size: 25, ...pagination, pagination: { mode: "offset", ...pagination } })
+  })
+
   await page.route(/\/api\/v1\/llm\/models\/metadata(?:\?.*)?$/, async (route) => {
     if (route.request().method().toUpperCase() !== "GET") {
       await route.fallback()
