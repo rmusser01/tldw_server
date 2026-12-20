@@ -8,6 +8,7 @@ import {
   getCardSummary, getPaper, getPapers, getSelection, retryAnalysis,
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
+import { AcademicInspection } from "./AcademicInspection"
 import { AcademicExploration } from "./AcademicExploration"
 import { usePaperSelection } from "./AcademicHandoffDialog"
 import { isRadarProvider, providerNames, radarError, radarStatus } from "../shared/radar-labels"
@@ -52,6 +53,7 @@ export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?
   const { observation, card } = paper
   const [showAbstract, setShowAbstract] = useState(false)
   const source = paperUrl(observation.url)
+  const seed = { matchId: paper.id, observationId: observation.id, title: observation.title ?? paper.title }
   const labels: Record<string, string> = {
     research_question: t("watchlists:radarReading.question", "Research question"),
     method: t("watchlists:radarReading.method", "Method"),
@@ -121,8 +123,10 @@ export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?
         {showAbstract && <p className="whitespace-pre-wrap">{highlightedAbstract(observation.abstract, claims)}</p>}
       </details>}
       {observation.id === card.observation_id &&
-        <AcademicExploration key={paper.id + ":" + observation.id}
-          matchId={paper.id} observationId={observation.id} title={observation.title ?? paper.title} />}
+        <div key={paper.id + ":" + observation.id} className="flex flex-wrap gap-2 empty:hidden">
+          <AcademicInspection {...seed} />
+          <AcademicExploration {...seed} />
+        </div>}
     </article>
   )
 }

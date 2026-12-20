@@ -1,4 +1,61 @@
 {
+  "radarInspect_action": {
+    "message": "Inspect a passage"
+  },
+  "radarInspect_error": {
+    "message": "Could not check this passage. Search your Media again."
+  },
+  "radarInspect_local": {
+    "message": "Searching your Media stays on this server. Results stay in this dialog."
+  },
+  "radarInspect_search": {
+    "message": "Search my Media"
+  },
+  "radarInspect_loading": {
+    "message": "Checking passages…"
+  },
+  "radarInspect_checked": {
+    "message": "Passage rechecked against the same version."
+  },
+  "radarInspect_disclosure": {
+    "message": "Search Firecrawl to send the paper identifier, your question and a result limit to Firecrawl. It may retain this information. Results are unverified leads."
+  },
+  "radarInspect_external": {
+    "message": "Search Firecrawl"
+  },
+  "radarInspect_media": {
+    "message": "My Media"
+  },
+  "radarInspect_paper": {
+    "message": "Firecrawl · Paper {{id}}"
+  },
+  "radarInspect_yield": {
+    "message": "Verified passages for this question · {{total}}"
+  },
+  "radarInspect_time": {
+    "message": "Retrieved {{time}}"
+  },
+  "radarInspect_partial": {
+    "message": "Partial results. Some passages may be missing."
+  },
+  "radarInspect_unavailable": {
+    "message": "The source or passage is unavailable."
+  },
+  "radarInspect_missing": {
+    "message": "No matching passage was found."
+  },
+  "radarInspect_caution": {
+    "message": "Missing evidence does not rule out a finding."
+  },
+  "radarInspect_location": {
+    "message": "Media {{id}} · Version {{version}} · Offsets {{start}}–{{end}}"
+  },
+  "radarInspect_lead": {
+    "message": "Unverified lead · Version and location unavailable"
+  },
+  "radarInspect_recheck": {
+    "message": "Recheck passage {{rank}}"
+  },
   "radarExplore_invalid": {
     "message": "Check your question. Use up to 256 characters and remove any control characters."
   },

@@ -237,7 +237,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A implemented and verified locally · TASK-16936. 5B in progress · TASK-16937. 5C onward await separate design reviews and opt-ins.
+**Status:** 5A implemented and verified locally · TASK-16936. 5B implemented and verified locally · TASK-16937. 5C onward await separate design reviews and opt-ins.
 
 **ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
@@ -263,7 +263,9 @@ These checks used deterministic providers and temporary accounts. The local fixt
 2. [x] Support one explicitly requested [Firecrawl reader](https://docs.firecrawl.dev/api-reference/endpoint/research-paper) lookup under an independent opt-in. Send only the retained seed, question and count. Test status, timeout, response limits, mismatched papers and partial results. The provider supplies text and score without stable document offsets. Display short, ephemeral leads only, with the provider paper ID and retrieval time. Require deployment review of source permissions and provider retention before enablement.
 3. [x] Search current, authorized personal Media first. Resolve by identifier and current version, never by title. Rank bounded exact slices locally. Recheck the owner, grants, paper, version, locator and quote before display or reuse. Reject unavailable versions. Test Unicode offsets, tampering, replacement, revoked access and no imports.
 4. [x] Add scoped inspection and recheck routes and live and frozen card controls. Local search must send no text outside the server. Require a separate disclosed action for each provider call. Show source, version, location, retrieval time and verified count per question. A missing passage cannot refute a finding. Keep the original card and saved artifacts unchanged.
-5. [ ] Verify A9 using offline provider fixtures, real local Media, browser and authorization tests. Document controls, rollback and results. Keep query and excerpt data out of persistence and diagnostics.
+5. [x] Verify A9 using offline provider fixtures, real local Media, browser and authorization tests. Document controls, rollback and results. Keep query and excerpt data out of persistence and diagnostics.
+
+**A9 local verification · TASK-16937.** The fixture question “plots” found one verified local excerpt and its locator reopened the same text. A separate Firecrawl fixture supplied one lead and zero verified excerpts. Tests rejected altered offsets, unavailable revisions, purged records and revoked grants. 162 backend and 470 UI tests passed, along with scoped TypeScript, ESLint, fast CI, OpenAPI drift and Bandit checks. Chromium covered inspection in both fixture account modes, plus the previous handoff and exploration workflows in multi-user mode. The disabled-feed test passed after warming the Next.js server following a first-load chunk error. Live provider yield, production permissions, retention and cost remain deployment checks. See the [operator runbook](../../Runbooks/research_radar.md#passage-inspection).
 
 **5C · RR-13 · Expanded monitoring**
 

@@ -16,6 +16,8 @@ export interface RadarTarget {
 export interface RadarSettings extends RadarTarget {
   cards_per_day: number
   exploration_enabled?: boolean
+  inspection_enabled?: boolean
+  external_passages_enabled?: boolean
 }
 
 export interface RadarSearch {

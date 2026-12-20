@@ -1,4 +1,25 @@
 {
+  "radarInspect": {
+    "action": "Inspect a passage",
+    "error": "Could not check this passage. Search your Media again.",
+    "local": "Searching your Media stays on this server. Results stay in this dialog.",
+    "search": "Search my Media",
+    "loading": "Checking passages…",
+    "checked": "Passage rechecked against the same version.",
+    "disclosure": "Search Firecrawl to send the paper identifier, your question and a result limit to Firecrawl. It may retain this information. Results are unverified leads.",
+    "external": "Search Firecrawl",
+    "media": "My Media",
+    "paper": "Firecrawl · Paper {{id}}",
+    "yield": "Verified passages for this question · {{total}}",
+    "time": "Retrieved {{time}}",
+    "partial": "Partial results. Some passages may be missing.",
+    "unavailable": "The source or passage is unavailable.",
+    "missing": "No matching passage was found.",
+    "caution": "Missing evidence does not rule out a finding.",
+    "location": "Media {{id}} · Version {{version}} · Offsets {{start}}–{{end}}",
+    "lead": "Unverified lead · Version and location unavailable",
+    "recheck": "Recheck passage {{rank}}"
+  },
   "radarExplore": {
     "unlinked_one": "{{count}} paper was omitted because it has no supported identifier.",
     "unlinked_other": "{{count}} papers were omitted because they have no supported identifier.",

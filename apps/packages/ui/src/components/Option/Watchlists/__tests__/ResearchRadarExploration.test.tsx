@@ -1,60 +1,17 @@
 // @vitest-environment jsdom
-import React from "react"
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { isServicePromptRequestPath } from "@/services/tldw/service-prompt-scope-error"
-import { render } from "../shared/__tests__/render-with-watchlists-query"
-import { AcademicBriefings, AcademicUpdates } from "../ItemsTab/AcademicPaperCard"
-import fixture from "./research-radar-setup"
+import { button, frozen, live, match, observationPath, posts, request, showPaper } from "./research-radar-paper"
 
-type Request = { path: string; method: string; body?: unknown; abortSignal?: AbortSignal }
-const request = vi.hoisted(() => vi.fn<(req: Request) => Promise<unknown>>())
-vi.mock("@/services/background-proxy", () => ({ bgRequest: request }))
-vi.mock("@/services/service-prompts", () => ({
-  resolveServicePromptScope: async () => ({ config: { authMode: "multi-user" }, userId: 71 })
-}))
-vi.mock("react-i18next", async () => {
-  const { watchlistsT } = await import("../shared/__tests__/watchlists-test-t")
-  return { useTranslation: () => ({ t: watchlistsT }) }
-})
-
-const match = "a".repeat(64)
-const live = "b".repeat(64)
-const frozen = "c".repeat(64)
-const pathFor = (id: string) => `/api/v1/watchlists/academic/matches/${match}/observations/${id}/explore`
-const posts = () => request.mock.calls.map(([req]) => req).filter(r => r.method === "POST")
-const button = (name: string) => screen.getByRole("button", { name })
+const pathFor = (id: string) => observationPath(id) + "/explore"
+const show = (saved = false, enabled = true) => showPaper(saved, { exploration_enabled: enabled })
 const neighbor = {
   title: "Rain study", paper_id: "paper-2", primary_id: "doi:10.1234/rain", url: "https://doi.org/10.1234/rain", score: null
 }
 const result = {
   provider: "firecrawl", match_id: match, observation_id: live, seed_id: "doi:10.1234/maize",
   mode: "similar", status: "ok", items: [neighbor], pool_size: 1, truncated: false
-}
-
-async function show(saved = false, enabled = true) {
-  const id = saved ? frozen : live
-  const observation = { id, provider: "openalex", abstract: "Private abstract" }
-  const paper = {
-    id: match, title: "Maize", first_seen: "2026-12-20", reason: "Private saved search", observation,
-    card: { status: "metadata", observation_id: id, claims: [], suggestions: [] }
-  }
-  request.mockReset().mockImplementation(async ({ path }) => {
-    if (path.includes("/monitors?")) return {
-      ...fixture.monitors, settings: { ...fixture.monitors.settings, exploration_enabled: enabled }
-    }
-    if (path.endsWith("/briefing")) return {
-      id: "brief", watchlist_id: 12, providers: {}, occurrence: { slot: "2026-12-20" }, selected: [paper]
-    }
-    if (path.includes("/cards?")) return { pending: 0, failed: 0, deferred: 0 }
-    if (path.includes("/matches?")) return { items: [paper], pagination: { next_cursor: null } }
-    if (path === pathFor(id).replace("/explore", "")) return { id, record: observation }
-    if (path.endsWith("/matches/" + match)) return { ...paper, observations: [observation] }
-    throw new Error("Unexpected request")
-  })
-  render(saved ? <AcademicBriefings watchlistId={12} /> : <AcademicUpdates watchlistId={12} />)
-  if (!saved) fireEvent.click(await screen.findByRole("button", { name: "Maize" }))
-  await screen.findByText(saved ? "Saved at briefing time" : "Live card")
 }
 
 async function open(saved = false) {
