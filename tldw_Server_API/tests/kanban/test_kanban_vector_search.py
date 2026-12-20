@@ -232,6 +232,19 @@ class TestKanbanVectorSearchHelpers:
         assert "due_date" not in result
         assert "created_at" not in result
 
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("embed_query", ("signal",)),
+            ("score_card_ids", ([0.2], [1], None, None)),
+            ("count_indexed_cards", ([1], None, None)),
+        ],
+    )
+    def test_ranked_operations_signal_an_unavailable_index(self, vector_search_instance, method, args):
+        """A closed index must trigger the caller's fallback, not a partial ranked page."""
+        with pytest.raises(RuntimeError, match="Kanban vector search is unavailable"):
+            getattr(vector_search_instance, method)(*args)
+
     def test_search_returns_empty_when_unavailable(self, vector_search_instance):
 
         """Test that search returns empty list when vector search is unavailable."""

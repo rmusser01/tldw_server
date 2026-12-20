@@ -1624,12 +1624,7 @@ def test_upload_endpoint_rejects_oversized_asset_before_storage_registration(
     pack = service.create_pack(VNAssetPackCreate(title="Upload Pack", primary_character_id=character_id))
     slot = service.apply_matrix(pack.id, "starter", {"variant_count": 1})[0]
 
-    monkeypatch.setattr(
-        vn_assets_endpoint,
-        "_get_vn_asset_upload_max_bytes",
-        lambda: len(VALID_PNG_BYTES) - 1,
-        raising=False,
-    )
+    monkeypatch.setenv("VN_ASSET_UPLOAD_MAX_BYTES", str(len(VALID_PNG_BYTES) - 1))
 
     response = client.post(
         f"/api/v1/vn/vn-assets/packs/{pack.id}/items/upload",

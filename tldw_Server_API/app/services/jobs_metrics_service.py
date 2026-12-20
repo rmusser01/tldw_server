@@ -40,7 +40,7 @@ except ImportError:  # Fallback path for historical imports
     from tldw_Server_API.app.core.Jobs.manager import JobManager  # type: ignore
 
 
-_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS = (
+_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     ConnectionError,
     LookupError,
