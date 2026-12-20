@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import chain
-from pathlib import Path
+from pathlib import Path as FilePath
 from typing import Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -35,7 +35,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
-    Path,  # noqa: F811
+    Path,
     Query,
     Request,
     UploadFile,
@@ -78,7 +78,9 @@ from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
+    InvalidStoragePathError,
     LLMQuotaExceededError,
+    StorageUnavailableError,
     TemplateValidationError,
     WatchlistSourceConflictError,
 )
@@ -1669,9 +1671,9 @@ def _report_metadata_from_snapshot(
     snapshot_path: str,
     preset: str,
 ) -> dict[str, Any]:
-    readiness = snapshot.get("readiness") if isinstance(snapshot.get("readiness"), dict) else {}
-    source_summary = snapshot.get("source_summary") if isinstance(snapshot.get("source_summary"), dict) else {}
-    warnings = readiness.get("warnings") if isinstance(readiness.get("warnings"), list) else []
+    readiness = snapshot["readiness"] if isinstance(snapshot.get("readiness"), dict) else {}
+    source_summary = snapshot["source_summary"] if isinstance(snapshot.get("source_summary"), dict) else {}
+    warnings = readiness["warnings"] if isinstance(readiness.get("warnings"), list) else []
     weak_warning_count = sum(
         1 for warning in warnings if isinstance(warning, dict) and str(warning.get("severity") or "warning") != "info"
     )
@@ -1962,7 +1964,7 @@ def _validate_group_ids(db: WatchlistsDatabase, group_ids: list[int] | None) -> 
     return clean
 
 
-def _resolve_watchlist_log_path(*, user_id: int, log_path: str | None) -> Path | None:
+def _resolve_watchlist_log_path(*, user_id: int, log_path: str | None) -> FilePath | None:
     if not log_path:
         return None
     try:
@@ -1971,7 +1973,7 @@ def _resolve_watchlist_log_path(*, user_id: int, log_path: str | None) -> Path |
             base_resolved = base_dir.resolve(strict=False)
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
             base_resolved = base_dir
-        candidate = Path(log_path)
+        candidate = FilePath(log_path)
         if not candidate.is_absolute():
             candidate = base_resolved / candidate
         try:
@@ -2089,7 +2091,7 @@ def _output_has_delivery_issue(metadata: dict[str, Any]) -> bool:
 
 
 def _output_has_audio_issue(metadata: dict[str, Any]) -> bool:
-    audio = metadata.get("audio") if isinstance(metadata.get("audio"), dict) else {}
+    audio = metadata["audio"] if isinstance(metadata.get("audio"), dict) else {}
     requested = bool(
         metadata.get("audio_briefing_requested") is True
         or metadata.get("generate_audio") is True
@@ -3330,7 +3332,7 @@ async def list_starter_lists(
     )
     return StarterListsResponse(
         schema_version=catalog.schema_version,
-        packs=packs,  # type: ignore[arg-type]
+        packs=packs,  # type: ignore[arg-type]  # Pydantic validates the annotated starter pack dictionaries
         total=len(packs),
     )
 
@@ -5337,14 +5339,18 @@ async def _build_briefing_projection(
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
-    return WatchlistBriefingProjection.model_validate(
-        build_briefing_projection(
+    try:
+        projection = build_briefing_projection(
             occurrence=occurrence,
             watchlists_db=watchlists_db,
             collections_db=collections_db,
             audio=audio,
         )
-    )
+    except InvalidStoragePathError as exc:
+        raise HTTPException(status_code=400, detail="invalid_path") from exc
+    except StorageUnavailableError as exc:
+        raise HTTPException(status_code=500, detail="storage_unavailable") from exc
+    return WatchlistBriefingProjection.model_validate(projection)
 
 
 async def _owned_briefing_context(
@@ -6138,7 +6144,7 @@ def _nonempty_audio_status_value(value: Any) -> str | None:
 
 def _audio_no_task_projection_from_stats(stats: dict[str, Any]) -> dict[str, Any] | None:
     """Build a public audio status response for requested audio that never enqueued a task."""
-    audio = stats.get("audio") if isinstance(stats.get("audio"), dict) else {}
+    audio = stats["audio"] if isinstance(stats.get("audio"), dict) else {}
     requested = (
         stats.get("audio_briefing_requested") is True
         or stats.get("generate_audio") is True
@@ -6234,7 +6240,7 @@ async def get_run_audio(
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         stats = {}
 
-    audio_stats = stats.get("audio") if isinstance(stats.get("audio"), dict) else {}
+    audio_stats = stats["audio"] if isinstance(stats.get("audio"), dict) else {}
     task_id = (
         stats.get("audio_briefing_task_id")
         or stats.get("audio_task_id")
@@ -6991,21 +6997,16 @@ async def create_output(
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
-    included_item_id_set = set(included_item_ids)
-    all_run_items = []
+    excluded_items = []
+    excluded_total_count = 0
     if not combined and payload.include_excluded_items:
-        all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
-    excluded_candidates = [
-        item
-        for item in all_run_items
-        if int(getattr(item, "id", 0) or 0) not in included_item_id_set
-        and (payload.item_ids or str(getattr(item, "status", "")) != "ingested")
-    ]
-    excluded_total_count = len(excluded_candidates)
-    excluded_limit = max(0, REPORT_EXCLUDED_ITEMS_MAX)
-    excluded_items = excluded_candidates[:excluded_limit] if excluded_limit else []
-    excluded_items_truncated = excluded_total_count > len(excluded_items)
-    source_rows = _source_rows_for_report(db, [*items, *excluded_items])
+        excluded_items, excluded_total_count = db.report_exclusions(
+            run_id=payload.run_id,
+            included_ids=included_item_ids,
+            explicit=payload.item_ids is not None,
+            limit=REPORT_EXCLUDED_ITEMS_MAX,
+        )
+    source_rows = _source_rows_for_report(db, items)
     alerts_by_item: dict[int, list[Any]] = {}
     if watchlist_id is not None:
         alerts_by_item = db.list_content_alerts_for_items(
@@ -7018,14 +7019,14 @@ async def create_output(
         job=job,
         run=run,
         included_items=items,
-        excluded_items=excluded_items if payload.include_excluded_items else [],
+        excluded_items=excluded_items,
         sources=source_rows,
         alerts=alerts_by_item,
         preset=effective_report_preset,
         generated_at=_utcnow_iso(),
     )
-    report_snapshot["excluded_total_count"] = excluded_total_count if payload.include_excluded_items else 0
-    report_snapshot["excluded_items_truncated"] = bool(excluded_items_truncated and payload.include_excluded_items)
+    report_snapshot["excluded_total_count"] = excluded_total_count
+    report_snapshot["excluded_items_truncated"] = excluded_total_count > len(excluded_items)
     if not payload.allow_weak_evidence and report_snapshot.get("readiness", {}).get("state") == "warning":
         raise HTTPException(status_code=422, detail="report_readiness_warning")
     tts_generate_explicit = "generate_tts" in payload.model_fields_set
