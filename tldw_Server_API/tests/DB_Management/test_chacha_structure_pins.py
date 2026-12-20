@@ -158,9 +158,9 @@ def test_ladder_helper_reads_callee_names_and_keywords_by_ast() -> None:
     def ladder_fn(self, conn, current_version):
         self._get_schema_version_postgres(conn, lock=True)
         if current_version < 7:
-            postgres_schema._first(self.ctx, conn, flag=SOME_NAME)  # noqa: F821
+            postgres_schema._first(self.ctx, conn, flag=SOME_NAME)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
             self._second(conn)
-        helper(conn)  # noqa: F821
+        helper(conn)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
 
     calls = ladder.ladder_calls(ladder_fn)
     assert ladder.names(calls) == ["_get_schema_version_postgres", "_first", "_second", "helper"]  # nosec B101
@@ -175,11 +175,11 @@ def test_ladder_helper_expands_a_registry_loop_into_the_registry_names_in_key_or
     from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
 
     def ladder_fn(self, conn, current_version, target_version):
-        first(conn)  # noqa: F821
+        first(conn)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
         for source, step_name in postgres_steps.POSTGRES_STEPS.items():
             if current_version <= source < target_version:
                 getattr(postgres_steps, step_name)(self.ctx, conn)
-        last(conn)  # noqa: F821
+        last(conn)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
 
     registry = list(postgres_steps.POSTGRES_STEPS.values())
     assert ladder.names(ladder.ladder_calls(ladder_fn)) == ["first", *registry, "last"]  # nosec B101
@@ -466,11 +466,15 @@ def test_runtime_schema_version_is_public_with_a_default() -> None:
 def test_postgres_init_repairs_legacy_markers_in_order() -> None:
     """The three repairs of a legacy PostgreSQL marker run in this order (R34): the v86 dictionary bridge, then the
     v68 history projections check, then the v73/74 stamp back to 72. AST only, so it needs no database."""
+    from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
     from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(ladder.postgres_init_function())))
 
-    def _if_at(*needles: str) -> ast.If:
+    reconcile = schema_bootstrap._reconcile_legacy_history_version
+    repairs = ast.parse(textwrap.dedent(inspect.getsource(reconcile)))
+
+    def _if_at(tree: ast.Module, *needles: str) -> ast.If:
         found = [n for n in ast.walk(tree) if isinstance(n, ast.If) and all(s in ast.unparse(n.test) for s in needles)]
         assert len(found) == 1, (needles, len(found))  # nosec B101
         return found[0]
@@ -482,13 +486,20 @@ def test_postgres_init_repairs_legacy_markers_in_order() -> None:
             and (last_arg is None or (isinstance(c.args[-1], ast.Constant) and c.args[-1].value == last_arg))
         ]
 
-    bridge = _if_at("current_version == 86", "target_version >= 89")
-    history = _if_at("current_version == 68", "conversation_history_projections")
-    stamp = _if_at("current_version in (73, 74)", "assistant_defaults_explicit_none")
+    (repair_call,) = [
+        node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == reconcile.__name__
+    ]
+    assert ast.unparse(repair_call.targets[0]) == "current_version"
+    assert [ast.unparse(arg) for arg in repair_call.value.args] == ["ctx", "conn", "backend", "current_version"]
+    bridge = _if_at(tree, "current_version == 86", "target_version >= 89")
+    history = _if_at(repairs, "current_version == 68", "conversation_history_projections")
+    stamp = _if_at(repairs, "current_version in (73, 74)", "assistant_defaults_explicit_none")
     assert _calls(bridge, "_bridge_legacy_dictionary_v86_postgres")  # nosec B101
     assert _calls(history, "_set_schema_version_postgres", 67)  # nosec B101
     assert _calls(stamp, "_set_schema_version_postgres", 72)  # nosec B101
-    assert bridge.lineno < history.lineno < stamp.lineno  # nosec B101
+    assert bridge.lineno < repair_call.lineno
+    assert history.lineno < stamp.lineno
 
 
 def test_workspace_methods_live_on_the_store() -> None:

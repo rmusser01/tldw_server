@@ -136,18 +136,26 @@ async def test_legacy_schedules_coalesce_missed_intervals_and_pause_resets_due(d
     assert mail.send_email.await_count == 1
 
 
-def test_mounted_manual_send_uses_persisted_results_and_requires_platform_admin(delivery):
+@pytest.fixture
+def admin_app():
     from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
     from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 
-    _, mail = delivery
     app = FastAPI()
     app.include_router(admin_ops.router)
     app.dependency_overrides[admin_ops.get_auth_principal] = lambda: AuthPrincipal(
         kind="user", user_id=1, subject="user:1", roles=["admin"], is_admin=True,
     )
+    return app
+
+
+def test_mounted_manual_send_uses_persisted_results_and_requires_platform_admin(delivery, admin_app):
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    _, mail = delivery
     mail.send_email.return_value = False
-    with TestClient(app) as client:
+    with TestClient(admin_app) as client:
         created = client.post("/compliance/report-schedules", json={
             "frequency": "daily", "recipients": ["admin@example.test"],
         }).json()
@@ -158,7 +166,7 @@ def test_mounted_manual_send_uses_persisted_results_and_requires_platform_admin(
         mail.send_email.return_value = True
         assert client.post(path + "?retry_failed=true").json()["sent_count"] == 1
         assert client.post(path + "?retry_failed=true").status_code == 409
-        app.dependency_overrides[admin_ops.get_auth_principal] = lambda: AuthPrincipal(
+        admin_app.dependency_overrides[admin_ops.get_auth_principal] = lambda: AuthPrincipal(
             kind="user", user_id=2, subject="user:2", roles=["member"],
         )
         assert client.post(path).status_code == 403
@@ -241,3 +249,85 @@ async def test_incident_replay_and_retry_respect_smtp_handoff(smtp_handoffs):
 async def test_ordinary_email_call_retains_boolean_result(smtp_handoffs, recipient, accepted):
     mail, _ = smtp_handoffs
     assert await mail.send_email(to_email=recipient, subject="Fixture", html_body="<p>Test</p>") is accepted
+    entries, total = store.list_email_deliveries()
+    assert total == 1 and entries[0]["recipient"] == recipient
+
+
+def test_send_now_logs_each_smtp_handoff_once(admin_app, smtp_handoffs, delivery):
+    clock, _ = delivery
+    _, calls = smtp_handoffs
+    recipients = ["accepted@example.test", "refused@example.test", "uncertain@example.test"]
+    schedules = "/compliance/report-schedules"
+    with TestClient(admin_app) as client:
+        created = client.post(schedules, json={"frequency": "daily", "recipients": recipients}).json()
+        path = f"{schedules}/{created['id']}/send-now"
+        first = client.post(path).json()
+        assert first["sent_count"] == 1 and first["total_recipients"] == 3
+        assert first["errors"] == ["refused@example.test: failed", "uncertain@example.test: unconfirmed"]
+        last_success = clock[0].isoformat()
+        clock[0] += timedelta(hours=1)
+        retry = client.post(path + "?retry_failed=true").json()
+        assert retry["sent_count"] == 0 and retry["errors"] == ["refused@example.test: failed"]
+        assert client.get(schedules).json()["items"][0]["last_sent_at"] == last_success
+        log = client.get("/email/deliveries").json()
+        assert calls == recipients + [recipients[1]]
+        assert log["total"] == len(calls)
+        assert [(row["recipient"], row["status"], row["template"]) for row in reversed(log["items"])] == [
+            (recipient, status, "compliance_report")
+            for recipient, status in zip(calls, ["sent", "failed", "unconfirmed", "failed"], strict=True)
+        ]
+
+
+def test_service_unavailable_does_not_create_a_delivery_attempt(admin_app, delivery, monkeypatch):
+    def unavailable():
+        raise RuntimeError("Mail provider unavailable")
+
+    monkeypatch.setattr(email_service, "get_email_service", unavailable)
+    schedule = store.create_report_schedule(frequency="daily", recipients=["admin@example.test"])
+    with TestClient(admin_app) as client:
+        result = client.post(f"/compliance/report-schedules/{schedule['id']}/send-now").json()
+        assert client.get("/email/deliveries").json()["total"] == 0
+    assert result["sent_count"] == 0 and result["errors"] == ["admin@example.test: failed"]
+    assert store.list_report_schedules()[0]["last_sent_at"] is None
+
+
+def test_mock_mailbox_failure_records_one_failed_attempt(admin_app, delivery, monkeypatch, tmp_path):
+    monkeypatch.setenv("EMAIL_PROVIDER", "mock")
+    monkeypatch.setenv("EMAIL_MOCK_OUTPUT", "file")
+    monkeypatch.setenv("EMAIL_MOCK_FILE_PATH", str(tmp_path))
+    mail = email_service.EmailService()
+    mail.mock_file_path = tmp_path / "unavailable"
+    monkeypatch.setattr(email_service, "get_email_service", lambda: mail)
+    schedule = store.create_report_schedule(frequency="daily", recipients=["admin@example.test"])
+    with TestClient(admin_app) as client:
+        result = client.post(f"/compliance/report-schedules/{schedule['id']}/send-now").json()
+        log = client.get("/email/deliveries").json()
+    assert log["total"] == 1
+    entry = log["items"][0]
+    assert (entry["recipient"], entry["status"]) == ("admin@example.test", "failed")
+    assert entry["error"] and str(tmp_path) not in entry["error"]
+    assert result["sent_count"] == 0 and result["errors"] == ["admin@example.test: failed"]
+    assert store.list_report_schedules()[0]["last_sent_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_recipient_edit_during_scheduled_send_applies_to_next_interval(delivery):
+    clock, mail = delivery
+    first, removed, added = ("first@example.test", "removed@example.test", "added@example.test")
+    schedule = store.create_report_schedule(frequency="daily", recipients=[first, removed])
+
+    def edit_after_claim(**_kwargs):
+        store.update_report_schedule(schedule_id=schedule["id"], recipients=[first, added])
+        return True
+
+    mail.send_email.side_effect = edit_after_claim
+    clock[0] += timedelta(days=1)
+    await reports.dispatch_due_reports()
+    mail.send_email.side_effect = None
+    await reports.dispatch_due_reports()
+    assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == [first]
+    saved = store.list_report_schedules()[0]
+    assert saved["last_delivery"]["recipients"] == {first: "sent", removed: "skipped"}
+    clock[0] += timedelta(days=1)
+    await reports.dispatch_due_reports()
+    assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == [first, first, added]

@@ -242,7 +242,10 @@ class CalendarViewService:
             if _item_overlaps_window(item, window_start, window_end, warnings=warnings):
                 view_items.append(_view_item_from_row(item, local_tags=local_tags))
         links = self.calendar_service.db.list_links_for_items(row.id for row in readable_rows)
-        return [replace(item, links=links.get(item.calendar_item_id, [])) for item in view_items]
+        return [
+            replace(item, links=links.get(item.calendar_item_id, []) if item.calendar_item_id is not None else [])
+            for item in view_items
+        ]
 
     async def load_scheduled_task_projections(
         self,
@@ -498,7 +501,7 @@ def _item_datetime(
     warnings: list[str] | None = None,
 ) -> datetime:
     """Resolve an IANA zone only for naive timestamps; custom provider offsets stand alone."""
-    parsed = date_parser.isoparse(value)
+    parsed: datetime = date_parser.isoparse(value)
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=_item_zoneinfo(item, warnings=warnings))
 
 

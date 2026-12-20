@@ -10,8 +10,11 @@ import json
 import os
 import sqlite3
 import threading
+import time
+import uuid
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -24,7 +27,21 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 19
+_SCHEMA_VERSION = 20
+_WEBHOOK_WINDOW_SECONDS = 60
+_WEBHOOK_RECEIPT_SECONDS = 300
+
+
+@dataclass(frozen=True)
+class WebhookAdmission:
+    """A delivery decision or a fenced right to submit one Scheduler task."""
+
+    status: str
+    handoff_key: str | None = None
+    claim_id: str | None = None
+    task_id: str | None = None
+
+
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS sessions (
@@ -177,6 +194,19 @@ CREATE TABLE IF NOT EXISTS webhook_triggers (
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_triggers_owner
     ON webhook_triggers(owner_user_id);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    trigger_id TEXT NOT NULL REFERENCES webhook_triggers(id) ON DELETE CASCADE,
+    delivery_hash TEXT NOT NULL,
+    handoff_key TEXT NOT NULL UNIQUE,
+    claim_id TEXT,
+    admitted_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    task_id TEXT,
+    PRIMARY KEY (trigger_id, delivery_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_expiry ON webhook_deliveries(expires_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_window ON webhook_deliveries(trigger_id, admitted_at);
 
 CREATE TABLE IF NOT EXISTS config_templates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2061,7 +2091,9 @@ class ACPSessionsDB:
                 "INSERT INTO admin_agent_configs (settings, created_at) VALUES (?, ?)",
                 (json.dumps(settings), created_at),
             )
-            return int(cursor.lastrowid)
+            if cursor.lastrowid is None:
+                raise sqlite3.DatabaseError("Insert did not return a row ID")
+            return cursor.lastrowid
 
     def get_admin_agent_config(self, config_id: int) -> dict[str, Any] | None:
         """Fetch one editor configuration with its original settings."""
@@ -2299,6 +2331,69 @@ class ACPSessionsDB:
     # ------------------------------------------------------------------
     # Webhook trigger CRUD
     # ------------------------------------------------------------------
+
+    def claim_webhook_delivery(
+        self,
+        trigger_id: str,
+        delivery_hash: str,
+        *,
+        max_per_minute: int,
+        now: float | None = None,
+    ) -> WebhookAdmission:
+        """Serialize duplicate checks and admission without holding a lock across submission."""
+        with self._transaction() as conn:
+            # Write first to serialize readers on other connections, even if nothing expired.
+            current = time.time() if now is None else now
+            conn.execute("DELETE FROM webhook_deliveries WHERE expires_at <= ?", (current,))
+            cutoff = current - _WEBHOOK_WINDOW_SECONDS
+            row = conn.execute(
+                "SELECT * FROM webhook_deliveries WHERE trigger_id = ? AND delivery_hash = ?",
+                (trigger_id, delivery_hash),
+            ).fetchone()
+            if row and row["task_id"] is not None:
+                return WebhookAdmission("accepted", task_id=row["task_id"])
+            if row and row["admitted_at"] > cutoff:
+                if row["claim_id"] is not None:
+                    return WebhookAdmission("pending")
+                # A known failure retries in the same rate slot, even at a limit of one.
+            else:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM webhook_deliveries WHERE trigger_id = ? AND admitted_at > ?",
+                    (trigger_id, cutoff),
+                ).fetchone()[0]
+                if count >= max_per_minute:
+                    return WebhookAdmission("limited")
+
+            handoff_key = row["handoff_key"] if row else f"acp-webhook:{uuid.uuid4().hex}"
+            claim_id = uuid.uuid4().hex
+            conn.execute(
+                """
+                INSERT INTO webhook_deliveries
+                    (trigger_id, delivery_hash, handoff_key, claim_id, admitted_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trigger_id, delivery_hash) DO UPDATE SET
+                    claim_id = excluded.claim_id,
+                    admitted_at = excluded.admitted_at,
+                    expires_at = excluded.expires_at
+                """,
+                (trigger_id, delivery_hash, handoff_key, claim_id, current, current + _WEBHOOK_RECEIPT_SECONDS),
+            )
+            return WebhookAdmission("claimed", handoff_key=handoff_key, claim_id=claim_id)
+
+    def finish_webhook_delivery(
+        self, claim: WebhookAdmission, *, task_id: str | None, now: float | None = None,
+    ) -> bool:
+        """Record acceptance or release a failed claim, retaining its retry key."""
+        current = time.time() if now is None else now
+        with self._transaction() as conn:
+            updated = conn.execute(
+                """
+                UPDATE webhook_deliveries SET task_id = ?, claim_id = NULL, expires_at = ?
+                WHERE handoff_key = ? AND claim_id = ?
+                """,
+                (task_id, current + _WEBHOOK_RECEIPT_SECONDS, claim.handoff_key, claim.claim_id),
+            )
+            return updated.rowcount == 1
 
     def create_webhook_trigger(
         self,

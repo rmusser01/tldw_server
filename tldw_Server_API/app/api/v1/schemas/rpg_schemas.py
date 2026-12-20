@@ -247,7 +247,7 @@ class RPGCampaignUpdateRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
     @model_validator(mode="after")
-    def _require_mutable_field(self) -> "RPGCampaignUpdateRequest":
+    def _require_mutable_field(self) -> RPGCampaignUpdateRequest:
         if self.title is None and self.description is None and self.status is None:
             raise ValueError("no_mutable_fields")
         return self
@@ -263,7 +263,7 @@ class RPGSessionUpdateRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
     @model_validator(mode="after")
-    def _require_mutable_field(self) -> "RPGSessionUpdateRequest":
+    def _require_mutable_field(self) -> RPGSessionUpdateRequest:
         if self.title is None and self.status is None:
             raise ValueError("no_mutable_fields")
         return self

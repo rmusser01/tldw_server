@@ -305,7 +305,7 @@ def test_production_builder_signatures_expose_only_approved_fields() -> None:
 def test_user_builders_reject_invalid_stable_ids(user_id: object) -> None:
     with pytest.raises(ValueError, match="user ID"):
         build_user_created_data(
-            user_id=user_id,  # type: ignore[arg-type]
+            user_id=user_id,  # type: ignore[arg-type]  # Exercise stable ID validation with invalid types and ranges.
             is_active=True,
             resource_version=PROFILE_VERSION,
             created_at=CREATED_AT,
@@ -342,7 +342,7 @@ def test_incident_builders_reject_invalid_lifecycle_fields(
 
     error_field = "incident ID" if field == "incident_id" else field.replace("_", " ")
     with pytest.raises(ValueError, match=error_field):
-        build_incident_updated_data(**kwargs)  # type: ignore[arg-type]
+        build_incident_updated_data(**kwargs)  # type: ignore[arg-type]  # Supply a malformed incident field through the kwargs table.
 
 
 @pytest.mark.unit
@@ -414,7 +414,7 @@ def test_incident_notify_narrative_is_verbatim_and_bounded() -> None:
 def test_event_snapshot_and_body_are_deterministic_utf8_bytes() -> None:
     source = {"unicode": "caf\u00e9", "nested": {"b": 2, "a": [1]}}
     snapshot = snapshot_json_object(source)
-    source["nested"]["a"].append(2)  # type: ignore[index,union-attr]
+    source["nested"]["a"].append(2)  # type: ignore[index,union-attr]  # Mutate the known nested list to verify that the snapshot owns its copy.
 
     body = canonical_event_body(
         event_id=EVENT_ID,
@@ -445,7 +445,7 @@ def test_event_snapshot_and_body_are_deterministic_utf8_bytes() -> None:
 )
 def test_event_snapshot_rejects_non_json_data(data: dict[object, object]) -> None:
     with pytest.raises(ValueError, match="event data"):
-        snapshot_json_object(data)  # type: ignore[arg-type]
+        snapshot_json_object(data)  # type: ignore[arg-type]  # The rejection cases deliberately contain non-JSON values or keys.
 
 
 @pytest.mark.unit
