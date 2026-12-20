@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query"
 import { Button } from "@/components/Common/Button"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
-import type { RpgPage } from "@/services/tldw/rpg"
+import { rpg, type RpgPage } from "@/services/tldw/rpg"
 import { newUuid } from "@/utils/uuid"
 
 export const field =
@@ -33,12 +33,25 @@ export function useRpgRead<T>(
       ? (query) => (query.state.status === "success" ? "static" : 0)
       : undefined,
     queryFn: ({ signal }) => read(signal),
+    // A second observer (the briefing) must not retry a failed journal read.
+    // Explicit retry and workspace refresh remain available.
+    retryOnMount: key[0] !== "events",
     retry: false,
     gcTime: 0,
     refetchInterval,
     placeholderData: keepPrevious ? (previous) => previous : undefined,
     enabled
   })
+}
+
+/** Journal and briefing share the immutable 20-event page ending at this cursor. */
+export function useEventWindow(sessionId: number, end: number, enabled = true) {
+  const after = Math.max(0, end - 20)
+  return useRpgRead(
+    ["events", sessionId, end],
+    (signal) => rpg.events(sessionId, after, end - after, signal),
+    enabled && end > 0
+  )
 }
 
 export function useRpgList<T>(

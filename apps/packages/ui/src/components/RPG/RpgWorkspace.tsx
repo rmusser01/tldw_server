@@ -1,4 +1,5 @@
 import { actionChoices } from "./gm-turn"
+import { AdventureBriefing } from "./AdventureBriefing"
 import { CampaignJournal } from "./CampaignJournal"
 import { SoloDashboard } from "./SoloDashboard"
 import { QuickPlay } from "./QuickPlay"
@@ -484,6 +485,9 @@ function OwnerTable({
         title={title}
         caption={hosting ? "DM screen" : "Solo adventure"}
       />
+      {!hosting && state && (
+        <AdventureBriefing session={session} state={state} stale={stale} />
+      )}
       {!hosting && state && !stale && (
         <SoloDashboard state={state} readOnly={readOnly} />
       )}

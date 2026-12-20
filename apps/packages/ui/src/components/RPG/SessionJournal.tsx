@@ -12,6 +12,7 @@ import {
   heading,
   panel,
   useRpgList,
+  useEventWindow,
   useRpgRead,
   useRpgRefresh,
   useRpgWrite
@@ -386,9 +387,7 @@ function NoteForm({
 function JournalEntries({ session }: { session: RpgSession }) {
   const [end, setEnd] = useState(session.last_event_sequence)
   const after = Math.max(0, end - 20)
-  const entries = useRpgRead(["events", session.id, end], (signal) =>
-    rpg.events(session.id, after, end - after, signal)
-  )
+  const entries = useEventWindow(session.id, end)
   return (
     <>
       <ReadStatus query={entries} label="journal entries" />
