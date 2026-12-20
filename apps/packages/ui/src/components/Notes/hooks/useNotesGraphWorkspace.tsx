@@ -13,6 +13,7 @@ import {
   type QueryKey,
   isCancelledError,
   useInfiniteQuery,
+  useIsFetching,
   useQueryClient
 } from "@tanstack/react-query"
 import * as React from "react"
@@ -608,6 +609,13 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
   const expansionInFlight = React.useRef(
     new Map<string, Promise<NotesGraphResponse | null>>()
   )
+  // Expansion uses fetchQuery, so the infinite query's next-page flag stays false.
+  const isExpanding = useIsFetching({
+    queryKey: [...queryKey, "cursor-page", graph?.cursor],
+    exact: true
+  }) > 0
+  const [failedPage, setFailedPage] = React.useState<string | null>(null)
+  const pageIdentity = JSON.stringify([queryIdentity, graph?.cursor, graphQuery.dataUpdatedAt])
   const expand = React.useCallback((): Promise<NotesGraphResponse | null> => {
     const pending = expansionInFlight.current.get(queryIdentity)
     if (pending) return pending
@@ -620,6 +628,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       return Promise.resolve(graph)
 
     const requestCursor = graph.cursor
+    setFailedPage(null)
     const expansionPageKey = [
       ...queryKey,
       "cursor-page",
@@ -655,7 +664,8 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       })
       .catch((error) => {
         if (isPermissionError(error) || isCancelledError(error)) return null
-        throw error
+        if (activeAuthorityRef.current === authorityScope) setFailedPage(pageIdentity)
+        return null
       })
     expansionInFlight.current.set(queryIdentity, expansion)
     const clear = () => {
@@ -667,10 +677,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     void expansion.then(clear, clear)
     return expansion
   }, [
+    authorityScope,
     enabled,
     fetchPage,
     graph,
     graphQuery,
+    pageIdentity,
     queryClient,
     queryIdentity,
     queryKey
@@ -917,8 +929,11 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     },
     semanticIndex,
     allNotes,
+    isExpanding,
+    expansionFailed: enabled && failedPage === pageIdentity,
     canExpand: Boolean(
       enabled &&
+        !isExpanding &&
         !graphQuery.isFetchingNextPage &&
         graph?.has_more &&
         graph.cursor

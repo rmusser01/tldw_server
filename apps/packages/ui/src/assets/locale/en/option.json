@@ -1775,6 +1775,8 @@
     "graphOpenInEditor": "Open in editor",
     "graphFocusCurrent": "Focus current note",
     "graphExpand": "Expand graph",
+    "graphExpanding": "Loading more graph items…",
+    "graphExpandFailed": "Could not load more graph items. Select Expand graph to try again.",
     "graphRefresh": "Refresh graph",
     "graphPermissionUnavailable": "Notes graph is unavailable for this account. Ask an administrator for access.",
     "graphZoomIn": "Zoom in",

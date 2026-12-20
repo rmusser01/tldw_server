@@ -248,6 +248,18 @@ describe("NotesGraphWorkspace list picks and filters (NL-11)", () => {
     expect(screen.queryByText("Alpha body")).not.toBeInTheDocument()
   })
 
+  it("announces a failed expansion and offers retry without hiding the canvas", () => {
+    const expand = vi.fn()
+    mockUseNotesGraphWorkspace.mockReturnValue(workspaceState({
+      expansionFailed: true, canExpand: true, expand
+    }))
+    renderWorkspace()
+    expect(screen.getByText(/Could not load more graph items/)).toHaveAttribute("role", "status")
+    expect(screen.getByTestId("notes-graph-canvas")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Expand graph" }))
+    expect(expand).toHaveBeenCalledOnce()
+  })
+
   it("filters the graph by tag", async () => {
     const state = workspaceState()
     mockUseNotesGraphWorkspace.mockReturnValue(state)
