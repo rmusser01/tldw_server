@@ -20,7 +20,8 @@ Clients that captured an account for a request can send `X-TLDW-Expected-User-ID
 ## Limits
 
 - A pack may contain up to 300 item records.
-- A slot may request up to 6 variants.
+- A slot may request up to 6 variants. Each slot creation, variant edit or starter matrix must keep the pack within 300 planned outputs. Lazy slots with zero variants use no capacity. Concurrent edits compete for the remaining capacity. The server rejects an excess request with HTTP 400 and `vn_asset_pack_item_limit_exceeded` without applying any part of it.
+- Pack lists and details report `planned_output_count` as the sum of visible slot variants. Staged import slots reserve capacity while remaining hidden until publication. Untrusted imports follow the same planning limit. If a job exceeds it, the import fails with `import_failed` and the message `vn_asset_pack_item_limit_exceeded`. A trusted restore can preserve a larger historical plan. The separate generation limit still applies.
 - V1 supports one `primary_character_id` per pack.
 - Generated variants start as `draft` and must be approved before they appear in the runtime manifest.
 

@@ -56,6 +56,19 @@ Content-Type: application/json
 - `GET /regression/check`
 - `POST /regression/check`
 
+## Implicit feedback
+
+When enabled, `POST /feedback/implicit` returns `{"ok": true}` after the per-user
+personalization update is saved. When disabled, the response also includes
+`"disabled": true` and no event is saved. Optional analytics runs independently.
+
+HTTP 503 means the event could not be saved. Wait for the `Retry-After`
+interval before retrying. Persistent failures can indicate an unreadable or
+malformed `rag_personalization.json`. The service leaves damaged history in
+place so an operator can restore it from a backup. Each user keeps the most
+recent 200 events with up to 50 chunk IDs and 50 impression IDs per event.
+Aggregate counts and document preferences outlive that window.
+
 ## Core Request Options
 
 `POST /search` accepts `UnifiedRAGRequest`.
@@ -112,6 +125,18 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
     "top_k": 10
   }'
 ```
+
+### Saved conversation citations
+
+`GET /api/v1/chat/conversations/{conversation_id}/citations` returns the saved
+bibliography for the entire active conversation. The response includes
+`conversation_id`, `citations` and `total_count`. Each document keeps its
+first recorded fields, `first_cited_at` and the ordered list of distinct
+`message_ids` that cited it. Deleted messages are excluded.
+
+An empty bibliography has a count of zero. A missing or deleted conversation
+returns HTTP 404. A failed citation read returns HTTP 500 so clients can retry
+without replacing a previously saved bibliography with an empty one.
 
 ### Evidence and OCR confidence
 

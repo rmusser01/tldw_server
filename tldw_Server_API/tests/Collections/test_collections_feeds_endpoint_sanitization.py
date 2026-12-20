@@ -227,13 +227,19 @@ def test_sync_job_schedule_sanitizes_scheduler_update_failure_log(monkeypatch, c
     assert collections_debug_messages == [("Collections feeds schedule update failed", False)]
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    captured = MagicMock()
+    monkeypatch.setattr(collections_feeds, "logger", captured)
+    return captured
+
+
 async def test_create_feed_subscription_source_failure_log_is_sanitized(monkeypatch):
     class _FailingCreateSourceDb(_CreatingFeedDb):
         def create_collection_feed_source(self, **_kwargs):
             raise RuntimeError("collections source backend exploded at /private/feeds-source.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await collections_feeds.create_feed_subscription(
@@ -272,9 +278,8 @@ async def test_create_feed_subscription_job_failure_log_is_sanitized(monkeypatch
         def delete_source(self, source_id: int) -> None:
             self.deleted_sources.append(source_id)
 
-    fake_logger = MagicMock()
     fake_db = _FailingCreateJobDb()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await collections_feeds.create_feed_subscription(
@@ -303,8 +308,7 @@ async def test_update_feed_subscription_source_failure_log_is_sanitized(monkeypa
             assert feed_id == 7
             raise RuntimeError("collections update backend exploded at /private/feeds-update.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
 
     with pytest.raises(HTTPException) as exc_info:
         await collections_feeds.update_feed_subscription(
@@ -336,8 +340,7 @@ async def test_update_feed_subscription_tags_failure_log_is_sanitized(monkeypatc
             assert feed_id == 7
             raise RuntimeError("collections tags backend exploded at /private/feeds-tags.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_kwargs: None)
 
     response = await collections_feeds.update_feed_subscription(
@@ -376,8 +379,7 @@ async def test_update_feed_subscription_job_failure_log_is_sanitized(monkeypatch
             assert job_patch["schedule_expr"] == "*/15 * * * *"
             raise RuntimeError("collections job update backend exploded at /private/feeds-job-update.db")
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(collections_feeds, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Personalization.record_watchlist_source_updated", lambda **_kwargs: None)
 
     with pytest.raises(HTTPException) as exc:

@@ -68,7 +68,8 @@ class PromptTemplate:
 
 
 def _call_openai_adapter(request: dict[str, Any]) -> dict[str, Any]:
-    return call_prompt_studio_llm("openai", request)
+    response: dict[str, Any] = call_prompt_studio_llm("openai", request)
+    return response
 
 ########################################################################################################################
 # Generation Templates

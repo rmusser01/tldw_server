@@ -37,11 +37,12 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiofiles
 from loguru import logger
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.AuthNZ.exceptions import StorageError as AuthNZStorageError
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
     FILE_CATEGORY_EXPORT,
@@ -61,7 +62,9 @@ from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import sanitize_filename
-from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
 MAX_GENERATED_FILE_SIZE_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 

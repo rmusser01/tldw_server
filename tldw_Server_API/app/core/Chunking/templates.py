@@ -153,7 +153,7 @@ class TemplateProcessor:
         final_options = {**template.default_options, **options}
 
         # Initialize data that flows through pipeline
-        data = {"text": text, "chunks": [], "metadata": {}}
+        data: dict[str, Any] = {"text": text, "chunks": [], "metadata": {}}
 
         # Process each stage
         for stage in template.stages:
@@ -527,7 +527,7 @@ class TemplateProcessor:
         """Keep the input index for each unchanged chunk and omit it for a merged group."""
         min_size = options.get("min_size", 100)
         separator = options.get("separator", "\n\n")
-        merged = []
+        merged: list[tuple[str, int | None]] = []
         current = ""
         origin = None
         for index, text in enumerate(chunks):

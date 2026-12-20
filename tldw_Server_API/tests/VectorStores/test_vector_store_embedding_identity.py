@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
@@ -43,7 +44,7 @@ def api(monkeypatch, tmp_path):
         get_collection_stats=AsyncMock(return_value=stats), upsert_vectors=AsyncMock(),
         search=AsyncMock(return_value=[]), delete_collection=AsyncMock(),
     )
-    monkeypatch.setattr(routes, "_adapter_for_user", lambda *_: adapter)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", AsyncMock(return_value=adapter))
     calls = []
 
     async def embed(texts, provider, model, **kwargs):

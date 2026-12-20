@@ -221,14 +221,8 @@ async def test_cancelling_detail_read_releases_lease(
 
 
 async def test_frozen_clock_snapshots_keep_independent_records_and_exports(
-    pool: DatabasePool, monkeypatch: pytest.MonkeyPatch
+    pool: DatabasePool, frozen_snapshot_clock
 ) -> None:
-    class Frozen(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2026, 1, 1, 0, 0, tzinfo=tz or timezone.utc)
-
-    monkeypatch.setattr(privileges, "datetime", Frozen)
     store = snapshots.PrivilegeSnapshotStore(pool)
     service = SimpleNamespace(
         catalog=SimpleNamespace(version="test"),
