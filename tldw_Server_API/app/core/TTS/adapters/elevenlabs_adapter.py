@@ -25,7 +25,7 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.http_client import afetch, astream_bytes
 
 # Was httpx-only; the shared copy also recognises requests.HTTPError.
-from tldw_Server_API.app.core.Utils.http_status_extraction import is_http_status_error as _is_http_status_error  # noqa: F401
+from tldw_Server_API.app.core.Utils.http_status_extraction import is_http_status_error as _is_http_status_error
 
 from ..tts_exceptions import (
     TTSAuthenticationError,
