@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from typing import Annotated, Any
@@ -38,6 +39,8 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     PaperCard,
     PaperSummary,
     RadarBriefing,
+    RadarExplorationRequest,
+    RadarExplorationResult,
     RadarHandoff,
     RadarHandoffResult,
     RadarObservation,
@@ -55,6 +58,7 @@ from tldw_Server_API.app.core.DB_Management.research_radar_briefings import Brie
 from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
 from tldw_Server_API.app.core.DB_Management.research_radar_handoff import HandoffStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.Research.discovery import exploration
 from tldw_Server_API.app.core.Watchlists import academic_cards, academic_handoff, academic_monitor
 from tldw_Server_API.app.services import research_radar_monitors
 
@@ -110,7 +114,7 @@ def list_monitors(
         rows = RadarStore(db).list_monitors(limit + 1, offset)
     return {
         "items": rows[:limit],
-        "settings": academic_cards.settings(),
+        "settings": {**academic_cards.settings(), "exploration_enabled": exploration.enabled()},
         "pagination": build_offset_pagination_meta(
             limit=limit,
             offset=offset,
@@ -225,11 +229,57 @@ def latest_briefing(monitor_id: ResourceID, db: OwnerDB) -> dict[str, Any] | Non
         return BriefingStore(db).latest(monitor_id)
 
 
-@router.get("/matches/{match_id}/observations/{observation_id}", response_model=RadarObservation, dependencies=_read)
+@router.get(
+    "/matches/{match_id}/observations/{observation_id}",
+    response_model=RadarObservation,
+    dependencies=[Depends(require_expected_user), *_read],
+)
 def get_observation(match_id: ResourceID, observation_id: ResourceID, db: OwnerDB) -> dict[str, Any]:
     """Resolve the authorized evidence link even after the current card changes."""
     with radar_errors():
         return HandoffStore(db).observation(match_id, observation_id)
+
+
+@router.post(
+    "/matches/{match_id}/observations/{observation_id}/explore",
+    response_model=RadarExplorationResult,
+    dependencies=[
+        Depends(require_expected_user),
+        *_read,
+        Depends(check_rate_limit),
+        Depends(rbac_rate_limit("research.discovery.search")),
+    ],
+)
+async def explore_paper(
+    match_id: ResourceID,
+    observation_id: ResourceID,
+    payload: RadarExplorationRequest,
+    db: OwnerDB,
+    response: Response,
+) -> dict[str, Any]:
+    """Explore one retained observation without mutating the monitor or its evidence."""
+
+    async def resolve() -> dict[str, Any]:
+        """Check current access without holding a transaction across network I/O."""
+        if not exploration.enabled():
+            raise HTTPException(404, "radar_exploration_disabled")
+        with radar_errors():
+            return await asyncio.to_thread(
+                HandoffStore(db).observation, match_id, observation_id, require_identity=True
+            )
+
+    async def revalidate() -> dict[str, str]:
+        """Use newer aliases only for local filtering, never to change the seed."""
+        current = await resolve()
+        return await asyncio.to_thread(RadarStore(db).work_aliases, current["work_id"])
+
+    evidence = await resolve()
+    try:
+        data = await exploration.explore(evidence["record"]["aliases"], revalidate=revalidate, **payload.model_dump())
+    except exploration.FirecrawlError as exc:
+        raise HTTPException(exc.status_code, "radar_exploration_unavailable") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"match_id": match_id, "observation_id": observation_id, "mode": payload.mode, **data}
 
 
 _storage_limit = require_within_limit(LimitCategory.STORAGE_MB, 1)

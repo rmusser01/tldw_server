@@ -287,6 +287,11 @@ class RadarStore(RadarCatalog):
             self._sql(conn, "DELETE FROM scrape_jobs WHERE user_id=? AND id=? AND active=0", row["job_id"])
             return {"id": mid, "purged": True}
 
+    def work_aliases(self, work_id: str) -> dict[str, str]:
+        """Return the current owner's registered identifiers for local self-link suppression."""
+        rows = self._sql(None, "SELECT kind,value FROM radar_aliases WHERE owner_id=? AND work_id=?", work_id).rows
+        return {row["kind"]: row["value"] for row in rows}
+
     def _work(self, conn: Any, aliases: dict[str, str], title: str) -> str:
         """Bind exact compatible identifiers. Quarantine contradictory strong identifiers."""
         targets: set[str] = set()

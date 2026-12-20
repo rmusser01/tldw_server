@@ -168,3 +168,9 @@ ADR-003 (Jobs vs Scheduler), ADR-007 (research workspace canonical first slice),
 
 - [jobs-background.md](./jobs-background.md) — the substrate
 - [rag.md](./rag.md) — the deep-search pipeline phases call
+
+### Paper exploration (Phase 5A)
+
+A separate [Discovery operation](../../tldw_Server_API/app/core/Research/discovery/exploration.py) resolves the selected observation's arXiv ID, DOI, PMID or PMCID, in that order. It calls the [Firecrawl related-papers endpoint](https://docs.firecrawl.dev/api-reference/endpoint/research-related-papers) through the checked HTTP client once, with redirects disabled, a ten-second deadline and a 1 MiB response cap. It never participates in provider fan-out or scheduled collection.
+
+The Watchlists route checks the account assertion and resolves the owner, Watchlist membership, registered work and retained observation before egress. It rechecks availability and the same evidence after the call. The response preserves provider rank across merged identifier groups and excludes the seed. There is no graph persistence, import, model call or automatic expansion. See [operator controls](../Runbooks/research_radar.md#optional-paper-exploration) and [request fields](../API-related/Watchlists_API.md#explore-a-paper).

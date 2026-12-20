@@ -75,6 +75,7 @@ class RadarSettings(BaseModel):
     provider: str
     model: str
     cards_per_day: int
+    exploration_enabled: bool = False
 
 
 class RadarDelivery(RadarInput):
@@ -333,3 +334,37 @@ class RadarObservation(BaseModel):
     id: RadarDigest
     discovered_at: str
     record: dict[str, Any]
+
+
+ExplorationMode = Literal["similar", "citers", "references"]
+
+
+class RadarExplorationRequest(RadarInput):
+    """Supply a ranking intent without choosing a provider, seed or URL."""
+
+    mode: ExplorationMode
+    intent: str = Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")
+    limit: int = Field(default=10, ge=1, le=20)
+
+
+class RadarRelatedPaper(BaseModel):
+    """An ephemeral publication lead with a resolver link."""
+
+    paper_id: str
+    title: str
+    primary_id: str
+    url: str
+    score: float | None
+
+
+class RadarExplorationResult(RadarSelection):
+    """Keep the observation, direction and provider visible on every result."""
+
+    provider: Literal["firecrawl"] = "firecrawl"
+    seed_id: str | None
+    mode: ExplorationMode
+    status: Literal["ok", "unsupported_seed", "not_indexed"]
+    items: list[RadarRelatedPaper]
+    pool_size: int
+    unlinked_count: int
+    truncated: bool

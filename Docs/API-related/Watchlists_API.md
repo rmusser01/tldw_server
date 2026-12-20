@@ -169,6 +169,22 @@ A 200 response contains `outcomes` in selection order. Inspect each result, incl
 
 With downloads off, only readable personal Media is eligible. With downloads on, absent papers are checked again at the provider. `GET /matches/{match_id}/observations/{observation_id}` returns the exact retained `record`, `id`, `work_id` and `discovered_at`, including versions outside the live detail window. A missing, purged or foreign pair returns 404 on a direct read and an individual unavailable outcome in a batch.
 
+Selections of the same work and observation from several Watchlists share one import. Each selection retains its own provenance. If a batch includes a different observation of that work, retry the `version_conflict` selection separately. The evidence GET also honors `X-TLDW-Expected-User-ID`.
+
+### Explore a paper
+
+When `GET /monitors` reports `settings.exploration_enabled`, a reader can submit one request to `POST /matches/{match_id}/observations/{observation_id}/explore`. Send the expected account header and the two IDs of the displayed card, including for older briefings. Requires Watchlists read scope and the discovery search rate limit.
+
+```json
+{"mode": "citers", "intent": "Which papers measured maize yield under drought?", "limit": 10}
+```
+
+Use `similar` for related work, `citers` for papers that cite the seed and `references` for papers the seed cites. Intent requires 1–256 characters. The optional limit defaults to 10 and accepts integers from 1 to 20. The server chooses a supported ID from retained evidence. No caller-supplied seed, URL or account is accepted in the body.
+
+A successful response includes the original IDs, `provider`, `mode`, `seed_id`, `status`, `items`, `pool_size`, `unlinked_count` and `truncated`. Each item has a provider `paper_id`, `primary_id`, title, resolver URL and nullable ranking score. `ok` can have zero results. `truncated` warns of incomplete coverage, including discarded malformed rows. `unlinked_count` counts omitted papers without a supported identifier. `unsupported_seed` incurs no lookup. `not_indexed` means the provider could not find the seed.
+
+Disabled capability or inaccessible evidence returns 404. Account mismatch returns 412, invalid input 422 and rate limiting 429. Gateway failure, policy or service unavailability, and timeout return 502, 503 and 504 respectively. Each retry is a new explicit lookup.
+
 ## Content alert rules
 
 Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.

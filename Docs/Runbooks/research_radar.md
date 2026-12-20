@@ -18,6 +18,14 @@
 - Model use is opt-in. Set both `RESEARCH_RADAR_CARD_PROVIDER` and `RESEARCH_RADAR_CARD_MODEL` to approved public gateway labels. Confirm any changed target. Only the permitted abstract and evidence version go to extraction. `RESEARCH_RADAR_CARDS_PER_DAY` defaults to 20 attempts per owner per UTC day, capped at 100. Zero disables new spending. The monitor ceiling applies as well. Retries consume budget. Leave models unconfigured to collect metadata alone.
 - From Briefing or Updates, inspect the highlighted passage, select up to 20 papers and explicitly choose an active, private Research Workspace. Reuse existing personal Media first. Only confirm downloads if the provider may receive identifiers and eligible PDF hosts may receive requests. No automatic synthesis runs. The chooser requires an explicit destination on each handoff. A monitor has no saved default Workspace.
 
+## Optional paper exploration
+
+Leave `RESEARCH_RADAR_FIRECRAWL_ENABLED` off until external queries and provider costs are approved. To pilot, supply `FIRECRAWL_API_KEY` through server secrets, enable `RESEARCH_RADAR_FIRECRAWL_ENABLED=1` on Radar API instances and restart them. If the environment key is absent, the default Firecrawl search configuration can supply `search_engines.firecrawl_api_key`. A custom search host prevents that fallback. Allow checked HTTPS requests to `api.firecrawl.dev` and keep proxy logs free of query strings and credentials.
+
+Verify `GET /api/v1/watchlists/academic/monitors` reports `settings.exploration_enabled`. From Updates and a frozen Briefing, select **Explore papers**, enter a non-sensitive question, choose the direction and submit. Only the publication ID, intent, direction and count accompany provider authentication. Closing before submitting sends nothing. Closing after submitting cannot undo a provider charge. Check the paper itself before relying on a suggestion.
+
+Use A8 for acceptance. Compare useful leads and provider cost per direction with aggregate counts. Keep the Phase 4 gates in place. To roll back only exploration, disable its flag on all API instances, restart and refresh clients. Confirm that the action disappears and direct exploration returns 404 while the original evidence still opens. No worker or database change is needed.
+
 ## Diagnose and recover
 
 | Symptom | Check and action |
@@ -36,6 +44,7 @@ Use temporary databases and synthetic upstreams. Activate the repository virtual
 
 ```sh
 python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_*.py \
+  tldw_Server_API/tests/Research/test_radar_*.py \
   tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_handoff.py \
   tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
 python -m tldw_Server_API.tests.Watchlists.radar_rehearsal

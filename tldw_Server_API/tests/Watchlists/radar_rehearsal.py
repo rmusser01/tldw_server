@@ -164,6 +164,7 @@ def main() -> None:
         )
         from tldw_Server_API.app.api.v1.API_Deps import auth_deps
         from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+        from tldw_Server_API.app.core.Third_Party import firecrawl_research
         from tldw_Server_API.app.core.Watchlists import academic_handoff
 
         with (
@@ -171,6 +172,26 @@ def main() -> None:
             patch.object(academic_handoff, "workspace_private", AsyncMock(return_value=True)),
             patch.object(academic_handoff, "_media_allowed", return_value=True),
             patch.object(ResearchDiscoveryService, "refresh_paper", AsyncMock(return_value=None)),
+            patch.object(firecrawl_research, "enabled", return_value=True),
+            patch.object(
+                firecrawl_research,
+                "related_papers",
+                AsyncMock(
+                    return_value={
+                        "success": True,
+                        "poolSize": 1,
+                        "truncated": False,
+                        "results": [
+                            {
+                                "paperId": "200",
+                                "primaryId": "doi:10.1234/neighbor",
+                                "title": "Companion study",
+                                "score": 0.88,
+                            }
+                        ],
+                    }
+                ),
+            ),
         ):
             uvicorn.run(build_app(Path(tmp), single), host="127.0.0.1", port=int(os.getenv("RADAR_E2E_PORT", "18085")))
 
