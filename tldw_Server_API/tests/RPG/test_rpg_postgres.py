@@ -104,6 +104,29 @@ def test_postgres_party_actions_and_continuation(
         assert gm.rebuild_snapshot(second.id, idempotency_key="repair").replayed
         with pytest.raises(RPGNotFoundError):
             party.view(second.id, 2)
+        # Record a linked checkpoint and unlink it before branching.
+        gm.resolve_roll(
+            sid, RollRequest(expression="1d6", expected_last_event_sequence=4), "user", "branch-roll",
+            roller=DiceRoller(injected_values=[5]),
+        )
+        linked = gm.get_snapshot(sid)
+        gm.update_session(
+            sid, expected_version=gm.get_session_detail(sid)[0].version, change_chat=True,
+            linked_chat_id=None, idempotency_key="unlink",
+        )
+        gm.resolve_roll(
+            sid, RollRequest(expression="1d6", expected_last_event_sequence=5), "user", "other-roll"
+        )
+        fork = gm.create_session(
+            campaign.id, "Other path", session.adapter_key, "branch", branch_from=(sid, linked.snapshot_version)
+        )
+        restored = gm.get_snapshot(fork.id)
+        assert restored.diagnostics["branched_from"]["linked_chat_id_at_checkpoint"] == chat_id
+        assert restored.diagnostics["branched_from"]["linked_chat_id_at_branch"] is None
+        assert fork.linked_chat_id is None and restored.snapshot.rolls == linked.snapshot.rolls
+        assert restored.snapshot.table_messages == []
+        with pytest.raises(RPGNotFoundError):
+            party.view(fork.id, 2)
         party.grant(sid, 2, "revoke", [], party.roster(sid)["version"], "revoke")
         with pytest.raises(RPGNotFoundError):
             party.view(sid, 2)

@@ -220,6 +220,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-345](345-rpg-session-continuation.md) | Proposed | Continue an owned RPG session from an immutable, independent version-zero baseline. |
 | [ADR-346](346-rpg-roleplay-link.md) | Proposed | Require explicit session context on linked roleplay turns. |
 | [ADR-347](347-rpg-explicit-party-projection.md) | Proposed | Keep shared RPG play separate from private GM history with explicit session grants. |
+| [ADR-348](348-rpg-historical-branches.md) | Proposed | Branch privately from an owned historical RPG checkpoint with original rolls and chat provenance. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

@@ -41,3 +41,9 @@ On an active encounter, place combatants on the tactical board and give each a c
 This is a lightweight combat profile using each adapter's existing checks. Choose a sheet attribute. The server uses DC 12 on either d20 adapter, target 2 on Fate, or the floor of the expected unmodified dice total for the pinned homebrew comparison. A hit spends one HP, Fate point or custom point. An exhausted target becomes unavailable. This profile omits full rulebook damage, armor, critical and stress mechanics.
 
 `POST /api/v1/rpg/sessions/{id}/combat` takes the expected event sequence, actor ID, action and either zero-based coordinates or a target ID and attribute. A single `combat.resolved` event holds the original outcome. The existing roll receipt transaction protects against rerolls and double spending on retries. Rebuild uses the stored outcome.
+
+### Historical checkpoints
+
+Under Continue in new session choose Branch from a checkpoint and enter a snapshot version, including zero. This is a snapshot version, which may differ from the event count. Owner session creation accepts `branch_from: { session_id, expected_snapshot_version }` instead of `continue_from`. The original remains intact. Only deliberately granting access shares the new session. It starts from durable gameplay and the checkpoint's original rolls, with no session-local notes, table transcript, pending changes or live chat.
+
+[Proposed ADR 348](../ADR/348-rpg-historical-branches.md) records the transaction and provenance requirements. The initial snapshot's `diagnostics.branched_from` identifies the source session, version and event cursor. It distinguishes the linked conversation recorded when the snapshot was written from the source's link at branching. Legacy checkpoints may lack a recorded link.

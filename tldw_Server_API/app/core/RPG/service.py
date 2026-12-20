@@ -127,8 +127,11 @@ class RPGService:
         active_rules_pack_refs: list[dict[str, Any]] | None = None,
         *,
         continue_from: tuple[int, int] | None = None,
+        branch_from: tuple[int, int] | None = None,
     ) -> RPGSession:
-        """Start fresh or copy a pinned (session ID, snapshot version) checkpoint."""
+        """Start fresh, continue at the head or branch at an immutable checkpoint."""
+        if continue_from is not None and branch_from is not None:
+            raise RPGValidationError("choose_one_checkpoint")
         self._require_idempotency_key(idempotency_key)
         adapter = self.adapter_registry.get(adapter_key)
         authority_settings = {"model_auto_commit": False, "mcp_auto_commit": False}
@@ -144,6 +147,7 @@ class RPGService:
                 "authority_settings": authority_settings,
                 "active_rules_pack_refs": active_refs_request,
                 # Preserve hashes for requests made before continuation existed.
+                **({"branch_from": branch_from} if branch_from is not None else {}),
                 **({"continue_from": continue_from} if continue_from is not None else {}),
             }
         )
@@ -166,6 +170,7 @@ class RPGService:
             authority_settings=authority_settings,
             linked_chat_id=None,
             continue_from=continue_from,
+            branch_from=branch_from,
             active_rules_pack_refs=active_refs,
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,

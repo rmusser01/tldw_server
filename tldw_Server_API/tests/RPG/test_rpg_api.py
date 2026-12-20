@@ -1358,3 +1358,19 @@ def test_tactical_action_requires_valid_encounter_and_rejects_client_results():
     body = {"expected_last_event_sequence": 0, "action": "move", "actor_id": "a", "x": 1, "y": 0}
     assert client.post(url, headers=headers, json={**body, "success": True}).status_code == 422
     assert client.post(url, headers=headers, json=body).status_code == 400
+
+
+def test_owned_checkpoint_api_requires_exclusive_source():
+    client = TestClient(app)
+    cid, sid = _create_campaign_and_session(client, "alternative")
+    endpoint = f"/api/v1/rpg/campaigns/{cid}/sessions"
+    headers = _headers(**{"Idempotency-Key": "snapshot-branch"})
+    branch = {"session_id": sid, "expected_snapshot_version": 0}
+    body = {"title": "Different path", "adapter_key": "fate", "branch_from": branch}
+    assert client.post(endpoint, json={**body, "continue_from": branch}, headers=headers).status_code == 422
+    created = client.post(endpoint, json=body, headers=headers)
+    assert created.status_code == 201, created.text
+    child = created.json()["id"]
+    assert child != sid
+    response = client.get(f"/api/v1/rpg/sessions/{child}/snapshot?version=0", headers=_headers())
+    assert response.json()["diagnostics"]["branched_from"]["session_id"] == sid

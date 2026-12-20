@@ -286,7 +286,9 @@ def create_session(
 
     try:
         source = request.continue_from
+        branch = request.branch_from
         session = service.create_session(
+            branch_from=(branch.session_id, branch.expected_snapshot_version) if branch else None,
             continue_from=(source.session_id, source.expected_snapshot_version) if source else None,
             campaign_id=campaign_id,
             title=request.title,
