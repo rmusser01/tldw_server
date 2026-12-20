@@ -27,6 +27,7 @@ User-approved sequence. Keep PR #5832 and its queue-managed branch untouched. AD
 All 24 tasks recorded before implementation. Design and staged checks in Docs/Design/RPG_Solo_Adventures.md. No new ADR needed. Retain existing event, continuation, chat and participant contracts.
 Tasks .1–.7 complete. .8–.24 remain in To Do. Final verification in .7. Full UI type check retains the parent diagnostics. No queued branch changes.
 Draft PR #5925 (https://github.com/rmusser01/tldw_server/pull/5925) stacks items 1–7 on codex/rpg-gameplay. TASK-16928.25–.28 cover the live PostgreSQL and RVN playthrough, publication and refresh fixes. See Docs/superpowers/evidence/TASK-16928.25/README.md. Items 8–24 remain open.
+Items 8–11 completed in order on codex/rpg-campaign-progression, branched from 31a1321ece4 on codex/rpg-solo-adventures. PR #5925 contains the first seven and the review fixes in .29–.31. Items 12–24 remain open. See Docs/Design/RPG_Campaign_Progression.md and .11 for verification. Existing ADRs 345–347 apply.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -113,6 +113,20 @@ class SessionContextBuilder:
         if scene_summary:
             append_line(f"Scene: {scene_summary}", "scene")
 
+        if snapshot.calendar:
+            append_line(f"World day: {snapshot.calendar['day']}", "calendar")
+            known = sorted(
+                (row for row in snapshot.calendar["schedule"].values() if row["known"]),
+                key=lambda item: (item["day"], item["schedule_id"]),
+            )
+            # Give the GM recent consequences and near-term obligations without
+            # letting a long calendar crowd out the rest of the campaign.
+            past = [row for row in known if "resolved_day" in row][-3:]
+            upcoming = [row for row in known if "resolved_day" not in row][:5]
+            for row in [*past, *upcoming]:
+                phase = "Passed" if "resolved_day" in row else "Upcoming"
+                append_line(f"{phase} day {row['day']}: {row['title']}", "calendar")
+
         if snapshot.encounter.get("active"):
             append_line("Encounter: " + json.dumps(snapshot.encounter, sort_keys=True, ensure_ascii=False), "encounter")
 

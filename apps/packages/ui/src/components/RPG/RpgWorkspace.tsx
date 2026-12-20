@@ -44,6 +44,7 @@ import {
   useRpgRefresh,
   useRpgWrite
 } from "./workspace-data"
+import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
 import { CharacterChat, SessionJournal } from "./SessionJournal"
@@ -569,6 +570,13 @@ function OwnerTable({
         )}
         {!hosting && state && (
           <QuestTracker
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {!hosting && state && (
+          <WorldCalendar
             session={session}
             state={state}
             readOnly={readOnly || stale}

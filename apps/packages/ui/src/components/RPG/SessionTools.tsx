@@ -45,6 +45,8 @@ export function EventContent({
   review?: boolean
 }) {
   const { event_payload: data, event_type: type } = event
+  if (type === "calendar.scheduled" && data.known === false)
+    return <p>Private schedule updated</p>
   if (!review && type === "note.added" && typeof data.text === "string")
     return <p className="whitespace-pre-wrap leading-relaxed">{data.text}</p>
   if (!review && type === "roll.recorded" && record(data.result))
@@ -89,6 +91,7 @@ function State({ session, readOnly, snapshot }: ToolsProps) {
         "memory",
         "journal",
         "quest_plans",
+        "calendar",
         "board"
       ].includes(key) &&
       value &&

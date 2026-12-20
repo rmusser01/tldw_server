@@ -138,3 +138,28 @@ def test_private_journal_is_never_projected_to_invited_accounts(party):
     for guest in (2, 3):
         view = shared.view(sid, guest)
         assert "journal" not in view and "Secret creditor" not in json.dumps(view)
+
+
+def test_undiscovered_schedule_and_contact_notes_are_absent_from_shared_views(party):
+    """Neither role inherits the owner's raw campaign state."""
+    gm, sid, shared = party
+    gm.record_events(
+        sid,
+        [
+            {
+                "event_type": "npc.upserted",
+                "event_payload": {"npc_id": "npc", "name": "Jun", "gm_motivation": "Hidden plot"},
+            },
+            {
+                "event_type": "calendar.scheduled",
+                "event_payload": {"schedule_id": "ambush", "title": "Hidden plot", "day": 3, "known": False},
+            },
+        ],
+        "user",
+        3,
+        "private",
+    )
+    assert "Hidden plot" not in gm.draft_recap(sid, 4, 5)["text"]
+    for guest in (2, 3):
+        view = shared.view(sid, guest)
+        assert "calendar" not in view and "npcs" not in view and "Hidden plot" not in json.dumps(view)

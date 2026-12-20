@@ -1276,3 +1276,36 @@ def test_authenticated_party_invite_action_and_revoke(monkeypatch, tmp_path):
     missing = client.get(f"/api/v1/rpg/sessions/{sid + 1}", headers=_headers())
     assert missing.status_code == 404
     assert missing.json()["detail"] == "rpg_session_not_found"
+
+
+def test_world_time_commits_deadlines_once_with_quest_state():
+    """A lost travel response cannot move the calendar again or fail a completed quest."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "clock")
+    base = f"/api/v1/rpg/sessions/{sid}"
+
+    def send(key, sequence, events):
+        return client.post(
+            base + "/events",
+            headers=_headers(**{"Idempotency-Key": key}),
+            json={"events": events, "expected_last_event_sequence": sequence},
+        )
+
+    def event(kind, **data):
+        return {"event_type": kind, "event_payload": data}
+
+    setup = []
+    for key in ("late", "done"):
+        setup.append(event("quest.planned", quest_id=key, title=key, steps=["Dock"]))
+        setup.append(event("calendar.scheduled", schedule_id=key, title="Due", day=3, quest_id=key))
+    setup.append(event("quest.step.completed", quest_id="done", step=0))
+    assert send("setup", 0, setup).status_code == 200
+    move = event("calendar.advanced", advance_id="journey", from_day=1, days=5, reason="Travel")
+    for _ in range(2):
+        result = send("travel", 5, [move])
+        assert result.status_code == 200, result.text
+    state = client.get(base + "/snapshot", headers=_headers()).json()["snapshot"]
+    assert state["calendar"]["day"] == 6
+    assert state["quests"]["late"]["status"] == "failed"
+    assert state["quests"]["done"]["status"] == "completed"
+    assert send("no-reward", 6, [event("quest.step.completed", quest_id="late", step=0)]).status_code == 400
