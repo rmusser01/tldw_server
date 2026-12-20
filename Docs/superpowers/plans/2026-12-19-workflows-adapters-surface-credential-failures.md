@@ -23,6 +23,7 @@
    - The other codes say the step can't run as configured, too:
      - `provider_disabled` and `model_denied` are admin refusals, and so is `model_not_allowed`, which only refuses the server key (`usage_accounting.py:367-370`).
      - `provider_model_inventory_unavailable` and `credential_store_unavailable` are outages.
+     - A step with no provider or model set: the gateway raises "LLM provider is required.", "Model is required for provider." or "LLM adapter unavailable." (`gateway.py:862`, `:900`, `:1472`). These steps never produced real output; they now fail instead of returning fallback output. Every adapter except translate (which defaults to `openai`) passes a blank provider through. Pinned by `test_a_step_with_no_provider_fails`.
    - Today each of them returns fallback output that looks like a success. After this change they fail the step with `runtime_error`, which is retryable but has no provider-keys action.
      - An outage now fails on the first attempt unless the step sets `retry`. translate's default retry is 0 (`engine.py:1919`).
      - An admin refusal is retried if the step sets `retry`, and fails again each time.

@@ -10,8 +10,10 @@ import pytest
 
 from tldw_Server_API.app.core.exceptions import (
     ChatAuthenticationError,
+    ChatBadRequestError,
     ChatConfigurationError,
     ChatProviderError,
+    ChatRateLimitError,
     LLMPolicyRefusal,
     LLMQuotaExceededError,
 )
@@ -195,12 +197,23 @@ async def test_translate_fails_on_a_provider_config_error(error: Exception) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_transient_provider_failure_keeps_the_fallback() -> None:
-    with patch.object(translate, "is_test_mode", return_value=False), patch(
-        CHAT_CALL, AsyncMock(side_effect=ChatProviderError(provider="openai", message="upstream 502"))
-    ):
-        out = await translate.run_translate_adapter({"input": "Bonjour", "target_lang": "en"}, {})
+@pytest.mark.parametrize(
+    "error",
+    [
+        ChatProviderError(provider="openai", message="upstream 502"),
+        ChatRateLimitError(provider="openai", message="Rate limit exceeded with the chat provider."),
+        ChatBadRequestError(provider="openai", message="Invalid request sent to the chat provider."),
+    ],
+    ids=["provider-error", "rate-limit", "bad-request"],
+)
+async def test_a_transient_provider_failure_keeps_the_fallback(error: Exception) -> None:
+    chat_call = AsyncMock(side_effect=error)
+    with patch.object(translate, "is_test_mode", return_value=False), patch(CHAT_CALL, chat_call):
+        out = await translate.run_translate_adapter(
+            {"input": "Bonjour", "target_lang": "en", "provider": "openai", "model": "gpt-4o-mini"}, {}
+        )
     assert out["fallback"] is True
+    assert chat_call.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -234,11 +247,12 @@ async def test_character_chat_fails_on_a_provider_config_error(monkeypatch, erro
 
     from tldw_Server_API.app.core.Workflows.adapters.integration import run_character_chat_adapter
 
-    with pytest.raises(type(error)):
+    with pytest.raises(type(error)) as raised:
         await run_character_chat_adapter(
             {"action": "message", "conversation_id": "conv-123", "message": "Hello!", "api_name": "openai"},
             {"user_id": "1"},
         )
+    assert raised.value is error
     assert posts == []
 
 
@@ -261,3 +275,10 @@ async def test_parallel_fails_on_a_moderation_refusal_without_fail_fast() -> Non
     with patch.object(flow, "get_adapter", return_value=refused_step):
         with pytest.raises(LLMPolicyRefusal):
             await flow.run_parallel_adapter({"steps": [{"type": "translate", "config": {}}]}, {})
+
+
+@pytest.mark.asyncio
+async def test_a_step_with_no_provider_fails() -> None:
+    """No provider is a configuration error from the real chat gateway, so the step fails (TASK-16535.29)."""
+    with pytest.raises(ChatConfigurationError, match="LLM provider is required"):
+        await nlp.run_sentiment_analyze_adapter({"text": TEXT}, {})

@@ -9,7 +9,6 @@ This module includes adapters for subtitle operations:
 from __future__ import annotations
 
 import re
-import subprocess
 import textwrap
 import time
 from pathlib import Path

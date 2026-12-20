@@ -501,7 +501,7 @@ class NotesStudioService:
         except (ChatAuthenticationError, ChatConfigurationError):
             # The workflow step adapter raises these so a step fails (TASK-16535.29); Notes
             # Studio keeps its input error and the last good diagram.
-            raise InputError("Notes Studio diagram generation returned no accepted diagram.") from None  # noqa: TRY003
+            raise InputError("Notes Studio diagram generation returned no accepted diagram.") from None  # noqa: TRY003 -- same message as the rejected-result path below
 
         diagram_code = str(diagram_result.get("diagram") or "").strip()
         if not diagram_code or diagram_result.get("error"):
