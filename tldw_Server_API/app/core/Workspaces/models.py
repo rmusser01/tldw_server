@@ -90,48 +90,10 @@ _SAFE_INVENTORY_STATES = frozenset(
 _PROJECT_ROOT_BACKENDS = frozenset({"host_local", "sandbox_volume"})
 _READY_SANDBOX_MOUNT_STATES = frozenset({"ready", "mounted"})
 
-WorkspaceRuntimeBindingKind = Literal[
-    "repo",
-    "git_worktree",
-    "local_path",
-    "workspace_project_root",
-    "acp_execution_workspace",
-    "acp_session",
-    "acp_run",
-    "sandbox_root",
-    "sandbox_session",
-    "mcp_workspace_set",
-    "remote_runtime",
-]
-WorkspaceRuntimeBindingOwnerDomain = Literal[
-    "workspaces",
-    "acp",
-    "sandbox",
-    "mcp",
-    "jobs",
-    "workflows",
-    "watchlists",
-    "external",
-]
-WorkspaceRuntimeBindingStatus = Literal[
-    "ready",
-    "missing",
-    "inspect-only",
-    "blocked",
-    "provisioning",
-    "unavailable",
-    "detached",
-    "conflict",
-    "runtime-missing",
-    "archived",
-    "unsupported",
-]
-WorkspaceRuntimeBindingPortability = Literal[
-    "reference",
-    "metadata-only",
-    "local-only",
-    "copy",
-]
+WorkspaceRuntimeBindingKind = RuntimeBindingKind
+WorkspaceRuntimeBindingOwnerDomain = RuntimeBindingOwnerDomain
+WorkspaceRuntimeBindingStatus = RuntimeBindingStatus
+WorkspaceRuntimeBindingPortability = RuntimeBindingPortability
 
 WORKSPACE_RUNTIME_BINDING_KINDS = frozenset(get_args(WorkspaceRuntimeBindingKind))
 WORKSPACE_RUNTIME_BINDING_OWNER_DOMAINS = frozenset(get_args(WorkspaceRuntimeBindingOwnerDomain))
