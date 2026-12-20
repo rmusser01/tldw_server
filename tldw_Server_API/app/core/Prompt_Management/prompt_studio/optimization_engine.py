@@ -96,6 +96,7 @@ class MIPROOptimizer:
                        min_improvement: float = 0.01,
                        provider_credentials: ProviderCallCredentials | None = None,
                        on_provider_success: Callable[[], Awaitable[None]] | None = None,
+                       is_cancelled: Callable[[], bool] | None = None,
                        ) -> dict[str, Any]:
         """
         Optimize a prompt using MIPRO strategy.
@@ -123,6 +124,7 @@ class MIPROOptimizer:
             model_config,
             target_metric,
             provider_credentials=provider_credentials,
+            is_cancelled=is_cancelled,
             on_provider_success=on_provider_success,
         )
 
@@ -131,6 +133,8 @@ class MIPROOptimizer:
         no_improvement_count = 0
 
         for iteration in range(max_iterations):
+            if is_cancelled and is_cancelled():
+                break
             logger.info("MIPRO iteration {}/{}", iteration + 1, max_iterations)
 
             # Generate instruction candidates
@@ -140,12 +144,15 @@ class MIPROOptimizer:
                 iteration,
                 model_config=model_config,
                 provider_credentials=provider_credentials,
+                is_cancelled=is_cancelled,
                 on_provider_success=on_provider_success,
             )
 
             # Evaluate candidates
             candidate_scores = []
             for candidate in candidates:
+                if is_cancelled and is_cancelled():
+                    break
                 # Create new prompt with candidate instruction
                 new_prompt_id = await self._create_prompt_variant(
                     current_prompt_id, candidate
@@ -158,9 +165,13 @@ class MIPROOptimizer:
                     model_config,
                     target_metric,
                     provider_credentials=provider_credentials,
+                    is_cancelled=is_cancelled,
                     on_provider_success=on_provider_success,
                 )
 
+                # Never compare a partially evaluated candidate with a full baseline.
+                if is_cancelled and is_cancelled():
+                    break
                 candidate_scores.append((new_prompt_id, score, candidate))
 
             # Select best candidate
@@ -217,6 +228,7 @@ class MIPROOptimizer:
                                               model_config: dict[str, Any],
                                               provider_credentials: ProviderCallCredentials | None = None,
                                               on_provider_success: Callable[[], Awaitable[None]] | None = None,
+                                              is_cancelled: Callable[[], bool] | None = None,
                                               ) -> list[str]:
         """
         Generate instruction candidates for MIPRO.
@@ -245,6 +257,8 @@ class MIPROOptimizer:
         if rephrased:
             candidates.append(rephrased)
 
+        if is_cancelled and is_cancelled():
+            return candidates
         # Strategy 2: Add clarifying details
         detailed = await self._add_details(
             current_instruction,
@@ -258,6 +272,8 @@ class MIPROOptimizer:
 
         # Strategy 3: Simplify instruction
         if iteration > 5:  # Try simplification after some iterations
+            if is_cancelled and is_cancelled():
+                return candidates
             simplified = await self._simplify_instruction(
                 current_instruction,
                 model_config=model_config,
@@ -409,12 +425,15 @@ Follow these examples for consistency."""
                               *,
                               provider_credentials: ProviderCallCredentials | None = None,
                               on_provider_success: Callable[[], Awaitable[None]] | None = None,
+                              is_cancelled: Callable[[], bool] | None = None,
                               ) -> float:
         """Evaluate a prompt and return target metric score."""
         scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
-            runner_kwargs = {
+            if is_cancelled and is_cancelled():
+                break
+            runner_kwargs: dict[str, Any] = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
                 "model_config": model_config,
@@ -432,7 +451,8 @@ Follow these examples for consistency."""
             scores.add(test_case_id, result, target_metric.value)
 
         if not scores.validated and on_provider_success is not None:
-            raise ValueError("Optimization requires one validated baseline result")
+            if not (is_cancelled and is_cancelled()):
+                raise ValueError("Optimization requires one validated baseline result")
         return scores.mean
 
     async def _create_prompt_variant(self, base_prompt_id: int,
@@ -509,6 +529,7 @@ class BootstrapOptimizer:
                        selection_strategy: str = "diverse",
                        provider_credentials: ProviderCallCredentials | None = None,
                        on_provider_success: Callable[[], Awaitable[None]] | None = None,
+                       is_cancelled: Callable[[], bool] | None = None,
                        ) -> dict[str, Any]:
         """
         Optimize prompt by bootstrapping few-shot examples.
@@ -530,6 +551,8 @@ class BootstrapOptimizer:
         test_runs = []
         original_scores = CaseScores(prompt_id)
         for test_case_id in test_case_ids:
+            if is_cancelled and is_cancelled():
+                break
             runner_kwargs = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
@@ -546,6 +569,9 @@ class BootstrapOptimizer:
             test_runs.append(result)
             original_scores.add(test_case_id, result)
 
+        if is_cancelled and is_cancelled():
+            return self._partial_result(prompt_id, original_scores)
+
         # Select best examples
         examples = self._select_examples(test_runs, num_examples, selection_strategy)
 
@@ -555,6 +581,8 @@ class BootstrapOptimizer:
         # Evaluate new prompt
         new_scores = CaseScores(new_prompt_id)
         for test_case_id in test_case_ids:
+            if is_cancelled and is_cancelled():
+                break
             runner_kwargs = {
                 "prompt_id": new_prompt_id,
                 "test_case_id": test_case_id,
@@ -570,6 +598,9 @@ class BootstrapOptimizer:
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
             new_scores.add(test_case_id, result)
+
+        if is_cancelled and is_cancelled():
+            return self._partial_result(prompt_id, original_scores)
 
         # Calculate improvement
         if not original_scores.validated and on_provider_success is not None:
@@ -591,6 +622,19 @@ class BootstrapOptimizer:
             results.update(optimized_prompt_id=prompt_id, final_score=original_mean, improvement=0.0)
             results["final_metrics"] = {"candidate_prompt_id": new_prompt_id, "candidate_score": new_mean}
         return results
+
+    @staticmethod
+    def _partial_result(prompt_id: int, scores: CaseScores) -> dict[str, Any]:
+        """Keep the observed baseline and never promote an incomplete comparison."""
+        return {
+            "initial_prompt_id": prompt_id,
+            "optimized_prompt_id": prompt_id,
+            "initial_score": scores.mean,
+            "final_score": scores.mean,
+            "improvement": 0.0,
+            "iterations": 0,
+            "strategy": "Bootstrap",
+        }
 
     def _select_examples(self, test_runs: list[dict[str, Any]],
                         num_examples: int,
@@ -776,6 +820,7 @@ class OptimizationEngine:
         holdout_attempt: tuple[int, str] | None = None,
         validate_holdout_lease: Callable[[], bool] | None = None,
         validate_holdout_access: Callable[[str], Awaitable[None]] | None = None,
+        job_cancelled: Callable[[], bool] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_completion_applied: Callable[[], None] | None = None,
@@ -859,12 +904,35 @@ class OptimizationEngine:
         if strategy == "bootstrap" and callable(getattr(self.db, "get_bootstrap_state", None)):
             holdout_state = self.db.get_bootstrap_state(optimization_id)
         measured = isinstance(holdout_state, dict)
-        if measured and (holdout_attempt is None or validate_holdout_lease is None):
-            raise ValueError("Held-out bootstrap requires an active Jobs lease")
+        lease = None
+        metrics = optimization.get("final_metrics")
+        held = metrics.get("held_out") if isinstance(metrics, dict) else None
+        expected = held.get("protocol") if isinstance(held, dict) else None
+        if measured or expected in ("studio_ablation_v1", "bootstrap_holdout_v1"):
+            protocol = ((holdout_state or {}).get("snapshot") or {}).get("protocol")
+            if (
+                not isinstance(holdout_state, dict)
+                or protocol != expected
+                or protocol not in ("studio_ablation_v1", "bootstrap_holdout_v1")
+                or (protocol == "studio_ablation_v1") != (holdout_state.get("version") == 1)
+            ):
+                raise ValueError("Missing or invalid held-out checkpoint")
+            if holdout_attempt is None or validate_holdout_lease is None:
+                raise ValueError("Held-out bootstrap requires an active Jobs lease")
+            lease = (holdout_attempt, validate_holdout_lease)
+
+        def is_cancelled() -> bool:
+            """Check the current run before dispatch, including Jobs-only cancellation."""
+            if job_cancelled and job_cancelled():
+                return True
+            current = self._get_optimization(optimization_id)
+            if not current or str(current.get("uuid") or "").strip() != optimization_uuid:
+                raise RuntimeError("Optimization identity changed during execution")
+            return current.get("status") == "cancelled"
 
         def transition():
-            if measured:
-                return self.db.bootstrap.worker_transition(optimization_id, validate_holdout_lease)
+            if lease is not None:
+                return self.db.bootstrap.worker_transition(optimization_id, lease[1])
             return nullcontext()
 
         with transition():
@@ -886,6 +954,7 @@ class OptimizationEngine:
             # Run optimization based on strategy
             if strategy == "mipro":
                 results = await self.mipro.optimize(
+                    is_cancelled=is_cancelled,
                     initial_prompt_id=optimization["initial_prompt_id"],
                     test_case_ids=test_case_ids,
                     model_config=model_config,
@@ -895,16 +964,34 @@ class OptimizationEngine:
                     on_provider_success=on_provider_success,
                 )
 
-            elif measured:
-                from .held_out_worker import run_held_out
+            elif lease is not None:
+                attempt, validate = lease
+                execute_holdout: Callable[..., Awaitable[dict]]
+                if protocol == "studio_ablation_v1":
+                    from .ablation_worker import run_ablation
 
-                results = await run_held_out(
-                    self.db, optimization_id, attempt=holdout_attempt[0], lease=holdout_attempt[1],
-                    validate_lease=validate_holdout_lease, validate_access=validate_holdout_access, model_config=model_config,
-                    provider_credentials=provider_credentials, on_provider_success=on_provider_success,
+                    execute_holdout = run_ablation
+                elif protocol == "bootstrap_holdout_v1":
+                    from .held_out_worker import run_held_out
+
+                    execute_holdout = run_held_out
+                else:
+                    raise ValueError("Unsupported held-out protocol")
+
+                results = await execute_holdout(
+                    self.db,
+                    optimization_id,
+                    attempt=attempt[0],
+                    lease=attempt[1],
+                    validate_lease=validate,
+                    validate_access=validate_holdout_access,
+                    model_config=model_config,
+                    provider_credentials=provider_credentials,
+                    on_provider_success=on_provider_success,
                 )
             elif strategy == "bootstrap":
                 results = await self.bootstrap.optimize(
+                    is_cancelled=is_cancelled,
                     prompt_id=optimization["initial_prompt_id"],
                     test_case_ids=test_case_ids,
                     model_config=model_config,
@@ -962,21 +1049,27 @@ class OptimizationEngine:
                     "cancelled",
                     "Cancelled by Jobs runtime",
                 ) or self._get_optimization(optimization_id) or {}
-            if str(latest.get("status") or "").lower() == "cancelled":
-                if measured:
-                    return self._terminal_optimization_result(optimization_id, latest)
-                self._update_cancelled_optimization_results(optimization_id, results)
-            else:
+            if str(latest.get("status") or "").lower() != "cancelled":
                 if before_completion is not None:
                     await before_completion(results)
-                if measured and validate_holdout_access is not None:
+                if isinstance(holdout_state, dict) and validate_holdout_access is not None:
                     await validate_holdout_access(holdout_state["snapshot"]["actor"])
                 with transition():
-                    completion_applied = self._update_optimization_results(optimization_id, results)
+                    if lease is not None and protocol == "studio_ablation_v1":
+                        from .ablation_worker import publish
+
+                        saved = self.db.get_bootstrap_state(optimization_id)
+                        if saved is None:
+                            raise ValueError("Missing held-out checkpoint at publication")
+                        if saved["status"] != "running":
+                            return self._terminal_optimization_result(
+                                optimization_id, self._get_optimization(optimization_id) or {}
+                            )
+                        results = publish(self.db, saved, *lease)
+                    latest, completion_applied = self._update_optimization_results(optimization_id, results)
+                # The guarded completion can lose after the last status check.
                 if measured and not completion_applied:
-                    # A terminal transition can win while access is being rechecked.
-                    persisted = self._get_optimization(optimization_id) or {}
-                    return self._terminal_optimization_result(optimization_id, persisted)
+                    return self._terminal_optimization_result(optimization_id, latest)
                 if completion_applied and on_completion_applied is not None:
                     on_completion_applied()
                 if (
@@ -990,13 +1083,20 @@ class OptimizationEngine:
                         expected_optimization_uuid=optimization_uuid,
                     )
 
+            if latest.get("status") == "cancelled":
+                if measured:
+                    return self._terminal_optimization_result(optimization_id, latest)
+                self._update_cancelled_optimization_results(optimization_id, results, optimization_uuid)
+                results["status"] = "cancelled"
             return results
 
         except Exception as e:
             logger.error("Optimization failed; error_type={}", type(e).__name__)
             if manage_failure_status:
                 with transition():
-                    self._update_optimization_status(optimization_id, "failed", str(e))
+                    terminal = self._update_optimization_status(optimization_id, "failed", str(e))
+                if terminal and terminal.get("status") == "cancelled":
+                    return self._terminal_optimization_result(optimization_id, terminal)
             raise
 
     def _get_optimization(self, optimization_id: int) -> Optional[dict[str, Any]]:
@@ -1038,8 +1138,8 @@ class OptimizationEngine:
         self,
         optimization_id: int,
         results: dict[str, Any],
-    ) -> bool:
-        """Update results and return whether this execution won completion."""
+    ) -> tuple[dict[str, Any], bool]:
+        """Return the authoritative row and whether this execution won completion."""
 
         final_metrics = self._build_final_metrics(results)
         completion_kwargs = {
@@ -1047,7 +1147,9 @@ class OptimizationEngine:
             "iterations_completed": results.get("iterations", 1),
             "initial_metrics": {"score": results.get("initial_score", 0)},
             "final_metrics": final_metrics,
-            "improvement_percentage": results.get("improvement", 0) * 100,
+            "improvement_percentage": None
+            if results.get("improvement", 0) is None
+            else results.get("improvement", 0) * 100,
             "total_tokens": results.get("total_tokens"),
             "total_cost": results.get("total_cost"),
         }
@@ -1057,16 +1159,19 @@ class OptimizationEngine:
             None,
         )
         if callable(complete_with_transition):
-            _row, applied = complete_with_transition(
+            transition: tuple[dict[str, Any], bool] = complete_with_transition(
                 optimization_id,
                 **completion_kwargs,
             )
-            return bool(applied)
-        self.db.complete_optimization(
+            return transition
+        row = self.db.complete_optimization(
             optimization_id,
             **completion_kwargs,
         )
-        return True
+        if isinstance(row, tuple):
+            return row
+        # Legacy adapters may have no return value or no transition flag.
+        return row or {}, not row or row.get("status") == "completed"
 
     async def _broadcast_mcts_completion(
         self,
@@ -1130,7 +1235,9 @@ class OptimizationEngine:
                 type(broadcast_exc).__name__,
             )
 
-    def _update_cancelled_optimization_results(self, optimization_id: int, results: dict[str, Any]) -> None:
+    def _update_cancelled_optimization_results(
+        self, optimization_id: int, results: dict[str, Any], optimization_uuid: str
+    ) -> None:
         """Persist partial metrics for a cancelled optimization without reviving it."""
         updates: dict[str, Any] = {
             "optimized_prompt_id": results.get("optimized_prompt_id"),
@@ -1145,5 +1252,6 @@ class OptimizationEngine:
         self.db.update_optimization(
             optimization_id,
             updates,
-            set_completed_at=True,
+            expected_statuses=("cancelled",),
+            expected_uuid=optimization_uuid or None,
         )

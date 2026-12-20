@@ -296,3 +296,56 @@ async def test_notes_erasure_runs_semantic_path_without_generic_embeddings(monke
     assert result["status"] == "completed"
     assert calls == ["notes"]
     assert repo.statuses == ["executing", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_intake_binds_the_callers_current_authorization_scope(monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+    memberships = AsyncMock(return_value=[12, 7])
+    monkeypatch.setattr(service.admin_scope_service, "get_admin_org_ids", memberships)
+    actor = AuthPrincipal(kind="user", user_id=17, org_ids=[7, 12], active_org_id=7)
+    requests = AsyncMock()
+    users = AsyncMock()
+    users.get_user_by_id.return_value = {"id": 17}
+
+    async def scope(principal):
+        await service.record_data_subject_request(
+            principal=principal,
+            client_request_id="existing-id",
+            requester_identifier="subject",
+            request_type="export",
+            categories=["media_records"],
+            users_repo=users,
+            requests_repo=requests,
+            preview={
+                "requester_identifier": "subject",
+                "resolved_user_id": 23,
+                "selected_categories": ["media_records"],
+                "summary": [],
+                "coverage_metadata": {},
+            },
+        )
+        return requests.create_or_get_request.await_args.kwargs["intake_scope"]
+
+    original = await scope(actor)
+    memberships.return_value = [7, 12]
+    assert await scope(actor.model_copy(update={"org_ids": [12, 7]})) == original
+    assert await scope(actor.model_copy(update={"org_ids": [7]})) != original
+    assert await scope(actor.model_copy(update={"active_org_id": 12})) != original
+    memberships.return_value = [7]
+    assert await scope(actor) != original
+
+
+@pytest.mark.asyncio
+async def test_only_selected_counters_run_in_canonical_order(monkeypatch):
+    from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+    media, notes = AsyncMock(return_value=6), AsyncMock(return_value=2)
+    monkeypatch.setattr(service, "_count_media_records", media)
+    monkeypatch.setattr(service, "_count_notes", notes)
+    result = await service._build_summary_for_user(user_id=23, selected_categories=["notes", "media_records"])
+    assert [(item["key"], item["count"]) for item in result] == [("media_records", 6), ("notes", 2)]
+    media.assert_awaited_once_with(23)
+    notes.assert_awaited_once_with(23)

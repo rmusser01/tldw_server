@@ -47,19 +47,21 @@ def _install_request_user_override(app, *, permissions=None, roles=None, is_admi
 
 
 @pytest.mark.integration
-def test_chat_command_audit_logged_system_mode(monkeypatch, test_client, auth_headers, command_audit_events):
+def test_chat_command_audit_logged_system_mode(
+    monkeypatch, credentialed_test_client, auth_headers, command_audit_events
+):
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
     monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
 
-    events = command_audit_events(test_client)
+    events = command_audit_events(credentialed_test_client)
 
     # Avoid provider network calls
     monkeypatch.setattr(_gateway, "perform_chat_api_call", lambda **kwargs: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
 
     payload = {"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "/time"}], "stream": False}
-    _ = test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
-
-    assert any(event.get("command") == "time" and event.get("mode") == "system" for event in events)
+    response = credentialed_test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
+    assert response.status_code == 200, response.text
+    assert [(event["command"], event["mode"]) for event in events] == [("time", "system")]
 
 
 @pytest.fixture
@@ -160,7 +162,7 @@ def test_chat_command_audit_logged_preface_mode(
     response = credentialed_test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
     assert response.status_code == 200, response.text
 
-    assert any(event.get("command") == "time" and event.get("mode") == "preface" for event in events)
+    assert [(event["command"], event["mode"]) for event in events] == [("time", "preface")]
 
     # Additional assertion: user message is prefixed in messages payload
     msgs = captured_msg["messages"] or []
@@ -176,7 +178,8 @@ def test_chat_command_audit_logged_preface_mode(
         text_part = next((p for p in parts if p.get("type") == "text"), None)
         assert text_part is not None
         assert text_part.get("text", "").startswith("[/time]")
-    elif isinstance(parts, str):
+    else:
+        assert isinstance(parts, str)
         assert parts.startswith("[/time]")
 
 
@@ -218,7 +221,7 @@ def test_chat_command_rbac_enforcement(monkeypatch, test_client, auth_headers, c
 def test_chat_command_weather_default_location_system_mode(
     monkeypatch, credentialed_test_client, auth_headers, command_audit_events
 ):
-     # Enable commands and system injection; ensure env default_location not set
+    # Enable commands and system injection; ensure env default_location not set
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
     monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
     monkeypatch.delenv("DEFAULT_LOCATION", raising=False)
