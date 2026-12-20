@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -192,6 +193,8 @@ describe("NotesManagerPage stage 15 keyword counts", () => {
       expect(screen.getByText("research (12)")).toBeInTheDocument()
       expect(screen.getByText("ml (0)")).toBeInTheDocument()
     })
+
+    await openFilterSortPanel()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     await waitFor(() => {

@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import NotesSidebar from '../NotesSidebar'
 import { buildNotesSidebarProps, translateWithDefaults } from './notes-sidebar-test-props'
+import { openFilterSortPanel } from './notes-filter-sort-helpers'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translateWithDefaults })
@@ -45,6 +46,7 @@ const renderWithFilter = (
 }
 
 const openTagOptions = async (): Promise<HTMLElement[]> => {
+  await openFilterSortPanel()
   fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Filter by tag' }))
   return waitFor(() => {
     const options = Array.from(

@@ -4,6 +4,7 @@ import { Input, Pagination, Typography, Select, Button, Tooltip, Popover, Spin }
 import {
   Plus as PlusIcon,
   Search as SearchIcon,
+  SlidersHorizontal as FilterSortIcon,
   X as CloseIcon,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -20,7 +21,6 @@ import NotesViewControls, { buildNotesViewOptions } from '@/components/Notes/Not
 import type { NotesTagMatch } from '@/components/Notes/hooks/useNotesListManagement'
 import NotesListErrorMessage from '@/components/Notes/NotesListErrorMessage'
 import NotesSectionHelpButton from '@/components/Notes/NotesSectionHelpButton'
-import { MetaText } from '@/components/Common/MetaText'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type {
   NotesSortOption,
@@ -307,7 +307,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
   queuedOfflineDraftCount,
 
   // Pagination hint
-  showLargeListPaginationHint,
 
   // NotesListPanel props
   conversationLabelById,
@@ -396,6 +395,25 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     ),
     []
   )
+
+  // The Filter & sort panel is closed until asked for, and remembers it (RN-NAV-01).
+  const [filterSortOpen, setFilterSortOpen] = React.useState(() => {
+    try {
+      return localStorage.getItem('notes-filter-sort-open') === 'true'
+    } catch {
+      return false
+    }
+  })
+  const toggleFilterSort = React.useCallback(() => {
+    setFilterSortOpen((open) => {
+      try {
+        localStorage.setItem('notes-filter-sort-open', String(!open))
+      } catch {
+        /* ignore */
+      }
+      return !open
+    })
+  }, [])
 
   // Compute active filter count for badge
   const activeFilterCount =
@@ -624,6 +642,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               {/* ---- Search first: above Views, so it is the first control after the header (NL-04, NL-12) ---- */}
               {listMode === 'active' ? (
                 <div className="space-y-2">
+                  <div className="flex items-center gap-1">
                   <div className="w-full min-w-0">
                     <Input
                       allowClear
@@ -669,6 +688,35 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       {...{ [NOTES_SEARCH_INPUT_ATTR]: '' }}
                     />
                   </div>
+                  <Button
+                    type="text"
+                    htmlType="button"
+                    onClick={toggleFilterSort}
+                    className={`relative flex shrink-0 items-center justify-center ${isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}`}
+                    icon={(<FilterSortIcon className="w-4 h-4" aria-hidden="true" />)}
+                    aria-label={t('option:notesSearch.filterSortToggle', {
+                      defaultValue: 'Filter and sort'
+                    })}
+                    aria-expanded={filterSortOpen}
+                    aria-controls="notes-filter-sort-panel"
+                    data-testid="notes-filter-sort-toggle"
+                  >
+                    {activeFilterCount > 0 && (
+                      <span
+                        className="ml-0.5 inline-flex items-center rounded-full bg-primary/10 px-1.5 py-0.5 text-caption font-medium text-primary"
+                        data-testid="notes-filter-sort-badge"
+                      >
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </Button>
+                  </div>
+                  <div
+                    id="notes-filter-sort-panel"
+                    hidden={!filterSortOpen}
+                    className="space-y-2 rounded border border-border bg-surface2 p-2"
+                    data-testid="notes-filter-sort-panel"
+                  >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-caption text-text-muted">
                       {t('option:notesSearch.sortLabel', { defaultValue: 'Sort' })}
@@ -690,69 +738,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       })}
                     />
                   </div>
-                </div>
-              ) : setTrashQuery ? (
-                <div className="space-y-2">
-                  <NotesTrashSearch value={trashQuery} onSearch={setTrashQuery} />
-                  {emptyTrash && total > 0 && (
-                    <div className="flex justify-end">
-                      <Button
-                        size="small"
-                        danger
-                        disabled={!isOnline || bulkRun?.progress != null}
-                        onClick={() => {
-                          void emptyTrash()
-                        }}
-                        data-testid="notes-trash-empty-button"
-                      >
-                        {trashQuery
-                          ? t('option:notesSearch.emptyTrashAction', { defaultValue: 'Empty Trash' })
-                          : t('option:notesSearch.emptyTrashActionCount', {
-                              defaultValue: 'Empty Trash ({{count}})',
-                              count: total
-                            })}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ) : null}
-              {/* ---- Collapsible: Views (always visible) ---- */}
-              <CollapsibleSection
-                title={t('option:notesSearch.viewOrganizeSectionTitle', {
-                  defaultValue: 'Views'
-                })}
-                defaultOpen
-                storageKey="view-organize"
-                testId="notes-section-view-organize"
-              >
-                {showLargeListPaginationHint && (
-                  <MetaText
-                    className="block"
-                    data-testid="notes-large-list-pagination-hint"
-                  >
-                    {t('option:notesSearch.largeListPaginationHint', {
-                      defaultValue:
-                        'Showing notes in pages for faster loading.'
-                    })}
-                  </MetaText>
-                )}
-                {/* Notes or Trash, then the view: two choices, kept apart (NL-12). */}
-                <NotesViewControls
-                  scope={listMode === 'trash' ? 'trash' : inboxScope ? 'inbox' : 'notes'}
-                  listViewMode={listViewMode}
-                  isMobileViewport={isMobileViewport}
-                  onScopeChange={(scope) => {
-                    if (scope === 'trash') void switchListMode('trash')
-                    else switchScope(scope)
-                  }}
-                  onViewModeChange={(mode) => {
-                    // The Inbox filters List, Timeline and Graph only (R2-ORG-01).
-                    if (inboxScope && (mode === 'moodboard' || mode === 'tasks')) setInboxScope?.(false)
-                    switchViewMode(mode)
-                  }}
-                />
                 <CollapsibleSection
-                  headingLevel={3}
                   title={t('option:notesSearch.organizeSectionTitle', {
                     defaultValue: 'Saved filters'
                   })}
@@ -885,20 +871,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </div>
                 )}
                 </CollapsibleSection>
-              </CollapsibleSection>
-
-              {listMode === 'active' ? (
-                <>
-                  {/* ---- Collapsible: Filters ---- */}
-                  <CollapsibleSection
-                    title={t('option:notesSearch.filtersSectionTitle', {
-                      defaultValue: 'Filters'
-                    })}
-                    badge={activeFilterCount > 0 ? activeFilterCount : null}
-                    defaultOpen
-                    storageKey="filters"
-                    testId="notes-section-filters"
-                  >
+                    <div className="space-y-2" data-testid="notes-section-filters">
                     {/* Inbox is the one way to list captured notes (NL-12). */}
                     <div className="flex items-center justify-end gap-2">
                       <Popover
@@ -1004,6 +977,54 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </Typography.Text>
                       )}
                     </div>
+                    <Typography.Text
+                      type="secondary"
+                      className="block text-caption text-text-muted"
+                      data-testid="notes-in-note-search-guidance"
+                    >
+                      {t('option:notesSearch.inNoteSearchGuidance', {
+                        defaultValue: 'For in-note search, use browser Ctrl/Cmd+F.'
+                      })}
+                    </Typography.Text>
+                    {hasActiveFilters && (
+                      <Button
+                        size="small"
+                        onClick={handleClearFilters}
+                        className="w-full text-xs"
+                        aria-label={t('option:notesSearch.clearAria', {
+                          defaultValue: 'Clear active note filters'
+                        })}
+                      >
+                        {t('option:notesSearch.clear', {
+                          defaultValue: 'Clear search & filters'
+                        })}
+                      </Button>
+                    )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-caption text-text-muted">
+                        {t('option:notesSearch.notesPerPage', { defaultValue: 'Notes per page' })}
+                      </span>
+                      <Select
+                        value={pageSize}
+                        onChange={(size) => {
+                          setPageSize(Number(size))
+                          setPage(1)
+                        }}
+                        className="min-w-0 flex-1"
+                        size="small"
+                        data-testid="notes-page-size-select"
+                        aria-label={t('option:notesSearch.notesPerPage', { defaultValue: 'Notes per page' })}
+                        options={[20, 50, 100].map((size) => ({
+                          value: size,
+                          label: t('option:notesSearch.pageSizeValue', {
+                            defaultValue: '{{size}} / page',
+                            size
+                          })
+                        }))}
+                      />
+                    </div>
+                  </div>
                     {activeFilterSummary && (
                       <div
                         className="rounded border border-border bg-surface2 px-2 py-1.5"
@@ -1031,43 +1052,61 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         ) : null}
                       </div>
                     )}
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-caption text-text-muted"
-                      data-testid="notes-in-note-search-guidance"
-                    >
-                      {t('option:notesSearch.inNoteSearchGuidance', {
-                        defaultValue: 'For in-note search, use browser Ctrl/Cmd+F.'
-                      })}
-                    </Typography.Text>
-                    {hasActiveFilters && (
+                </div>
+              ) : setTrashQuery ? (
+                <div className="space-y-2">
+                  <NotesTrashSearch value={trashQuery} onSearch={setTrashQuery} />
+                  {emptyTrash && total > 0 && (
+                    <div className="flex justify-end">
                       <Button
                         size="small"
-                        onClick={handleClearFilters}
-                        className="w-full text-xs"
-                        aria-label={t('option:notesSearch.clearAria', {
-                          defaultValue: 'Clear active note filters'
-                        })}
+                        danger
+                        disabled={!isOnline || bulkRun?.progress != null}
+                        onClick={() => {
+                          void emptyTrash()
+                        }}
+                        data-testid="notes-trash-empty-button"
                       >
-                        {t('option:notesSearch.clear', {
-                          defaultValue: 'Clear search & filters'
-                        })}
+                        {trashQuery
+                          ? t('option:notesSearch.emptyTrashAction', { defaultValue: 'Empty Trash' })
+                          : t('option:notesSearch.emptyTrashActionCount', {
+                              defaultValue: 'Empty Trash ({{count}})',
+                              count: total
+                            })}
                       </Button>
-                    )}
-                  </CollapsibleSection>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+              {/* Notes or Trash, then the view: two choices, kept apart (NL-12). */}
+                <NotesViewControls
+                  scope={listMode === 'trash' ? 'trash' : inboxScope ? 'inbox' : 'notes'}
+                  listViewMode={listViewMode}
+                  isMobileViewport={isMobileViewport}
+                  onScopeChange={(scope) => {
+                    if (scope === 'trash') void switchListMode('trash')
+                    else switchScope(scope)
+                  }}
+                  onViewModeChange={(mode) => {
+                    // The Inbox filters List, Timeline and Graph only (R2-ORG-01).
+                    if (inboxScope && (mode === 'moodboard' || mode === 'tasks')) setInboxScope?.(false)
+                    switchViewMode(mode)
+                  }}
+                />
 
+              {listMode === 'active' ? (
+                <>
                   {/* ---- Recent notes (outside collapsibles) ---- */}
                   {recentNotes.length > 0 && (
-                    <div
-                      className="rounded border border-border bg-surface2 p-2"
-                      data-testid="notes-recent-section"
+                    <CollapsibleSection
+                      title={t('option:notesSearch.recentNotesHeading', {
+                        defaultValue: 'Recent notes'
+                      })}
+                      defaultOpen={false}
+                      storageKey="recent"
+                      testId="notes-section-recent"
                     >
-                      <div className="text-label uppercase text-text-muted">
-                        {t('option:notesSearch.recentNotesHeading', {
-                          defaultValue: 'Recent notes'
-                        })}
-                      </div>
-                      <div className="mt-1 space-y-1">
+                      <div className="space-y-1" data-testid="notes-recent-section">
                         {recentNotes.map((recent) => (
                           <button
                             key={recent.id}
@@ -1082,7 +1121,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           </button>
                         ))}
                       </div>
-                    </div>
+                    </CollapsibleSection>
                   )}
                 </>
               ) : (

@@ -212,7 +212,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     })
 
     renderPage()
-    await screen.findByTestId("notes-large-list-pagination-hint")
+    await screen.findByRole("button", { name: "Notes actions" })
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" }))
 
@@ -267,7 +267,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     })
 
     renderPage()
-    await screen.findByTestId("notes-large-list-pagination-hint")
+    await screen.findByRole("button", { name: "Notes actions" })
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" }))
 

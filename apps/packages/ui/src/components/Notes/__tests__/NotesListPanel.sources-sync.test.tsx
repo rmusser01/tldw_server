@@ -167,15 +167,10 @@ describe("NotesListPanel results bar and footer", () => {
     expect(container.querySelector(".ant-pagination-options-size-changer")).toBeNull()
   })
 
-  it("changes the page size from the Notes per page select", async () => {
-    const onChangePage = vi.fn()
-    render(<NotesListPanel {...panelProps} onChangePage={onChangePage} />)
-    const select = screen.getByTestId("notes-page-size-select")
-    fireEvent.mouseDown(within(select).getByRole("combobox"))
-    // The mocked t() does not interpolate, so pick the middle option (50) by position.
-    await screen.findAllByRole("option", { hidden: true })
-    fireEvent.click(document.querySelectorAll(".ant-select-item-option")[1])
-    expect(onChangePage).toHaveBeenCalledWith(1, 50)
+  // The page size select moved into the sidebar's Filter & sort panel (RN-NAV-01); its change is tested in NotesSidebar.filter-sort-panel.
+  it("keeps the page size select out of the footer", () => {
+    render(<NotesListPanel {...panelProps} onChangePage={vi.fn()} />)
+    expect(screen.queryByTestId("notes-page-size-select")).not.toBeInTheDocument()
   })
 
   it("keeps row checkboxes in the a11y tree but visually quiet until hover, focus or selection", () => {

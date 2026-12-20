@@ -6,6 +6,7 @@ import NotesManagerPage from "../NotesManagerPage"
 
 import { createNotesGraphAuthorityScope } from "../hooks/useNotesGraphAuthorityScope"
 
+import { openRecentSection } from "./notes-filter-sort-helpers"
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -267,6 +268,7 @@ describe("NotesManagerPage stage 46 list reliability", () => {
 
     renderPage()
     fireEvent.click(await screen.findByTestId("mock-note-note-delete"))
+    await openRecentSection()
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-recent-item-note-delete")).toBeInTheDocument()
@@ -360,6 +362,7 @@ describe("NotesManagerPage stage 46 list reliability", () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("mock-note-note-one"))
     fireEvent.click(await screen.findByTestId("mock-note-note-two"))
+    await openRecentSection()
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-recent-item-note-one")).toBeInTheDocument()

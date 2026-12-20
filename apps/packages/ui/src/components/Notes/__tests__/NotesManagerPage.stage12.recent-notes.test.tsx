@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openRecentSection } from "./notes-filter-sort-helpers"
 vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
   useNotesGraphAuthorityScope: () => mockAuthority.value
 }))
@@ -223,6 +224,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
   it("tracks recent note ordering and persists it after selections", async () => {
     renderPage()
     fireEvent.click(await screen.findByTestId("mock-note-n1"))
+    await openRecentSection()
     await waitFor(() => {
       expect(screen.getByTestId("notes-recent-section")).toBeInTheDocument()
     })
@@ -248,6 +250,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
 
     renderPage()
     fireEvent.click(await screen.findByTestId("mock-note-n1"))
+    await openRecentSection()
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-recent-item-n1")).toHaveTextContent("Alpha note")
@@ -270,6 +273,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
     })
 
     renderPage()
+    await openRecentSection()
     await waitFor(() => {
       expect(screen.getByTestId("notes-recent-section")).toBeInTheDocument()
     })
@@ -288,6 +292,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
     })
     const view = renderPage()
     fireEvent.click(await screen.findByTestId("mock-note-n1"))
+    await openRecentSection()
     expect(await screen.findByTestId("notes-recent-item-n1")).toHaveTextContent("Alpha note")
     mockAuthority.value = null
     view.rerender(<NotesManagerPage />)
@@ -322,6 +327,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
     const view = renderPage()
     mockAuthority.value = "bob"
     view.rerender(<NotesManagerPage />)
+    await openRecentSection()
     await screen.findByTestId("notes-recent-item-bob-note")
     await act(async () => resolveAlice([{ id: "alice-secret", title: "Alice private title" }]))
     expect(screen.queryByText("Alice private title")).not.toBeInTheDocument()

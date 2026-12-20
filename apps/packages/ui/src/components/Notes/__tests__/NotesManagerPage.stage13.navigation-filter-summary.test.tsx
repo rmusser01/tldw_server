@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -318,6 +319,7 @@ describe("NotesManagerPage stage 13 navigation filter summary", () => {
   it("renders keyword-only summary after applying keyword picker selection", async () => {
     const user = userEvent.setup()
     renderPage()
+    await openFilterSortPanel()
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     await screen.findByText("Apply filters")
     await user.click(await screen.findByRole("checkbox", { name: /^research\b/i }))
@@ -355,6 +357,8 @@ describe("NotesManagerPage stage 13 navigation filter summary", () => {
         "Showing 2 of 7 notes"
       )
     })
+
+    await openFilterSortPanel()
 
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     await screen.findByText("Apply filters")

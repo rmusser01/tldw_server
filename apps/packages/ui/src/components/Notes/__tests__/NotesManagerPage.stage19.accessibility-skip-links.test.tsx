@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
   authMode: "multi-user" as const,
@@ -235,7 +236,7 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
     expect(splitTextarea.tagName).toBe("TEXTAREA")
   })
 
-  it("labels the primary note fields and sidebar search controls", () => {
+  it("labels the primary note fields and sidebar search controls", async () => {
     renderPage()
 
     expect(screen.getByLabelText("Note title")).toHaveAttribute("placeholder", "Title")
@@ -244,6 +245,7 @@ describe("NotesManagerPage stage 19 accessibility skip links and labels", () => 
       "placeholder",
       "Search notes... (use quotes for exact match)"
     )
+    await openFilterSortPanel()
     expect(screen.getByRole("combobox", { name: "Filter by tag" })).toBeInTheDocument()
   })
 

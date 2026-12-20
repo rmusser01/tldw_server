@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
   useNotesGraphAuthorityScope: () => "test-notes-authority"
 }))
@@ -359,6 +360,8 @@ describe("NotesManagerPage stage 39 organization model", () => {
     })
     fireEvent.click(screen.getByTestId("notes-section-organize-toggle"))
 
+    await openFilterSortPanel()
+
     fireEvent.click(screen.getByRole("button", { name: "Browse tags" }))
     const modalBody = await screen.findByTestId("notes-keyword-picker-modal")
     const pickerDialog =
@@ -455,6 +458,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
   it("renders keyboard-focusable help buttons for organize and tags guidance", async () => {
     renderPage()
 
+    await openFilterSortPanel()
     expect(await screen.findByRole("button", { name: "Saved filters help" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Tags help" })).toBeInTheDocument()
   })

@@ -2,7 +2,7 @@ import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
 import { formatRelativeTime } from '@/utils/dateFormatters'
 import React from 'react'
-import { Button, Pagination, Select, Spin, Tooltip } from 'antd'
+import { Button, Pagination, Spin, Tooltip } from 'antd'
 import { Clock3 as ClockIcon, Link2 as LinkIcon, MessageSquare as ChatIcon, Star as StarIcon, Tag as TagIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ServerCapabilities } from '@/services/tldw/server-capabilities'
@@ -835,7 +835,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* Pagination Footer */}
       {hasNotes && (
         <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
-          {/* Wraps and shows fewer page buttons; the page size is a separate Select so the footer fits (R2-ORG-02, RN-NAV-01). */}
+          {/* Wraps and shows fewer page buttons; the page size lives in the Filter & sort panel so the footer fits (R2-ORG-02, RN-NAV-01). */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
             <div>
               {t('option:notesSearch.showingRange', {
@@ -855,20 +855,6 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               }}
               showSizeChanger={false}
               showLessItems
-            />
-            <Select
-              size="small"
-              value={pageSize}
-              onChange={(size) => onChangePage(1, Number(size))}
-              data-testid="notes-page-size-select"
-              aria-label={t('option:notesSearch.notesPerPage', { defaultValue: 'Notes per page' })}
-              options={[20, 50, 100].map((size) => ({
-                value: size,
-                label: t('option:notesSearch.pageSizeValue', {
-                  defaultValue: '{{size}} / page',
-                  size
-                })
-              }))}
             />
           </div>
         </div>

@@ -230,13 +230,11 @@ describe("NotesManagerPage stage 17 scalability hint", () => {
     })
   })
 
-  it("shows large-list pagination hint and preserves bulk-selection behavior", async () => {
+  // The paging hint was removed from the sidebar (RN-NAV-01); the loaded list proves the same state.
+  it("preserves bulk-selection behavior on a large list", async () => {
     renderPage()
 
-    await waitFor(() => {
-      expect(screen.getByTestId("notes-large-list-pagination-hint")).toBeInTheDocument()
-    })
-
+    await screen.findByTestId("mock-select-first-note")
     fireEvent.click(screen.getByTestId("mock-select-first-note"))
     await waitFor(() => {
       expect(screen.getByTestId("notes-bulk-actions-bar")).toBeInTheDocument()
