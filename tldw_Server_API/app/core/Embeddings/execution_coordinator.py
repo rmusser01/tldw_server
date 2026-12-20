@@ -173,14 +173,14 @@ class EmbeddingFallbackCoordinator:
             if isinstance(attempt_result, ProviderAttemptSuccess):
                 return FallbackExecutionSuccess(attempt_result, attempt_count)
 
-            error = attempt_result.error
-            if error.code == "missing_provider_credentials":
+            failure = attempt_result.error
+            if failure.code == "missing_provider_credentials":
                 continue
             if self._record_provider_failure is not None:
-                self._record_provider_failure(provider, model, error)
-            errors.append(error)
-            if not _is_fallback_eligible(error):
-                raise error
+                self._record_provider_failure(provider, model, failure)
+            errors.append(failure)
+            if not _is_fallback_eligible(failure):
+                raise failure
 
         selected_error = _select_exhausted_error(errors)
         if selected_error is not None:

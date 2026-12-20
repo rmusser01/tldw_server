@@ -158,6 +158,23 @@ async def test_explicit_failure_never_loads_whisper(
 
 
 @pytest.mark.unit
+def test_whisper_segment_keeps_optional_word_times_and_postprocessing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retain timing aliases and avoid processing absent or unrequested word details."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Custom_Vocabulary
+
+    monkeypatch.setattr(Audio_Custom_Vocabulary, "postprocess_text_if_enabled", str.upper)
+    word = SimpleNamespace(start=0.01, end=None, text=" sample ")
+    segment = SimpleNamespace(start=0.01, end=0.09, text=" sample ", words=[word])
+    expected = {"start_seconds": 0.01, "end_seconds": 0.09, "Time_Start": 0.01, "Time_End": 0.09, "Text": "SAMPLE"}
+    assert lib._whisper_segment_payload(segment, word_timestamps=False) == expected
+    assert lib._whisper_segment_payload(segment, word_timestamps=True) == {
+        **expected, "words": [{"start": 0.01, "end": None, "word": "sample"}],
+    }
+    segment.words = [SimpleNamespace(start="invalid", end=0.02, word="sample")]
+    assert lib._whisper_segment_payload(segment, word_timestamps=True) == expected
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("model", ["qwen2audio", "parakeet-standard"])
 def test_legacy_fallback_reports_actual_execution_and_never_retries_cancellation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str

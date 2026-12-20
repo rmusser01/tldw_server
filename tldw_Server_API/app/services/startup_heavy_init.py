@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -147,7 +148,7 @@ async def _init_local_llm_manager(
         try:
             from tldw_Server_API.app.api.v1.endpoints import llamacpp as _llamacpp_module
 
-            _llamacpp_module.llm_manager = manager
+            vars(_llamacpp_module)["llm_manager"] = manager
         except _STARTUP_GUARD_EXCEPTIONS as _llm_ep_err:
             logger.debug(f"LLM manager initialized but not injected into llama.cpp endpoints: {_llm_ep_err}")
         logger.info(
@@ -227,7 +228,7 @@ async def _release_local_manager(app: Any, manager: Any) -> None:
 
     llamacpp = sys.modules.get("tldw_Server_API.app.api.v1.endpoints.llamacpp")
     if llamacpp is not None and getattr(llamacpp, "llm_manager", None) is manager:
-        llamacpp.llm_manager = None
+        vars(llamacpp)["llm_manager"] = None
     if getattr(app.state, "llm_manager", None) is manager:
         app.state.llm_manager = None
         app.state.llamacpp_runtime_reconciler = None
@@ -277,19 +278,24 @@ async def _init_request_queue(*, deferred: bool) -> Any | None:
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
         if chat_queued_execution_enabled(cfg):
+            configured = int(chat_cfg.get("max_concurrent_requests", 10))
+            # Bound task creation at the same ceiling as the chat daemon pools.
+            capacity = max(1, min(configured, 256))
+            if configured != capacity:
+                logger.warning("Adjusted chat queue concurrency from {} to {}", configured, capacity)
             previous = get_request_queue()
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
-                max_concurrent=int(chat_cfg.get("max_concurrent_requests", 10)),
+                max_concurrent=capacity,
                 global_rate_limit=int(chat_cfg.get("rate_limit_per_minute", 60)),
                 per_client_rate_limit=int(chat_cfg.get("rate_limit_per_conversation_per_minute", 20)),
             )
             async with acquiring_startup_resource(release_request_queue, request_queue, previous):
-                await request_queue.start(num_workers=4)
+                await request_queue.start(num_workers=capacity)
             if deferred:
                 logger.info("Deferred startup: Request queue online")
             else:
-                logger.info("App Startup: Request queue initialized with 4 workers")
+                logger.info("App Startup: Request queue initialized with {} workers", capacity)
             return request_queue
         if not deferred:
             logger.info("App Startup: Request queue disabled (QUEUED_EXECUTION is off)")
@@ -446,6 +452,7 @@ async def _init_embeddings_dim_check(*, deferred: bool) -> None:
                 mgr.close()
 
         auth_mode = str(_emb_settings.get("AUTH_MODE") or load_auth_config().mode)
+        user_ids: Iterable[str]
         if auth_mode == "multi_user":
             base = _emb_settings.get("USER_DB_BASE_DIR")
             if not base or not Path(base).is_dir():

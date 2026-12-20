@@ -17,6 +17,7 @@ import anyio
 from filelock import FileLock, Timeout
 from loguru import logger
 
+from tldw_Server_API.app.core import get_storage_service
 from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.section_editor import MAX_SECTION_SOURCE_BYTES, WavInfo
 from tldw_Server_API.app.core.Audio_Studio.section_wav import (
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, await_cancell
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthDatabaseError
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.config_sections.audio import audio_studio_section_editor_enabled
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     AudioStudioReadyExportAttemptRow,
@@ -43,11 +45,10 @@ from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store impo
 )
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import get_default_file_validator
-from tldw_Server_API.app.core.Utils.coercion import env_bool
-from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService, get_storage_service
 
 if TYPE_CHECKING:
-    from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import StageAudioRequest
+    from tldw_Server_API.app.core.Audio_Studio.contracts import StageAudioRequest
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
 SECTION_AUDIO_UPLOAD_SECONDS = 120
 _SECTION_AUDIO_STAGE_BUDGET = 256 * 1024 * 1024
@@ -59,7 +60,7 @@ _FileResult = TypeVar("_FileResult")
 
 def section_editor_enabled() -> bool:
     """Read the default-off editing capability."""
-    return env_bool("TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED", default=False)
+    return audio_studio_section_editor_enabled()
 
 
 @dataclass(frozen=True)

@@ -3945,6 +3945,39 @@ def _speech_to_text_planned(
     )
 
 
+def _whisper_segment_payload(segment: Any, *, word_timestamps: bool) -> dict[str, Any]:
+    """Keep both timing conventions and preserve the transcript if optional details fail."""
+    text = segment.text.strip()
+    chunk: dict[str, Any] = {
+        "start_seconds": segment.start,
+        "end_seconds": segment.end,
+        "Time_Start": segment.start,
+        "Time_End": segment.end,
+        "Text": text,
+    }
+    if word_timestamps and getattr(segment, "words", None):
+        try:
+            words = [
+                {
+                    "start": float(word.start) if word.start is not None else None,
+                    "end": float(word.end) if word.end is not None else None,
+                    "word": getattr(word, "word", getattr(word, "text", "")).strip(),
+                }
+                for word in segment.words
+            ]
+            if words:
+                chunk["words"] = words
+        except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
+            logging.debug("Whisper word timings unavailable: {}", type(exc).__name__)
+    try:
+        from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
+
+        chunk["Text"] = postprocess_text_if_enabled(text) or text
+    except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
+        logging.debug("Whisper vocabulary postprocessing unavailable: {}", type(exc).__name__)
+    return chunk
+
+
 def speech_to_text(
     audio_input: Union[str, Path, np.ndarray],
     whisper_model: str = "distil-large-v3",
@@ -4347,34 +4380,7 @@ def speech_to_text(
         segments = []
         for segment_chunk in segments_raw:
             _check_cancel(cancel_check, label="whisper segments")
-            chunk = {
-                "start_seconds": segment_chunk.start,
-                "end_seconds": segment_chunk.end,
-                "Time_Start": segment_chunk.start,
-                "Time_End": segment_chunk.end,
-                "Text": segment_chunk.text.strip() # Strip whitespace from text
-            }
-            if word_timestamps and hasattr(segment_chunk, 'words') and segment_chunk.words:
-                try:
-                    words_list = []
-                    for w in segment_chunk.words:
-                        words_list.append({
-                            "start": float(w.start) if w.start is not None else None,
-                            "end": float(w.end) if w.end is not None else None,
-                            "word": getattr(w, 'word', getattr(w, 'text', '')).strip(),
-                        })
-                    if words_list:
-                        chunk["words"] = words_list
-                except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-                    pass
-            logging.debug(f"Segment: {chunk}")
-            try:
-                from .Audio_Custom_Vocabulary import postprocess_text_if_enabled
-                chunk["Text"] = postprocess_text_if_enabled(chunk["Text"]) or chunk["Text"]
-            except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-                pass
-            segments.append(chunk)
-            logging.debug(f"Segment: [{chunk['start_seconds']:.2f}-{chunk['end_seconds']:.2f}] {chunk['Text'][:100]}...")
+            segments.append(_whisper_segment_payload(segment_chunk, word_timestamps=word_timestamps))
 
         if segments and requested_provider != "whisper":
             # Keep provenance available even when callers suppress the text header.

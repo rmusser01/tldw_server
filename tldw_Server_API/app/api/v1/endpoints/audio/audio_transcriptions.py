@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path as PathLib
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 from uuid import uuid4
 
 import soundfile as sf
@@ -33,6 +33,9 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_request_user,
     require_expected_user,
+)
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    get_db_transaction as get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
@@ -103,7 +106,7 @@ _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT = {
     "text/plain": {},
     "text/vtt": {},
 }
-_OPENAI_AUDIO_TRANSCRIPT_RESPONSES = {
+_OPENAI_AUDIO_TRANSCRIPT_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "OpenAI-compatible transcript response in JSON, plain text, SRT, or VTT format.",
         "content": _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT,
@@ -669,7 +672,7 @@ async def create_transcription(
                 tmp_file.write(chunk)
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
-        def _raise_invalid_audio(cause: Exception | None = None) -> None:
+        def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:
             """Raise the canonical invalid_audio response for failed WAV preparation."""
             exc = HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
