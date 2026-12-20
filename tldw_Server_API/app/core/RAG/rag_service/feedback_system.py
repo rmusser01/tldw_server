@@ -99,13 +99,16 @@ class QueryPerformance:
 class FeedbackStore:
     """SQLite-based storage for feedback data."""
 
-    def __init__(self, db_path: str = "feedback.db"):
+    def __init__(self, db_path: str = "feedback.db", *, user_id: str):
         """
         Initialize feedback store.
 
         Args:
             db_path: Path to SQLite database
         """
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("Feedback requires a user identity")
+        self.user_id = user_id.strip()
         self.db_path = db_path
         self._init_database()
 
@@ -147,10 +150,12 @@ class FeedbackStore:
         """
         try:
             with sqlite3.connect(self.db_path) as conn:
+                if entry.user_id != self.user_id:
+                    return False
                 data = entry.to_dict()
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO feedback
+                    INSERT INTO feedback
                     (id, query, document_id, user_id, feedback_type, value, timestamp, metadata)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
@@ -186,21 +191,21 @@ class FeedbackStore:
                 cursor = conn.execute(
                     """
                     SELECT * FROM feedback
-                    WHERE query = ? AND feedback_type = ?
+                    WHERE user_id = ? AND query = ? AND feedback_type = ?
                     ORDER BY timestamp DESC
                     LIMIT ?
                     """,
-                    (query, feedback_type.value, limit)
+                    (self.user_id, query, feedback_type.value, limit)
                 )
             else:
                 cursor = conn.execute(
                     """
                     SELECT * FROM feedback
-                    WHERE query = ?
+                    WHERE user_id = ? AND query = ?
                     ORDER BY timestamp DESC
                     LIMIT ?
                     """,
-                    (query, limit)
+                    (self.user_id, query, limit)
                 )
 
             return [dict(row) for row in cursor.fetchall()]
@@ -216,11 +221,11 @@ class FeedbackStore:
             cursor = conn.execute(
                 """
                 SELECT * FROM feedback
-                WHERE document_id = ?
+                WHERE user_id = ? AND document_id = ?
                 ORDER BY timestamp DESC
                 LIMIT ?
                 """,
-                (document_id, limit)
+                (self.user_id, document_id, limit)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -231,19 +236,14 @@ class FeedbackStore:
     ) -> dict[str, Any]:
         """Get aggregated feedback statistics."""
         with sqlite3.connect(self.db_path) as conn:
-            # Build time filter
-            time_filter = ""
-            params = []
-
+            conn.row_factory = sqlite3.Row
+            time_filter = "WHERE user_id = ?"
+            params = [self.user_id]
             if start_time:
-                time_filter = "WHERE timestamp >= ?"
+                time_filter += " AND timestamp >= ?"
                 params.append(start_time.isoformat())
-
             if end_time:
-                if time_filter:
-                    time_filter += " AND timestamp <= ?"
-                else:
-                    time_filter = "WHERE timestamp <= ?"
+                time_filter += " AND timestamp <= ?"
                 params.append(end_time.isoformat())
 
             # Get overall stats
@@ -280,16 +280,15 @@ class FeedbackStore:
             by_type = {row[0]: row[1] for row in cursor.fetchall()}
 
             # Get average relevance scores
-            relevance_filter = (" AND " + time_filter) if time_filter else ""
             avg_relevance_sql_template = """
                 SELECT AVG(CAST(value AS REAL)) as avg_relevance
                 FROM feedback
-                WHERE feedback_type = 'relevance'{relevance_filter}
+                {time_filter} AND feedback_type = 'relevance'
                 """
             avg_relevance_sql = avg_relevance_sql_template.format_map(locals())  # nosec B608
             cursor = conn.execute(
                 avg_relevance_sql,
-                params if time_filter else []
+                params
             )
             avg_relevance = cursor.fetchone()[0] or 0.0
 
@@ -513,10 +512,11 @@ class FeedbackAnalyzer:
                 """
                 SELECT document_id, COUNT(*) as count
                 FROM feedback
+                WHERE user_id = ?
                 GROUP BY document_id
                 HAVING count >= ?
                 """,
-                (min_feedback,)
+                (self.store.user_id, min_feedback,)
             )
 
             poor_performers = []
@@ -534,14 +534,14 @@ class FeedbackAnalyzer:
 class FeedbackSystem:
     """Main feedback system coordinating collection and analysis."""
 
-    def __init__(self, db_path: str = "feedback.db"):
+    def __init__(self, db_path: str = "feedback.db", *, user_id: str):
         """
         Initialize feedback system.
 
         Args:
             db_path: Path to feedback database
         """
-        self.store = FeedbackStore(db_path)
+        self.store = FeedbackStore(db_path, user_id=user_id)
         self.analyzer = FeedbackAnalyzer(self.store)
         self.active_sessions: dict[str, Any] = {}
 
@@ -707,11 +707,12 @@ class FeedbackSystem:
                     """
                     SELECT query, AVG(CAST(value AS REAL)) as avg_score
                     FROM feedback
-                    WHERE feedback_type = 'relevance'
+                    WHERE user_id = ? AND feedback_type = 'relevance'
                     GROUP BY query
                     ORDER BY avg_score DESC
                     LIMIT 10
-                    """
+                    """,
+                    (self.store.user_id,),
                 )
                 stats["top_queries"] = [
                     {"query": row[0], "avg_score": row[1]}
@@ -760,16 +761,9 @@ class FeedbackSystem:
         return documents
 
 
-# Global instance
-_feedback_system: Optional[FeedbackSystem] = None
-
-
-def get_feedback_system(db_path: str = "feedback.db") -> FeedbackSystem:
-    """Get or create global feedback system instance."""
-    global _feedback_system
-    if _feedback_system is None:
-        _feedback_system = FeedbackSystem(db_path)
-    return _feedback_system
+def get_feedback_system(db_path: str = "feedback.db", *, user_id: str) -> FeedbackSystem:
+    """Keep analyzer caches and the selected database local to this caller."""
+    return FeedbackSystem(db_path, user_id=user_id)
 
 
 # Pipeline integration functions
@@ -779,7 +773,10 @@ async def collect_feedback(context: Any, **kwargs) -> Any:
     if not context.config.get("feedback", {}).get("enabled", False):
         return context
 
-    feedback = get_feedback_system()
+    user_id = str(getattr(context, "user_id", None) or "").strip()
+    if not user_id:
+        return context
+    feedback = get_feedback_system(user_id=user_id)
 
     # Check if we have feedback data in context
     if "feedback" in context.metadata:
@@ -789,7 +786,7 @@ async def collect_feedback(context: Any, **kwargs) -> Any:
         await feedback.submit_feedback(
             query=context.query,
             document_id=feedback_data.get("document_id"),
-            user_id=feedback_data.get("user_id", "anonymous"),
+            user_id=user_id,
             feedback_type=FeedbackType(feedback_data.get("type", "click")),
             value=feedback_data.get("value"),
             metadata=feedback_data.get("metadata", {})
@@ -803,7 +800,10 @@ async def apply_feedback_scores(context: Any, **kwargs) -> Any:
     if not context.config.get("feedback", {}).get("reranking", False):
         return context
 
-    feedback = get_feedback_system()
+    user_id = str(getattr(context, "user_id", None) or "").strip()
+    if not user_id:
+        return context
+    feedback = get_feedback_system(user_id=user_id)
 
     # Apply reranking if we have documents
     if hasattr(context, "documents") and context.documents:
