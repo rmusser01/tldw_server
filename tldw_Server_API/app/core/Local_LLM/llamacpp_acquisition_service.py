@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 from urllib.parse import SplitResult, parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -431,7 +432,7 @@ def _reject_private_address(address: ipaddress.IPv4Address | ipaddress.IPv6Addre
         raise ServerError("Download URL host resolves to a local or private network address.")
 
 
-def _ip_address_or_none(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+def _ip_address_or_none(host: str | int) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         return ipaddress.ip_address(host)
     except ValueError:
@@ -718,7 +719,9 @@ class _HttpxDownloadStream:
                 return self
         raise LlamaCppDownloadError("Download exceeded the maximum redirect count.")
 
-    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None,
+    ) -> bool | None:
         self._response = None
         return await self._resources.__aexit__(exc_type, exc, tb)
 
@@ -745,6 +748,8 @@ def _content_length(value: str | None) -> int | None:
 
 def _stream_total_bytes(stream: Any) -> int | None:
     value = getattr(stream, "total_bytes", None)
+    if value is None:
+        return None
     try:
         parsed = int(value)
     except (TypeError, ValueError):

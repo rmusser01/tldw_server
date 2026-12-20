@@ -78,9 +78,10 @@ def _is_safe_web_url(url: str | None) -> bool:
 def _fetch_media_row(media_db: Any, media_id: int) -> dict[str, Any] | None:
     """Query ``get_media_by_id`` including deleted and trashed rows when supported."""
     try:
-        return media_db.get_media_by_id(media_id, include_deleted=True, include_trash=True)
+        row: dict[str, Any] | None = media_db.get_media_by_id(media_id, include_deleted=True, include_trash=True)
     except TypeError:
-        return media_db.get_media_by_id(media_id, include_deleted=True)
+        row = media_db.get_media_by_id(media_id, include_deleted=True)
+    return row
 
 
 def _lookup_media_chunk_text(media_db: Any, chunk_id: str) -> tuple[bool, str | None]:
@@ -99,17 +100,18 @@ def _lookup_media_chunk_text(media_db: Any, chunk_id: str) -> tuple[bool, str | 
 def _verify_note_citation(
     item: CitationVerifyItem,
     *,
+    source_id: str,
     chat_db: CharactersRAGDB,
     user_id: str,
 ) -> CitationVerifyResult:
     try:
-        row = chat_db.get_note_by_id(item.source_id)
-    except Exception:
-        logger.exception("Citation verification note lookup failed for source_id={}", item.source_id)
+        row = chat_db.note_store.get_note_by_id(source_id)
+    except Exception:  # noqa: BLE001 -- note storage faults must not abort other citations
+        logger.exception("Citation verification note lookup failed for source_id={}", source_id)
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="note",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="unverified",
             cited_revision=item.revision_id,
@@ -122,7 +124,7 @@ def _verify_note_citation(
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="note",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="deleted",
             cited_revision=item.revision_id,
@@ -140,7 +142,7 @@ def _verify_note_citation(
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="note",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="locked",
             cited_revision=item.revision_id,
@@ -158,7 +160,7 @@ def _verify_note_citation(
     return CitationVerifyResult(
         citation_id=item.citation_id,
         source_type="note",
-        source_id=item.source_id,
+        source_id=source_id,
         chunk_id=item.chunk_id,
         status="drifted" if drifted else "verified",
         cited_revision=item.revision_id,
@@ -172,17 +174,18 @@ def _verify_note_citation(
 def _verify_chat_citation(
     item: CitationVerifyItem,
     *,
+    source_id: str,
     chat_db: CharactersRAGDB,
     user_id: str,
 ) -> CitationVerifyResult:
     try:
-        conv = chat_db.get_conversation_by_id(item.source_id)
-    except Exception:
-        logger.exception("Citation verification chat lookup failed for source_id={}", item.source_id)
+        conv = chat_db.conversation_store.get_conversation_by_id(source_id)
+    except Exception:  # noqa: BLE001 -- a conversation lookup failure leaves this citation unverified
+        logger.exception("Citation verification chat lookup failed for source_id={}", source_id)
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="chat",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="unverified",
             cited_revision=item.revision_id,
@@ -195,7 +198,7 @@ def _verify_chat_citation(
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="chat",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="deleted",
             cited_revision=item.revision_id,
@@ -213,7 +216,7 @@ def _verify_chat_citation(
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="chat",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="locked",
             cited_revision=item.revision_id,
@@ -226,13 +229,13 @@ def _verify_chat_citation(
     chunk_hash: str | None = None
     if item.chunk_id:
         try:
-            msg = chat_db.get_message_by_id(item.chunk_id)
-        except Exception:
+            msg = chat_db.message_store.get_message_by_id(item.chunk_id)
+        except Exception:  # noqa: BLE001 -- a message lookup error cannot verify the cited chunk
             logger.exception("Citation verification chat message lookup failed for chunk_id={}", item.chunk_id)
             return CitationVerifyResult(
                 citation_id=item.citation_id,
                 source_type="chat",
-                source_id=item.source_id,
+                source_id=source_id,
                 chunk_id=item.chunk_id,
                 status="unverified",
                 cited_revision=item.revision_id,
@@ -241,11 +244,11 @@ def _verify_chat_citation(
                 can_open=False,
                 chunk_verified=False,
             )
-        if not msg or msg.get("deleted") or str(msg.get("conversation_id") or "") != str(item.source_id):
+        if not msg or msg.get("deleted") or str(msg.get("conversation_id") or "") != str(source_id):
             return CitationVerifyResult(
                 citation_id=item.citation_id,
                 source_type="chat",
-                source_id=item.source_id,
+                source_id=source_id,
                 chunk_id=item.chunk_id,
                 status="deleted",
                 cited_revision=item.revision_id,
@@ -263,8 +266,9 @@ def _verify_chat_citation(
             hash_drifted = item.content_hash != chunk_hash
         else:
             try:
-                msgs = chat_db.get_messages_for_conversation(item.source_id, limit=500)
-            except Exception:
+                msgs = chat_db.message_store.get_messages_for_conversation(source_id, limit=500)
+            except Exception:  # noqa: BLE001 -- conversation hashes fall back to the title when history is unavailable
+                logger.exception("Citation verification history lookup failed for source_id={}", source_id)
                 msgs = []
             combined_text = "\n".join(
                 str(m.get("content") or "")
@@ -276,7 +280,7 @@ def _verify_chat_citation(
     return CitationVerifyResult(
         citation_id=item.citation_id,
         source_type="chat",
-        source_id=item.source_id,
+        source_id=source_id,
         chunk_id=item.chunk_id,
         status="drifted" if drifted else "verified",
         cited_revision=item.revision_id,
@@ -290,16 +294,17 @@ def _verify_chat_citation(
 def _verify_media_citation(
     item: CitationVerifyItem,
     *,
+    source_id: str,
     media_db: Any,
     user_id: str,
 ) -> CitationVerifyResult:
     try:
-        media_id_int = int(item.source_id)
+        media_id_int = int(source_id)
     except (TypeError, ValueError):
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="media",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="deleted",
             cited_revision=item.revision_id,
@@ -310,12 +315,12 @@ def _verify_media_citation(
         )
     try:
         media_row = _fetch_media_row(media_db, media_id_int)
-    except Exception:
-        logger.exception("Citation verification media lookup failed for source_id={}", item.source_id)
+    except Exception:  # noqa: BLE001 -- media adapters may raise backend-specific exceptions
+        logger.exception("Citation verification media lookup failed for source_id={}", source_id)
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="media",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="unverified",
             cited_revision=item.revision_id,
@@ -328,7 +333,7 @@ def _verify_media_citation(
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="media",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="deleted",
             cited_revision=item.revision_id,
@@ -346,7 +351,7 @@ def _verify_media_citation(
         return CitationVerifyResult(
             citation_id=item.citation_id,
             source_type="media",
-            source_id=item.source_id,
+            source_id=source_id,
             chunk_id=item.chunk_id,
             status="locked",
             cited_revision=item.revision_id,
@@ -360,12 +365,12 @@ def _verify_media_citation(
     if item.chunk_id:
         try:
             supported, chunk_text = _lookup_media_chunk_text(media_db, item.chunk_id)
-        except Exception:
+        except Exception:  # noqa: BLE001 -- a chunk lookup failure must not abort the verification batch
             logger.exception("Citation verification chunk lookup failed for chunk_id={}", item.chunk_id)
             return CitationVerifyResult(
                 citation_id=item.citation_id,
                 source_type="media",
-                source_id=item.source_id,
+                source_id=source_id,
                 chunk_id=item.chunk_id,
                 status="unverified",
                 cited_revision=item.revision_id,
@@ -380,7 +385,7 @@ def _verify_media_citation(
             return CitationVerifyResult(
                 citation_id=item.citation_id,
                 source_type="media",
-                source_id=item.source_id,
+                source_id=source_id,
                 chunk_id=item.chunk_id,
                 status="deleted",
                 cited_revision=item.revision_id,
@@ -407,7 +412,7 @@ def _verify_media_citation(
     return CitationVerifyResult(
         citation_id=item.citation_id,
         source_type="media",
-        source_id=item.source_id,
+        source_id=source_id,
         chunk_id=item.chunk_id,
         status="drifted" if drifted else "verified",
         cited_revision=item.revision_id,
@@ -457,11 +462,11 @@ def _verify_single(
             chunk_verified=False if item.chunk_id else None,
         )
     if item.source_type == "note":
-        return _verify_note_citation(item, chat_db=chat_db, user_id=user_id)
+        return _verify_note_citation(item, source_id=item.source_id, chat_db=chat_db, user_id=user_id)
     if item.source_type == "chat":
-        return _verify_chat_citation(item, chat_db=chat_db, user_id=user_id)
+        return _verify_chat_citation(item, source_id=item.source_id, chat_db=chat_db, user_id=user_id)
     if item.source_type == "media" and media_db is not None:
-        return _verify_media_citation(item, media_db=media_db, user_id=user_id)
+        return _verify_media_citation(item, source_id=item.source_id, media_db=media_db, user_id=user_id)
     return CitationVerifyResult(
         citation_id=item.citation_id,
         source_type=item.source_type,
