@@ -303,8 +303,7 @@ def test_default_home_capture_requires_a_matching_device_product_selection(tmp_p
 
     service = _build_service(tmp_path)
     owner = "101"
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _: service)
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _: True)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _: service)
     notes_capture = server_origin.get_active_server_origin_sync_service_for_user
     chat_capture = server_origin.get_active_chat_server_origin_sync_service_for_user
     path = "/api/v1/sync/profile/bootstrap"
@@ -358,8 +357,7 @@ def test_manual_reservation_and_reading_share_a_home_without_enabling_chat_or_no
 
     service = _build_service(tmp_path)
     owner, device = "101", "manual-reader"
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _: service)
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _: True)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _: service)
     service.register_device(user_id=owner, device_id=device, display_name="Manual", client_type="chatbook",
                             capabilities={"requested_domains": [], "supported_adapter_versions": {}})
     path = "/api/v1/sync/profile/bootstrap"
@@ -454,7 +452,7 @@ def test_concurrent_canonical_product_approvals_keep_each_selection(tmp_path, sa
 
 def test_bookmark_only_bootstrap_preserves_an_existing_device_notes_and_attachment(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-    from tldw_Server_API.app.core.Notes.legacy_attachment_source import legacy_attachment_note_directory
+    from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import legacy_attachment_note_directory
     from tldw_Server_API.app.core.Sync.v2 import factory, server_origin
     from tldw_Server_API.app.core.Sync.v2.notes_attachment_bootstrap import NotesAttachmentBootstrapper
     from tldw_Server_API.app.core.Sync_Contracts.models import M1_SYNC_DOMAINS
@@ -468,8 +466,7 @@ def test_bookmark_only_bootstrap_preserves_an_existing_device_notes_and_attachme
     attachment = legacy_dir / "retained.txt"
     attachment.write_bytes(b"retained attachment")
     service.notes_attachment_bootstrapper = NotesAttachmentBootstrapper(db)
-    monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _: service)
-    monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda _: True)
+    monkeypatch.setattr(factory, "existing_sync_v2_service_for_user", lambda _: service)
     service.register_device(
         user_id=user,
         display_name="Registered",

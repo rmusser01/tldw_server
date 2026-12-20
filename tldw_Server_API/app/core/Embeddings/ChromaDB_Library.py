@@ -278,6 +278,15 @@ def _normalize_user_embedding_config(raw_config: Any) -> dict[str, Any]:
     return normalized
 
 
+def _use_in_memory(config: dict[str, Any]) -> bool:
+    """Use the same explicit in-memory settings for existing reads and new writes."""
+    return (
+        is_truthy(str(config.get("use_in_memory_stub", "")).strip())
+        or str(config.get("backend", "persistent")).lower() == "stub"
+        or env_flag_enabled("CHROMADB_FORCE_STUB")
+    )
+
+
 def _persistent_client_cache_key(user_chroma_path: Path) -> str:
     """Return a stable key for process-local PersistentClient reuse.
 
@@ -410,14 +419,7 @@ class ChromaDBManager:
                 logger.error(f"User '{self.user_id}': client_factory failed: {e}", exc_info=True)
                 raise RuntimeError(f"Chroma client factory failed: {e}") from e
         else:
-            backend = str(chroma_client_settings_config.get("backend", "persistent")).lower()
-            # Honor explicit config, and also support CHROMADB_FORCE_STUB for tests/CI
-            _env_force_stub = env_flag_enabled("CHROMADB_FORCE_STUB")
-            use_stub = (
-                is_truthy(str(chroma_client_settings_config.get("use_in_memory_stub", "")).strip())
-                or backend == "stub"
-                or _env_force_stub
-            )
+            use_stub = _use_in_memory(chroma_client_settings_config)
             allow_stub_fallback = is_truthy(str(chroma_client_settings_config.get("allow_stub_fallback", "")).strip())
 
             if use_stub:
@@ -2114,6 +2116,35 @@ class ChromaDBManager:
         """
         return self._lock
 
+    @classmethod
+    def open_existing_for_update(
+        cls, user_id: str, user_embedding_config: dict[str, Any]
+    ) -> Optional["ChromaDBManager"]:
+        """Open a writer for maintenance without provisioning a missing owner index."""
+        from tldw_Server_API.app.core.DB_Management.chroma_existing_state import preflight_existing_chroma
+        from tldw_Server_API.app.core.DB_Management.chroma_read_validation import ChromaPreflightLimits
+
+        base = user_embedding_config["USER_DB_BASE_DIR"]
+        path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=base)
+        config = user_embedding_config.get("chroma_client_settings", {})
+        if _use_in_memory(config):
+            with _TEST_STUB_CLIENTS_LOCK:
+                if f"{user_id}::{base}" not in _TEST_STUB_CLIENTS:
+                    return None
+            return cls(user_id, user_embedding_config)
+
+        with _storage_session_for_path(path, config):
+            try:
+                (path / "chroma.sqlite3").lstat()
+            except FileNotFoundError:
+                return None
+            preflight_existing_chroma(path, limits=ChromaPreflightLimits())
+            # An inaccessible persistent index must never fall back to an empty stub.
+            return cls(user_id, {
+                **user_embedding_config,
+                "chroma_client_settings": {**config, "allow_stub_fallback": False},
+            })
+
     def get_existing_collection_strict(self, collection_name: str) -> Collection:
         """Strict lookup: only NotFoundError means a proven absent collection."""
         with self._lock:
@@ -2156,7 +2187,8 @@ class ChromaDBManager:
         """Lists all collections for the current user's client."""
         with self._lock:
             try:
-                return self.client.list_collections()
+                collections: Sequence[Collection] = self.client.list_collections()
+                return collections
             except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
                 logger.error(f"User '{self.user_id}': Error listing collections: {e}", exc_info=True)
                 raise RuntimeError(f"Failed to list collections: {e}") from e
