@@ -534,7 +534,7 @@ def _scan_events(
         "max_filter_source_bytes": max_filter_source_bytes,
     }
     exact_total = None
-    if native_window:
+    if callable(count_candidates):
         # CSV needs a guard only for oversized filter sources skipped by OFFSET.
         # JSON needs the exact count and guard across the entire pinned result.
         if scan_to_end or (offset and (query["provider"] is not None or query["model"] is not None)):

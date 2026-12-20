@@ -118,6 +118,8 @@ def _workspace_profile_readonly_sqlite_uri(pool: DatabasePool) -> str | None:
         return None
     if pool._sqlite_uri:
         # A named in-memory DB or a custom VFS need not refer to the OS file at this path.
+        if pool.db_path is None:
+            return None
         options = parse_qs(urlsplit(pool.db_path).query, keep_blank_values=True)
         if "memory" in options.get("mode", []) or "vfs" in options:
             return None
@@ -823,7 +825,8 @@ class McpHubRepo:
         cursor = (
             await self.db_pool.execute(query, params) if conn is None else await self._conn_execute(conn, query, params)
         )
-        return cursor.lastrowid
+        row_id: int | None = cursor.lastrowid
+        return row_id
 
     async def create_governance_pack(
         self,

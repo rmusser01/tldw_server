@@ -15,7 +15,7 @@ import functools
 import os
 import time as _time
 import uuid as _uuid
-from collections.abc import AsyncIterator, Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
@@ -127,7 +127,7 @@ __all__ = [
 ]
 
 
-def _emit_with_holdback(cst: "StreamCall", text: str) -> str:
+def _emit_with_holdback(cst: StreamCall, text: str) -> str:
     if cst.stream_buffer_limit <= 0:
         cst.stream_holdback = ""
         return text
@@ -141,7 +141,7 @@ def _emit_with_holdback(cst: "StreamCall", text: str) -> str:
     return emit
 
 
-def _flush_holdback(cst: "StreamCall") -> str:
+def _flush_holdback(cst: StreamCall) -> str:
     if not cst.stream_holdback:
         return ""
     out = cst.stream_holdback
@@ -176,7 +176,7 @@ class _ChoiceTransform:
         return _flush_holdback(self.state)
 
 
-async def _await_mandatory_moderation_audits(cst: "StreamCall") -> None:
+async def _await_mandatory_moderation_audits(cst: StreamCall) -> None:
     pending_tasks = list(cst.mandatory_moderation_audit_tasks)
     cst.mandatory_moderation_audit_tasks.clear()
     failures: list[BaseException] = []
@@ -202,7 +202,7 @@ async def _await_mandatory_moderation_audits(cst: "StreamCall") -> None:
         raise pending_stopper
 
 
-async def _record_provider_output_once(cst: "StreamCall") -> bool:
+async def _record_provider_output_once(cst: StreamCall) -> bool:
     """Record validated provider output once, retaining a clean-end retry."""
 
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
@@ -221,7 +221,7 @@ async def _record_provider_output_once(cst: "StreamCall") -> bool:
         return cst.provider_output_recorded
 
 
-async def _record_clean_success_once(cst: "StreamCall") -> bool:
+async def _record_clean_success_once(cst: StreamCall) -> bool:
     """Invoke the clean-completion callback at most once per stream."""
 
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
@@ -240,11 +240,11 @@ async def _record_clean_success_once(cst: "StreamCall") -> bool:
         return cst.clean_success_recorded
 
 
-def _retain_stream_reasoning(cst: "StreamCall") -> bool:
+def _retain_stream_reasoning(cst: StreamCall) -> bool:
     return cst.keep_partial_replies and cst.native_persistence == "retain_reasoning" and cst.structured_request_context is None
 
 
-async def partial_save_callback(cst: "StreamCall", full_reply: str, *, generation: dict[str, Any]) -> str | None:
+async def partial_save_callback(cst: StreamCall, full_reply: str, *, generation: dict[str, Any]) -> str | None:
     """Keep an unfinished reply after a disconnect, stop or provider failure (D7 S3-1).
 
         Only the text is kept: partial tool calls are incomplete, and tool
@@ -279,7 +279,7 @@ async def partial_save_callback(cst: "StreamCall", full_reply: str, *, generatio
 
 
 def _stream_usage_recorder(
-    cst: "StreamCall",
+    cst: StreamCall,
     stream_usage: _usage_accounting._StreamUsage | None, full_reply: str = ""
 ) -> Callable[[], Awaitable[None]] | None:
     """The write of this stream's one usage row and token commit, or None once it is claimed (TASK-13953)."""
@@ -340,7 +340,7 @@ def _selected_result_unverified() -> StopStreamWithError:
 
 
 async def save_callback(
-    cst: "StreamCall",
+    cst: StreamCall,
     full_reply: str,
     tool_calls: list[dict[str, Any]] | None,
     function_call: dict[str, Any] | None,
@@ -427,7 +427,7 @@ async def save_callback(
         try:
             maybe_result = cst.on_stream_full_reply(_knowledge_save.strip_reasoning_blocks(full_reply))
             if hasattr(maybe_result, "__await__"):
-                await maybe_result  # type: ignore[misc]
+                await maybe_result
         except _CHAT_NONCRITICAL_EXCEPTIONS as stream_callback_err:
             _loguru.logger.debug(
                 "on_stream_full_reply callback skipped error_type={}",
@@ -612,7 +612,7 @@ async def save_callback(
         from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
 
         try:
-            current = await asyncio.to_thread(cst.chat_db.get_conversation_by_id, cst.final_conversation_id)
+            current = await asyncio.to_thread(cst.chat_db.conversation_store.get_conversation_by_id, cst.final_conversation_id)
             visual_calls.settled = (
                 scope.owner_id == cst.client_id and scope.input_id == cst.assistant_parent_message_id
                 and scope.owner_key == _persistence_service.native_history_owner_key(cst.request, cst.client_id)
@@ -629,7 +629,7 @@ async def save_callback(
     return saved_message_id
 
 
-async def tracked_streaming_generator(cst: "StreamCall"):
+async def tracked_streaming_generator(cst: StreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
         _maybe_refund_streaming_rg,
@@ -647,7 +647,7 @@ async def tracked_streaming_generator(cst: "StreamCall"):
             cst.req_user_id = None
         cst.eff_policy = cst.moderation.get_effective_policy(str(cst.req_user_id) if cst.req_user_id is not None else cst.client_id, surface="chat.completions")
 
-        cst.mandatory_moderation_audit_tasks: list[asyncio.Task[Any]] = []
+        cst.mandatory_moderation_audit_tasks = []
         cst.stream_id = _uuid.uuid4().hex
         cst.chunk_seq = 0
 
@@ -715,7 +715,7 @@ async def tracked_streaming_generator(cst: "StreamCall"):
 
         generator = create_chat_streaming_response(
             request=StreamingPipelineRequest(
-                stream=cst.raw_stream_iter,  # type: ignore[arg-type]
+                stream=cst.raw_stream_iter,
                 conversation_id=cst.final_conversation_id,
                 model_name=cst.model,
                 visual_calls=visual_calls,
@@ -754,7 +754,7 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                 await asyncio.gather(*cst.mandatory_moderation_audit_tasks, return_exceptions=True)
 
 
-def _remaining_provider_factory_timeout(cst: "StreamCall") -> float:
+def _remaining_provider_factory_timeout(cst: StreamCall) -> float:
     from tldw_Server_API.app.core.Chat.chat_service import _provider_factory_monotonic
 
     now = _provider_factory_monotonic()
@@ -763,7 +763,7 @@ def _remaining_provider_factory_timeout(cst: "StreamCall") -> float:
     return max(0.0, cst.provider_factory_deadline - now)
 
 
-def _public_stream_error_payload(cst: "StreamCall", value: Any) -> dict[str, Any]:
+def _public_stream_error_payload(cst: StreamCall, value: Any) -> dict[str, Any]:
     if isinstance(value, _tool_execution_service.UnsupportedMultiChoiceToolAutoexecError):
         payload: dict[str, Any] = {
             "error": {
@@ -786,24 +786,25 @@ def _public_stream_error_payload(cst: "StreamCall", value: Any) -> dict[str, Any
     return payload
 
 
-async def _terminal_stream_error(cst: "StreamCall", payload: dict[str, Any]) -> AsyncIterator[str]:
+async def _terminal_stream_error(cst: StreamCall, payload: dict[str, Any]) -> AsyncIterator[str]:
     yield _sse.sse_data(payload)
     yield _sse.sse_done()
 
 
-def _refresh_params_sync(cst: "StreamCall", target_provider: str) -> tuple[dict[str, Any], str | None]:
+def _refresh_params_sync(cst: StreamCall, target_provider: str) -> tuple[dict[str, Any], str | None]:
     """Resolve provider params inside a sync queue processor."""
     from tldw_Server_API.app.core.Chat.chat_service import _refresh_provider_params_bounded_sync
 
-    return _refresh_provider_params_bounded_sync(
+    refreshed: tuple[dict[str, Any], str | None] = _refresh_provider_params_bounded_sync(
         cst.refresh_provider_params,
         target_provider,
         functools.partial(_remaining_provider_factory_timeout, cst),
         cst.current_loop,
     )
+    return refreshed
 
 
-def _queued_processor(cst: "StreamCall"):
+def _queued_processor(cst: StreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
         _CHAT_PROVIDER_REFRESH_EXCEPTIONS,
@@ -825,7 +826,7 @@ def _queued_processor(cst: "StreamCall"):
         if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
             result = _streaming.wrap_sync_stream(result)
         if cst.selected_provider != cst.provider:
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_provider_fallback_success(
                     requested_provider=cst.provider,
                     selected_provider=cst.selected_provider,
@@ -900,7 +901,7 @@ def _queued_processor(cst: "StreamCall"):
                         cst.run_first_metric_context["provider"] = str(fallback_provider or "").strip() or "unknown"
                         cst.run_first_metric_context["model"] = str(cst.model or "").strip() or "unknown"
                     cst.llm_call_func = llm_call_func_fb
-                    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                         cst.metrics.track_provider_fallback_success(
                             requested_provider=cst.provider,
                             selected_provider=fallback_provider,
@@ -921,7 +922,7 @@ def _queued_processor(cst: "StreamCall"):
         _exceptions.raise_detached_error(_bound_provider_invocation_exception(proc_error))
 
 
-async def _channel_stream(cst: "StreamCall"):
+async def _channel_stream(cst: StreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
 
     graceful_end = False
@@ -972,10 +973,10 @@ async def _channel_stream(cst: "StreamCall"):
         # Pragmatic disconnect handling: cancel queued producer immediately so
         # workers do not remain blocked waiting on a full channel.
         if not graceful_end:
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 if cst.queue_future is not None and not cst.queue_future.done():
                     cst.queue_future.cancel()
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 while True:
                     try:
                         cst.stream_channel.get_nowait()
@@ -983,7 +984,7 @@ async def _channel_stream(cst: "StreamCall"):
                         break
 
 
-async def _produce(cst: "StreamCall"):
+async def _produce(cst: StreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
 
     try:
@@ -1020,7 +1021,7 @@ async def _produce(cst: "StreamCall"):
         await _streaming_utils.invoke_stream_close_bounded(cst.streaming_generator.aclose)
 
 
-async def _gen(cst: "StreamCall"):
+async def _gen(cst: StreamCall):
     prod = asyncio.create_task(_produce(cst))
     try:
         async for line in cst.sse_stream.iter_sse():
@@ -1029,7 +1030,7 @@ async def _gen(cst: "StreamCall"):
         await _streaming_utils.cancel_stream_tasks_bounded([prod])
 
 
-async def start_queued_stream(cst: "StreamCall") -> None:
+async def start_queued_stream(cst: StreamCall) -> None:
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
         _attach_queue_future_logger,
@@ -1046,11 +1047,13 @@ async def start_queued_stream(cst: "StreamCall") -> None:
         stream_channel_maxsize = int(str(_maxsz_raw))
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         stream_channel_maxsize = 100
-    cst.stream_channel: asyncio.Queue = _request_queue.QueueStreamChannel(
+    cst.stream_channel = _request_queue.QueueStreamChannel(
         maxsize=stream_channel_maxsize
     )
     est_tokens_for_queue = _queue_token_estimate(cst.request_json, cst.estimated_request_tokens)
 
+    if cst.queue_for_exec is None:
+        raise RuntimeError("Streaming request queue is unavailable")
     cst.queue_request_id = cst.queue_request_id or _chat_exceptions.get_request_id() or "unknown"
     try:
         cst.queue_future = await cst.queue_for_exec.enqueue(
@@ -1068,7 +1071,7 @@ async def start_queued_stream(cst: "StreamCall") -> None:
         )
         _attach_queue_future_logger(cst.queue_future, cst.queue_request_id)
     except (ValueError, TimeoutError) as admission_error:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
             cst.metrics.track_rate_limit(str(cst.client_id))
         detail = str(admission_error) or "Service busy. Please retry."
         status_code = (
@@ -1085,7 +1088,7 @@ async def start_queued_stream(cst: "StreamCall") -> None:
     cst.raw_stream_iter = _channel_stream(cst)
 
 
-def record_stream_http_error(cst: "StreamCall", he, local_signal_kind) -> None:
+def record_stream_http_error(cst: StreamCall, he, local_signal_kind) -> None:
     cst.metrics.track_llm_call(
         cst.selected_provider,
         cst.model,
@@ -1108,7 +1111,7 @@ def record_stream_http_error(cst: "StreamCall", he, local_signal_kind) -> None:
         }
 
 
-def build_stream_error_response(cst: "StreamCall", he, local_signal_kind) -> None:
+def build_stream_error_response(cst: StreamCall, he, local_signal_kind) -> None:
     from tldw_Server_API.app.core.Chat.chat_service import _mark_trusted_local_chat_signal
 
     cst.response = _responses.StreamingResponse(
@@ -1126,7 +1129,7 @@ def build_stream_error_response(cst: "StreamCall", he, local_signal_kind) -> Non
         _mark_trusted_local_chat_signal(cst.response, "prompt_cost_guardrail")
 
 
-async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
+async def run_streaming_call(cst: StreamCall) -> _responses.StreamingResponse:
     """Run one streaming call."""
 
     from tldw_Server_API.app.core.Chat.chat_service import (
@@ -1154,7 +1157,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
         if cst.provider_factory_timeout is None
         else max(0.0, float(cst.provider_factory_timeout))
     )
-    cst.provider_factory_deadline: float | None = None
+    cst.provider_factory_deadline = None
 
     cst.normalized_continuation_metadata = (
         dict(cst.continuation_metadata)
@@ -1172,9 +1175,9 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
     cst.stream_failure_recorded = False
     cst.stream_usage_recorded = False  # one usage row per stream, however it ends (TASK-13953)
     cst.stream_usage_done = None
-    cst.raw_stream_iter: AsyncIterator[str] | Iterator[str] | None = None
+    cst.raw_stream_iter = None
     cst.queue_for_exec = None
-    cst.queue_future: asyncio.Future[Any] | None = None
+    cst.queue_future = None
     queue_enabled = False
 
     try:
@@ -1201,7 +1204,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
                 timeout=_remaining_provider_factory_timeout(cst),
             )
             if cst.selected_provider != cst.provider:
-                with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                     cst.metrics.track_provider_fallback_success(
                         requested_provider=cst.provider,
                         selected_provider=cst.selected_provider,
@@ -1309,7 +1312,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
                     cst.llm_call_func = llm_call_func_fb
                     cst._fallback_stream_ok = True
                     # Explicit telemetry for direct (non-queued) streaming fallback success
-                    with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                         cst.metrics.track_provider_fallback_success(
                             requested_provider=cst.provider,
                             selected_provider=cst.fallback_provider,

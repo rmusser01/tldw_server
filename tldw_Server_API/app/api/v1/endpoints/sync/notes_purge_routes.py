@@ -20,7 +20,8 @@ def _response_error(code: str, http: int) -> HTTPException:
 
 def _validated(model: type[BaseModel], raw: dict[str, Any]) -> dict[str, Any]:
     try:
-        return model.model_validate(raw).model_dump()
+        value: dict[str, Any] = model.model_validate(raw).model_dump()
+        return value
     except ValidationError as error:
         raise _response_error("notes_purge_invalid_request", 422) from error
 

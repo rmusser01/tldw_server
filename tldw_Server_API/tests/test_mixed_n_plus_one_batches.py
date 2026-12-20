@@ -824,7 +824,7 @@ class TestBulkPromptKeywordsNoFullFetch:
             offered_to_write.append(prompt_id)
             return real_update(prompt_id, keywords, remove_keywords=remove_keywords)
 
-        db.update_keywords_for_prompt = spying_update  # type: ignore[method-assign]
+        db.update_keywords_for_prompt = spying_update
         try:
             response = asyncio.run(
                 prompts_endpoints.bulk_update_prompt_keywords(
@@ -833,7 +833,7 @@ class TestBulkPromptKeywordsNoFullFetch:
                 )
             )
         finally:
-            del db.update_keywords_for_prompt  # type: ignore[misc]
+            del db.update_keywords_for_prompt
 
         assert response.updated == 2
         assert response.failed == 1

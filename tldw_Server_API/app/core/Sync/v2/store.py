@@ -2369,7 +2369,8 @@ class SyncV2Store:
         )
 
     def product_blob_binding(self, **binding) -> SyncBlobObject | None:
-        return self.db.product_blob_binding(**binding, connection=self._connection)
+        blob: SyncBlobObject | None = self.db.product_blob_binding(**binding, connection=self._connection)
+        return blob
 
     def get_blob_object(
         self,
