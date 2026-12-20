@@ -18,6 +18,15 @@ except ImportError:  # pragma: no cover - defensive fallback
     logger = logging.getLogger("media_db_postgres_rls")
 
 
+# These tables follow the effective parent visibility (including team and org
+# sharing). A derivative's client_id can identify its writer, not its audience.
+MEDIA_CHILDREN = (
+    "transcripts", "mediachunks", "unvectorizedmediachunks", "mediafiles",
+    "visualdocuments", "documentversions", "documentstructureindex", "claims",
+)
+PRIVATE_DOCUMENTS = ("document_annotations", "document_reading_progress", "document_parsed_references_cache")
+PERSONAL_TABLES = ("audio_presets",)
+
 POSTGRES_CLAIMS_PUBLICATION_TABLES = (
     "claims_cluster_publication_heads",
     "claims_cluster_publication_receipts",
@@ -109,7 +118,21 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
         "AND owned_media.system_content_hash IS NOT NULL))"
     )
 
+    child_policies = {}
+    for table in (*MEDIA_CHILDREN, *PRIVATE_DOCUMENTS):
+        visible = (
+            f"EXISTS (SELECT 1 FROM media AS parent WHERE parent.id = {ident(table)}.media_id)"  # nosec B608
+        )
+        if table in PRIVATE_DOCUMENTS:
+            visible = f"user_id = NULLIF(current_setting('app.current_user_id', true), '') AND {visible}"
+        child_policies[table] = [PostgresPolicy("content_access", visible)]
+    for table in PERSONAL_TABLES:
+        child_policies[table] = [
+            PostgresPolicy("content_access", "user_id = NULLIF(current_setting('app.current_user_id', true), '')")
+        ]
+
     return {
+        **child_policies,
         "media": [
             PostgresPolicy("media_visibility_access", media_access_predicate),
             # Old rows still qualify only through media_visibility_access.
@@ -146,42 +169,51 @@ def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
 
 
 
+def _ensure_content_policy(backend: Any, conn: Any, table: str, definition: PostgresPolicy) -> None:
+    """Install policies for the fixed table lists while older schemas are upgrading."""
+    present = backend.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS present",
+        (table,),
+        connection=conn,
+    )
+    # Some migration steps refresh policies before all tables exist.
+    if not present.rows or not present.rows[0].get("present"):
+        return
+    policy_name, predicate = definition.name, definition.using
+    policy = backend.escape_identifier(policy_name)
+    backend.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY", connection=conn)
+    backend.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY", connection=conn)
+    unexpected = backend.execute(
+        "SELECT 1 FROM pg_policies WHERE schemaname = current_schema() "
+        "AND tablename = %s AND policyname <> %s",
+        (table, policy_name),
+        connection=conn,
+    )
+    if unexpected.rows:
+        raise SchemaError(f"PostgreSQL content RLS policy catalog drifted for {table}")
+    backend.execute(f"DROP POLICY IF EXISTS {policy} ON {table}", connection=conn)
+    if policy_name == "content_access":
+        ddl = f"CREATE POLICY content_access ON {table} FOR ALL USING ({predicate}) WITH CHECK ({predicate})"
+    else:
+        # Existing publication receipts retain their original per-table policy names.
+        ddl = f"CREATE POLICY {policy} ON {table} FOR ALL USING ({predicate}) WITH CHECK ({predicate})"
+    backend.execute(ddl, connection=conn)
+
+
 def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     """Ensure row-level security policies exist for shared content tables."""
     backend = db.backend
     ident = backend.escape_identifier
     policy_sets = postgres_policy_sets(backend)
 
-    # These tables hold domain output metadata, not lifecycle. No admin/team
-    # widening: only the actual Media scope owner may read or write a receipt.
     for table in POSTGRES_CLAIMS_PUBLICATION_TABLES:
-        present = backend.execute(
-            "SELECT to_regclass(%s) IS NOT NULL AS present",
-            (table,),
-            connection=conn,
-        )
-        # Older migration steps refresh RLS before v27 creates these tables.
-        if not present.rows or not present.rows[0].get("present"):
-            continue
-        quoted = ident(table)
-        definition = policy_sets[table][0]
-        policy_name, predicate = definition.name, definition.using
-        policy = ident(policy_name)
-        backend.execute(f"ALTER TABLE {quoted} ENABLE ROW LEVEL SECURITY", connection=conn)
-        backend.execute(f"ALTER TABLE {quoted} FORCE ROW LEVEL SECURITY", connection=conn)
-        unexpected = backend.execute(
-            "SELECT 1 FROM pg_policies WHERE schemaname = current_schema() "
-            "AND tablename = %s AND policyname <> %s",
-            (table, policy_name),
-            connection=conn,
-        )
-        if unexpected.rows:
-            raise SchemaError(f"PostgreSQL publication RLS policy catalog drifted for {table}")
-        backend.execute(f"DROP POLICY IF EXISTS {policy} ON {quoted}", connection=conn)
-        backend.execute(
-            f"CREATE POLICY {policy} ON {quoted} FOR ALL USING ({predicate}) WITH CHECK ({predicate})",
-            connection=conn,
-        )
+        _ensure_content_policy(backend, conn, table, policy_sets[table][0])
+    for table in MEDIA_CHILDREN:
+        _ensure_content_policy(backend, conn, table, policy_sets[table][0])
+    for table in PRIVATE_DOCUMENTS:
+        _ensure_content_policy(backend, conn, table, policy_sets[table][0])
+    for table in PERSONAL_TABLES:
+        _ensure_content_policy(backend, conn, table, policy_sets[table][0])
 
     old_media_policies = [
         "media_scope_admin",
