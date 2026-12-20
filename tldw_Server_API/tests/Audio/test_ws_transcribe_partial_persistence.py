@@ -281,7 +281,7 @@ async def test_stream_transcribe_persists_partial_and_final(monkeypatch: pytest.
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,
     ):
         if on_stream_config_resolved is not None:
@@ -352,7 +352,7 @@ async def test_stream_transcribe_skips_persistence_when_disabled(monkeypatch: py
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,
     ):
         if on_stream_config_resolved is not None:
@@ -406,7 +406,7 @@ async def test_stream_transcribe_persistence_fail_open(monkeypatch: pytest.Monke
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,
     ):
         if on_stream_config_resolved is not None:
@@ -454,7 +454,7 @@ async def test_stream_transcribe_uses_default_streaming_model_from_config(monkey
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,  # noqa: ARG001
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,  # noqa: ARG001
         on_full_transcript=None,  # noqa: ARG001
     ):
@@ -527,7 +527,7 @@ async def test_stream_transcribe_emits_redaction_metric_for_outbound_payload(
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,  # noqa: ARG001
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,  # noqa: ARG001
         on_full_transcript=None,  # noqa: ARG001
     ) -> None:
@@ -575,7 +575,7 @@ async def test_stream_transcribe_emits_started_metric_with_resolved_provider(
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,  # noqa: ARG001
         on_full_transcript=None,  # noqa: ARG001
     ):
@@ -654,7 +654,7 @@ async def test_stream_transcribe_redacts_partial_and_final_payloads_when_partial
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,
     ):
         if on_stream_config_resolved is not None:
@@ -742,7 +742,7 @@ async def test_stream_transcribe_allows_unredacted_partials_but_redacts_final_pa
         on_audio_seconds=None,  # noqa: ARG001
         on_heartbeat=None,  # noqa: ARG001
         on_stream_config_resolved=None,
-        should_snapshot_transcript=None,  # noqa: ARG001
+        should_snapshot_transcript=None,  # noqa: ARG001 -- Match the streaming callback signature without building a snapshot in this test double.
         on_transcript_result=None,
     ):
         if on_stream_config_resolved is not None:
@@ -770,6 +770,87 @@ async def test_stream_transcribe_allows_unredacted_partials_but_redacts_final_pa
     assert "[PII]" in finals[0]["text"]
     assert any(call["transcription"] == "contact alice@example.com" for call in calls)
     assert any("[PII]" in call["transcription"] for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [audio_streaming.websocket_transcribe, audio_streaming.websocket_audio_chat_stream])
+async def test_policy_outage_closes_before_reading_audio(route, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.Usage import audio_quota
+
+    ws = DummyWebSocket()
+    ws.state.auth_principal = AuthPrincipal(kind="user", user_id=1, active_org_id=27)
+    ws.receive_text = AsyncMock(side_effect=WebSocketDisconnect())
+    lookup = AsyncMock(side_effect=TimeoutError("private"))
+    start = AsyncMock(return_value=(False, "unused"))
+    monkeypatch.setattr(database, "get_db_pool", lookup)
+    monkeypatch.setattr(audio_quota, "can_start_stream", start)
+    await route(ws, token=None)
+    assert ws.close_calls == [1013]
+    assert [payload["code"] for payload in ws.sent_json] == ["stt_policy_unavailable"]
+    assert "private" not in str(ws.sent_json)
+    ws.receive_text.assert_not_awaited()
+    start.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redact,allow_partial", [(True, False), (True, True), (False, False)])
+async def test_parakeet_transcript_events_obey_org_policy(monkeypatch, redact, allow_partial):
+    """Run real partial, final and commit callbacks, replacing only the local decoder and storage."""
+    import base64
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import database
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_policy
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming import transcriber
+
+    address = "alice@example.com"
+    monkeypatch.setattr(transcriber, "_variant_decode_fn", lambda *_: lambda audio, rate: address)
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        stt_policy.AuthnzOrgSttSettingsRepo,
+        "get_settings",
+        AsyncMock(return_value={
+            "redact_pii": redact, "allow_unredacted_partials": allow_partial, "redact_categories": ["pii_email"],
+        }),
+    )
+    monkeypatch.setattr(metrics_manager, "_metrics_registry", None)
+    registry = metrics_manager.get_metrics_registry()
+    frames = iter([
+        {
+            "type": "config", "model": "parakeet", "sample_rate": 16000,
+            "enable_vad": False, "enable_partial": True, "chunk_duration": 1.0,
+            "protocol_version": 1, "mode": "dictate", "audio_format": "pcm16", "channels": 1,
+        },
+        {"type": "audio", "data": base64.b64encode(b"\x01\x00" * 12000).decode("ascii")},
+        {"type": "audio", "data": base64.b64encode(b"\x01\x00" * 4000).decode("ascii")},
+        {"type": "commit"},
+        {"type": "stop"},
+    ])
+
+    class Socket(DummyWebSocket):
+        async def receive_text(self):
+            frame = next(frames, None)
+            if frame is None:
+                raise WebSocketDisconnect()
+            return json.dumps(frame)
+
+    ws = Socket()
+    ws.state.auth_principal = AuthPrincipal(kind="user", user_id=1, active_org_id=27)
+    await audio_streaming.websocket_transcribe(ws, token=None)
+    transcript = [f for f in ws.sent_json if f.get("type") in {"partial", "final", "full_transcript"}]
+    assert [frame["type"] for frame in transcript] == ["partial", "final", "full_transcript"]
+    protected = "[PII]" if redact else address
+    assert [frame["text"] for frame in transcript] == [address if allow_partial else protected, protected, protected]
+    assert transcript[1]["chunk_end"] == 1.0 and transcript[1]["is_final"]
+    assert registry.get_cumulative_counter(
+        "audio_stt_redaction_total",
+        {"endpoint": "audio.stream.transcribe", "redaction_outcome": "applied" if redact else "not_requested"},
+    ) == 3 - int(allow_partial)
 
 
 @pytest.mark.asyncio
@@ -829,7 +910,7 @@ async def test_billing_distinguishes_periodic_and_final_flushes_across_sockets(m
     monkeypatch.setattr(audio_streaming, "resolve_org_id_for_principal", AsyncMock(return_value=27))
     monkeypatch.setattr(audio_streaming, "get_billing_enforcer", lambda: enforcer)
     record = AsyncMock(return_value=1)
-    monkeypatch.setattr(audio_streaming.cost_units, "record_cost_units_for_entity", record)
+    monkeypatch.setattr("tldw_Server_API.app.core.Resource_Governance.cost_units.record_cost_units_for_entity", record)
 
     async def deliver(_ws, _config, **kwargs):
         for seconds in (60, 60, 35):
