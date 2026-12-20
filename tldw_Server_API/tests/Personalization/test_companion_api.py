@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_companion_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.endpoints import companion as companion_ep
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_personalization_db_for_user
@@ -565,11 +565,11 @@ def test_companion_purge_endpoint_removes_linked_reflection_notifications(
         link_id=reflection_id,
         dedupe_key="companion_reflection:daily:2026-03-10",
     )
-    fastapi_app.dependency_overrides[get_collections_db_for_user] = override_collections_db
+    fastapi_app.dependency_overrides[get_companion_collections_db_for_user] = override_collections_db
     try:
         response = client.post("/api/v1/companion/purge", json={"scope": "reflections"})
     finally:
-        fastapi_app.dependency_overrides.pop(get_collections_db_for_user, None)
+        fastapi_app.dependency_overrides.pop(get_companion_collections_db_for_user, None)
 
     assert response.status_code == 200, response.text
     payload = response.json()

@@ -9,11 +9,11 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 
-from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
+    get_companion_collections_db_for_user,
     get_personalization_db_for_user,
     get_usage_event_logger,
 )
@@ -585,7 +585,7 @@ async def update_companion_goal(
 async def purge_companion_data(
     payload: CompanionPurgeRequest = Body(...),
     db: PersonalizationDB = Depends(get_personalization_db_for_user),
-    collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    collections_db: CollectionsDatabase = Depends(get_companion_collections_db_for_user),
     log: UsageEventLogger = Depends(get_usage_event_logger),
 ) -> CompanionLifecycleResponse:
     """Purge one rebuildable slice of companion state while preserving explicit activity by default."""

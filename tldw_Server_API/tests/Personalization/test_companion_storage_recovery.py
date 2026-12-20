@@ -71,6 +71,10 @@ async def test_text_owner_api_capture_rebuild_and_reflection() -> None:
         detail = client.get(f"/companion/reflections/{reflection['reflection_id']}")
         assert detail.status_code == 200, detail.text  # nosec B101
         assert {row["id"] for row in detail.json()["activity_events"]} == ids  # nosec B101
+        purged = client.post("/companion/purge", json={"scope": "reflections"})
+        assert purged.status_code == 200, purged.text  # nosec B101
+        assert purged.json()["deleted_counts"]["reflections"] >= 1  # nosec B101
+        assert purged.json()["deleted_counts"]["notifications"] >= 1  # nosec B101
 
 
 @pytest.mark.parametrize("preferred_exists", [False, True])
