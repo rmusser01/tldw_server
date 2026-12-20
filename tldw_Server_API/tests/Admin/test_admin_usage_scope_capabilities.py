@@ -40,8 +40,8 @@ async def seed(conn, modern):
         " bytes_total INTEGER, latency_avg_ms REAL)",
         "INSERT INTO usage_daily VALUES ('2026-03-01',1,5,1,20,10), ('2026-03-01',2,1,0,10,5),"
         " ('2026-03-01',3,40,6,80,9)",
-        "CREATE TEMP TABLE api_keys (id INTEGER, name TEXT)",
-        "INSERT INTO api_keys VALUES (8,'key eight')",
+        "CREATE TEMP TABLE api_keys (id INTEGER, name TEXT, user_id INTEGER)",
+        "INSERT INTO api_keys VALUES (8,'key eight',1), (9,'outside scope',3)",
         "CREATE TEMP TABLE llm_usage_log (id INTEGER, ts TIMESTAMP, user_id INTEGER, key_id INTEGER,"
         " provider TEXT, model TEXT, endpoint TEXT, operation TEXT, status INTEGER, latency_ms INTEGER,"
         " prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, total_cost_usd REAL,"
@@ -127,9 +127,12 @@ async def assert_legacy_router(conn):
     assert log.warnings == ["legacy_llm_usage_log_schema_missing_router_dimensions"]
     assert (await router.get_router_analytics_conversations(**args)).items[0].conversation_id == "unknown"
     quota = await router.get_router_analytics_quota(**args)
-    assert quota.items[0].requests == 1
+    assert [(item.key_id, item.requests) for item in quota.items] == [(8, 1)]
     meta = await router.get_router_analytics_meta(db=conn, principal=PRINCIPAL)
     assert meta.tokens[0].key_id == 8
+    # Both users are in scope, but another member cannot inherit the usage.
+    await conn.execute("UPDATE api_keys SET user_id = 2 WHERE id = 8")
+    assert (await router.get_router_analytics_quota(**args)).items == []
 
 
 @pytest.mark.asyncio
