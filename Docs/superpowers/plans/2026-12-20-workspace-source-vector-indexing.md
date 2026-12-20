@@ -18,7 +18,7 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. Stage 1 **Complete**; Stage 2 **In Progress**; later stages **Not Started**.
+- TASK-12020.45. Stage 1 **Complete**; Stage 2 **Complete**; later stages **Not Started**.
   Tasks 1 through 3 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
@@ -178,7 +178,10 @@ instead of invalidating unrelated owners' caches.
   spaces; permit one bounded compatible retry only. Preserve other stores.
 - [x] Run green including T/RAG/test_restricted_postgres_media_retrieval.py.
   Check FTS independence and vector-only misses without lexical fallback.
-- [x] Commit: `Keep scoped vector searches within one compatible generation set`.
+- [x] Commit: `Keep scoped vector searches within one compatible generation set` (56230d80c9d).
+  Independent review approved after 3aa1c0a9df4 and 3ac2c9d171a. The expanded
+  suite passed 411 tests before review; scoped fixes passed 274 in round 1,
+  then 125 plus a final 34-test accumulator/pipeline run in round 2 (no skips).
 
 ## Stage 3: Execution authority
 
