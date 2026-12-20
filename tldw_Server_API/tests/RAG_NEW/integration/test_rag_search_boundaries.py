@@ -298,4 +298,3 @@ async def test_finalize_run_debug_mode_omits_raw_timings_and_errors() -> None:
     assert _DETAIL not in joined
     assert f"Timing entries: {len(state.result.timings)}" in joined
     assert "Error count: 1" in joined
-

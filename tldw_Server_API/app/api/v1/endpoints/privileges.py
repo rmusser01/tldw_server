@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -23,6 +25,8 @@ from tldw_Server_API.app.api.v1.schemas.privileges import (
     PrivilegeSnapshotRecord,
     PrivilegeSnapshotSummary,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, get_ps_logger
 from tldw_Server_API.app.core.PrivilegeMaps import (
@@ -32,8 +36,6 @@ from tldw_Server_API.app.core.PrivilegeMaps import (
     get_privilege_map_service,
     get_privilege_snapshot_store,
 )
-from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 
 router = APIRouter(prefix="/privileges", tags=["privileges"])
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
@@ -272,9 +274,9 @@ async def export_privilege_snapshot_json(
     snapshot_id: str,
     principal: AuthPrincipal = Depends(require_privilege_admin),
     store: PrivilegeSnapshotStore = Depends(get_privilege_snapshot_store),
-) -> JSONResponse:
+) -> StreamingResponse:
     del principal
-    export_data = await store.export_snapshot(snapshot_id=snapshot_id)
+    export_data = await store.prepare_export(snapshot_id=snapshot_id)
     if not export_data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Snapshot not found.")
 
@@ -294,13 +296,19 @@ async def export_privilege_snapshot_json(
         "team_id": export_data.get("team_id"),
         "summary": export_data.get("summary"),
         "total_items": export_data.get("total_items"),
-        "detail_items": export_data.get("detail_items", []),
-        "metadata": {
-            "exported_at": datetime.now(timezone.utc).isoformat(),
-        },
     }
+    metadata = {"exported_at": datetime.now(timezone.utc).isoformat()}
 
-    response = JSONResponse(content=jsonable_encoder(payload))
+    async def iter_json() -> AsyncIterator[str]:
+        # Keep the existing key order and encode one decoded row at a time.
+        yield json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))[:-1] + ',"detail_items":['
+        separator = ""
+        async for detail in store.iter_export_details(snapshot_id=snapshot_id):
+            yield separator + json.dumps(detail, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            separator = ","
+        yield '],"metadata":' + json.dumps(metadata, separators=(",", ":")) + "}"
+
+    response = StreamingResponse(iter_json(), media_type="application/json")
     filename = f"privilege-snapshot-{snapshot_id}.json"
     response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
     etag = export_data.get("etag")
@@ -328,7 +336,7 @@ async def export_privilege_snapshot_csv(
     store: PrivilegeSnapshotStore = Depends(get_privilege_snapshot_store),
 ) -> StreamingResponse:
     del principal
-    export_data = await store.export_snapshot(snapshot_id=snapshot_id)
+    export_data = await store.prepare_export(snapshot_id=snapshot_id)
     if not export_data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Snapshot not found.")
 
@@ -338,7 +346,6 @@ async def export_privilege_snapshot_csv(
     else:
         generated_at_iso = str(generated_at) if generated_at else None
 
-    detail_items = export_data.get("detail_items", [])
     fieldnames = [
         "snapshot_id",
         "catalog_version",
@@ -401,7 +408,7 @@ async def export_privilege_snapshot_csv(
             "tags": tags,
         }
 
-    def iter_csv():
+    async def iter_csv() -> AsyncIterator[str]:
         buffer = io.StringIO()
         writer = csv.DictWriter(buffer, fieldnames=fieldnames)
         writer.writeheader()
@@ -409,7 +416,7 @@ async def export_privilege_snapshot_csv(
         buffer.seek(0)
         buffer.truncate(0)
 
-        for detail in detail_items:
+        async for detail in store.iter_export_details(snapshot_id=snapshot_id):
             writer.writerow(_flatten_detail(detail))
             yield buffer.getvalue()
             buffer.seek(0)

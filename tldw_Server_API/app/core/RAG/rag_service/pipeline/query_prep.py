@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -80,7 +80,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
     """Query classification and reformulation, with the routed external-docs prefetch."""
     state._classification = None
     state._skip_retrieval_stack = False
-    state._skip_retrieval_reason: Optional[str] = None
+    state._skip_retrieval_reason = None
     state._skip_local_retrieval = False
 
     async def _prefetch_routed_external_docs(
@@ -89,7 +89,7 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
         use_web: bool,
         use_academic: bool,
         use_discussions: bool,
-    ) -> list["Document"]:  # noqa: F821 - string annotation never evaluated; Document is up.Document
+    ) -> list[up.Document]:
         """Best-effort external prefetch when classification disables local DB search."""
         prefetched_docs: list[up.Document] = []
         max_results = max(1, min(int(state.retrieval_top_k or 10), 25))
@@ -308,23 +308,47 @@ async def run_query_classification(rcfg: RagRunConfig, state: "PipelineState") -
             up.logger.warning("Query reformulation failed")
 
 
+def _strict_environment() -> bool:
+    """Check the deployment-wide guardrail floor."""
+    import os
+
+    with contextlib.suppress(TypeError, ValueError):
+        return up._shared_is_production_like_env() or up._shared_is_truthy(
+            os.getenv("RAG_GUARDRAILS_STRICT", "false")
+        )
+    return False
+
+
+def answer_requirements(strict_extractive: bool, require_hard_citations: bool) -> tuple[bool, bool]:
+    """Apply the same environment and config floors for both answer transports."""
+    hard = require_hard_citations or _strict_environment()
+    if not hard and up._rag_req_hc:
+        with contextlib.suppress(TypeError, ValueError):
+            hard = bool(up._rag_req_hc(default=False))
+    if not strict_extractive:
+        with contextlib.suppress(ImportError, TypeError, ValueError):
+            from tldw_Server_API.app.core.config import rag_strict_extractive
+
+            strict_extractive = bool(rag_strict_extractive(default=False))
+    return strict_extractive, hard
+
+
+def _is_numeric_fidelity_behavior(value: str) -> TypeGuard[Literal["continue", "ask", "decline", "retry"]]:
+    return value in {"continue", "ask", "decline", "retry"}
+
+
 async def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Env-based production defaults and generation guardrails."""
     try:
         import os as _os
 
-        _prod_env = up._shared_is_production_like_env()
-        _strict_env = up._shared_is_truthy(_os.getenv("RAG_GUARDRAILS_STRICT", "false"))
-        if _prod_env or _strict_env:
-            if not state.enable_numeric_fidelity:
-                state.enable_numeric_fidelity = True
-            if not state.require_hard_citations:
-                state.require_hard_citations = True
+        if _strict_environment():
+            state.enable_numeric_fidelity = True
             # Behavior default can be tuned via env when it's left as "continue"
             if state.numeric_fidelity_behavior == "continue":
                 _beh = _os.getenv("RAG_NUMERIC_FIDELITY_BEHAVIOR", "ask").strip().lower()
-                if _beh in {"continue", "ask", "decline", "retry"}:
-                    state.numeric_fidelity_behavior = _beh  # type: ignore
+                if _is_numeric_fidelity_behavior(_beh):
+                    state.numeric_fidelity_behavior = _beh
     except (TypeError, ValueError):
         pass
 
@@ -334,20 +358,12 @@ async def apply_guardrail_defaults(rcfg: RagRunConfig, state: "PipelineState") -
             cfg_lcb = up._rag_low_conf()
             if (state.low_confidence_behavior or "continue") == "continue" and cfg_lcb != "continue":
                 state.low_confidence_behavior = cfg_lcb
-        if up._rag_req_hc and not bool(state.require_hard_citations) and bool(up._rag_req_hc(default=False)):
-            state.require_hard_citations = True
     except (TypeError, ValueError):
         pass
 
-    # Apply config-driven default for strict extractive generation
-    _rag_strict: Any = None
-    with contextlib.suppress(ImportError):
-        from tldw_Server_API.app.core.config import rag_strict_extractive as _rag_strict
-    try:
-        if _rag_strict is not None and not bool(state.strict_extractive) and bool(_rag_strict(default=False)):
-            state.strict_extractive = True
-    except (TypeError, ValueError):
-        pass
+    state.strict_extractive, state.require_hard_citations = answer_requirements(
+        state.strict_extractive, state.require_hard_citations
+    )
 
     # Precompute query analysis once for reuse across phases
     state.analysis = None

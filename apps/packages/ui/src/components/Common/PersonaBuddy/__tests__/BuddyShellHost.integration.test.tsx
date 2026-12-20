@@ -808,7 +808,7 @@ describe("BuddyShellHost real companion integration", () => {
         const view = renderControllableRealHost()
         render(<CharacterReactionSettings conversationId="conversation" characterId="42" />)
         await act(async () => {})
-        fireEvent.click(screen.getByText("Buddy reactions"))
+        fireEvent.click(screen.getByText("Avatar reactions"))
         await act(async () => { fireEvent.click(screen.getByRole("checkbox")) })
         expect(screen.getByRole("checkbox")).toBeChecked()
         await act(async () => { vi.advanceTimersByTime(30_000) })

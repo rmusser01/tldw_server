@@ -59,6 +59,11 @@ Successful `details` dictionaries may include helper-owned generation metadata:
 
 ### `validate_host`
 
+The helper reads the machine architecture once per process. Like the Python
+preflight, it recognizes `arm64` and `aarch64` on macOS. Intel or an unknown
+architecture returns `available: false` with reason `apple_silicon_required`,
+execution mode `none`, and no transport.
+
 ```json
 {
   "protocol_version": "1",

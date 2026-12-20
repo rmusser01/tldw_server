@@ -172,7 +172,7 @@ def test_calendar_catalog_limits_enforce_shared_user_budget(
     client, db, _reminders = calendar_api_client
     monkeypatch.setattr(auth_deps, "_AUTH_DEPS_FALLBACK_RATE_WINDOWS", {})
     monkeypatch.setattr(auth_deps, "time", SimpleNamespace(monotonic=lambda: 100.0))
-    client.current_auth_kind["value"] = "user"  # type: ignore[attr-defined]
+    client.current_auth_kind["value"] = "user"  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
 
     pool = calendar_rate_limit_pool
     if db_quota:
@@ -190,7 +190,7 @@ def test_calendar_catalog_limits_enforce_shared_user_budget(
     budget = min(quota[1], db_quota[1]) if db_quota else quota[1]
     for index in range(budget):
         if index == budget // 2:
-            client.current_auth_kind["value"] = "api_key"  # type: ignore[attr-defined]
+            client.current_auth_kind["value"] = "api_key"  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
         response = client.request(method, f"/api/v1/calendar{path}", json=payload)
         assert response.status_code == expected, response.text
     before = db.list_calendars(tenant_id="default")
@@ -238,7 +238,7 @@ def test_manual_sync_invalid_window_creates_no_job_or_audit(
     """Bad overrides are rejected before idempotency keys, Jobs or queued audit writes."""
     client, db, _reminders = calendar_api_client
     _calendar, item = _create_provider_item(db)
-    manager = client.jobs_manager  # type: ignore[attr-defined]
+    manager = client.jobs_manager  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
     original = manager.admit_idempotent_operation
     calls: list[Any] = []
 
@@ -263,7 +263,7 @@ def test_manual_sync_valid_offsets_are_normalized_in_job_payload(
         "window_start": "2026-06-05T02:00:00+02:00", "window_end": "2026-06-06T02:00:00+02:00",
     })
     assert result.status_code == 200, result.text
-    job = client.jobs_manager.get_job(result.json()["job_id"])  # type: ignore[attr-defined]
+    job = client.jobs_manager.get_job(result.json()["job_id"])  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
     assert job["payload"]["window_start"] == "2026-06-05T00:00:00+00:00"
     assert job["payload"]["window_end"] == "2026-06-06T00:00:00+00:00"
 
@@ -305,7 +305,7 @@ def test_verified_account_setup_has_no_persistence_before_provider_success(
     """Atomic UI setup verifies supplied secrets off-loop before creating an account."""
     client, db, _reminders = calendar_api_client
     monkeypatch.setenv("CALENDAR_SECRET_ENCRYPTION_KEY", _calendar_secret_key())
-    provider = client.caldav_provider  # type: ignore[attr-defined]
+    provider = client.caldav_provider  # type: ignore[attr-defined]  # The fixture attaches its CalDAV test double to TestClient.
     verification_threads: list[int] = []
     loop_threads: list[int] = []
     secret_refs: list[str] = []
@@ -364,7 +364,7 @@ def test_verified_account_setup_rejects_incomplete_credentials_without_writes(
     result = client.post("/api/v1/calendar/external/accounts", json=payload)
     assert result.status_code == 400, result.text
     assert db.list_external_accounts_for_user(user_id=1, tenant_id="default") == []
-    assert client.caldav_provider.verify_requests == []  # type: ignore[attr-defined]
+    assert client.caldav_provider.verify_requests == []  # type: ignore[attr-defined]  # The fixture attaches its CalDAV test double to TestClient.
 
 
 @pytest.mark.parametrize("kind", ["event", "todo"])
@@ -680,23 +680,23 @@ def calendar_api_client(
 
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
-            client.current_user_id = current_user_id  # type: ignore[attr-defined]
-            client.current_auth_kind = current_auth_kind  # type: ignore[attr-defined]
-            client.current_tenant_id = current_tenant_id  # type: ignore[attr-defined]
-            client.current_org_ids = current_org_ids  # type: ignore[attr-defined]
-            client.caldav_provider = caldav_provider  # type: ignore[attr-defined]
-            client.jobs_manager = jobs_manager  # type: ignore[attr-defined]
+            client.current_user_id = current_user_id  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
+            client.current_auth_kind = current_auth_kind  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
+            client.current_tenant_id = current_tenant_id  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
+            client.current_org_ids = current_org_ids  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
+            client.caldav_provider = caldav_provider  # type: ignore[attr-defined]  # The fixture attaches its CalDAV test double to TestClient.
+            client.jobs_manager = jobs_manager  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
             yield client, db, reminder_service
     finally:
         app.dependency_overrides.clear()
 
 
 def _set_user(client: TestClient, user_id: int) -> None:
-    client.current_user_id["value"] = user_id  # type: ignore[attr-defined]
+    client.current_user_id["value"] = user_id  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
 
 
 def _set_tenant(client: TestClient, tenant_id: str | None) -> None:
-    client.current_tenant_id["value"] = tenant_id  # type: ignore[attr-defined]
+    client.current_tenant_id["value"] = tenant_id  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
 
 
 @pytest.mark.parametrize("claimed_orgs, membership", [
@@ -712,7 +712,7 @@ def test_create_org_calendar_requires_active_authenticated_membership(
     from tldw_Server_API.app.core.AuthNZ import orgs_teams
 
     client, db, _reminders = calendar_api_client
-    client.current_org_ids["value"] = claimed_orgs  # type: ignore[attr-defined]
+    client.current_org_ids["value"] = claimed_orgs  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
 
     async def memberships(user_id: int) -> list[dict[str, Any]]:
         return [membership]
@@ -730,7 +730,7 @@ def test_create_org_calendar_allows_active_authenticated_member(
     from tldw_Server_API.app.core.AuthNZ import orgs_teams
 
     client, _db, _reminders = calendar_api_client
-    client.current_org_ids["value"] = [42]  # type: ignore[attr-defined]
+    client.current_org_ids["value"] = [42]  # type: ignore[attr-defined]  # The fixture stores mutable request identity on TestClient.
 
     async def memberships(user_id: int) -> list[dict[str, Any]]:
         return [{"org_id": 42, "role": "member", "status": "active"}]
@@ -1576,7 +1576,7 @@ def test_caldav_account_verify_and_discover_use_stored_secret(
     )
     assert account_response.status_code == 201, account_response.text
     account_id = account_response.json()["id"]
-    provider = client.caldav_provider  # type: ignore[attr-defined]
+    provider = client.caldav_provider  # type: ignore[attr-defined]  # The fixture attaches its CalDAV test double to TestClient.
 
     verify_response = client.post(f"/api/v1/calendar/external/accounts/{account_id}/verify")
     discover_response = client.post(f"/api/v1/calendar/external/accounts/{account_id}/discover")
@@ -1618,7 +1618,7 @@ def test_provider_request_rejects_other_origin_when_reusing_any_stored_credentia
     response = client.post(f"/api/v1/calendar/external/accounts/{account['id']}/{operation}",
                            json={"server_url": destination, **replacement})
     assert response.status_code == 400, response.text
-    provider = client.caldav_provider  # type: ignore[attr-defined]
+    provider = client.caldav_provider  # type: ignore[attr-defined]  # The fixture attaches its CalDAV test double to TestClient.
     assert provider.verify_requests == provider.discovery_requests == []
     assert "app-secret" not in response.text
 
@@ -1666,7 +1666,7 @@ def test_provider_request_allows_same_origin_or_complete_explicit_credentials(
     }).json()
     response = client.post(f"/api/v1/calendar/external/accounts/{account['id']}/{operation}", json=replacement)
     assert response.status_code == 200, response.text
-    provider = client.caldav_provider  # type: ignore[attr-defined]
+    provider = client.caldav_provider  # type: ignore[attr-defined]  # The fixture attaches its CalDAV test double to TestClient.
     requests = provider.verify_requests if operation == "verify" else provider.discovery_requests
     expected: dict[str, Any] = {"server_url": replacement["server_url"],
                 "username": replacement.get("username", "reader@example.test"),
@@ -1817,7 +1817,7 @@ def test_trigger_external_calendar_sync_queues_calendar_job(
     assert body["queued"] is True
     assert body["status"] == "queued"
     assert body["job_id"] is not None
-    jobs_manager = client.jobs_manager  # type: ignore[attr-defined]
+    jobs_manager = client.jobs_manager  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
     job = jobs_manager.get_job(body["job_id"])
     assert job["domain"] == "calendar"
     assert job["job_type"] == "calendar_sync"
@@ -1867,7 +1867,7 @@ def test_manual_sync_ownership_and_admission_io_run_on_one_request_worker(
     """The async manual trigger must not do ownership, Jobs, or audit I/O on its event loop."""
     client, db, _reminders = calendar_api_client
     _calendar, item = _create_provider_item(db)
-    manager = client.jobs_manager  # type: ignore[attr-defined]
+    manager = client.jobs_manager  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
     loop_threads: list[int] = []
     calls: list[tuple[str, int]] = []
 
@@ -1931,7 +1931,7 @@ async def test_manual_sync_cancellation_drains_queue_audit_and_preserves_failure
 
     client, db, _reminders = calendar_api_client
     _calendar, item = _create_provider_item(db)
-    manager = client.jobs_manager  # type: ignore[attr-defined]
+    manager = client.jobs_manager  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
     loop = asyncio.get_running_loop()
     audit_started = asyncio.Event()
     audit_finished = threading.Event()
@@ -2034,7 +2034,7 @@ async def test_manual_sync_waiting_for_scheduler_admission_is_offloop_and_draine
 
     client, db, _reminders = calendar_api_client
     _calendar, item = _create_provider_item(db)
-    manager = client.jobs_manager  # type: ignore[attr-defined]
+    manager = client.jobs_manager  # type: ignore[attr-defined]  # The fixture attaches its Jobs manager to TestClient.
     scheduler_db = CalendarDatabase(db_path=db.db_path)
     scheduler_jobs = JobManager(manager.db_path)
     loop = asyncio.get_running_loop()
