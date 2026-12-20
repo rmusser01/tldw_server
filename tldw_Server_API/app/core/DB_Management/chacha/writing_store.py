@@ -89,11 +89,12 @@ class WritingStore:
             elif state != "failed":
                 return row
             version = self.next_wordcloud_version(previous)
+            owner_sql, owner_params = db.ctx.owner_filter(db.client_id, table="writing_wordclouds")
             cursor = db.execute_query(
                 "UPDATE writing_wordclouds SET status = 'queued', last_modified = ?, error = NULL, "
                 "words_json = NULL, meta_json = NULL "
-                "WHERE client_id = ? AND id IN (?, ?) AND status = ? AND last_modified = ?",
-                (version, db.client_id, self.wordcloud_storage_id(public_id), public_id, state, previous),
+                f"WHERE id IN (?, ?){owner_sql} AND status = ? AND last_modified = ?",  # nosec B608 - static owner filter
+                (version, self.wordcloud_storage_id(public_id), public_id, *owner_params, state, previous),
                 commit=True,
             )
             if cursor.rowcount == 1:

@@ -173,3 +173,24 @@ def test_abandoned_worker_cannot_overwrite_recovered_result(tmp_path, monkeypatc
         assert latest["status"] == "ready" and latest["words"][0]["weight"] == 2
     finally:
         db.close_connection()
+
+
+def test_sqlite_per_user_db_reads_and_reclaims_legacy_device_client_id(tmp_path) -> None:
+    db_path = str(tmp_path / "writing.db")
+    legacy = CharactersRAGDB(db_path, client_id="device-a")
+    current = CharactersRAGDB(db_path, client_id="101")
+    try:
+        legacy.execute_query(
+            "INSERT INTO writing_wordclouds (id, status, options_json, input_chars, client_id) "
+            "VALUES (?, 'failed', ?, ?, ?)",
+            (PUBLIC_ID, json.dumps(OPTIONS), len(TEXT), "device-a"),
+            commit=True,
+        )
+        existing = current.get_writing_wordcloud(PUBLIC_ID)
+        assert existing is not None and existing["status"] == "failed"
+        code, result = submit(current)
+        assert code == 200 and result["status"] == "ready" and result["id"] == PUBLIC_ID
+        assert current.get_writing_wordcloud(PUBLIC_ID)["status"] == "ready"
+    finally:
+        legacy.close_connection()
+        current.close_connection()
