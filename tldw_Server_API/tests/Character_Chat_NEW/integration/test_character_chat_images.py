@@ -508,3 +508,22 @@ def test_character_recent_speaker_and_bounded_image_reads(
     assert not image_reads
     saved = character_db.get_message_by_id(response.json()["assistant_message_id"])
     assert saved["sender"] == "Next Speaker"
+
+
+def test_prompt_preview_omits_greeting_without_stored_settings_when_assistant_replied(
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    character_db: CharactersRAGDB,
+) -> None:
+    """Empty-settings chats with an existing assistant reply must not preview a greeting."""
+    chat_id = create_character_chat(test_client, auth_headers)
+    character_db.add_message({"conversation_id": chat_id, "sender": "user", "content": "Hello"})
+    character_db.add_message({"conversation_id": chat_id, "sender": "assistant", "content": "Already replied"})
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/prompt-preview",
+        headers=auth_headers,
+        json={"limit": 5},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert next(s["content"] for s in data["sections"] if s["name"] == "greeting") == ""

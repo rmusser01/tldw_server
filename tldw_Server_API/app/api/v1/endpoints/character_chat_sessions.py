@@ -6563,7 +6563,7 @@ async def prompt_assembly_preview(
             formatted.append({"role": "user", "content": body.append_user_message})
 
         greeting_text = ""
-        if _should_inject_character_scoped_greeting(
+        if settings and _should_inject_character_scoped_greeting(
             settings=settings,
             turn_context=turn_context,
             history_messages=turn_context["prior_replies"],
