@@ -41,22 +41,25 @@ class _FrozenRunData:
         live = self.db.get_test_case(case_id)
         if not live or live["project_id"] != self.project_id:
             raise ValueError("A selected case is unavailable")
-        return self.snapshot["cases"][str(case_id)]
+        frozen: dict = self.snapshot["cases"][str(case_id)]
+        return frozen
 
     def get_signature(self, signature_id: int) -> dict | None:
-        signature = self.snapshot.get("signature") or self.snapshot.get("signatures", {}).get(str(signature_id))
+        signature: dict | None = self.snapshot.get("signature") or self.snapshot.get("signatures", {}).get(str(signature_id))
         if signature and signature["id"] == signature_id:
             return signature
         return None
 
     def get_project(self, project_id: int) -> dict | None:
-        return self.db.get_project(project_id)
+        project: dict | None = self.db.get_project(project_id)
+        return project
 
     def create_test_run(self, **kwargs: Any) -> dict:
         with lease_guard(self.validate):
             if not self.validate():
                 raise RuntimeError("Bootstrap execution lease is unavailable")
-            return self.db.create_test_run(**kwargs)
+            run: dict = self.db.create_test_run(**kwargs)
+            return run
 
 
 async def _prepare_execution(
@@ -208,7 +211,7 @@ async def run_held_out(
 
         def create_candidate() -> dict:
             validate()
-            return db.create_prompt_version(
+            candidate: dict = db.create_prompt_version(
                 baseline,
                 name=f"{prompt['name']} (Bootstrap)",
                 change_description="Add reviewed training examples",
@@ -222,6 +225,7 @@ async def run_held_out(
                 modules_config=prompt.get("modules_config"),
                 few_shot_examples=[*(prompt.get("few_shot_examples") or []), *demos],
             )
+            return candidate
 
         await check_authority()
         if demos:

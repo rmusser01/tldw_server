@@ -71,6 +71,17 @@ async def test_many_segment_payload_uses_one_real_batch_and_preserves_fields(mon
         owner.close()
 
 
+async def _reported_incident(store):
+    """The independent reporter can finish after its bounded wait in the request."""
+    import asyncio
+
+    async with asyncio.timeout(2):
+        while not (items := store.list_items()["items"]):
+            await asyncio.sleep(0.01)
+    [item] = items
+    return item
+
+
 @pytest.mark.asyncio
 async def test_payload_failure_never_emits_text_or_segments(monkeypatch, tmp_path, moderation):
     from tldw_Server_API.app.core.DB_Management.Moderation_Review_DB import ModerationReviewStore
@@ -99,7 +110,7 @@ async def test_payload_failure_never_emits_text_or_segments(monkeypatch, tmp_pat
         await proxy.send_json(payload)
     assert sent == []
     assert payload == {"type": "final", "text": "private", "segments": [{"text": "segment private"}]}
-    [item] = ModerationReviewStore(tmp_path / "review.db").list_items()["items"]
+    item = await _reported_incident(ModerationReviewStore(tmp_path / "review.db"))
     assert item["context"]["reason"] == "worker_crashed"
     assert item["context"]["operation"] == "redact_many"
     assert item["context"]["input_chars"] == 22
@@ -117,7 +128,8 @@ async def test_disabled_payload_policy_does_not_admit_content(monkeypatch):
             sent.append(payload)
 
     policy = stt_policy.STTPolicy(None, True, 0.0, False, False, [])
-    payload = {"type": "final", "text": "x" * 1000001}
+    payload = {"type": "final", "text": "x" * 1000001, "segments": [{"text": "current", "Text": "legacy"}]}
+    assert stt_policy.apply_transcript_payload_policy(payload, policy=policy) == payload
     result = await stt_policy.apply_transcript_payload_policy_async(payload, policy=policy)
     assert result is payload
     await stt_policy.RedactingWebSocketProxy(Socket(), policy=policy).send_json(payload)
@@ -211,7 +223,7 @@ async def test_late_field_output_failure_is_atomic_and_reports_once(monkeypatch,
         await stt_policy.RedactingWebSocketProxy(Socket(), policy=policy).send_json(payload)
     assert payload == original
     assert not sent
-    [item] = ModerationReviewStore(path).list_items()["items"]
+    item = await _reported_incident(ModerationReviewStore(path))
     assert item["context"]["input_chars"] == 2
     assert item["context"]["operation"] == "redact_many"
 
@@ -281,3 +293,20 @@ def test_empty_audio_fields_keep_noop_guards_and_dual_key_mapping(monkeypatch, m
         {"text": "", "Text": "", "start": 0}, {"Text": "safe:a", "speaker": "one"},
     ]}
     assert payload["segments"][0]["Text"] == "shadow"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["partial", "final", "transcription", "full_transcript"])
+async def test_segments_without_top_level_text_still_require_policy(kind, monkeypatch, moderation):
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_policy
+
+    policy = stt_policy.STTPolicy(27, True, 0, True, True, [])
+    monkeypatch.setattr(moderation, "redact_text", lambda text, policy, phase=None: "[PII]")
+    segment = {"text": None, "Text": "private", "speaker": "a", "start": 1, "end": 2}
+    payload = {"type": kind, "segments": [segment]}
+    expected = {"type": kind, "segments": [{**segment, "Text": "[PII]"}]}
+    assert await stt_policy.apply_transcript_payload_policy_async(payload, policy=policy) == expected
+    assert stt_policy.apply_transcript_payload_policy(payload, policy=policy) == expected
+    assert segment["Text"] == "private"
+    control = {"type": "status", "segments": [segment], "text": "control"}
+    assert await stt_policy.apply_transcript_payload_policy_async(control, policy=policy) is control

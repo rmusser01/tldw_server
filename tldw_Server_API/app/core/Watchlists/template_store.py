@@ -560,7 +560,8 @@ def _legacy_variants(name: str) -> list[Path]:
 
 def _current_header(meta: dict[str, Any], legacy: Path | None) -> dict[str, Any]:
     if "current" in meta:
-        return meta["current"]
+        current: dict[str, Any] = meta["current"]
+        return current
     if legacy is None:
         raise ValueError("Missing legacy template body")
     return {
@@ -658,7 +659,7 @@ def list_templates() -> list[TemplateRecord]:
             meta, variants = _read_state(name)
             history = _load_history(meta)
             entry_records = []
-            for path in variants or [None]:
+            for path in variants or (None,):
                 current = _current_header(meta, path)
                 versions = sorted({current["version"], *(e["version"] for e in history)})
                 entry_records.append(_record(name, meta, current, versions, ""))
