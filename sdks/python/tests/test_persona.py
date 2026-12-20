@@ -116,6 +116,14 @@ async def server(unused_tcp_port):
                     await ws.send_json(dict(meta, event="notice", reason_code="TTS_UNAVAILABLE_TEXT_ONLY"))
                     await ws.receive()
                     break
+                if state.mode == "turn_cancelled":
+                    await ws.send_json(dict(meta, event="notice", level="info", reason_code="TURN_CANCELLED"))
+                    await ws.receive()
+                    break
+                if state.mode == "tool_plan":
+                    await ws.send_json(dict(meta, event="tool_plan", plan_id="p1"))
+                    await ws.receive()
+                    break
                 for idx, part in enumerate([b"one", b"two"]):
                     header = dict(meta, event="tts_audio", audio_format="mp3", chunk_index=idx, chunk_count=2)
                     if state.mode == "foreign":
@@ -157,6 +165,8 @@ async def server(unused_tcp_port):
         "unready",
         "disconnect",
         "text",
+        "turn_cancelled",
+        "tool_plan",
         "terminal",
         "not_notice",
         "bad_event",

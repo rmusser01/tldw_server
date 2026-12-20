@@ -175,6 +175,7 @@ async def _event(ws: aiohttp.ClientWebSocketResponse, sid: str) -> dict:
                 "VOICE_STOPPED",
                 "SESSION_TERMINAL",
                 "WAKE_DEACTIVATED",
+                "TURN_CANCELLED",
             }
         ):
             raise CompanionError(f"Persona Live declined the turn: {code}")
@@ -273,6 +274,8 @@ async def _reply(ws: aiohttp.ClientWebSocketResponse, sid: str, turn: str, mic: 
     audio_format = None
     while True:
         header = await _event(ws, sid)
+        if header.get("event") == "tool_plan":
+            raise CompanionError("Persona Live proposed a tool plan; companion does not confirm plans")
         if header.get("event") != "tts_audio":
             continue
         if count is None:
