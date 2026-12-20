@@ -90,6 +90,20 @@ def advance_vector_attempt(
     ) as mutation:
         if not manager._resource_attempt_matches(mutation, attempt):
             return False
+        if mutation.heads[attempt.binding.scope]["generation"] != attempt.binding.generation:
+            return False
+        row = mutation.rows[attempt.job_id]
+        payload = vector.validate_vector_payload(manager._normalize_active_job_row(row)["payload"])
+        if canonical_settings_json(vector.canonical_vector_settings(payload)) != row["resource_settings_json"]:
+            return False
+        if target == "dispatched":
+            from .vector_capabilities import vector_worker_available
+
+            if not vector_worker_available(
+                store, queue=row["queue"], deployment_id=payload["deployment_id"], worker_id=attempt.worker_id
+            ):
+                return False
+
         p = store.marker
         now = "clock_timestamp()" if store.postgres else "DATETIME('now')"
         live = "leased_until>clock_timestamp()" if store.postgres else "JULIANDAY(leased_until)>JULIANDAY('now')"
@@ -98,17 +112,15 @@ def advance_vector_attempt(
             # ResourceMutation.finish mirrors the terminal state, counter and event before commit.
             changed = store.execute(
                 f"UPDATE jobs SET status={p},completed_at={now},leased_until=NULL,worker_id=NULL,lease_id=NULL "  # nosec B608 - fixed backend syntax only.
-                f"WHERE id={p} AND uuid={p} AND worker_id={p} AND lease_id={p} AND status='processing' AND {live}",
-                (target, *identity),
+                f"WHERE id={p} AND uuid={p} AND worker_id={p} AND lease_id={p} AND status='processing' AND {live} "
+                "AND EXISTS (SELECT 1 FROM workspace_vector_attempts v WHERE v.job_uuid=jobs.uuid "
+                f"AND v.media_generation={p} AND v.phase IN ('publishing','reconciling'))",
+                (target, *identity, payload["media_generation"]),
             )
             return bool(changed.rowcount == 1)
 
         prior = "reserved" if target == "dispatched" else "dispatched"
         if mutation.vector_phase(attempt.job_id) != prior:
-            return False
-        row = mutation.rows[attempt.job_id]
-        payload = vector.validate_vector_payload(manager._normalize_active_job_row(row)["payload"])
-        if canonical_settings_json(vector.canonical_vector_settings(payload)) != row["resource_settings_json"]:
             return False
         changed = store.execute(
             f"UPDATE workspace_vector_attempts SET phase={p},updated_at={now} "  # nosec B608 - fixed backend syntax only.

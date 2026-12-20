@@ -187,11 +187,15 @@ instead of invalidating unrelated owners' caches.
 
 ### Task 4: Reserve and recover exact attempts (findings 2, 6, 7)
 
-**Files:** A/core/Jobs/{resource_policy,resource_contracts,manager,admin_operations,migrations,pg_migrations,operations/resource,operations/sqlite/admission,operations/postgres/admission}.py;
+**Files:** A/core/Jobs/{resource_policy,manager,admin_operations,migrations,pg_migrations,operations/resource,operations/sqlite/admission,operations/postgres/admission}.py;
 A/core/Jobs/{failure_lifecycle,operations/sqlite/lifecycle,operations/postgres/lifecycle}.py;
 new A/core/Jobs/operations/{workspace_vector,vector_capabilities,vector_execution,vector_recovery}.py and
 A/core/workspace_vector_contract.py. Keep shared Jobs orchestration generic
 and the registered payload validator independent of application startup.
+Reuse Jobs/resource_contracts.py unchanged: ResourceAttempt already carries
+the exact owner, resource, authority, generation, UUID, worker and lease.
+Retain a minimal owner/workspace/source first-admission marker alongside
+the current attempt so losing a pointer cannot turn a retry into first use.
 
 - [x] Add T/Jobs/test_workspace_vector_admission.py with SQLite and
   jobs_pg_dsn variants. Race two processes, archive/prune, advance past

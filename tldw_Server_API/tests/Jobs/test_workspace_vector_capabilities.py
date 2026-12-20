@@ -69,6 +69,41 @@ def test_current_pointer_identity(vector_manager: JobManager) -> None:
         assert store.execute("SELECT count(*) AS n FROM workspace_vector_attempts").fetchone()["n"] == 2
 
 
+def test_epoch_backfill_survives_pointer_loss(vector_manager: JobManager) -> None:
+    """Seed pre-upgrade attempts, repeat migration and retain immutable first-use evidence."""
+    from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
+    from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
+
+    def migrate() -> None:
+        if vector_manager.backend == "postgres":
+            ensure_jobs_tables_pg(vector_manager.db_url)
+        else:
+            ensure_jobs_tables(vector_manager.db_path)
+
+    with transaction(vector_manager) as store:
+        for owner in ("1", "2"):
+            insert_pointer(store, owner, str(uuid4()))
+        store.execute("UPDATE workspace_vector_attempts SET phase='settled',status='completed' WHERE owner_user_id='1'")
+    migrate()
+    with transaction(vector_manager) as store:
+        store.execute("DELETE FROM workspace_vector_attempts WHERE owner_user_id='1'")
+    migrate()
+    with transaction(vector_manager) as store:
+        rows = store.execute("SELECT * FROM workspace_vector_epochs ORDER BY owner_user_id").fetchall()
+        assert [dict(row) for row in rows] == [
+            {"owner_user_id": owner, "workspace_id": "workspace", "source_id": "source"} for owner in ("1", "2")
+        ]
+        error: type[Exception] = sqlite3.IntegrityError
+        if store.postgres:
+            import psycopg
+
+            error = psycopg.IntegrityError
+    with pytest.raises(error), transaction(vector_manager) as store:
+        store.execute("UPDATE workspace_vector_epochs SET source_id='new'")
+    with pytest.raises(error), transaction(vector_manager) as store:
+        store.execute("INSERT INTO workspace_vector_epochs VALUES ('1','workspace','source')")
+
+
 def test_queue_readiness_requires_all_fresh_workers_compatible(vector_manager: JobManager) -> None:
     """A specific consumer match must not mask another incompatible consumer."""
     assert vector_manager.vector_worker_available(queue=QUEUE, deployment_id=DEPLOYMENT)
@@ -123,8 +158,16 @@ def test_restricted_jobs_capabilities_and_pointers(jobs_pg_dsn: str, monkeypatch
         ).fetchone()["bypass"]
         register_vector_worker(store, worker_id="indexer", queue=QUEUE, deployment_id=DEPLOYMENT)
         insert_pointer(store, "2", str(uuid4()))
+        assert store.execute(
+            "SELECT relrowsecurity AND relforcerowsecurity AS protected FROM pg_class "
+            "WHERE oid=to_regclass('workspace_vector_epochs')"
+        ).fetchone() == {"protected": True}
+        store.execute("INSERT INTO workspace_vector_epochs VALUES ('2','workspace','source')")
     with transaction(jobs, admin=False, owner="1") as store:
         insert_pointer(store, "1", str(uuid4()))
+        store.execute("INSERT INTO workspace_vector_epochs VALUES ('1','workspace','source')")
+        assert [r["owner_user_id"] for r in store.execute("SELECT * FROM workspace_vector_epochs")] == ["1"]
+        assert store.execute("DELETE FROM workspace_vector_epochs WHERE owner_user_id='2'").rowcount == 0
         assert [r["owner_user_id"] for r in store.execute("SELECT * FROM workspace_vector_attempts")] == ["1"]
         assert store.execute("DELETE FROM workspace_vector_attempts WHERE owner_user_id='2'").rowcount == 0
         assert not store.execute("SELECT * FROM workspace_vector_capabilities").fetchall()
@@ -135,9 +178,13 @@ def test_restricted_jobs_capabilities_and_pointers(jobs_pg_dsn: str, monkeypatch
         register_vector_worker(store, worker_id="fake", queue=QUEUE, deployment_id=DEPLOYMENT)
     with pytest.raises(psycopg.errors.InsufficientPrivilege), transaction(jobs, admin=False, owner="1") as store:
         store.execute("UPDATE workspace_vector_attempts SET owner_user_id='3'")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege), transaction(jobs, admin=False, owner="1") as store:
+        store.execute("INSERT INTO workspace_vector_epochs VALUES ('2','workspace','other')")
     for owner, domain in ((None, "media_ingest"), ("1", "claims")):
         with transaction(jobs, admin=False, owner=owner, domain=domain) as store:
             assert not vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT)
             assert not store.execute("SELECT * FROM workspace_vector_attempts").fetchall()
+            assert not store.execute("SELECT * FROM workspace_vector_epochs").fetchall()
     with transaction(jobs) as store:
         assert vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT, worker_id="indexer")
+        assert store.execute("DELETE FROM workspace_vector_epochs").rowcount == 2

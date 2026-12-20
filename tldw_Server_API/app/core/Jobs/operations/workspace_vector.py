@@ -52,6 +52,14 @@ def attach_vector_attempt(
         payload["media_generation"], job["status"], store.timestamp(now),
     )
     p = store.marker
+    if payload["predecessor_uuid"] is None:
+        witness = store.execute(
+            f"INSERT INTO workspace_vector_epochs (owner_user_id,workspace_id,source_id) "  # nosec B608
+            f"VALUES ({p},{p},{p}) ON CONFLICT(owner_user_id,workspace_id,source_id) DO NOTHING",
+            values[:3],
+        )
+        if witness.rowcount != 1:
+            raise RuntimeError("workspace vector source already admitted")
     result = store.execute(
         "INSERT INTO workspace_vector_attempts "  # nosec B608 - bound values only.
         "(owner_user_id,workspace_id,source_id,media_uuid,binding_revision,settings_json,settings_fingerprint,"
@@ -72,19 +80,29 @@ def attach_vector_attempt(
 
 
 def _current_target(
-    store: ResourceAdmissionStore, head: dict[str, Any], command: CreateJobCommand, request: ResourceAdmissionRequest
-) -> dict[str, Any] | None:
-    """Validate the source pointer against retained history, or reconstruct a terminal receipt."""
-    settings = request.canonical_settings
+    store: ResourceAdmissionStore, head: dict[str, Any], command: CreateJobCommand,
+    request: ResourceAdmissionRequest, discovered: dict[str, Any],
+) -> dict[str, Any]:
+    """Lock Job before pointer. A claim can change both statuses during discovery."""
     p = store.marker
-    lock = " FOR UPDATE" if store.postgres else ""
-    row = store.execute(
-        f"SELECT * FROM workspace_vector_attempts WHERE owner_user_id={p} "  # nosec B608 - bound values only.
-        f"AND workspace_id={p} AND source_id={p}{lock}",
-        (request.scope.owner_user_id, settings["workspace_id"], settings["source_id"]),
-    ).fetchone()
-    if row is None:
-        return None
+    job_uuid = discovered["job_uuid"]
+    job = None
+    if discovered["status"] in ("queued", "processing") or store.execute(
+        f"SELECT 1 FROM jobs WHERE uuid={p} UNION ALL SELECT 1 FROM jobs_archive WHERE uuid={p} LIMIT 1",  # nosec B608
+        (job_uuid, job_uuid),
+    ).fetchone():
+        job = store.resolve_job(request.scope, job_uuid)
+
+    row = discovered
+    if store.postgres:
+        locked = store.execute(
+            "SELECT * FROM workspace_vector_attempts WHERE owner_user_id=%s "
+            "AND workspace_id=%s AND source_id=%s AND job_uuid=%s FOR UPDATE",
+            (request.scope.owner_user_id, discovered["workspace_id"], discovered["source_id"], job_uuid),
+        ).fetchone()
+        if not locked:
+            raise RuntimeError("workspace vector pointer changed during admission")
+        row = dict(locked)
     payload = vector.validate_vector_payload(
         {**json.loads(row["settings_json"]), "media_generation": row["media_generation"]}
     )
@@ -111,11 +129,9 @@ def _current_target(
 
     # Generic prune can remove a settled Job after receipt expiry. Never fall back
     # to a numeric ID, and never turn a duplicate UUID into a missing target.
-    if active or store.execute(
-        f"SELECT 1 FROM jobs WHERE uuid={p} UNION ALL SELECT 1 FROM jobs_archive WHERE uuid={p} LIMIT 1",  # nosec B608
-        (row["job_uuid"], row["job_uuid"]),
-    ).fetchone():
-        job = store.resolve_job(request.scope, row["job_uuid"])
+    if job is None and active:
+        raise RuntimeError("active workspace vector Job is missing")
+    if job is not None:
         if (
             any(job[key] != value for key, value in target.items() if key not in ("payload", "archived"))
             or _job_payload(job) != payload
@@ -192,29 +208,46 @@ def lookup_vector_admission(
     key = vector.vector_request_key(payload)
     if request.request_key != key or contracts.canonical_settings_json(request.canonical_settings) != encoded:
         raise ValueError("workspace vector request does not match command")
-    current = _current_target(store, head, command, request)
+    source = (request.scope.owner_user_id, payload["workspace_id"], payload["source_id"])
+    p = store.marker
+    where = f"owner_user_id={p} AND workspace_id={p} AND source_id={p}"
+    row = store.execute(
+        f"SELECT * FROM workspace_vector_attempts WHERE {where}", source  # nosec B608 - fixed predicate.
+    ).fetchone()
     receipt = store.receipt(request.scope, hashlib.sha256(key.encode("ascii")).hexdigest(), now)
+    if row is None:
+        if receipt is not None or store.execute(
+            f"SELECT 1 FROM workspace_vector_epochs WHERE {where}", source  # nosec B608 - fixed predicate.
+        ).fetchone():
+            return ResourceAdmission("request_conflict", None, None)
+
+    # Resolve older aliases without holding the current pointer. The owner head
+    # serializes successors and pruning; terminal historical Jobs cannot be claimed.
+    historical = None
     if receipt is not None:
         if receipt["settings_json"] != encoded or receipt["settings_fingerprint"] != key:
             raise RuntimeError("workspace vector receipt settings are invalid")
-        if current is None or receipt["job_uuid"] != current["uuid"]:
+        if receipt["job_uuid"] != row["job_uuid"]:
             historical = store.resolve_job(request.scope, receipt["job_uuid"])
             _validate_target(historical, head, command, request)
             _job_payload(historical)
             if (
                 historical["resource_settings_json"] != encoded
                 or historical["status"] in ("queued", "processing")
-                or (current and historical["resource_generation"] >= current["resource_generation"])
             ):
                 raise RuntimeError("workspace vector receipt target is invalid")
-            return ResourceAdmission("request_replayed", historical, None)
-        if current["resource_settings_json"] != encoded:
+        elif row["settings_json"] != encoded:
             raise RuntimeError("workspace vector receipt does not match current attempt")
+    if receipt is None and head["active_job_uuid"] and (row is None or row["settings_json"] != encoded):
+        # Generic arbitration must also acquire Job locks without a pointer lock.
+        return None
+    current = _current_target(store, head, command, request, dict(row)) if row else None
+    if historical is not None:
+        if current is None or historical["resource_generation"] >= current["resource_generation"]:
+            raise RuntimeError("workspace vector receipt generation is invalid")
+        return ResourceAdmission("request_replayed", historical, None)
     if current and current["resource_settings_json"] == encoded:
         return ResourceAdmission("request_replayed", current, None)
-    if head["active_job_uuid"] is not None:
-        # Generic lookup validates the active authority and projects a safe conflict.
-        return None
     if not _authorized_successor(current, payload):
         return ResourceAdmission("request_conflict", None, None)
     return _creation_gate(store, command.queue, payload["deployment_id"])
@@ -254,9 +287,16 @@ def mark_vector_removed(
 def prune_vector_attempts(store: ResourceAdmissionStore) -> int:
     """Keep 24 hours after both removal and settlement, according to database time."""
     cutoff = "clock_timestamp() - interval '24 hours'" if store.postgres else "datetime('now','-24 hours')"
-    result = store.execute(
+    removed = store.execute(
         "DELETE FROM workspace_vector_attempts WHERE phase='settled' "  # nosec B608 - fixed database clock.
         "AND status IN ('completed','failed','cancelled','quarantined') "
-        f"AND removed_at<={cutoff} AND updated_at<={cutoff}"
-    )
-    return int(result.rowcount)
+        f"AND removed_at<={cutoff} AND updated_at<={cutoff} "
+        "RETURNING owner_user_id,workspace_id,source_id"
+    ).fetchall()
+    p = store.marker
+    for row in removed:
+        store.execute(
+            f"DELETE FROM workspace_vector_epochs WHERE owner_user_id={p} AND workspace_id={p} AND source_id={p}",  # nosec B608
+            (row["owner_user_id"], row["workspace_id"], row["source_id"]),
+        )
+    return len(removed)

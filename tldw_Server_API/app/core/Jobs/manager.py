@@ -627,6 +627,8 @@ class JobManager:
         Currently supports SQLite. A future path will add Postgres support via db_url.
         """
         recovery_fence.start_worker()
+        # Pagination hint only; the Jobs transaction revalidates every candidate.
+        self._vector_recovery_after: tuple[tuple[str, str], datetime | str, int] | None = None
         # Determine backend from explicit arg or env URL
         if backend is None:
             env_url = os.getenv("JOBS_DB_URL", "")
@@ -6964,9 +6966,8 @@ class JobManager:
         emit duplicate lifecycle events.
         """
 
-        from .operations.vector_recovery import ordinary_expiry_filter
+        from .operations.vector_recovery import ordinary_expiry_filter, postgres_expiry_filter
 
-        vector_filter, vector_params = ordinary_expiry_filter(postgres=self.backend == "postgres")
         job_types = normalize_acquire_job_types(job_type, job_types)
         scope = (
             ("id", job_id), ("lease_id", lease_id), ("domain", domain), ("queue", queue),
@@ -6980,8 +6981,8 @@ class JobManager:
         conn = self._connect() if owns_conn else conn
         try:
             if self.backend == "postgres":
-                where = ["status = 'processing'", "(leased_until IS NULL OR leased_until <= NOW())", vector_filter]
-                params: list[Any] = list(vector_params)
+                where = ["status = 'processing'", "(leased_until IS NULL OR leased_until <= NOW())"]
+                params: list[Any] = []
                 for column, value in scope:
                     if value is not None:
                         where.append(f"{column} = %s")
@@ -6995,15 +6996,21 @@ class JobManager:
                     workflow_enrollment_projection,
                 )
 
-                with self._pg_transaction(conn):
+                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     enrollment = workflow_enrollment_projection(conn, backend=self.backend)
                     if enrollment == "workflow_capability_version":
                         where[1] = (
                             "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
                         )
-                    with self._resource_pg_cursor(
-                        conn, where=" AND ".join(where), params=tuple(params), expired_recovery_limit=batch_size
-                    ) as (cur, mutation):
+                    vector_filter, vector_params = postgres_expiry_filter(
+                        cur, domain=domain, queue=queue, job_type=job_type, job_types=job_types,
+                    )
+                    where.append(vector_filter)
+                    params.extend(vector_params)
+                    with self._resource_mutation(
+                        cur, postgres=True, where=" AND ".join(where), params=tuple(params),
+                        expired_recovery_limit=batch_size,
+                    ) as mutation:
                         where, params = [mutation.where], list(mutation.params)
                         counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
                         cur.execute(
@@ -7090,6 +7097,7 @@ class JobManager:
                                 (*counter_key, ready_delta, processing_delta),
                             )
             else:
+                vector_filter, vector_params = ordinary_expiry_filter(postgres=False)
                 where = [
                     "status = 'processing'",
                     "(leased_until IS NULL OR leased_until <= "
@@ -7593,15 +7601,20 @@ class JobManager:
         p = "%s" if postgres else "?"
         deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
                     else "MAX(leased_until, STRFTIME('%Y-%m-%d %H:%M:%f', 'now', '+' || ? || ' seconds'))")
-        query = f"UPDATE jobs SET leased_until = {deadline} WHERE id = {p} AND {self._live_lease_condition(p)}"  # nosec B608
+        # This token-only API cannot prove vector worker identity.
+        query = (
+            f"UPDATE jobs SET leased_until = {deadline} WHERE id = {p} AND job_type <> {p} "  # nosec B608
+            f"AND {self._live_lease_condition(p)}"
+        )
+        params = (seconds, int(job_id), vector.JOB_TYPE, lease_id)
         conn = self._connect()
         try:
             if postgres:
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
-                    cur.execute(query, (seconds, int(job_id), lease_id))
+                    cur.execute(query, params)
                     return cur.rowcount == 1
             with conn:
-                return conn.execute(query, (seconds, int(job_id), lease_id)).rowcount == 1
+                return conn.execute(query, params).rowcount == 1
         finally:
             conn.close()
 
@@ -11826,6 +11839,7 @@ class JobManager:
         also adjusts queued scheduled jobs by clearing available_at.
         """
         eligibility = "(status='failed' AND retry_count < max_retries)"
+        count_only = dry_run and domain and domain not in ("claims", vector.DOMAIN)
         if not only_failed:
             eligibility += " OR (status='queued' AND available_at IS NOT NULL)"
         conn = self._connect()
@@ -11846,8 +11860,7 @@ class JobManager:
                     where.append("id=%s")
                     params.append(int(job_id))
                 wh = " AND ".join(where)
-                # Only potentially vector-bearing previews need the mutation fence.
-                if dry_run and domain and domain != vector.DOMAIN:
+                if count_only:
                     with self._pg_cursor(conn) as cur:
                         cur.execute(
                             f"SELECT COUNT(*) AS c FROM jobs WHERE ({wh}) AND ({eligibility})",  # nosec B608
@@ -11968,7 +11981,7 @@ class JobManager:
                     where.append("id=?")
                     params.append(int(job_id))
                 wh = " AND ".join(where)
-                if dry_run and domain and domain != vector.DOMAIN:
+                if count_only:
                     row = conn.execute(
                         f"SELECT COUNT(*) FROM jobs WHERE ({wh}) AND ({eligibility})",  # nosec B608
                         tuple(params),

@@ -1433,6 +1433,25 @@ def _ensure_workspace_vector_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_workspace_vector_attempts_removed "
         "ON workspace_vector_attempts(removed_at) WHERE removed_at IS NOT NULL AND phase='settled'"
     )
+    # A missing current pointer cannot prove that the source has never run.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS workspace_vector_epochs (
+          owner_user_id TEXT NOT NULL CHECK (length(trim(owner_user_id))>0),
+          workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
+          source_id TEXT NOT NULL CHECK (length(source_id) BETWEEN 1 AND 128),
+          PRIMARY KEY (owner_user_id, workspace_id, source_id)
+        )
+        """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS vector_epoch_immutable BEFORE UPDATE ON workspace_vector_epochs
+        BEGIN SELECT RAISE(ABORT, 'workspace vector epoch is immutable'); END
+        """)
+    # WHERE disambiguates SQLite's INSERT ... SELECT ... ON CONFLICT grammar.
+    conn.execute("""
+        INSERT INTO workspace_vector_epochs (owner_user_id, workspace_id, source_id)
+        SELECT owner_user_id, workspace_id, source_id FROM workspace_vector_attempts WHERE true
+        ON CONFLICT (owner_user_id, workspace_id, source_id) DO NOTHING
+        """)
     conn.execute(f"""
         CREATE TABLE IF NOT EXISTS workspace_vector_capabilities (
           queue TEXT NOT NULL,

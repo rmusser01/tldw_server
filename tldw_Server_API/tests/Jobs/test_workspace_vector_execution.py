@@ -9,7 +9,7 @@ import pytest
 from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager
 
 from tldw_Server_API.app.core.workspace_vector_contract import JOB_TYPE
-from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
+from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import snapshot, sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import DEPLOYMENT, acquire, admit
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
 
@@ -150,3 +150,38 @@ def test_retryable_failure_after_dispatch_needs_reconciliation(vector_manager):
         lease_id=attempt.lease_id, expected_uuid=attempt.job_uuid,
     )
     assert jm.get_job(attempt.job_id)["status"] == "processing"
+
+
+def test_dispatch_rechecks_compatible_presence_after_claim(vector_manager):
+    jm = vector_manager
+    admit(jm)
+    attempt = acquire(jm)
+    jm.withdraw_vector_worker(worker_id="indexer", queue=ROUTE)
+    assert not jm.mark_vector_dispatched(attempt)
+    jm.register_vector_worker(worker_id="indexer", queue=ROUTE, deployment_id=DEPLOYMENT)
+    sql(jm, "UPDATE workspace_vector_capabilities SET heartbeat_at='2000-01-01' WHERE queue=?", (ROUTE,))
+    assert not jm.mark_vector_dispatched(attempt)
+    jm.register_vector_worker(worker_id="indexer", queue=ROUTE, deployment_id=DEPLOYMENT)
+    jm.register_vector_worker(worker_id="other", queue=ROUTE, deployment_id=DEPLOYMENT, version=2)
+    assert not jm.mark_vector_dispatched(attempt)
+    jm.withdraw_vector_worker(worker_id="other", queue=ROUTE)
+    assert jm.mark_vector_dispatched(attempt)
+
+
+def test_settlement_revalidates_head_and_reservation(vector_manager):
+    jm = vector_manager
+    admit(jm)
+    attempt = acquire(jm)
+    assert jm.mark_vector_dispatched(attempt)
+    assert jm.begin_vector_publication(attempt)
+    sql(jm, "UPDATE workspace_vector_attempts SET media_generation=102")
+    before = snapshot(jm)
+    for published in (True, False):
+        assert not jm.settle_vector_attempt(attempt, published=published)
+        assert snapshot(jm) == before
+    sql(jm, "UPDATE workspace_vector_attempts SET media_generation=101")
+    sql(jm, "UPDATE job_resource_heads SET generation=generation+1")
+    before = snapshot(jm)
+    assert not jm.settle_vector_attempt(attempt, published=True)
+    assert snapshot(jm) == before
+    assert sql(jm, "SELECT phase FROM workspace_vector_attempts", rows=True) == [{"phase": "publishing"}]

@@ -15,6 +15,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager, _reconcile_lifecycle_counter_row
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN as VECTOR_DOMAIN
 
 # The endpoints' best-effort tuple, minus HTTPException.
 _BEST_EFFORT_EXCEPTIONS = (
@@ -37,6 +38,17 @@ _BEST_EFFORT_EXCEPTIONS = (
     _json.JSONDecodeError,
 )
 
+
+def _preview_count(jm: JobManager, conn: Any, where: list[str], params: list[Any]) -> int:
+    """Count nonresource candidates without materializing payloads or locking rows."""
+    query = f"SELECT COUNT(*) AS c FROM jobs WHERE {' AND '.join(where)}"  # nosec B608 - fixed predicates only.
+    if jm.backend == "postgres":
+        with jm._pg_cursor(conn) as cur:
+            cur.execute(query, tuple(params))
+            return int(cur.fetchone()["c"])
+    return int(conn.execute(query, tuple(params)).fetchone()[0])
+
+
 def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: str | None, job_id: int | None, dry_run: bool) -> int:
     """Moved verbatim from the batch_cancel_endpoint admin endpoint; returns the affected row count."""
     conn = jm._connect()
@@ -52,6 +64,8 @@ def batch_cancel(jm: JobManager, *, domain: str, queue: str | None, job_type: st
         if job_id is not None:
             where.append("id = %s" if jm.backend == "postgres" else "id = ?")
             params.append(int(job_id))
+        if dry_run and domain not in ("claims", VECTOR_DOMAIN):
+            return _preview_count(jm, conn, [*where, "status IN ('queued','processing')"], params)
         if jm.backend == "postgres":
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
@@ -431,6 +445,8 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
             if job_id is not None:
                 where.append("id = %s")
                 params.append(int(job_id))
+            if dry_run and domain not in ("claims", VECTOR_DOMAIN):
+                return _preview_count(jm, conn, where, params)
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn:  # noqa: SIM117
@@ -502,6 +518,8 @@ def batch_requeue_quarantined(jm: JobManager, *, domain: str, queue: str | None,
             if job_id is not None:
                 where.append("id = ?")
                 params2.append(int(job_id))
+            if dry_run and domain not in ("claims", VECTOR_DOMAIN):
+                return _preview_count(jm, conn, where, params2)
             counters_enabled = env_flag_enabled("JOBS_COUNTERS_ENABLED")
             affected = 0
             with conn, contextlib.ExitStack() as lifecycle:

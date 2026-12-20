@@ -43,6 +43,32 @@ def test_missing_attempt_cannot_authorize_redelivery(vector_manager):
     assert manager.get_job(attempt.job_id)["status"] == "processing"
 
 
+@pytest.mark.pg_jobs
+@pytest.mark.parametrize("vector_manager", ["postgres"], indirect=True)
+def test_restricted_expiry_skips_vectors_but_recovers_ordinary_jobs(vector_manager, _workflow_pg_case_factory):
+    """A Jobs-only role can see the Job but cannot establish reservation authority."""
+    manager = vector_manager
+    admit(manager)
+    reserved = acquire(manager)
+    manager.create_job(domain="media_ingest", queue="default", job_type="ordinary", payload={}, owner_user_id="1")
+    ordinary = manager.acquire_next_job(domain="media_ingest", queue="default", worker_id="worker", lease_seconds=60)
+    _expire(manager, reserved)
+    sql(manager, "UPDATE jobs SET leased_until='2001-01-01' WHERE uuid=?", (ordinary["uuid"],))
+
+    # Provision the restricted login only after the short-lived worker has claimed.
+    runtime = _workflow_pg_case_factory()
+    restricted = runtime.manager
+    with runtime.owner_scope("1"):
+        assert restricted.get_job(reserved.job_id)["lease_id"] == reserved.lease_id
+        assert not restricted.recover_expired_lease(reserved.job_id, reserved.lease_id)
+        assert restricted._recover_expired_processing_jobs() == 1
+        assert restricted.get_job(ordinary["id"])["status"] == "queued"
+        assert restricted.get_job(reserved.job_id)["lease_id"] == reserved.lease_id
+
+    assert manager._recover_expired_processing_jobs(domain="media_ingest", queue=vector_queue("default")) == 1
+    assert manager.get_job(reserved.job_id)["retry_count"] == 1
+
+
 def test_reserved_expiry_redelivers_only_once(vector_manager):
     manager = vector_manager
     admit(manager)
@@ -107,6 +133,44 @@ def test_recovery_skips_protected_before_limit_and_rotates_only_reconcile_leases
     assert not manager.settle_vector_attempt(current, published=False)
     assert manager.settle_vector_attempt(replace(old, lease_id=again["lease_id"]), published=publishing)
     assert manager.get_job(old.job_id)["status"] == ("completed" if publishing else "failed")
+
+
+def test_oldest_bad_reservation_does_not_starve_next_owner(vector_manager, monkeypatch):
+    """A corrupt Media generation must not monopolize the reconciliation queue."""
+    manager = vector_manager
+    admit(manager)
+    first = acquire(manager)
+    assert manager.mark_vector_dispatched(first)
+    admit(manager, owner_user_id="2", media_generation=202)
+    second = acquire(manager)
+    assert manager.mark_vector_dispatched(second)
+    assert manager.begin_vector_publication(second)
+    _expire(manager, first)
+    sql(manager, "UPDATE jobs SET leased_until='2001-01-01' WHERE uuid=?", (second.job_uuid,))
+    sql(manager, "UPDATE workspace_vector_attempts SET media_generation=999 WHERE job_uuid=?", (first.job_uuid,))
+
+    job = _recover(manager)
+    assert job is not None
+    assert (job["uuid"], job["owner_user_id"], job["vector_phase"]) == (second.job_uuid, "2", "reconciling")
+    assert job["lease_id"] != second.lease_id
+    assert manager.validate_resource_attempt(replace(second, lease_id=job["lease_id"]))
+    assert _recover(manager) is None
+
+    # A whole rejected page must not pin later polls to the same bad prefix.
+    from tldw_Server_API.app.core.Jobs.operations import vector_recovery
+
+    monkeypatch.setattr(vector_recovery, "_DISCOVERY_LIMIT", 1)
+    sql(manager, "UPDATE jobs SET leased_until='2002-01-01' WHERE uuid=?", (second.job_uuid,))
+    assert _recover(manager) is None
+    next_page = _recover(manager)
+    assert next_page is not None and next_page["uuid"] == second.job_uuid
+    assert next_page["lease_id"] != job["lease_id"]
+    assert manager.get_job(first.job_id)["lease_id"] == first.lease_id
+    pointer = sql(
+        manager, "SELECT phase,media_generation FROM workspace_vector_attempts WHERE job_uuid=?",
+        (first.job_uuid,), rows=True,
+    )
+    assert pointer == [{"phase": "dispatched", "media_generation": 999}]
 
 
 def test_reconciliation_requires_exact_worker_route_deployment_and_ledger(vector_manager):

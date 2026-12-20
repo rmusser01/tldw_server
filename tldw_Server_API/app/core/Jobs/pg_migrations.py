@@ -1643,6 +1643,40 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
         "ON workspace_vector_attempts(removed_at) WHERE removed_at IS NOT NULL AND phase='settled'"
     )
     cur.execute("""
+        CREATE TABLE IF NOT EXISTS workspace_vector_epochs (
+          owner_user_id TEXT NOT NULL CHECK (length(trim(owner_user_id))>0),
+          workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
+          source_id TEXT NOT NULL CHECK (length(source_id) BETWEEN 1 AND 128),
+          PRIMARY KEY (owner_user_id, workspace_id, source_id)
+        )
+        """)
+    cur.execute("""
+        CREATE OR REPLACE FUNCTION jobs_vector_epoch_immutable() RETURNS trigger AS $$
+        BEGIN
+          RAISE EXCEPTION 'workspace vector epoch is immutable' USING ERRCODE='23514';
+        END;
+        $$ LANGUAGE plpgsql
+        """)
+    cur.execute("DROP TRIGGER IF EXISTS vector_epoch_immutable ON workspace_vector_epochs")
+    cur.execute(
+        "CREATE TRIGGER vector_epoch_immutable BEFORE UPDATE ON workspace_vector_epochs "
+        "FOR EACH ROW EXECUTE FUNCTION jobs_vector_epoch_immutable()"
+    )
+    # Existing attempts may already be under FORCE RLS. Backfill all owners
+    # without carrying an elevated claim into subsequent migration steps.
+    cur.execute("""
+        DO $backfill$
+        DECLARE prior_admin text := current_setting('app.is_admin', true);
+        BEGIN
+          PERFORM set_config('app.is_admin', 'true', true);
+          INSERT INTO workspace_vector_epochs (owner_user_id, workspace_id, source_id)
+          SELECT owner_user_id, workspace_id, source_id FROM workspace_vector_attempts
+          ON CONFLICT (owner_user_id, workspace_id, source_id) DO NOTHING;
+          PERFORM set_config('app.is_admin', COALESCE(prior_admin, ''), true);
+        END;
+        $backfill$
+        """)
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS workspace_vector_capabilities (
           queue TEXT NOT NULL,
           worker_id TEXT NOT NULL CHECK (length(trim(worker_id))>0),
@@ -1699,6 +1733,13 @@ def _ensure_workspace_vector_rls(cur: Any) -> None:
     cur.execute("DROP POLICY IF EXISTS vector_attempt_owner ON workspace_vector_attempts")
     cur.execute(
         f"CREATE POLICY vector_attempt_owner ON workspace_vector_attempts "
+        f"FOR ALL USING ({scoped}) WITH CHECK ({scoped})"
+    )
+    cur.execute("ALTER TABLE workspace_vector_epochs ENABLE ROW LEVEL SECURITY")
+    cur.execute("ALTER TABLE workspace_vector_epochs FORCE ROW LEVEL SECURITY")
+    cur.execute("DROP POLICY IF EXISTS vector_epoch_owner ON workspace_vector_epochs")
+    cur.execute(
+        f"CREATE POLICY vector_epoch_owner ON workspace_vector_epochs "
         f"FOR ALL USING ({scoped}) WITH CHECK ({scoped})"
     )
     cur.execute("ALTER TABLE workspace_vector_capabilities ENABLE ROW LEVEL SECURITY")
@@ -2288,7 +2329,7 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                     )
                     for resource_table in (
                         "job_resource_heads", "job_resource_request_receipts",
-                        "workspace_vector_attempts", "workspace_vector_capabilities",
+                        "workspace_vector_attempts", "workspace_vector_epochs", "workspace_vector_capabilities",
                     ):
                         cur.execute(
                             _sql.SQL("GRANT INSERT ON TABLE {}.{} TO {}").format(

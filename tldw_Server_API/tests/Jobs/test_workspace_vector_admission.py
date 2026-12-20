@@ -1,10 +1,12 @@
 """Workspace vector admission across queue, process and history boundaries."""
 
 import multiprocessing
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from importlib import import_module
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -157,6 +159,68 @@ def test_terminal_history_and_numeric_id_reuse(vector_manager, monkeypatch):
     assert admit(manager).kind == "request_conflict"
 
 
+@pytest.mark.parametrize("vector_manager", ["postgres"], indirect=True)
+@pytest.mark.parametrize("single_update", ["true", "false"])
+@pytest.mark.pg_jobs
+def test_replay_during_claim_locks_job_before_pointer(vector_manager, monkeypatch, single_update):
+    """Pause a real claim between its Job write and its pointer update."""
+    manager = vector_manager
+    monkeypatch.setenv("JOBS_PG_SINGLE_UPDATE_ACQUIRE", single_update)
+    first = admit(manager).job
+    claiming = Event()
+    resolving = Event()
+    execute = ResourceAdmissionStore.execute
+    locks = []
+
+    def synchronize(store, statement, values=()):
+        if statement.startswith("UPDATE workspace_vector_attempts SET status='processing'"):
+            claiming.set()
+            assert resolving.wait(15)
+        elif "FOR UPDATE" in statement:
+            if "FROM jobs WHERE uuid=" in statement:
+                locks.append("job")
+                resolving.set()
+            elif "FROM workspace_vector_attempts" in statement:
+                locks.append("pointer")
+        return execute(store, statement, values)
+
+    monkeypatch.setattr(ResourceAdmissionStore, "execute", synchronize)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        claim = pool.submit(acquire, manager)
+        try:
+            assert claiming.wait(15)
+            replay = admit(manager, media_generation=102)
+        finally:
+            resolving.set()
+        assert claim.result(timeout=15).job_uuid == first["uuid"]
+    assert locks[:2] == ["job", "pointer"]
+    assert replay.kind == "request_replayed"
+    assert replay.job["uuid"] == first["uuid"] and replay.job["status"] == "processing"
+
+
+@pytest.mark.parametrize("history", ["live", "archive", "pruned"])
+def test_lost_terminal_pointer_never_renews_consent(vector_manager, monkeypatch, history):
+    manager = vector_manager
+    first = admit(manager).job
+    assert manager.cancel_job(first["id"])
+    if history == "archive":
+        archive(manager, first)
+    if history == "pruned":
+        expire(manager)
+        monkeypatch.setenv("JOBS_ARCHIVE_BEFORE_DELETE", "false")
+        sql(manager, "UPDATE jobs SET completed_at='2000-01-01' WHERE uuid=?", (first["uuid"],))
+        assert manager.prune_jobs(domain=DOMAIN, older_than_days=1) == 1
+        assert not sql(manager, "SELECT uuid FROM jobs_archive", rows=True)
+    sql(manager, "DELETE FROM workspace_vector_attempts WHERE job_uuid=?", (first["uuid"],))
+    if history != "pruned":
+        assert admit(manager).kind == "request_conflict"
+        expire(manager)
+    before = snapshot(manager)
+    assert admit(manager, media_generation=102).kind == "request_conflict"
+    assert admit(manager, binding_revision="c" * 64, media_generation=103).kind == "request_conflict"
+    assert snapshot(manager) == before
+
+
 def test_archived_failure_allows_only_one_successor(vector_manager, monkeypatch):
     manager = vector_manager
     first = admit(manager).job
@@ -228,6 +292,7 @@ def test_pointer_write_fault_rolls_back_entire_admission(vector_manager, monkeyp
         admit(manager)
     assert snapshot(manager) == before
     assert not sql(manager, "SELECT * FROM workspace_vector_attempts", rows=True)
+    assert not sql(manager, "SELECT * FROM workspace_vector_epochs", rows=True)
 
 
 @pytest.mark.parametrize("action,reason", [("pause", "queue_paused"), ("drain", "queue_draining")])
@@ -293,9 +358,11 @@ def test_scoped_status_and_removal_retention(vector_manager):
     assert admit(manager, action="retry", predecessor_uuid=first["uuid"]).kind == "request_conflict"
     expire(manager)
     sql(manager, age)
+    assert admit(manager, source_id="s2", media_generation=102).kind == "created"
     with transaction(manager) as store:
         assert prune_vector_attempts(store) == 1
         assert prune_vector_attempts(store) == 0
+    assert sql(manager, "SELECT source_id FROM workspace_vector_epochs", rows=True) == [{"source_id": "s2"}]
 
 
 def _race_successor(backend, database, predecessor, reservation, barrier, results):
