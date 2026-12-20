@@ -9,7 +9,7 @@ import {
   useRpgRefresh,
   ReadStatus
 } from "./workspace-data"
-import { launchAdventure, starter } from "./adventures"
+import { launchAdventure, adventures } from "./adventures"
 
 export function QuickPlay({
   created,
@@ -18,7 +18,7 @@ export function QuickPlay({
   created: (id: number) => void
   adapters: { adapter_key: string; display_name: string }[]
 }) {
-  const adventure = starter
+  const [adventure, setAdventure] = useState(adventures[0])
   const [hero, setHero] = useState(adventure.hero)
   const [title, setTitle] = useState(adventure.title)
   const [ai, setAi] = useState(false)
@@ -77,12 +77,44 @@ export function QuickPlay({
     >
       <h2 className={heading}>Quick Play</h2>
       <fieldset disabled={busy || failed} className="min-w-0 space-y-3">
+        <label className="block font-medium">
+          Starter adventure
+          <select
+            className={field}
+            value={adventure.genre}
+            onChange={(event) => {
+              const next = adventures[event.target.selectedIndex]
+              if (hero === adventure.hero) setHero(next.hero)
+              if (title === adventure.title) setTitle(next.title)
+              setAdventure(next)
+            }}
+          >
+            {adventures.map((a) => (
+              <option key={a.genre} value={a.genre}>
+                {a.genre} · {a.title}
+              </option>
+            ))}
+          </select>
+        </label>
         <h3 className="font-serif text-xl font-semibold">{adventure.title}</h3>
         <p>{adventure.hook}</p>
         <p className="text-text-muted">{adventure.complication}</p>
         <p>
           <strong>Goal</strong> · {adventure.objective}
         </p>
+        <p>
+          <strong>Contact</strong> · {adventure.npc}
+          <br />
+          <strong>Gear</strong> · {adventure.gear.join(", ")}
+        </p>
+        <details>
+          <summary className="cursor-pointer">Opening moves</summary>
+          <ul className="list-disc pl-5">
+            {adventure.choices.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </details>
         <label className="block">
           Hero name
           <input

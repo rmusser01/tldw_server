@@ -24,6 +24,54 @@ export const starter = {
     "Ask Sella who last paid the toll."
   ]
 }
+export const adventures: (typeof starter)[] = [
+  starter,
+  {
+    genre: "Science fiction",
+    title: "Borrowed Orbit",
+    hero: "Pax Arun",
+    scene: "Dock Seven",
+    hook: "A cargo pod returns from a moon that was never charted. Inside, a garden is growing in hard vacuum.",
+    objective: "Trace the pod's return address before the station ejects it",
+    npc: "Kito, a salvage pilot",
+    gear: ["Hull scanner", "Grapple line"],
+    complication: "The plants bend toward the crew quarters.",
+    choices: [
+      "Scan the root system through the hatch.",
+      "Ask Kito to stall the launch crew."
+    ]
+  },
+  {
+    genre: "Mystery",
+    title: "A Seat for the Rain",
+    hero: "Noor Bell",
+    scene: "The last tram",
+    hook: "A lost property ticket in your own handwriting claims an umbrella containing a judge’s sealed confession.",
+    objective: "Identify who deposited the umbrella",
+    npc: "Em, the night conductor",
+    gear: ["Brass ticket punch", "Pocket camera"],
+    complication: "The ticket is dated tomorrow and the ink is still wet.",
+    choices: [
+      "Compare the ticket punch with the conductor’s.",
+      "Ask Em who rode in the empty carriage."
+    ]
+  },
+  {
+    genre: "Horror",
+    title: "The Ninth Bed",
+    hero: "Cal Reed",
+    scene: "Ward Eight",
+    hook: "A voice from the linen chute reads the names of everyone on duty. One name belongs to a patient buried last winter.",
+    objective: "Locate the ninth bed and silence the roll call",
+    npc: "Oren, the hospital porter",
+    gear: ["Ward keys", "Wind-up lantern"],
+    complication: "Each time a name is called, another door locks.",
+    choices: [
+      "Lower the lantern down the chute.",
+      "Ask Oren to show me the old floor plan."
+    ]
+  }
+]
 type Setup = {
   adventure: typeof starter
   title: string

@@ -531,6 +531,38 @@ describe("RPG session workspace", () => {
     }
   })
 
+  it("previews an original starter and saves its scene, contact and choices", async () => {
+    const { mount, user, writes } = setup({ empty: true })
+    await mount()
+    const pick = await screen.findByLabelText("Starter adventure")
+    for (const genre of ["Fantasy", "Science fiction", "Mystery", "Horror"])
+      expect(
+        within(pick).getByRole("option", { name: new RegExp(genre) })
+      ).toBeInTheDocument()
+    await user.selectOptions(pick, "Horror")
+    expect(screen.getByText(/A voice from the linen chute/)).toBeVisible()
+    await user.click(await button("Start adventure"))
+    await screen.findByText("Follow the tide")
+    expect(writes[2].body).toMatchObject({
+      events: expect.arrayContaining([
+        expect.objectContaining({
+          event_type: "scene.updated",
+          event_payload: expect.objectContaining({
+            summary: expect.stringContaining("linen chute"),
+            opening_choices: expect.arrayContaining([
+              expect.stringMatching(/chute/)
+            ])
+          })
+        }),
+        expect.objectContaining({
+          event_type: "npc.upserted",
+          event_payload: expect.objectContaining({
+            name: expect.stringContaining("Oren")
+          })
+        })
+      ])
+    })
+  })
   it("starts a solo adventure in one batch without contacting a model", async () => {
     const { mount, user, writes } = setup({ empty: true })
     await mount()
