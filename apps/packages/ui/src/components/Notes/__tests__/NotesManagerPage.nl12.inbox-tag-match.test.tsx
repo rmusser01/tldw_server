@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
+import { openFilterSortPanel } from "./notes-filter-sort-helpers"
 import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 // NL-12 (decision 16): Inbox is the one way to list captured notes, and the
@@ -90,7 +91,8 @@ vi.mock("@/hooks/useServerCapabilities", () => ({
   })
 }))
 
-vi.mock("@/hooks/useMediaQuery", () => ({
+vi.mock("@/hooks/useMediaQuery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useMediaQuery")>()),
   useMobile: () => responsiveState.isMobile
 }))
 
@@ -180,6 +182,7 @@ const tagSearches = () =>
     .map((path) => new URLSearchParams(path.split("?")[1]))
 
 const typeIntoTagFilter = async (text: string) => {
+  await openFilterSortPanel()
   const input = screen.getByRole("combobox", { name: "Filter by tag" })
   fireEvent.mouseDown(input)
   fireEvent.change(input, { target: { value: text } })
