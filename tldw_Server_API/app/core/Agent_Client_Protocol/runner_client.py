@@ -340,7 +340,11 @@ class SessionWebSocketRegistry:
         sender = self.senders.pop(callback, None)
         task = sender.worker if sender is not None else None
         if sender is not None:
+            for _msg, waiter in sender.queue:
+                if waiter is not None and not waiter.done():
+                    waiter.set_exception(ConnectionError("ACP WebSocket subscription closed"))
             sender.queue.clear()
+            sender._space_available.set()
         if task is not None and task is not asyncio.current_task():
             self.retiring.add(task)
             task.add_done_callback(self.retiring.discard)
@@ -359,19 +363,26 @@ class SessionWebSocketSender:
 
     registry: SessionWebSocketRegistry
     callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]]
-    queue: deque[dict[str, Any]] = field(default_factory=deque)
+    queue: deque[tuple[dict[str, Any], asyncio.Future[None] | None]] = field(default_factory=deque)
     worker: asyncio.Task[None] | None = None
     failed: asyncio.Event = field(default_factory=asyncio.Event)
+    _space_available: asyncio.Event = field(default_factory=asyncio.Event)
 
-    def enqueue(self, message: dict[str, Any]) -> bool:
+    def __post_init__(self) -> None:
+        self._space_available.set()
+
+    def enqueue(self, message: dict[str, Any], *, done: asyncio.Future[None] | None = None) -> bool:
         if self.registry.senders.get(self.callback) is not self:
             return False
         if len(self.queue) >= self.registry.delivery_limit:
             logger.warning("Removing slow ACP subscriber for session {}", self.registry.session_id)
             self.failed.set()
+            self._space_available.set()
             self.registry.remove(self.callback)
             return False
-        self.queue.append(message)
+        self.queue.append((message, done))
+        if len(self.queue) >= self.registry.delivery_limit:
+            self._space_available.clear()
         if self.worker is None:
             self.worker = asyncio.create_task(self._deliver())
         return True
@@ -380,16 +391,43 @@ class SessionWebSocketSender:
         if not self.enqueue(message):
             raise ConnectionError("ACP WebSocket subscription closed")
 
+    async def send_json_and_wait(self, message: dict[str, Any]) -> None:
+        """Enqueue on the shared FIFO and await delivery to pace replay and catch-up."""
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        while (
+            self.registry.senders.get(self.callback) is self
+            and not self.failed.is_set()
+            and len(self.queue) >= self.registry.delivery_limit
+        ):
+            self._space_available.clear()
+            await self._space_available.wait()
+        if not self.enqueue(message, done=done):
+            raise ConnectionError("ACP WebSocket subscription closed")
+        await done
+
     async def _deliver(self) -> None:
+        current_done: asyncio.Future[None] | None = None
         try:
             while self.queue:
-                await self.callback(self.queue.popleft())
+                item, current_done = self.queue.popleft()
+                if len(self.queue) < self.registry.delivery_limit:
+                    self._space_available.set()
+                await self.callback(item)
+                if current_done is not None and not current_done.done():
+                    current_done.set_result(None)
+                current_done = None
         except Exception as exc:
             logger.warning("ACP WebSocket send failed for session {}: {}", self.registry.session_id, type(exc).__name__)
+            if current_done is not None and not current_done.done():
+                current_done.set_exception(exc)
             self.failed.set()
+            self._space_available.set()
             if self.registry.senders.get(self.callback) is self:
                 self.registry.remove(self.callback)
         finally:
+            if current_done is not None and not current_done.done():
+                current_done.set_exception(ConnectionError("ACP WebSocket subscription closed"))
+            self._space_available.set()
             self.worker = None
 
 

@@ -314,3 +314,59 @@ async def test_shared_broadcaster_waits_for_filtered_replay_before_live_delivery
         joining.cancel()
         await asyncio.gather(joining, return_exceptions=True)
         await broadcaster.stop()
+
+
+async def test_async_catchup_over_delivery_limit_applies_backpressure_without_1013(session) -> None:
+    """Real async yields during >64-event post-replay catch-up must not trip delivery_limit=64."""
+    stream, runner, bus = session
+    closed_codes: list[int] = []
+
+    class SlowAsyncObserver(Observer):
+        async def send_json(self, message: dict[str, Any]) -> None:
+            await asyncio.sleep(0)
+            await super().send_json(message)
+
+        async def close(self, code: int) -> None:
+            closed_codes.append(code)
+            await super().close(code)
+
+    ws = SlowAsyncObserver(pause_at=2)
+    task = asyncio.create_task(stream(ws, SESSION, last_sequence=2))
+    try:
+        await asyncio.wait_for(ws.started.wait(), 2)
+        await publish(bus, 180)
+        ws.resume.set()
+        await ws.wait_for(type="connected")
+        await ws.wait_for(sequence=182)
+        assert not closed_codes
+        assert ws.sequences == list(range(2, 183))
+    finally:
+        ws.disconnect.set()
+        await asyncio.wait_for(task, 5)
+    assert not runner.has_websocket_connections(SESSION)
+    assert not bus._subscribers
+
+
+async def test_initial_replay_unwraps_mirrored_update_permission_and_ask_user_frames(session) -> None:
+    """Retained mirrored events replayed during initial_replay() must use typed wire format."""
+    stream, runner, bus = session
+    await bus.publish(AgentEvent(SESSION, AgentEventKind.LIFECYCLE, {"type": "update", "session_id": SESSION, "data": {"n": 1}}))
+    await bus.publish(
+        AgentEvent(SESSION, AgentEventKind.PERMISSION_REQUEST, {"type": "permission_request", "request_id": "p1", "session_id": SESSION})
+    )
+    await bus.publish(
+        AgentEvent(SESSION, AgentEventKind.LIFECYCLE, {"type": "ask_user_request", "request_id": "q1", "session_id": SESSION})
+    )
+    ws = Observer()
+    ws.resume.set()
+    task = asyncio.create_task(stream(ws, SESSION, last_sequence=1))
+    try:
+        await ws.wait_for(type="connected")
+        by_seq = {frame["sequence"]: frame for frame in ws.sent if "sequence" in frame}
+        assert by_seq[3]["type"] == "update" and "payload" not in by_seq[3]
+        assert by_seq[4]["type"] == "permission_request" and by_seq[4]["request_id"] == "p1"
+        assert by_seq[5]["type"] == "ask_user_request" and by_seq[5]["request_id"] == "q1"
+    finally:
+        ws.disconnect.set()
+        await asyncio.wait_for(task, 2)
+

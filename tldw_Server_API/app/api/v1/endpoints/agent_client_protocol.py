@@ -1416,9 +1416,11 @@ async def acp_session_stream(
         # reconnect use the bus order, retaining the runner channel for direct
         # replies, pending cards, and unsequenced broadcasts.
         mirrored_types = {"update", "permission_request", "ask_user_request"}
+        bus = get_session_event_bus(session_id)
+        use_bus_replay = bus is not None and last_sequence > 0
 
         async def _send_callback(message: dict[str, Any]) -> None:
-            if reconnect_broadcaster is not None and "sequence" in message:
+            if use_bus_replay and "sequence" in message:
                 if message.get("type") in mirrored_types:
                     return
                 payload = message.get("payload")
@@ -1428,16 +1430,29 @@ async def acp_session_stream(
 
         send_callback = _send_callback
 
-        outgoing: WebSocketStream | SessionWebSocketSender = stream
+        # Finalize the single outbound writer before starting replay/catch-up so
+        # initial replay, live bus catch-up, and runner replies share one FIFO.
+        sender = await client.register_websocket(session_id, send_callback)
+        outgoing: WebSocketStream | SessionWebSocketSender = sender or stream
+        if isinstance(sender, SessionWebSocketSender):
+            async def close_failed_delivery() -> None:
+                await sender.failed.wait()
+                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await websocket.close(code=1013)
 
-        bus = get_session_event_bus(session_id)
-        if bus is not None and last_sequence > 0:
+            delivery_watch = asyncio.create_task(close_failed_delivery())
+
+        if use_bus_replay and bus is not None:
             from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (
                 start_reconnect_replay,
             )
 
             async def _ws_send_str(msg: str) -> None:
-                await outgoing.send_json(json.loads(msg))
+                parsed = json.loads(msg)
+                if isinstance(outgoing, SessionWebSocketSender):
+                    await outgoing.send_json_and_wait(parsed)
+                else:
+                    await _send_callback(parsed)
 
             reconnect_conn_id = f"ws-{session_id}-{id(stream)}"
             reconnect_broadcaster = await start_reconnect_replay(
@@ -1446,15 +1461,6 @@ async def acp_session_stream(
                 send_callback=_ws_send_str,
                 from_sequence=last_sequence,
             )
-        sender = await client.register_websocket(session_id, send_callback)
-        outgoing = sender or stream
-        if isinstance(sender, SessionWebSocketSender):
-            async def close_failed_delivery() -> None:
-                await sender.failed.wait()
-                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    await websocket.close(code=1013)
-
-            delivery_watch = asyncio.create_task(close_failed_delivery())
 
         # Send connected message with active attempt & parked pending permissions replay (D5)
         active_attempt = (
