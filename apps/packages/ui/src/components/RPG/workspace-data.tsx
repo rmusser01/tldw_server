@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query"
 import { Button } from "@/components/Common/Button"
 import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
-import { rpg, type RpgPage } from "@/services/tldw/rpg"
+import { rpg, type RpgPage, type RpgSession } from "@/services/tldw/rpg"
 import { newUuid } from "@/utils/uuid"
 
 export const field =
@@ -85,7 +85,7 @@ export function useRpgList<T>(
   }
 }
 
-type RefreshScope = "all" | "lists"
+type RefreshScope = "all" | "lists" | "review"
 
 export function useRpgRefresh() {
   const client = useQueryClient()
@@ -112,7 +112,9 @@ export function useRpgRefresh() {
     await Promise.all([
       client.invalidateQueries({
         queryKey,
-        predicate: (query) => !polls.includes(query)
+        predicate: (query) =>
+          !polls.includes(query) &&
+          !(scope === "review" && query.queryKey[2] === "proposals")
       }),
       ...polls.map(async (poll) => {
         try {
@@ -134,6 +136,16 @@ export function useRpgRefresh() {
         )
       })
     ])
+    // A review can close the panel. Use the refreshed count, since another
+    // proposal may have arrived while the owner was deciding.
+    if (scope === "review" && revision === getAuthConnectionRevision()) {
+      await client.invalidateQueries({
+        queryKey: [...queryKey, "proposals"],
+        predicate: ({ queryKey: [, , , sessionId] }) =>
+          client.getQueryData<RpgSession>([...queryKey, "session", sessionId])
+            ?.pending_proposal_count !== 0
+      })
+    }
   }
 }
 

@@ -94,6 +94,7 @@ function setup({ empty = false, adapter = "fate" } = {}) {
   let campaigns = empty ? [] : [campaign]
   let sessions = empty ? [] : [{ ...session, adapter_key: adapter }]
   let proposals = [proposal]
+  let replacement: typeof proposal | undefined
   let currentSnapshot = 3
   const failures = new Map<string, Error>()
   const writes: Array<{
@@ -129,7 +130,8 @@ function setup({ empty = false, adapter = "fate" } = {}) {
           return sessions[0]
         case "/sessions/2/proposals/5/apply":
         case "/sessions/2/proposals/5/reject":
-          proposals = []
+          proposals = replacement ? [replacement] : []
+          sessions = [{ ...active!, pending_proposal_count: proposals.length }]
           return {}
         case "/sessions/2/checks":
         case "/sessions/2/rolls":
@@ -253,6 +255,9 @@ function setup({ empty = false, adapter = "fate" } = {}) {
       )
     )
   return {
+    replaceOnReview: (next: typeof proposal) => {
+      replacement = next
+    },
     failNext: (route: string, error: Error) => failures.set(route, error),
     reorder: (label: string) => {
       if (label === "Campaign")
@@ -760,6 +765,16 @@ describe("RPG session workspace", () => {
     )
   })
 
+  it("reloads the queue when a concurrent proposal replaces the one reviewed", async () => {
+    const { mount, replaceOnReview } = setup()
+    replaceOnReview({ ...proposal, id: 6, rationale: "The ferry arrived" })
+    await mount()
+    fireEvent.click(await button("Reject"))
+    expect(await screen.findByText("The ferry arrived")).toBeVisible()
+    expect(screen.getByText(/Proposal #6/)).toBeVisible()
+    expect(screen.queryByText(/Proposal #5/)).toBeNull()
+  })
+
   it.each(["Apply", "Reject"])(
     "lets the owner inspect and %s a pending change",
     async (action) => {
@@ -768,6 +783,11 @@ describe("RPG session workspace", () => {
       expect(screen.getByText("Pier")).toBeVisible()
       fireEvent.click(screen.getByRole("button", { name: action }))
       await waitFor(() => expect(screen.queryByText("Pier")).toBeNull())
+      expect(
+        request.mock.calls.filter(([input]) =>
+          input.path.includes("/sessions/2/proposals?")
+        )
+      ).toHaveLength(1)
       expect(writes[0]).toMatchObject({
         path: "/sessions/2/proposals/5/" + action.toLowerCase(),
         body: action === "Apply" ? { expected_last_event_sequence: 4 } : {}

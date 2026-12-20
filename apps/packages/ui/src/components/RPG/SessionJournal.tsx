@@ -247,7 +247,7 @@ function PendingChanges({ session, readOnly }: Props) {
   const pending = useRpgList(["proposals", session.id], (offset, signal) =>
     rpg.proposals(session.id, offset, signal)
   )
-  const write = useRpgWrite()
+  const write = useRpgWrite({ refreshOnSuccess: "review" })
   return (
     <section className={panel}>
       <h3 className={heading}>
