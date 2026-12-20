@@ -3065,41 +3065,17 @@ class McpHubRepo:
                 is_immutable, created_by, updated_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-        if conn is None:
-            await self.db_pool.execute(query, params)
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id
-                FROM mcp_approval_policies
-                WHERE name = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-            )
+        if getattr(self.db_pool, "pool", None) is not None:
+            if conn is None:
+                row = await self.db_pool.fetchone(query + " RETURNING id", params)
+            else:
+                row = await self._conn_fetchone(conn, query + " RETURNING id", params)
         else:
-            await self._conn_execute(conn, query, params)
-            row = await self._conn_fetchone(
-                conn,
-                """
-                SELECT id
-                FROM mcp_approval_policies
-                WHERE name = ?
-                  AND owner_scope_type = ?
-                  AND (
-                    (owner_scope_id IS NULL AND ? IS NULL)
-                    OR owner_scope_id = ?
-                  )
-                ORDER BY id DESC
-                LIMIT 1
-                """,
-                (name.strip(), scope_type, owner_scope_id, owner_scope_id),
-            )
+            if conn is None:
+                inserted = await self.db_pool.execute(query, params)
+            else:
+                inserted = await self._conn_execute(conn, query, params)
+            row = {"id": inserted.lastrowid} if inserted.lastrowid is not None else None
         if not row:
             return {}
         created = await self.get_approval_policy(int(row["id"]), conn=conn)
@@ -3227,12 +3203,32 @@ class McpHubRepo:
         return await self.get_approval_policy(approval_policy_id, conn=conn)
 
     async def delete_approval_policy(self, approval_policy_id: int) -> bool:
-        cursor = await self.db_pool.execute(
-            "DELETE FROM mcp_approval_policies WHERE id = ?",
-            (int(approval_policy_id),),
-        )
-        rowcount = getattr(cursor, "rowcount", 0)
-        return bool(rowcount and rowcount > 0)
+        """Expire grants before ON DELETE SET NULL erases their policy identity."""
+        params = (int(approval_policy_id),)
+        postgres = getattr(self.db_pool, "pool", None) is not None
+        async with self.db_pool.transaction() as conn:
+            if postgres:
+                # Block concurrent FK inserts until the policy has been removed.
+                await self._conn_fetchone(
+                    conn, "SELECT id FROM mcp_approval_policies WHERE id = ? FOR UPDATE", params,
+                )
+            now = datetime.now(timezone.utc)
+            expiry = now if postgres else now.isoformat()
+            await self._conn_execute(
+                conn,
+                """
+                UPDATE mcp_approval_decisions SET expires_at = ?
+                WHERE approval_policy_id = ? AND consumed_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > ?)
+                """,
+                (expiry, *params, expiry),
+            )
+            query = "DELETE FROM mcp_approval_policies WHERE id = ?"
+            if postgres:
+                deleted = await self._conn_fetchone(conn, query + " RETURNING id", params)
+                return deleted is not None
+            cursor = await self._conn_execute(conn, query, params)
+            return cursor.rowcount > 0
 
     async def create_approval_decision(
         self,
@@ -3260,50 +3256,35 @@ class McpHubRepo:
         )
         now = datetime.now(timezone.utc)
         created_at = now if getattr(self.db_pool, "pool", None) is not None else now.isoformat()
-        await self.db_pool.execute(
-            """
+        query = """
             INSERT INTO mcp_approval_decisions (
                 approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                 decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                approval_policy_id,
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-                normalized_decision,
-                consume_value,
-                normalized_expires_at,
-                None,
-                actor_id,
-                created_at,
-            ),
+        """
+        params = (
+            approval_policy_id,
+            str(context_key).strip(),
+            str(conversation_id).strip() if conversation_id is not None else None,
+            str(tool_name).strip(),
+            str(scope_key).strip(),
+            normalized_decision,
+            consume_value,
+            normalized_expires_at,
+            None,
+            actor_id,
+            created_at,
         )
-        row = await self.db_pool.fetchone(
-            """
-            SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
-                   decision, consume_on_match, expires_at, consumed_at, created_by, created_at
-            FROM mcp_approval_decisions
-            WHERE context_key = ?
-              AND (
-                (conversation_id IS NULL AND ? IS NULL)
-                OR conversation_id = ?
-              )
-              AND tool_name = ?
-              AND scope_key = ?
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-            ),
-        )
+        # Another decision can be recorded for the same tool before readback.
+        if getattr(self.db_pool, "pool", None) is not None:
+            row = await self.db_pool.fetchone(query + " RETURNING *", params)
+        else:
+            async with self.db_pool.transaction() as conn:
+                inserted = await conn.execute(query, params)
+                cursor = await conn.execute(
+                    "SELECT * FROM mcp_approval_decisions WHERE id = ?", (inserted.lastrowid,),
+                )
+                row = await cursor.fetchone()
         return self._normalize_approval_decision_row(self._row_to_dict(row) if row else None) or {}
 
     async def find_active_approval_decision(
@@ -3322,15 +3303,15 @@ class McpHubRepo:
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
-            WHERE (? IS NULL OR approval_policy_id = ?)
+            WHERE ((CAST(? AS INTEGER) IS NULL AND approval_policy_id IS NULL) OR approval_policy_id = ?)
               AND context_key = ?
               AND (
-                (? IS NULL AND conversation_id IS NULL)
+                (CAST(? AS TEXT) IS NULL AND conversation_id IS NULL)
                 OR conversation_id = ?
               )
               AND tool_name = ?
               AND scope_key = ?
-              AND (? IS NULL OR decision = ?)
+              AND (CAST(? AS TEXT) IS NULL OR decision = ?)
             ORDER BY id DESC
             """,
             (
@@ -3384,7 +3365,7 @@ class McpHubRepo:
                     SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                            decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                     FROM mcp_approval_decisions
-                    WHERE ($1::INTEGER IS NULL OR approval_policy_id = $1)
+                    WHERE approval_policy_id IS NOT DISTINCT FROM $1::INTEGER
                       AND context_key = $2
                       AND (
                         ($3::TEXT IS NULL AND conversation_id IS NULL)
@@ -3435,7 +3416,7 @@ class McpHubRepo:
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
-                WHERE (? IS NULL OR approval_policy_id = ?)
+                WHERE ((CAST(? AS INTEGER) IS NULL AND approval_policy_id IS NULL) OR approval_policy_id = ?)
                   AND context_key = ?
                   AND (
                     (? IS NULL AND conversation_id IS NULL)

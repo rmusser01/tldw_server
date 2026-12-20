@@ -463,6 +463,18 @@ async def test_repo_can_crud_approval_policy_and_match_active_decision(tmp_path,
     assert decision["decision"] == "approved"
     assert decision["consume_on_match"] is False
 
+    # The absence of a policy is a distinct approval context.
+    policyless = {
+        "approval_policy_id": None,
+        "context_key": "user:7|persona:researcher",
+        "conversation_id": "sess-1",
+        "tool_name": "Bash",
+        "scope_key": "tool:Bash|command:git-status",
+        "decision": "approved",
+        "now": datetime.now(timezone.utc),
+    }
+    assert await repo.find_active_approval_decision(**policyless) is None
+
     matched = await repo.find_active_approval_decision(
         approval_policy_id=int(policy["id"]),
         context_key="user:7|persona:researcher",
@@ -505,6 +517,8 @@ async def test_repo_can_crud_approval_policy_and_match_active_decision(tmp_path,
         actor_id=7,
     )
     assert single_use["consume_on_match"] is True
+    policyless.pop("decision")
+    assert await repo.consume_active_approval_decision(**policyless) is None
 
     consumed = await repo.consume_active_approval_decision(
         approval_policy_id=int(policy["id"]),
@@ -554,6 +568,16 @@ async def test_repo_can_crud_approval_policy_and_match_active_decision(tmp_path,
 
     deleted = await repo.delete_approval_policy(int(policy["id"]))
     assert deleted is True
+    policyless.update(conversation_id=None, now=datetime.now(timezone.utc))
+    assert await repo.find_active_approval_decision(**policyless) is None
+    unbound = await repo.create_approval_decision(
+        approval_policy_id=None, context_key=policyless["context_key"], conversation_id=None,
+        tool_name="Bash", scope_key=policyless["scope_key"], decision="approved",
+        consume_on_match=True, actor_id=7,
+    )
+    consumed = await repo.consume_active_approval_decision(**policyless)
+    assert consumed["id"] == unbound["id"]
+    assert await repo.consume_active_approval_decision(**policyless) is None
 
 
 @pytest.mark.asyncio
