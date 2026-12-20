@@ -91,15 +91,17 @@ R/workspace-server-restore.ts.
 - [x] Define optional `WorkspaceVectorIndex` and `WorkspaceVectorSummary`
   in the schemas and matching TS types. Use one projector for status
   and context including action, stale and retry fields. Initially expose
-  no paid action. Do not infer readiness from a media flag alone or feed
+  no paid action. Offer revisions, route labels, predecessor identity and
+  vector-specific actions belong to Task 6, not this read-only projection.
+  Do not infer readiness from a media flag alone or feed
   reindex Jobs to heuristic matching. Keep ordinary ingestion independent.
 - [x] Produce `isWorkspaceSourceActive(source: WorkspaceSource): boolean`
   separately from selectability. Use in hydration, footer, Studio, counts
   and the consolidated poller. Test idle, unknown, active and migration
   polling, explicit none versus implicit all, and old server responses.
-- [ ] Run green including StudioPane.stage3, SourcesPane.stage2 and
+- [x] Run green including StudioPane.stage3, SourcesPane.stage2 and
   workspace-status-poll-scheduler. Regenerate/check API artifacts as below.
-- [ ] Commit: `Report source activity independently of text readiness`.
+- [x] Commit: `Report source activity independently of text readiness` (bb0143a79ea).
 
 ## Stage 2: Durable Media and retrieval
 
@@ -252,7 +254,9 @@ U/assets/locale/en/{common,playground}.json and generated API artifacts.
   with expected-user, explicit permission, write, rate and quota controls.
   Implement `submit_vector_command(principal, workspace_id, source_id, command)
   -> VectorCommandResult` with exact replay before new work. Use Task 2
-  for recheck, Tasks 4-5 for paid admission. Expose the spec's 200/202
+  for recheck, Tasks 4-5 for paid admission. Extend the common read model
+  with authorized actions, offer revision, safe route labels and applicable
+  predecessor UUID/generation only here. Expose the spec's 200/202
   responses and safe errors. Batch-read current attempts and proofs in
   both status routes; never scan Chroma in normal status reads.
 - [ ] Add the typed client method and action to owned source details only.

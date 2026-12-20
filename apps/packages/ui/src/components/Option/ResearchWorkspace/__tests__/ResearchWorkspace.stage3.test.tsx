@@ -124,7 +124,7 @@ const testState = {
   focusSourceById: vi.fn(() => true),
   focusChatMessageById: vi.fn(() => true),
   focusWorkspaceNote: vi.fn(),
-  setSourceStatusByMediaId: vi.fn(),
+  setSourceStatusById: vi.fn(),
   sources: [] as Array<{
     id: string
     mediaId: number
@@ -697,7 +697,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     testState.isGeneratingOutput = false
     testState.generatingOutputType = null
     testState.sources = []
-    testState.setSourceStatusByMediaId = vi.fn()
+    testState.setSourceStatusById = vi.fn()
     testState.workspaceChatSessions = {}
     mockChatPaneProps.length = 0
     mockStatusBarProps.length = 0
@@ -951,6 +951,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
 
   it("discards source status from another principal with the same workspace ID", async () => {
     activateOwnedFixture()
+    testState.sources = [{ id: "source-ready", mediaId: 987, title: "Source", type: "pdf", addedAt: new Date() }]
     const status = createDeferred<ReturnType<typeof makeStatusPayload>>()
     mockGetWorkspaceSourcesStatus.mockReturnValueOnce(status.promise)
     const { rerender } = render(<ResearchWorkspace />)
@@ -972,7 +973,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       )
     })
     expect(
-      testState.setSourceStatusByMediaId.mock.calls.some(([id]) => id === 987)
+      testState.setSourceStatusById.mock.calls.some(([id]) => id === "source-ready")
     ).toBe(false)
     expect(mockUpsertWorkspace).not.toHaveBeenCalled()
   })
@@ -1014,7 +1015,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     await waitFor(() => expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalled())
     await act(async () => {})
     expect(mockGetMediaDetails).not.toHaveBeenCalled()
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalled()
+    expect(testState.setSourceStatusById).not.toHaveBeenCalled()
   })
 
   it("does not show a migration details action when there is no migration notice", async () => {
@@ -2113,8 +2114,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       )
     })
 
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
-      808,
+    expect(testState.setSourceStatusById).not.toHaveBeenCalledWith(
+      "source-processing",
       "ready"
     )
   })
@@ -2176,8 +2177,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        808,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-partial",
         "processing",
         "Text search is available while vector indexing continues.",
         partialReadiness,
@@ -2202,8 +2203,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       )
     })
 
-    expect(testState.setSourceStatusByMediaId).toHaveBeenLastCalledWith(
-      808,
+    expect(testState.setSourceStatusById).toHaveBeenLastCalledWith(
+      "source-partial",
       "processing",
       "Text search is available while vector indexing continues.",
       partialReadiness,
@@ -2401,8 +2402,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     })
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        101,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-ready",
         "ready",
         "Ready for grounded questions.",
         expect.objectContaining({
@@ -2419,8 +2420,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           retryEligible: false
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        102,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-indexing",
         "processing",
         "Indexing",
         expect.objectContaining({
@@ -2437,8 +2438,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           retryEligible: false
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        103,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-missing",
         "error",
         "Media item is missing.",
         expect.objectContaining({
@@ -2459,6 +2460,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("reconciles source status when capabilities fail independently", async () => {
+    testState.sources = [{ id: "source-ready", mediaId: 101, title: "Source", type: "pdf", addedAt: new Date() }]
     mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(makeStatusPayload())
     mockGetWorkspaceCapabilities.mockRejectedValueOnce(
       new Error("Capabilities unavailable")
@@ -2467,8 +2469,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        101,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-ready",
         "ready",
         "Ready for grounded questions.",
         expect.objectContaining({
@@ -2500,6 +2502,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("uses the canonical workspace context envelope when available", async () => {
+    testState.sources = [{ id: "source-ready", mediaId: 404, title: "Source", type: "pdf", addedAt: new Date() }]
     ;(tldwClient as unknown as { getWorkspaceContext: typeof mockGetWorkspaceContext }).getWorkspaceContext =
       mockGetWorkspaceContext
     mockGetWorkspaceContext.mockResolvedValueOnce(
@@ -2530,8 +2533,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     })
     expect(mockGetWorkspaceSourcesStatus).not.toHaveBeenCalled()
     expect(mockGetWorkspaceCapabilities).not.toHaveBeenCalled()
-    expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-      404,
+    expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+      "source-ready",
       "ready",
       "Context source ready",
       expect.objectContaining({
@@ -2879,6 +2882,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   })
 
   it("ignores source status projection responses for a previous workspace", async () => {
+    testState.sources = [{ id: "source-ready", mediaId: 201, title: "Source", type: "pdf", addedAt: new Date() }]
     mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(
       makeStatusPayload({
         workspace_id: "workspace-other",
@@ -2902,14 +2906,14 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       expect(mockGetWorkspaceCapabilities).toHaveBeenCalledWith("workspace-1")
     })
 
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
-      201,
-      expect.any(String),
-      expect.any(String)
-    )
+    expect(testState.setSourceStatusById).not.toHaveBeenCalled()
   })
 
   it("fails closed for unknown lifecycle states and ignores nullable media ids", async () => {
+    testState.sources = [
+      { id: "source-null-media", mediaId: 301, title: "Missing", type: "pdf", addedAt: new Date() },
+      { id: "source-unknown-state", mediaId: 302, title: "Unknown", type: "pdf", addedAt: new Date() }
+    ]
     mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(
       makeStatusPayload({
         sources: [
@@ -2942,8 +2946,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     render(<ResearchWorkspace />)
 
     await waitFor(() => {
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        302,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-unknown-state",
         "error",
         "unrecognized_lifecycle_state",
         expect.objectContaining({
@@ -2959,11 +2963,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         })
       )
     })
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalledWith(
-      null,
-      expect.any(String),
-      expect.any(String)
-    )
+    expect(testState.setSourceStatusById).toHaveBeenCalledTimes(1)
   })
 
   it("does not start overlapping source status projection polls", async () => {
@@ -3032,8 +3032,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           include_content: true
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        808,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-processing",
         "ready"
       )
     })
@@ -3066,8 +3066,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
           include_content: true
         })
       )
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        808,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-processing",
         "ready"
       )
     })
@@ -3124,7 +3124,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     await waitFor(() => {
       expect(mockGetMediaDetails).toHaveBeenCalledTimes(1)
     })
-    expect(testState.setSourceStatusByMediaId).not.toHaveBeenCalled()
+    expect(testState.setSourceStatusById).not.toHaveBeenCalled()
 
     statusDeferred.resolve(makeStatusPayload())
     capabilitiesDeferred.resolve(makeCapabilitiesPayload())
@@ -3135,8 +3135,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
 
     await waitFor(() => {
       expect(mockGetMediaDetails).toHaveBeenCalledTimes(2)
-      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
-        909,
+      expect(testState.setSourceStatusById).toHaveBeenCalledWith(
+        "source-processing-error",
         "error",
         "Malformed metadata"
       )

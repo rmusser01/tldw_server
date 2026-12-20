@@ -621,7 +621,7 @@ def test_workspace_sources_status_uses_active_media_ingest_job_progress(
             "domain": "media_ingest",
             "job_type": "media_ingest_item",
             "status": "processing",
-            "payload": {"source": "https://example.test/running"},
+            "payload": {"source": "https://example.test/running", "media_id": 7},
             "result": None,
             "progress_percent": 82.5,
             "progress_message": "vector indexing",
@@ -641,6 +641,64 @@ def test_workspace_sources_status_uses_active_media_ingest_job_progress(
     assert source["progress_percent"] == 82.5
     assert source["job"]["id"] == 42
     assert source["job"]["progress_message"] == "vector indexing"
+
+
+@pytest.mark.unit
+def test_same_url_ingest_does_not_activate_established_source() -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    url = "https://example.test/running"
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=[{"id": "existing", "workspace_id": "ws", "media_id": 7, "url": url}],
+        media_db=_MediaStatusDB({7: {"content": "Existing text"}}),
+        jobs=[{
+            "id": 42, "job_type": "media_ingest_item", "status": "processing",
+            "payload": {"source": url}, "progress_percent": 82.5,
+        }],
+    )
+    source = result["sources"][0]
+    assert source["job"] is None
+    assert source["progress_percent"] is None
+    assert source["status_reason"] == "text_ready"
+    assert source["vector_index"]["activity"] == "idle"
+    assert result["summary"]["processing"] == 0
+    assert result["active_jobs"] == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("count", [1, 2])
+def test_url_only_ingest_requires_unique_unresolved_source(count: int) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    url = "https://example.test/pending"
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=[{"id": str(i), "workspace_id": "ws", "media_id": None, "url": url} for i in range(count)],
+        jobs=[{
+            "id": 42, "job_type": "media_ingest_item", "status": "processing",
+            "payload": {"source": url},
+        }],
+    )
+    assert [row["id"] for row in result["sources"] if row["job"]] == (["0"] if count == 1 else [])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("identity, expected", [({}, []), ({"workspace_source_id": "b"}, ["b"])])
+def test_ingest_for_duplicate_media_requires_source_identity(
+    identity: dict[str, str], expected: list[str],
+) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
+
+    result = build_source_status_projection(
+        workspace_id="ws",
+        sources=[{"id": sid, "workspace_id": "ws", "media_id": 7} for sid in ("a", "b")],
+        jobs=[{
+            "id": 42, "job_type": "media_ingest_item", "status": "processing",
+            "payload": {"media_id": 7, **identity},
+        }],
+    )
+    assert [row["id"] for row in result["sources"] if row["job"]] == expected
 
 
 @pytest.mark.integration

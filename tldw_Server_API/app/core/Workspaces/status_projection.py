@@ -570,6 +570,8 @@ def _build_job_index(
         media_id = _coerce_int(row.get("media_id"))
         if media_id and media_id > 0:
             by_media.setdefault(media_id, []).append(source_id)
+            # A later ingest can reuse this URL without targeting the same Media.
+            continue
         url = str(row.get("url") or "").strip()
         if url:
             by_url.setdefault(url, []).append(source_id)

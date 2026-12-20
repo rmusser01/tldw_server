@@ -38,12 +38,12 @@ const buildWorkspaceSourceStatusDetails = (
   source: WorkspaceSourceStatusApiResponse
 ): WorkspaceSourceStatusDetails => ({
   // Only cache presentation fields, never future server-side offers.
-  vectorIndex: source.vector_index && {
+  vectorIndex: source.vector_index ? {
     availability: source.vector_index.availability,
     activity: source.vector_index.activity,
     reason: source.vector_index.reason,
     verified_at: source.vector_index.verified_at
-  },
+  } : undefined,
   lifecycleState: source.state,
   statusReason: source.status_reason || undefined,
   sourceOfTruth: "workspace-status-projection",
@@ -99,18 +99,50 @@ export const normalizeWorkspaceSourceStatus = (source: WorkspaceSourceStatusApiR
   }
 }
 
+/** Local references can predate a server-assigned ID. Never guess between aliases. */
+export const matchWorkspaceSourceStatuses = (
+  projection: WorkspaceSourceStatusListResponse,
+  sources: WorkspaceSource[],
+  allowLocalAliases: boolean
+) => {
+  const byId = new Map<string, WorkspaceSourceStatusApiResponse | null>()
+  const byMedia = new Map<number, WorkspaceSourceStatusApiResponse | null>()
+  for (const row of projection.sources) {
+    if (row.workspace_id !== projection.workspace_id) continue
+    byId.set(row.id, byId.has(row.id) ? null : row)
+    if (row.media_id != null) byMedia.set(row.media_id, byMedia.has(row.media_id) ? null : row)
+  }
+  const localIds = new Set(sources.map(source => source.id))
+  const localCounts = new Map<number, number>()
+  for (const { mediaId } of sources) localCounts.set(mediaId, (localCounts.get(mediaId) ?? 0) + 1)
+
+  const matches = new Map<string, WorkspaceSourceStatusApiResponse>()
+  for (const { id, mediaId } of sources) {
+    if (!Number.isFinite(mediaId)) continue
+    let row = byId.get(id)
+    if (row === undefined && allowLocalAliases && localCounts.get(mediaId) === 1) {
+      const alias = byMedia.get(mediaId)
+      if (alias && !localIds.has(alias.id) && byId.get(alias.id) === alias) row = alias
+    }
+    if (row?.media_id === mediaId) matches.set(id, row)
+  }
+  return matches
+}
+
 /** A selection edit can precede the server's next reconciled summary. */
 export const selectedWorkspaceVectorSummary = (
-  projection: WorkspaceSourceStatusListResponse,
+  summary: WorkspaceVectorSummary | null | undefined,
+  matches: ReadonlyMap<string, WorkspaceSourceStatusApiResponse>,
   selection: WorkspaceSource[]
 ): WorkspaceVectorSummary | undefined => {
-  const summary = projection.summary?.vector_search
   if (!summary) return undefined
   const selected = selection.length
   if (!selected) return { selected, verified: 0, availability: "unknown" }
 
-  const byMedia = new Map(projection.sources.map(row => [row.media_id, row]))
-  const rows = selection.map(source => byMedia.get(source.mediaId))
+  const rows = selection.map(source => {
+    const row = matches.get(source.id)
+    return row?.media_id === source.mediaId ? row : undefined
+  })
   if (summary.selected === selected && rows.every(row => row?.selected) &&
     (summary.availability !== "ready" || summary.verified === selected)) return summary
 

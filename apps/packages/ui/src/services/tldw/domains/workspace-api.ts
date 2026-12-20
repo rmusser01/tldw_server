@@ -215,7 +215,7 @@ export interface WorkspaceSourceJobStatus {
 }
 
 export interface WorkspaceSourceStatusApiResponse {
-  vector_index?: WorkspaceVectorIndex
+  vector_index?: WorkspaceVectorIndex | null
   id: string
   workspace_id: string
   media_id: number | null
@@ -240,7 +240,7 @@ export interface WorkspaceSourceStatusApiResponse {
 }
 
 export interface WorkspaceSourceStatusSummary {
-  vector_search?: WorkspaceVectorSummary
+  vector_search?: WorkspaceVectorSummary | null
   total: number
   selected: number
   queryable: number
@@ -422,7 +422,7 @@ export interface WorkspaceSourcePreviewSummary {
 }
 
 export interface WorkspaceContextSource extends WorkspaceSourceApiResponse {
-  vector_index?: WorkspaceVectorIndex
+  vector_index?: WorkspaceVectorIndex | null
   next_action?: string | null
   retry_eligible?: boolean
   stale?: boolean

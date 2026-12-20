@@ -10,10 +10,10 @@ export const hasWorkspaceSourceWork = (details: WorkspaceSourceStatusDetails): b
 export const isWorkspaceSourceActive = (source: WorkspaceSource): boolean => {
   const details = source.statusDetails
   if (details && hasWorkspaceSourceWork(details)) return true
-  // Local uploads and older ingest projections may not have a Jobs view.
+  // Only a local upload can be active without a confirmed job or vector phase.
   return source.status === "processing" && !details?.vectorIndex && !details?.stale &&
-    details?.lifecycleState !== "partially_queryable" &&
-    details?.statusReason !== "vector_index_pending"
+    !details?.lifecycleState && !details?.job && !details?.statusReason &&
+    details?.sourceOfTruth !== "workspace-status-projection"
 }
 
 export const isWorkspaceSourcePartiallyQueryable = (
