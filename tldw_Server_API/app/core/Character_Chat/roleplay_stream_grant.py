@@ -104,7 +104,7 @@ def issue_grant(
     if not keys:
         raise GrantDenied
     now = int(time.time())
-    return jwt.encode(
+    token = jwt.encode(
         {
             "aud": _AUDIENCE,
             "iat": now,
@@ -116,6 +116,9 @@ def issue_grant(
         keys[0],
         algorithm="HS256",
     )
+    if not isinstance(token, str) or not token:
+        raise GrantDenied
+    return token
 
 
 def verify_grant(

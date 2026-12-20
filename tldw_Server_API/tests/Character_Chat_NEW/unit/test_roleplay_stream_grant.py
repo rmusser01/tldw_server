@@ -37,6 +37,17 @@ def test_jwt_rotation_secret_never_signs_or_verifies_roleplay_grants(monkeypatch
     assert grants.signing_keys() == (independent,)
 
 
+@pytest.mark.parametrize("encoded", [None, b"unexpected", ""])
+def test_reject_non_text_or_empty_grant(monkeypatch: pytest.MonkeyPatch, encoded: object) -> None:
+    """A provider returning no usable token must not authorize a save."""
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", secrets.token_hex(32))
+    monkeypatch.setattr(grants.jwt, "encode", lambda *args, **kwargs: encoded)
+    with pytest.raises(grants.GrantDenied):
+        grants.issue_grant(
+            owner="1", chat_id="chat", generation={}, content="Reply", authority={}, events=[]
+        )
+
+
 def test_grant_rotation_expiry_and_exact_binding(monkeypatch):
     key = secrets.token_hex(32)
     monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", key)
