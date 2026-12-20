@@ -165,7 +165,7 @@ describe("QuickChatGuidesPanel tutorials section", () => {
     const start = screen.getByRole("button", { name: "Start" })
     start.focus()
     fireEvent.click(start)
-    expect(startTutorialMock).toHaveBeenCalledWith(
+    expect(startTutorialMock).toHaveBeenCalledExactlyOnceWith(
       "prompts-basics",
       expect.objectContaining({ target: start, isCurrent: expect.any(Function) }),
       undefined

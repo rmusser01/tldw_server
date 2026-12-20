@@ -81,10 +81,10 @@ afterAll(() => {
 const MESSAGE_COUNT = 1000
 
 type Harness = {
+  unmount: () => void
   parent: HTMLElement
   renderedIndexes: Set<number>
   refreshMessages: () => void
-  unmount: () => void
 }
 
 const renderTimeline = (count = MESSAGE_COUNT): Harness => {
@@ -139,14 +139,27 @@ const renderTimeline = (count = MESSAGE_COUNT): Harness => {
   // on every store update; mirror that with one rerender).
   page.rerender(<Case />)
   return {
+    unmount: page.unmount,
     parent: page.getByTestId("timeline-parent"),
     renderedIndexes,
-    unmount: page.unmount,
     refreshMessages: () => page.rerender(<Case />)
   }
 }
 
 describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
+  it("mounts a bounded window for a 1,000-block transcript", async () => {
+    const { parent, renderedIndexes } = renderTimeline()
+
+    await vi.waitFor(() => {
+      expect(parent.textContent).toContain("row-0")
+    })
+    // Plan success criterion: <= ~20 shells; e2e bound < 60.
+    expect(renderedIndexes.size).toBeLessThan(60)
+    expect(renderedIndexes.size).toBeGreaterThan(0)
+    // The un-mounted majority must not be in the DOM.
+    expect(parent.textContent).not.toContain("row-999")
+  })
+
   it("retires the pending scroll reset when the transcript unmounts", () => {
     vi.useFakeTimers()
     try {
@@ -162,19 +175,6 @@ describe("VirtualChatTimeline windowed rendering (Stage 3, WP-03)", () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it("mounts a bounded window for a 1,000-block transcript", async () => {
-    const { parent, renderedIndexes } = renderTimeline()
-
-    await vi.waitFor(() => {
-      expect(parent.textContent).toContain("row-0")
-    })
-    // Plan success criterion: <= ~20 shells; e2e bound < 60.
-    expect(renderedIndexes.size).toBeLessThan(60)
-    expect(renderedIndexes.size).toBeGreaterThan(0)
-    // The un-mounted majority must not be in the DOM.
-    expect(parent.textContent).not.toContain("row-999")
   })
 
   it("mounts the last (streaming) block when the window is pinned to the end", async () => {

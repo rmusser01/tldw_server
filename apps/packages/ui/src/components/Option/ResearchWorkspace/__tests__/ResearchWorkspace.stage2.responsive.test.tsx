@@ -194,7 +194,7 @@ vi.mock("@/store/workspace", () => {
   const useWorkspaceStore = (selector: (state: typeof testState) => unknown) =>
     selector(testState)
   useWorkspaceStore.getState = () => testState
-  useWorkspaceStore.subscribe = () => () => {}
+  useWorkspaceStore.subscribe = vi.fn(() => () => {})
 
   return {
     useWorkspaceStore,

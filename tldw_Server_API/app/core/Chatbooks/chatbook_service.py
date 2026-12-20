@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -5482,87 +5483,58 @@ class ChatbookService:
             return 0
 
     def cleanup_expired_exports(self, batch_size: int = 100) -> int:
-        """Clean up expired export files. Returns number of files deleted.
+        """Expire downloads and retry unresolved paths once per pass. Count only actual unlinks."""
+        from ..DB_Management import chatbook_export_cleanup as cleanup
 
-        Args:
-            batch_size: Number of jobs to process per batch to prevent memory issues
-        """
-        try:
-            # Get expired jobs in batches to prevent memory issues with large result sets
-            # Use the same timestamp format as stored in the jobs table for lexicographic compare
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-            now_str = now.strftime('%Y-%m-%d %H:%M:%S.%f')
-            deleted_count = 0
-            no_progress_batches = 0
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+        limit = max(1, batch_size)
+        after = ""
+        deleted = 0
+        errors: tuple[type[BaseException], ...] = (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError)
+        while True:
+            try:
+                rows = self._fetch_results(cleanup.expired_page(self.db, self.user_id, cutoff, after, limit))
+            except errors as exc:
+                logger.error("Could not read expired Chatbook exports ({})", type(exc).__name__)
+                break
+            if not rows:
+                break
 
-            while True:
-                cursor = self.db.execute_query(
-                    "SELECT * FROM export_jobs WHERE user_id = ? AND expires_at < ? AND status = ? LIMIT ?",
-                    (self.user_id, now_str, ExportStatus.COMPLETED.value, batch_size)
-                )
-                results = self._fetch_results(cursor)
-
-                if not results:
-                    break
-
-                updated_status_count = 0
-                for row in results:
-                    # Support both dict and tuple rows
-                    if isinstance(row, dict):
-                        output_path = row.get('output_path')
-                        job_id = row.get('job_id')
-                    else:
-                        # tuple field order: job_id, user_id, status, chatbook_name, output_path, ...
-                        output_path = row[4] if len(row) > 4 else None
-                        job_id = row[0]
-
-                    if output_path:
-                        try:
-                            file_path = Path(output_path).resolve()
-                            expected_base = Path(self.export_dir).resolve()
-                            if os.path.commonpath([str(file_path), str(expected_base)]) != str(expected_base):
-                                logger.warning(f"Refusing to delete export outside export dir: {file_path}")
-                            elif file_path.exists() and file_path.is_file():
-                                file_path.unlink()
-                                deleted_count += 1
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                            logger.error(f"Error deleting expired export: {e}")
-
-                    # Update job status
-                    try:
-                        self.db.execute_query(
-                            "UPDATE export_jobs SET status = ? WHERE job_id = ?",
-                            ('expired', job_id),
-                            commit=True,
-                        )
-                        updated_status_count += 1
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS as _e:
-                        logger.warning(f"Failed to mark job {job_id} expired: {_e}")
-
-                if updated_status_count == 0:
-                    no_progress_batches += 1
-                    logger.warning(
-                        f"cleanup_expired_exports made no progress for user={self.user_id} "
-                        f"(batch_size={len(results)}, attempt={no_progress_batches})"
-                    )
+            for row in rows:
+                if isinstance(row, dict):
+                    job_id, output_path = row["job_id"], row.get("output_path")
                 else:
-                    no_progress_batches = 0
+                    job_id, output_path = row
+                try:
+                    if not cleanup.expire_export(self.db, self.user_id, cutoff, job_id, output_path):
+                        continue
+                    if not output_path:
+                        continue
+                    if not cleanup.has_live_reference(self.db, self.user_id, output_path):
+                        deleted += self._unlink_expired_export(output_path)
+                    cleanup.finish_cleanup(self.db, self.user_id, job_id, output_path)
+                except errors as exc:
+                    # The path survives either an unlink failure or a failed acknowledgement.
+                    logger.warning("Chatbook export cleanup deferred ({})", type(exc).__name__)
 
-                if no_progress_batches >= 2:
-                    logger.warning(
-                        f"Aborting cleanup_expired_exports loop for user={self.user_id} "
-                        "after repeated no-progress batches"
-                    )
-                    break
+            # Advance even if a whole page failed. Never poll a stuck page indefinitely.
+            if len(rows) < limit or job_id == after:
+                break
+            after = job_id
+        return deleted
 
-                # If we got fewer results than batch_size, we're done
-                if len(results) < batch_size:
-                    break
-
-            return deleted_count
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error cleaning up expired exports: {e}")
+    def _unlink_expired_export(self, output_path: str) -> int:
+        """Confirm an absent file, or unlink a regular file inside the owner's export directory."""
+        path = Path(output_path)
+        try:
+            if not path.resolve().is_relative_to(self.export_dir.resolve()) or not stat.S_ISREG(path.lstat().st_mode):
+                raise SecurityError(
+                    "Refusing to remove an unmanaged export", violation_type="unmanaged_export_path"
+                )
+            path.unlink()
+        except FileNotFoundError:
             return 0
+        return 1
 
     def cleanup_import_orphans(
         self,

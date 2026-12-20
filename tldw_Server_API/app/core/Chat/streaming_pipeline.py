@@ -149,6 +149,33 @@ def _flush_holdback(cst: StreamCall) -> str:
     return out
 
 
+class _ChoiceTransform:
+    """Share moderation decisions and audit work, but isolate each choice's pending text."""
+
+    def __init__(self, cst: StreamCall) -> None:
+        self.state = cst
+        self.alternatives: dict[int, str] = {}
+
+    async def __call__(self, text: str) -> str:
+        return await _moderation_pipeline._out_transform(self.state, text)
+
+    async def alternative(self, index: int, text: str) -> str:
+        # The stream invokes transforms serially. Only the primary tail can
+        # participate in partial settlement on interruption.
+        primary = self.state.stream_holdback
+        self.state.stream_holdback = self.alternatives.pop(index, "")
+        try:
+            result = await self(text)
+            if self.state.stream_holdback:
+                self.alternatives[index] = self.state.stream_holdback
+            return result
+        finally:
+            self.state.stream_holdback = primary
+
+    def flush(self) -> str:
+        return _flush_holdback(self.state)
+
+
 async def _await_mandatory_moderation_audits(cst: StreamCall) -> None:
     pending_tasks = list(cst.mandatory_moderation_audit_tasks)
     cst.mandatory_moderation_audit_tasks.clear()
@@ -602,19 +629,6 @@ async def save_callback(
     return saved_message_id
 
 
-@dataclass
-class _OutputTransform:
-    """Apply moderation to deltas and flush the held-back tail at stream end."""
-
-    state: StreamCall
-
-    async def __call__(self, text: str) -> str:
-        return await _moderation_pipeline._out_transform(self.state, text)
-
-    def flush(self) -> str:
-        return _flush_holdback(self.state)
-
-
 async def tracked_streaming_generator(cst: StreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
@@ -665,7 +679,7 @@ async def tracked_streaming_generator(cst: StreamCall):
         if cst.stream_buffer_limit < 0:
             cst.stream_buffer_limit = 0
 
-        _out_transform = _OutputTransform(cst)
+        _out_transform = _ChoiceTransform(cst)
 
         async def _finalize_stream(
             *, success: bool, cancelled: bool, error: bool, stream_usage: _usage_accounting._StreamUsage | None = None

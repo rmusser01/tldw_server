@@ -95,15 +95,9 @@ describe("notes option route identity", () => {
         'import NotesManagerPage from "@/components/Notes/NotesManagerPage"'
       )
       // The route supplies the router-aware leave guard (#3102 NS-01).
-      const page = optionModule.match(/<NotesManagerPage\b[^>]*\/>/)?.[0]
-      expect(page).toBeDefined()
-      for (const prop of [
-        "sourceNoteId",
-        "onNoteSelectionChange",
-        "newNoteRequestKey",
-        "onNewNoteRequestHandled"
-      ]) {
-        expect(page).toContain(prop + "={" + prop + "}")
+      const page = optionModule.match(/<NotesManagerPage\s[^>]*\/>/)?.[0]
+      for (const prop of ["sourceNoteId", "onNoteSelectionChange", "newNoteRequestKey", "onNewNoteRequestHandled"]) {
+        expect(page).toContain(`${prop}={${prop}}`)
       }
       expect(page).toContain("LeaveGuard={RouteLeaveGuard}")
       // The address names the open note (XP-05).

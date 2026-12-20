@@ -465,7 +465,7 @@ def _extract_text_from_upstream_sse(chunk_str: str) -> tuple[Optional[str], Opti
                 if isinstance(choices, list) and choices:
                     first = choices[0] or {}
                     delta = first.get("delta") or {}
-                    content = delta.get("content")
+                    content = delta if isinstance(delta, str) else delta.get("content")
                     if content:
                         return str(content), None, False
                     # Fallback to message.content (non-stream case)

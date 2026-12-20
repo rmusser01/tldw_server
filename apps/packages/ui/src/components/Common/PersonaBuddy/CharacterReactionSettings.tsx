@@ -237,7 +237,7 @@ function ReactionPanel({
             <p>
               {t(
                 "buddyReactions.attached",
-                "Your attached avatar takes priority over a Persona link."
+                "Your attached avatar takes priority over linked artwork."
               )}
             </p>
           ) : linked ? (
@@ -251,12 +251,12 @@ function ReactionPanel({
                 unlink.current = null
               }}
             >
-              {t("buddyReactions.unlink", "Unlink Persona")}
+              {t("buddyReactions.unlink", "Unlink artwork")}
             </button>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <label>
-                {t("buddyReactions.artwork", "Persona artwork")}{" "}
+                {t("buddyReactions.artwork", "Character artwork")}{" "}
                 <select
                   className="rounded border border-border bg-background p-1"
                   value={id}
@@ -267,9 +267,9 @@ function ReactionPanel({
                     {profiles?.length === 0
                       ? t(
                           "buddyReactions.empty",
-                          "No Persona with an avatar"
+                          "No characters have avatar artwork"
                         )
-                      : t("buddyReactions.choose", "Choose Persona artwork")}
+                      : t("buddyReactions.choose", "Choose character artwork")}
                   </option>
                   {profiles?.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -284,7 +284,7 @@ function ReactionPanel({
                 disabled={pending || !id}
                 onClick={() => void perform("link")}
               >
-                {t("buddyReactions.link", "Link Persona")}
+                {t("buddyReactions.link", "Link artwork")}
               </button>
             </div>
           )}

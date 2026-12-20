@@ -679,23 +679,7 @@ export const describeCharacterChangeError = (
   return formatServerRequestErrorToast(error, summary, translate, "reloadCharacterList")
 }
 
-export const getCharacterPortraitFailureNotice = (error: unknown, translate: RequestErrorTranslator, saved: boolean) => {
-  if (saved) {
-    return {
-      severity: "warning" as const,
-      message: translate("common:requestError.portraitChangedRefresh", {
-        defaultValue: "Portrait change saved. Reload the page to see the latest portrait."
-      })
-    }
-  }
-  return {
-    severity: "error" as const,
-    message: translate("common:error.label", { defaultValue: "Error" }),
-    description: describeCharacterChangeError(error, translate, "portrait")
-  }
-}
-
-export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string => {
+const describeChatCreationError = (error: unknown, translate: RequestErrorTranslator): string | null => {
   // Retrying an unconfirmed creation can duplicate a chat already saved on the server.
   if (error instanceof Error && "code" in error) {
     if (error.code === "chat_creation_unconfirmed") {
@@ -713,10 +697,30 @@ export const describeChatRequestError = (error: unknown, translate: RequestError
       })
     }
   }
-  return formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
+  return null
+}
+
+export const getCharacterPortraitFailureNotice = (error: unknown, translate: RequestErrorTranslator, saved: boolean) => {
+  if (saved) {
+    return {
+      severity: "warning" as const,
+      message: translate("common:requestError.portraitChangedRefresh", {
+        defaultValue: "Portrait change saved. Reload the page to see the latest portrait."
+      })
+    }
+  }
+  return {
+    severity: "error" as const,
+    message: translate("common:error.label", { defaultValue: "Error" }),
+    description: describeCharacterChangeError(error, translate, "portrait")
+  }
+}
+
+export const describeChatRequestError = (error: unknown, translate: RequestErrorTranslator): string =>
+  describeChatCreationError(error, translate) ??
+  formatServerRequestErrorToast(error, translate("common:requestError.chatRequestFailed", {
     defaultValue: "Could not complete the chat request."
   }), translate)
-}
 
 export const describeChatRequestScopeChange = (
   error: unknown,

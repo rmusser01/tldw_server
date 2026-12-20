@@ -9,22 +9,22 @@
     "message": "Only for this chat until you leave or reload."
   },
   "buddyReactions_attached": {
-    "message": "Your attached avatar takes priority over a Persona link."
+    "message": "Your attached avatar takes priority over linked artwork."
   },
   "buddyReactions_unlink": {
-    "message": "Unlink Persona"
+    "message": "Unlink artwork"
   },
   "buddyReactions_artwork": {
-    "message": "Persona artwork"
+    "message": "Character artwork"
   },
   "buddyReactions_empty": {
-    "message": "No Persona with an avatar"
+    "message": "No characters have avatar artwork"
   },
   "buddyReactions_choose": {
-    "message": "Choose Persona artwork"
+    "message": "Choose character artwork"
   },
   "buddyReactions_link": {
-    "message": "Link Persona"
+    "message": "Link artwork"
   },
   "buddyReactions_notice": {
     "message": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider."
