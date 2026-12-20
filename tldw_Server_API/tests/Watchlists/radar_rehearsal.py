@@ -137,6 +137,7 @@ def build_app(root: Path, single: bool) -> FastAPI:
     overrides[auth_deps.get_request_user] = lambda uid=Depends(account): SimpleNamespace(id=uid)
     overrides[radar.get_watchlists_db_for_user] = lambda uid=Depends(account): dbs[uid]
     overrides[radar.get_media_db_for_user] = media
+    overrides[radar._ranking_quota] = lambda: None
     overrides[radar.get_chacha_db_for_user] = lambda uid=Depends(account): notes[uid]
     for dep in (
         auth_deps.get_db_pool,
@@ -159,6 +160,8 @@ def main() -> None:
             TEST_MODE="1",
             RESEARCH_RADAR_ENABLED="1",
             RESEARCH_RADAR_CITATIONS_ENABLED="1",
+            RESEARCH_RADAR_RANKING_ENABLED="1",
+            RESEARCH_RADAR_RANKING_MODEL="local/rehearsal",
             RESEARCH_RADAR_CONTINUATION_KEY=Fernet.generate_key().decode(),
             AUTH_MODE="single_user" if single else "multi_user",
             DATABASE_URL=f"sqlite:///{tmp}/auth.db",
@@ -166,7 +169,7 @@ def main() -> None:
         from tldw_Server_API.app.api.v1.API_Deps import auth_deps
         from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
         from tldw_Server_API.app.core.Third_Party import OpenAlex, firecrawl_research
-        from tldw_Server_API.app.core.Watchlists import academic_handoff, academic_monitor
+        from tldw_Server_API.app.core.Watchlists import academic_handoff, academic_monitor, academic_workspace
         from tldw_Server_API.app.services import research_radar_monitors
 
         def attach(store: Any, row: dict[str, Any]) -> dict[str, Any]:
@@ -192,7 +195,9 @@ def main() -> None:
             patch.object(OpenAlex, "fetch_json_checked", return_value={"meta": {"count": 1}, "results": [citing]}),
             patch.object(research_radar_monitors, "attach_monitor", side_effect=attach),
             patch.object(academic_handoff, "workspace_private", AsyncMock(return_value=True)),
+            patch.object(academic_workspace, "workspace_private", AsyncMock(return_value=True)),
             patch.object(academic_handoff, "_media_allowed", return_value=True),
+            patch("tldw_Server_API.app.core.Watchlists.academic_ranking._embed", AsyncMock(return_value=[])),
             patch.object(firecrawl_research, "inspection_enabled", return_value=True),
             patch.object(
                 firecrawl_research,

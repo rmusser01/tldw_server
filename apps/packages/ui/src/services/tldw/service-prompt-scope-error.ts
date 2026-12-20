@@ -108,6 +108,9 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/watchlists\/academic\/matches\/[a-f0-9]{64}\/observations\/[a-f0-9]{64}\/(?:citation-watch(?:\/preview)?|explore|inspect(?:\/resolve)?)$/.test(pathname)) {
     return requestMethod === "POST" && path === pathname
   }
+  if (["/api/v1/watchlists/academic/feedback", "/api/v1/watchlists/academic/feedback/reset", "/api/v1/watchlists/academic/ranking"].includes(pathname)) {
+    return requestMethod === "POST" && path === pathname
+  }
   if (pathname === "/api/v1/watchlists/academic/handoff") return requestMethod === "POST"
   if (/^\/api\/v1\/watchlists\/academic\/matches\/[a-f0-9]{64}\/observations\/[a-f0-9]{64}$/.test(pathname)) {
     return requestMethod === "GET"

@@ -60,8 +60,11 @@ export type RadarBriefing = {
   omitted_count: number
 }
 
+export type Rating = "relevant" | "irrelevant" | null
+export type PaperRow = Pick<Paper, "id" | "title" | "first_seen"> & { feedback?: Rating; feedback_allowed?: boolean }
+
 type Page = {
-  items: Pick<Paper, "id" | "title" | "first_seen">[]
+  items: PaperRow[]
   pagination: { next_cursor: string | null }
 }
 type Counts = { pending: number; failed: number; deferred: number; oldest_pending_at?: string | null }

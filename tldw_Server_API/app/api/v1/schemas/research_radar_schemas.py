@@ -75,6 +75,7 @@ class RadarSettings(BaseModel):
     provider: str
     model: str
     cards_per_day: int
+    ranking_enabled: bool = False
     citations_enabled: bool = False
     exploration_enabled: bool = False
     inspection_enabled: bool = True
@@ -197,6 +198,8 @@ class AcademicMatch(BaseModel):
     watchlist_id: int
     work_id: str
     title: str
+    feedback_allowed: bool = True
+    feedback: Literal["relevant", "irrelevant"] | None = None
     triage: str
     first_seen: str
     eligible: bool
@@ -467,3 +470,67 @@ class CitationPreviewResult(RadarSelection):
     truncated: bool
     results: list[CitationSample]
     preview_token: IdentityToken | None
+
+
+class RadarFeedback(RadarInput):
+    """One explicit vote, or null to remove this member's vote."""
+
+    watchlist_id: PositiveID
+    match_id: RadarDigest
+    rating: Literal["relevant", "irrelevant"] | None
+
+
+class RadarRankingConsent(RadarInput):
+    """Require an explicit action to rank or erase judgments."""
+
+    watchlist_id: PositiveID
+    confirm: bool
+
+    @field_validator("confirm")
+    @classmethod
+    def affirmative(cls, value: bool) -> bool:
+        """Do nothing on a declined action."""
+        if not value:
+            raise ValueError("confirmation_required")
+        return value
+
+
+class RadarFeedbackCleared(BaseModel):
+    """Return only the scope and number of erased judgments."""
+
+    watchlist_id: int
+    cleared: int
+
+
+class RadarRankingRequest(RadarRankingConsent):
+    """Optional Workspace context applies to one computation."""
+
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^[^\x00-\x1f]+$")
+
+
+class RankedPaper(BaseModel):
+    """One unjudged member with normalized components."""
+
+    id: RadarDigest
+    title: str
+    first_seen: str
+    feedback: None = None
+    score: float = Field(ge=0, le=1)
+    feedback_score: float = Field(ge=0, le=1)
+    workspace_score: float | None = Field(ge=0, le=1)
+    novelty_score: float = Field(ge=0, le=1)
+
+
+class RadarRankingResult(BaseModel):
+    """Expose sample sizes and both precision measurements without returning training data."""
+
+    watchlist_id: int
+    workspace_id: str | None
+    status: Literal["ranked", "insufficient", "regressed", "unavailable", "no_candidates"]
+    training_count: int
+    held_out_count: int
+    candidate_count: int
+    workspace_count: int
+    precision_at_10: float | None = None
+    chronological_precision_at_10: float | None = None
+    items: list[RankedPaper] = Field(max_length=10)

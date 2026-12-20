@@ -232,3 +232,29 @@ def test_citation_confirmation_racing_purge_is_fenced_per_owner(database, monkey
         store.create(target, key, citation_epoch=original)
     assert other.citation_epoch() == unrelated
     assert store.create(target, key, citation_epoch=store.citation_epoch())["id"] != watch["id"]
+
+
+def test_ranking_snapshot_and_cleanup_follow_membership(database):
+    """Feedback is isolated by owner and Watchlist, even for overlapping aliases."""
+    from tldw_Server_API.app.core.DB_Management.research_radar_ranking import RankingStore
+    from tldw_Server_API.tests.Watchlists.test_radar_handoff_api import seed
+
+    origin, pairs = seed(database)
+    second, _ = seed(database, name="Another Watchlist")
+    ledger = RankingStore(database)
+    wid = origin["watchlist_id"]
+    match = pairs[0]["match_id"]
+    ledger.vote(wid, match, "relevant")
+    judged, unjudged = ledger.snapshot(wid)
+    assert [r["id"] for r in judged] == [match] and len(unjudged) == 2
+    assert not ledger.snapshot(second["watchlist_id"])[0]
+    foreign = RankingStore(WatchlistsDatabase("2", backend=database.backend))
+    with pytest.raises(KeyError):
+        foreign.vote(wid, match, "irrelevant")
+    with pytest.raises(KeyError):
+        foreign.snapshot(wid)
+    store = RadarStore(database)
+    store.change(origin["id"], 1, origin["spec"], "deleted")
+    assert ledger.snapshot(wid)[0] == judged
+    store.purge(origin["id"], 2)
+    assert ledger.reset(wid) == 0 and len(ledger.snapshot(second["watchlist_id"])[1]) == 3

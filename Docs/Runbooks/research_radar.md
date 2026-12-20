@@ -50,6 +50,20 @@ For rollback pause citation watches, drain in-flight work, unset the citation sw
 
 Use the [offline coverage comparison](research_radar_coverage.md) on matched captures for any proposed recurring provider. The included simulation tests the report. Real incremental coverage and acceptable cost remain unproven.
 
+## Ranking in Updates
+
+Leave `RESEARCH_RADAR_RANKING_ENABLED` unset outside an approved pilot. Apply the additive Radar schema on every content backend first. It adds `radar_feedback` for explicit judgments. No backfill or embedding job is required.
+
+1. Prepare the embedding service with an approved local Hugging Face sentence embedding model. Set `RESEARCH_RADAR_RANKING_MODEL` to its model name, for example `sentence-transformers/all-MiniLM-L6-v2`. Preload the weights and configure offline operation for an isolated deployment. Model downloads may otherwise require network access. Confirm the provider and model are allowed by the server policy.
+2. Set `RESEARCH_RADAR_RANKING_ENABLED=1` alongside the existing Radar settings on all pilot API instances. Restart and check `settings.ranking_enabled` on the monitor list. A configured model name permits the experiment. The first explicit ranking request tests runtime availability.
+3. In Updates, rate papers as relevant or irrelevant. Revise or clear a rating to correct it. The newest 20 rated papers by discovery date are held out. The next 5–30 rated papers supply examples. Each group must contain both labels. Unresolved identity conflicts are excluded. A reader needs Watchlists read and write access to rate, and read access plus `media.read` to rank.
+4. Optionally choose a private Research Workspace. Only up to ten selected source titles are used. Titles matching sampled papers are excluded. A count of zero means no Workspace contribution. Choose relevance order explicitly. The server embeds at most 110 titles of up to 256 characters each, with shared caching disabled and a 30-second embedding timeout. It returns up to ten suggestions from the newest 50 unrated works. It never sends titles to a remote inference API.
+5. Review [both precision measurements and the component scores](../Architecture/research.md#relevance-in-updates-phase-5d). Check that date paging, frozen briefings and alerts remain unchanged. On sparse feedback, a drop in precision or an embedding failure, keep date order. On sharing or permission changes, discard the result and check access before retrying. A grant failure is never grounds to search a different Workspace.
+
+**Rollout gate.** Run the [30-day pilot](../Design/Research_Radar_Ranking_Pilot.md) across at least two disciplines. Record owner-controlled paired precision at ten, sample counts, missing judgments, latency and local compute cost. Held-out results only describe judged work. Review the proposed 70% target and regression against date order separately. Exercise revocation, reset and cold start. Stop expansion on a regression, insufficient samples or access failures. No provider popularity signal is enabled.
+
+**Rollback.** Return to date order. Clear judgments on a per-Watchlist basis if desired. Unset the ranking switch and restart the APIs. Confirm ranking and new votes are unavailable. The [reset endpoint](../API-related/Watchlists_API.md#rate-and-rank-papers-in-updates) still permits erasure while Radar is running. Keep the additive table. No scheduler, monitoring checkpoint or briefing rollback is necessary.
+
 ## Diagnose and recover
 
 | Symptom | Check and action |

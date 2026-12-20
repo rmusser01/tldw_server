@@ -1,4 +1,85 @@
 {
+  "radarRanking_conflict": {
+    "message": "Unresolved identity conflict. This paper cannot be rated and does not count toward ranking."
+  },
+  "radarRanking_ranked": {
+    "message": "Showing {{shown}} of {{total}} recent unrated papers by relevance."
+  },
+  "radarRanking_insufficient": {
+    "message": "More ratings needed. Showing papers by date."
+  },
+  "radarRanking_unavailable": {
+    "message": "Ranking is unavailable. Showing papers by date."
+  },
+  "radarRanking_none": {
+    "message": "No unrated papers to rank. Showing papers by date."
+  },
+  "radarRanking_regressed": {
+    "message": "Relevance was less precise than date order. Keeping date order."
+  },
+  "radarRanking_samples": {
+    "message": "Training ratings {{trained}} · Held out {{tested}} · Workspace titles {{titles}}"
+  },
+  "radarRanking_precision": {
+    "message": "Precision at 10 on held-out ratings · Relevance {{ranked}} · Date {{baseline}}"
+  },
+  "radarRanking_reasons": {
+    "message": "Score {{score}} · Feedback match {{feedback}} · Novelty {{novelty}}"
+  },
+  "radarRanking_workspaceMatch": {
+    "message": " · Workspace match {{score}}"
+  },
+  "radarRanking_confirm": {
+    "message": "Clear all paper ratings in this Watchlist across every page? This cannot be undone."
+  },
+  "radarRanking_cleared": {
+    "message": "Feedback cleared · {{total}} ratings"
+  },
+  "radarRanking_saved": {
+    "message": "Feedback updated. Showing papers by date."
+  },
+  "radarRanking_explain": {
+    "message": "Use local title embeddings to rank up to 10 of 50 recent unrated papers. Optionally include up to 10 source titles from a private Research Workspace."
+  },
+  "radarRanking_gate": {
+    "message": "The 20 most recently discovered rated papers test the ranking. Training uses 5–30 older ratings. Both sets need relevant and irrelevant papers."
+  },
+  "radarRanking_rank": {
+    "message": "Rank by relevance"
+  },
+  "radarRanking_date": {
+    "message": "Back to date order"
+  },
+  "radarRanking_choose": {
+    "message": "Choose a private Research Workspace"
+  },
+  "radarRanking_workspace": {
+    "message": "Private Research Workspace"
+  },
+  "radarRanking_without": {
+    "message": "Without workspace titles"
+  },
+  "radarRanking_empty": {
+    "message": "No active Research Workspaces."
+  },
+  "radarRanking_reset": {
+    "message": "Reset all feedback"
+  },
+  "radarRanking_why": {
+    "message": "Higher scores favor titles closer to relevant than irrelevant papers, different from training titles and similar to any workspace titles used."
+  },
+  "radarRanking_forPaper": {
+    "message": "Feedback for {{title}}"
+  },
+  "radarRanking_relevant": {
+    "message": "Relevant"
+  },
+  "radarRanking_irrelevant": {
+    "message": "Not relevant"
+  },
+  "radarRanking_clear": {
+    "message": "Clear feedback"
+  },
   "radarCitation_ineligible": {
     "message": "Watching citations requires an OpenAlex work ID on this version of the paper."
   },

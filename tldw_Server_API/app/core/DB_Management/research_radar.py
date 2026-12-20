@@ -74,6 +74,9 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS radar_run_matches (
         owner_id TEXT NOT NULL, monitor_id TEXT NOT NULL, run_id BIGINT NOT NULL,
         match_id TEXT NOT NULL, is_new INTEGER NOT NULL, PRIMARY KEY(owner_id,run_id,match_id))""",
+    """CREATE TABLE IF NOT EXISTS radar_feedback (
+        owner_id TEXT NOT NULL, match_id TEXT NOT NULL, rating TEXT NOT NULL CHECK (rating IN ('relevant','irrelevant')),
+        PRIMARY KEY(owner_id,match_id))""",
     """CREATE TABLE IF NOT EXISTS radar_intents (
         owner_id TEXT NOT NULL, match_id TEXT NOT NULL, observation_id TEXT NOT NULL, created_at TEXT NOT NULL,
         PRIMARY KEY(owner_id,match_id,observation_id))""",
@@ -287,6 +290,8 @@ class RadarStore(RadarCatalog):
                     AND l.match_id=radar_intents.match_id AND l.observation_id=radar_intents.observation_id)""",
                 """DELETE FROM radar_members WHERE owner_id=? AND NOT EXISTS
                     (SELECT 1 FROM radar_links l WHERE l.owner_id=radar_members.owner_id AND l.match_id=radar_members.id)""",
+                """DELETE FROM radar_feedback WHERE owner_id=? AND NOT EXISTS
+                    (SELECT 1 FROM radar_members m WHERE m.owner_id=radar_feedback.owner_id AND m.id=radar_feedback.match_id)""",
                 """DELETE FROM radar_observations WHERE owner_id=? AND NOT EXISTS
                     (SELECT 1 FROM radar_links l WHERE l.owner_id=radar_observations.owner_id
                     AND l.observation_id=radar_observations.id)""",
@@ -436,8 +441,10 @@ class RadarStore(RadarCatalog):
             raise ValueError("one_match_scope_required")
         rows = self._sql(
             None,
-            """SELECT m.id,m.watchlist_id,m.work_id,m.triage,m.first_seen,m.eligible,w.title,w.review
+            """SELECT m.id,m.watchlist_id,m.work_id,m.triage,m.first_seen,m.eligible,w.title,w.review,f.rating AS feedback,
+                   EXISTS (SELECT 1 FROM radar_aliases a WHERE a.owner_id=m.owner_id AND a.work_id=m.work_id) AS feedback_allowed
             FROM radar_members m JOIN radar_works w ON w.owner_id=m.owner_id AND w.id=m.work_id
+            LEFT JOIN radar_feedback f ON f.owner_id=m.owner_id AND f.match_id=m.id
             WHERE m.owner_id=? AND (m.watchlist_id=? OR EXISTS (SELECT 1 FROM radar_run_matches r
               WHERE r.owner_id=m.owner_id AND r.match_id=m.id AND r.run_id=?))
             ORDER BY m.first_seen DESC,m.id LIMIT ? OFFSET ?""",
@@ -454,8 +461,10 @@ class RadarStore(RadarCatalog):
 
         row = self._sql(
             None,
-            """SELECT m.id,m.watchlist_id,m.work_id,m.triage,m.first_seen,m.eligible,w.title,w.review
+            """SELECT m.id,m.watchlist_id,m.work_id,m.triage,m.first_seen,m.eligible,w.title,w.review,f.rating AS feedback,
+                   EXISTS (SELECT 1 FROM radar_aliases a WHERE a.owner_id=m.owner_id AND a.work_id=m.work_id) AS feedback_allowed
             FROM radar_members m JOIN radar_works w ON w.owner_id=m.owner_id AND w.id=m.work_id
+            LEFT JOIN radar_feedback f ON f.owner_id=m.owner_id AND f.match_id=m.id
             WHERE m.owner_id=? AND m.id=?""",
             match_id,
         ).first

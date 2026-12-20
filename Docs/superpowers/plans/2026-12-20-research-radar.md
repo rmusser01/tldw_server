@@ -285,20 +285,24 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **A10 local verification · TASK-16938.** The citation tests cover confirmed creation, a multi-page silent baseline after reopening the database, overlap, alias cycles, changing evidence, partial responses, rate limits and replay. A request reservation survives an interrupted worker and a purge invalidates old confirmations. The [runbook](../../Runbooks/research_radar.md#citation-watches) covers operator checks. All 93 Radar UI tests passed. All five Chromium scenarios passed in each account mode with the rehearsal principals, a simulated OpenAlex response and an inert schedule attachment. Real provider traffic, production authentication and timed dispatch remain pilot checks.
 
-**5D · RR-08 · Relevance in Updates** · TASK-16939 · In progress
+**5D · RR-08 · Relevance in Updates** · TASK-16939 · Implemented locally, pilot pending
 
 **ADR check.** ADR required: yes. Proposed [ADR-347](../../ADR/347-research-radar-ranking.md) defines durable feedback scope, erasure, local computation and the precision gate. Reuse ADRs 343–345 for membership, frozen results and private Workspace access.
 
 1. [x] Review Phase 5C. Reproduce the duplicate alert on contradictory citation identifiers and keep the candidate visible only for review.
-2. [ ] Save explicit relevant or irrelevant judgments by owner and Watchlist member. Verify revision, clear, reset, cross-owner denial, shared works and purge.
-3. [ ] Compare precision at ten on the newest 20 judged papers using 5–30 older training judgments of both classes. Score up to 50 recent unjudged titles and optionally 10 private Workspace source titles. Test novelty, ties, cold start, regression, outages and revocation.
-4. [ ] Offer a separate opt-in relevance view in Updates, show the reasons and evaluation, and preserve date pagination and frozen selections. Test UI, API and rollback. Keep the pilot gate closed until real measurements are available.
+2. [x] Save explicit relevant or irrelevant judgments by owner and Watchlist member. Verify revision, clear, reset, cross-owner denial, shared works and purge.
+3. [x] Compare precision at ten on the newest 20 judged papers using 5–30 older training judgments of both classes. Score up to 50 recent unjudged titles and optionally 10 private Workspace source titles. Test novelty, ties, cold start, regression, outages and revocation.
+4. [x] Offer a separate opt-in relevance view in Updates, show the reasons and evaluation, and preserve date pagination and frozen selections. Test UI, API and rollback. Keep the pilot gate closed until real measurements are available.
+
+**A11 local verification · TASK-16939.** The controlled fixture moves precision at ten from 0 to 1. Reversing only held-out labels moves it from 1 to 0 and suppresses ranking. These synthetic cases test the decision rule. They provide no estimate of live relevance. The 114 backend and 114 UI cases include SQLite and PostgreSQL membership isolation, rechecks after revocation, cold start, stable ordering and reset. Six Chromium scenarios passed in each account mode with rehearsal principals and mocked upstreams. The browser ranking case covered the insufficient-data path. The successful ordering was verified separately in mounted API and component tests.
+
+**Rollout pending.** Complete the [ranking pilot](../../Design/Research_Radar_Ranking_Pilot.md) before expanding beyond opt-in evaluation. Keep the server switch off by default. Review model policy, costs, sampling bias and both date and relevance precision.
 
 **Subsequent work · RR-08 through RR-10**
 
 Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.
 
-- [ ] **5D · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
+- [x] **5D · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
 - [ ] **5E · RR-08.** Measure known journal misses. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
 - [ ] **5F · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
 - [ ] **5G · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
@@ -347,11 +351,16 @@ python -m pytest -q tldw_Server_API/tests/Research/test_radar_{pages,coverage}.p
   tldw_Server_API/tests/Watchlists/test_radar_{citations,api,store,runs,scheduler,health,briefing,delivery}.py
 python -m Helper_Scripts.research_radar_coverage tldw_Server_API/tests/Research/fixtures/radar_coverage_simulated.json.example
 (cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadarCitations.test.tsx)
+# Stage 5D
+python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_{ranking,ranking_api,api,citations,store,runs,briefing}.py
+(cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadar)
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```
 
 Run repository lint, formatting, type checks, OpenAPI generation and route-policy tests on the changed scope. Run `python -m bandit -r` on touched Python paths in the activated environment and resolve new findings. Require zero failing release fixtures, no cross-owner leaks and no missing evidence locators on displayed extractions. Record counts for duplicate alerts, missed slots, queued age, denied handoffs and cost. Keep sensitive content out of diagnostics.
+
+**Ranking rollback.** Keep Updates in date order. Unset `RESEARCH_RADAR_RANKING_ENABLED` and restart the API fleet. Verify new votes and ranking are disabled while feedback erasure still works. Keep saved briefings and date cursors intact.
 
 **Citation rollback.** Pause the citation monitors, drain checks, unset `RESEARCH_RADAR_CITATIONS_ENABLED` and restart the fleet. Preserve checkpoints and the purge fence. Verify ordinary topic schedules and inspection separately.
 

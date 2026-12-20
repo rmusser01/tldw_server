@@ -9,6 +9,7 @@ import {
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
 import { AcademicCitationWatch } from "./AcademicCitationWatch"
+import { useAcademicRanking } from "./AcademicRanking"
 import { AcademicInspection } from "./AcademicInspection"
 import { AcademicExploration } from "./AcademicExploration"
 import { usePaperSelection } from "./AcademicHandoffDialog"
@@ -217,7 +218,7 @@ function LivePaper({ id, watchlistId, refresh, result }: { id: string; watchlist
   </>
 }
 
-function PaperList({ id }: { id: number }) {
+function PaperList({ id, rankingEnabled }: { id: number; rankingEnabled: boolean }) {
   const { t } = useTranslation("watchlists")
   const selection = usePaperSelection()
   const [cursors, setCursors] = useState<string[]>([])
@@ -228,6 +229,8 @@ function PaperList({ id }: { id: number }) {
     refetchInterval: query => query.state.data?.pending ? 30000 : false
   })
   const page = useWatchlistsQuery("radarPapers", { id, cursor }, ({ signal }) => getPapers(id, cursor, signal))
+  const ranking = useAcademicRanking(id, rankingEnabled)
+  const rows = ranking.ranked ?? (page.isError ? undefined : page.data?.items)
   const next = page.data?.pagination.next_cursor
   const summary = counts.data
   return <>
@@ -239,12 +242,13 @@ function PaperList({ id }: { id: number }) {
         date: new Date(summary.oldest_pending_at).toLocaleString()
       })}
     </p>}
-    {page.isError && <p role="alert">{radarError(page.error, t)}
+    {!ranking.ranked && page.isError && <p role="alert">{radarError(page.error, t)}
       <Button onClick={() => void page.refetch()}>{t("watchlists:radarHandoff.retryPapers", "Retry loading papers")}</Button>
     </p>}
-    {page.data?.items.length === 0 && <p>{t("watchlists:radarReading.noPapers", "No papers discovered yet.")}</p>}
+    {ranking.controls}
+    {rows?.length === 0 && <p>{t("watchlists:radarReading.noPapers", "No papers discovered yet.")}</p>}
     <ul className="divide-y divide-border">
-      {!page.isError && page.data?.items.map(item => <li key={item.id}>
+      {rows?.map(item => <li key={item.id}>
         <div className="flex items-center">
           {selection.checkbox(item.id, item.title, live.isSuccess && live.data?.id === item.id ? live.data.card?.observation_id : undefined)}
           <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-3 text-start text-sm"
@@ -253,13 +257,14 @@ function PaperList({ id }: { id: number }) {
             <span className="shrink-0 text-xs text-text-muted">{item.first_seen.slice(0, 10)}</span>
           </button>
         </div>
+        {ranking.feedback(item)}
         {open === item.id && <LivePaper key={item.id} watchlistId={id} id={item.id} result={live} refresh={() => void counts.refetch()} />}
       </li>)}
     </ul>
     {selection.controls}
     <div className="flex gap-2">
-      {cursor && <Button onClick={() => setCursors(cursors.slice(0, -1))}>{t("watchlists:radarReading.previous", "Previous papers")}</Button>}
-      {next && <Button onClick={() => setCursors([...cursors, next])}>{t("watchlists:radarReading.next", "More papers")}</Button>}
+      {!ranking.ranked && cursor && <Button disabled={ranking.busy} onClick={() => setCursors(cursors.slice(0, -1))}>{t("watchlists:radarReading.previous", "Previous papers")}</Button>}
+      {!ranking.ranked && next && <Button disabled={ranking.busy} onClick={() => setCursors([...cursors, next])}>{t("watchlists:radarReading.next", "More papers")}</Button>}
     </div>
   </>
 }
@@ -274,6 +279,7 @@ function RadarReading({ watchlistId, updates }: { watchlistId: number | null; up
   const selection = useWatchlistsQuery("radarBriefing", selected?.id,
     ({ signal }) => getSelection(selected!.id, signal), { enabled: !!selected && !updates })
   if (!selected) return null
+  const rankingEnabled = monitors.isSuccess && monitors.data?.settings.ranking_enabled === true
   return <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
     <header className="flex flex-wrap items-center justify-between gap-2">
       <h2 className="text-base font-semibold">{updates
@@ -287,7 +293,7 @@ function RadarReading({ watchlistId, updates }: { watchlistId: number | null; up
           </select>
         : <span className="text-sm text-text-muted">{selected.spec.query.text}</span>}
     </header>
-    {updates ? <PaperList key={selected.watchlist_id} id={selected.watchlist_id} />
+    {updates ? <PaperList key={selected.watchlist_id + ":" + rankingEnabled} id={selected.watchlist_id} rankingEnabled={rankingEnabled} />
       : selection.isError ? <p role="alert">{radarError(selection.error, t)}</p>
         : selection.data ? <FrozenSelection briefing={selection.data} />
           : <p role="status">{selection.isLoading

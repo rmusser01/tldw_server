@@ -215,6 +215,16 @@ Use the same private prefix and `X-TLDW-Expected-User-ID` as inspection. Check `
 3. After explicit approval, POST to the same path without `/preview`, adding `"confirm":true` and the exact `preview_token` to the unchanged body. Read and write access are required. Repeating a confirmed request returns the existing monitor. A conflicting request for the same Watchlist member returns 409. Invalid limits or altered preview settings return 422. Missing evidence or a disabled capability returns 404.
 4. Manage the monitor through the existing pause, resume, archive, restore and purge routes. The target and settings are fixed. To replace a watch, archive and purge it first. The next watch starts with a fresh silent baseline. Check the [operator guide](../Runbooks/research_radar.md#citation-watches) for request costs, failure states and limitations.
 
+### Rate and rank papers in Updates
+
+Use the private `/api/v1/watchlists/academic` prefix. Pass `X-TLDW-Expected-User-ID` as for citation watches. The monitor list advertises `settings.ranking_enabled`. Match list and detail include `feedback` and `feedback_allowed`. A work with conflicting identifiers awaiting review cannot contribute a judgment.
+
+- `POST /feedback` requires read and write access. Supply the current `watchlist_id`, `match_id` and `rating`. Choose `"relevant"`, `"irrelevant"` or JSON `null` to clear. The server echoes the saved choice. Each member has one current vote.
+- `POST /feedback/reset` requires read and write access. Send `{"watchlist_id":12,"confirm":true}`. The response gives `watchlist_id` and the number `cleared`. Clearing remains available while ranking is disabled if Radar itself is on.
+- `POST /ranking` requires read access and `media.read`. Send `{"watchlist_id":12,"confirm":true}` and optionally a `workspace_id` for this call. The server chooses the model. Embedding rate limits and the daily API call limit apply. Date paging stays at `GET /matches` with its original cursor.
+
+Only `ranked` returns suggestions. Each item carries its membership ID, title, discovery date and normalized `score`, `feedback_score`, `novelty_score` and optional `workspace_score`. These numbers explain ordering and are not probabilities. The response includes bounded sample counts and both precision measurements when evaluated. Keep the date view on `insufficient`, `regressed`, `unavailable` or `no_candidates`. Discard results on an account or Watchlist change. Refresh after 409 for stale inputs. Never silently switch to a different Workspace on an authorization failure. See the [ranking runbook](../Runbooks/research_radar.md#ranking-in-updates).
+
 ## Content alert rules
 
 Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.

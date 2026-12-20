@@ -48,6 +48,8 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     RadarBriefing,
     RadarExplorationRequest,
     RadarExplorationResult,
+    RadarFeedback,
+    RadarFeedbackCleared,
     RadarHandoff,
     RadarHandoffResult,
     RadarObservation,
@@ -56,6 +58,9 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     RadarPassageResult,
     RadarPreview,
     RadarPreviewResult,
+    RadarRankingConsent,
+    RadarRankingRequest,
+    RadarRankingResult,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta, build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.research_radar_errors import radar_errors
@@ -67,10 +72,17 @@ from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
 from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
 from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
 from tldw_Server_API.app.core.DB_Management.research_radar_handoff import HandoffStore
+from tldw_Server_API.app.core.DB_Management.research_radar_ranking import RankingStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Research.discovery import exploration
 from tldw_Server_API.app.core.Third_Party import firecrawl_research
-from tldw_Server_API.app.core.Watchlists import academic_cards, academic_handoff, academic_monitor, academic_passages
+from tldw_Server_API.app.core.Watchlists import (
+    academic_cards,
+    academic_handoff,
+    academic_monitor,
+    academic_passages,
+    academic_ranking,
+)
 from tldw_Server_API.app.services import research_radar_monitors
 
 
@@ -97,7 +109,16 @@ class _RadarRoute(APIRoute):
         """Preserve existing monitor validation and redact only the reader request bodies."""
         handler = super().get_route_handler()
         if not self.path.endswith(
-            ("/explore", "/inspect", "/inspect/resolve", "/citation-watch", "/citation-watch/preview")
+            (
+                "/explore",
+                "/inspect",
+                "/inspect/resolve",
+                "/citation-watch",
+                "/citation-watch/preview",
+                "/ranking",
+                "/feedback",
+                "/feedback/reset",
+            )
         ):
             return handler
 
@@ -148,6 +169,7 @@ def list_monitors(
         "items": rows[:limit],
         "settings": {
             **academic_cards.settings(),
+            "ranking_enabled": academic_ranking.enabled(),
             "citations_enabled": academic_monitor.citations_enabled(),
             "exploration_enabled": exploration.enabled(),
             "external_passages_enabled": firecrawl_research.inspection_enabled(),
@@ -492,3 +514,51 @@ async def confirm_citation_watch(
             payload.model_dump(exclude={"confirm", "preview_token"}),
             payload.preview_token,
         )
+
+
+_feedback = [Depends(require_expected_user), *_read, _write, Depends(rbac_rate_limit("watchlists.update"))]
+_ranking_quota = require_within_limit(LimitCategory.API_CALLS_DAY, 1)
+
+
+@router.post("/feedback", response_model=RadarFeedback, dependencies=_feedback)
+def update_feedback(payload: RadarFeedback, db: OwnerDB, response: Response) -> RadarFeedback:
+    """Save one explicit judgment. Ordinary reading never trains the ranking."""
+    response.headers["Cache-Control"] = "no-store"
+    if not academic_ranking.enabled() and payload.rating is not None:
+        raise HTTPException(404, "radar_ranking_disabled")
+    with radar_errors():
+        RankingStore(db).vote(payload.watchlist_id, payload.match_id, payload.rating)
+    return payload
+
+
+@router.post("/feedback/reset", response_model=RadarFeedbackCleared, dependencies=_feedback)
+def reset_feedback(payload: RadarRankingConsent, db: OwnerDB, response: Response) -> dict[str, int]:
+    """Permit erasure even while scoring is switched off."""
+    response.headers["Cache-Control"] = "no-store"
+    with radar_errors():
+        count = RankingStore(db).reset(payload.watchlist_id)
+    return {"watchlist_id": payload.watchlist_id, "cleared": count}
+
+
+@router.post(
+    "/ranking",
+    response_model=RadarRankingResult,
+    dependencies=[
+        Depends(require_expected_user),
+        *_read,
+        Depends(RequirePermission(MEDIA_READ)),
+        Depends(check_rate_limit),
+        Depends(rbac_rate_limit("embeddings.create")),
+        Depends(_ranking_quota),
+    ],
+)
+async def rank_updates(
+    payload: RadarRankingRequest, db: OwnerDB, response: Response, notes: Any = Depends(get_chacha_db_for_user)
+) -> dict[str, Any]:
+    """Run a single bounded evaluation without altering the date cursor or saved briefings."""
+    response.headers["Cache-Control"] = "no-store"
+    with radar_errors():
+        try:
+            return await academic_ranking.rank(RankingStore(db), payload.watchlist_id, notes, payload.workspace_id)
+        except PermissionError:
+            raise HTTPException(403, "radar_ranking_forbidden") from None
