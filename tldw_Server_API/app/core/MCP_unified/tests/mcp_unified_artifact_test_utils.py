@@ -5,9 +5,12 @@ from __future__ import annotations
 import importlib.metadata as importlib_metadata
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,6 +21,24 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility.
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 STANDALONE_PROJECT_ROOT = REPO_ROOT / "apps" / "mcp-unified"
+
+
+# The standalone protocol tree also copies this module. Spawned children
+# must signal readiness without importing the validation suite and jsonschema.
+def _ignore_sigterm_worker(ready: Any, *_args: object) -> None:
+    """Stay alive through terminate so cleanup must exercise kill and reap."""
+
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    ready.set()
+    time.sleep(60)
+
+
+def _ignore_sigterm_queue_worker(ready: Any, *_args: object) -> None:
+    """Queue readiness from each SIGTERM-ignoring worker."""
+
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    ready.put(os.getpid())
+    time.sleep(60)
 
 
 def _declared_build_requirements() -> list[str]:

@@ -13,7 +13,9 @@ import sys
 import time
 from dataclasses import replace
 from functools import partial
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -47,20 +49,12 @@ def _hang_worker(*_args: object) -> None:
     time.sleep(60)
 
 
-def _ignore_sigterm_worker(ready: Any, *_args: object) -> None:
-    """Stay alive through terminate so cleanup must exercise kill and reap."""
-
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    ready.set()
-    time.sleep(60)
-
-
-def _ignore_sigterm_queue_worker(ready: Any, *_args: object) -> None:
-    """Queue readiness from each SIGTERM-ignoring worker."""
-
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    ready.put(os.getpid())
-    time.sleep(60)
+@pytest.fixture
+def shutdown_workers(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Let spawn import the same standalone helper in both protocol test trees."""
+    # A package-qualified import initializes the server before the child can signal.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
+    return import_module("mcp_unified_artifact_test_utils")
 
 
 class _TrackingSpawnContext:
@@ -1451,6 +1445,7 @@ async def test_fragment_refs_resolve_inside_submitted_opaque_resources(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shutdown", ["close", "cancel"])
 async def test_sigterm_ignoring_worker_gets_post_kill_reap_budget(
+    shutdown_workers: ModuleType,
     shutdown: str,
 ) -> None:
     """Real SIGTERM survivors must be killed and joined before permit release."""
@@ -1464,7 +1459,7 @@ async def test_sigterm_ignoring_worker_gets_post_kill_reap_budget(
     manager = api.GatewaySchemaValidationManager(
         limits=limits,
         process_context=context,
-        _worker_target=partial(_ignore_sigterm_worker, ready),
+        _worker_target=partial(shutdown_workers._ignore_sigterm_worker, ready),
     )
     semaphore = _ReapCheckingSemaphore(context)
     manager._semaphore = semaphore
@@ -1503,7 +1498,9 @@ async def test_sigterm_ignoring_worker_gets_post_kill_reap_budget(
 
 
 @pytest.mark.asyncio
-async def test_close_kills_and_reaps_every_real_sigterm_survivor() -> None:
+async def test_close_kills_and_reaps_every_real_sigterm_survivor(
+    shutdown_workers: ModuleType,
+) -> None:
     """A shared deadline must retain post-kill scheduling for every live child."""
 
     if not hasattr(signal, "SIGTERM") or not hasattr(signal, "SIGKILL"):
@@ -1519,7 +1516,7 @@ async def test_close_kills_and_reaps_every_real_sigterm_survivor() -> None:
     manager = api.GatewaySchemaValidationManager(
         limits=limits,
         process_context=context,
-        _worker_target=partial(_ignore_sigterm_queue_worker, ready),
+        _worker_target=partial(shutdown_workers._ignore_sigterm_queue_worker, ready),
     )
     tasks = [
         asyncio.create_task(
@@ -1730,6 +1727,7 @@ def test_embedded_resource_descendant_aliases_honor_exact_subschema_boundary(
     [pytest.param(0.0, id="warm"), pytest.param(0.2, id="scheduler-overrun")],
 )
 async def test_close_uses_shared_wait_phases_for_all_real_children(
+    shutdown_workers: ModuleType,
     post_kill_scheduling_delay: float,
 ) -> None:
     """Real children must be reaped even when one timed sleep overshoots."""
@@ -1747,7 +1745,7 @@ async def test_close_uses_shared_wait_phases_for_all_real_children(
     manager = api.GatewaySchemaValidationManager(
         limits=limits,
         process_context=context,
-        _worker_target=partial(_ignore_sigterm_queue_worker, ready),
+        _worker_target=partial(shutdown_workers._ignore_sigterm_queue_worker, ready),
     )
     semaphore = _ReapCheckingSemaphore(context)
     manager._semaphore = semaphore
