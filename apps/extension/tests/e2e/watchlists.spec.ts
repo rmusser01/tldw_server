@@ -1091,9 +1091,9 @@ test.describe('Watchlists playground smoke', () => {
     await expect(page.getByText('Failed', { exact: true }).first()).toBeVisible()
 
     await page.getByRole('button', { name: 'View Details' }).first().click()
-    await expect(page.getByRole('dialog').getByText('Suggested recovery steps')).toBeVisible()
-
-    await page.getByRole('button', { name: 'Retry run' }).click()
+    const recovery = page.getByRole('dialog').locator('[data-ds-component="RecoveryCallout"]')
+    await expect(recovery.getByText('Suggested recovery steps')).toBeVisible()
+    await recovery.getByRole('button', { name: 'Retry run', exact: true }).click()
 
     await expect
       .poll(async () => page.evaluate(() => (window as any).__watchlistsRetryRunCalls))
@@ -1350,7 +1350,9 @@ test.describe('Watchlists playground smoke', () => {
 
     const setupDialog = page.getByRole('dialog', { name: 'Set up briefing' })
     await expect(setupDialog).toBeVisible()
-    await expect(setupDialog.getByLabel('Add a new feed')).toBeChecked()
+    const feeds = setupDialog.getByRole('region', { name: 'Feeds' })
+    await expect(feeds.getByRole('textbox', { name: 'Feed URL' })).toBeEditable()
+    await expect(feeds.getByRole('textbox', { name: 'Feed name' })).toBeEditable()
     await expect(page.getByRole('dialog', { name: 'Add initial collection' })).toHaveCount(0)
     await setupDialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(setupDialog).toBeHidden()
@@ -1537,7 +1539,7 @@ test.describe('Watchlists playground smoke', () => {
     await page.getByRole('button', { name: 'Set up briefing' }).click()
     const dialog = page.getByRole('dialog', { name: 'Set up briefing' })
     await expect(dialog).toBeVisible()
-    await dialog.getByLabel('Add a new feed').check()
+    await expect(dialog.getByLabel('Feed URL')).toBeEditable()
     await dialog.getByLabel('Feed name').fill('Guided Feed')
     await dialog.getByLabel('Feed URL').fill('https://example.com/guided.xml')
     await dialog.getByRole('button', { name: 'Continue to Cadence' }).click()
@@ -1778,7 +1780,8 @@ test.describe('Watchlists playground smoke', () => {
           summary: `Summary for item ${id}`,
           published_at: now(),
           tags: ['triage'],
-          status: index % 5 === 0 ? 'filtered' : 'ingested',
+          // A full page plus five more readable articles. Filtered rows are hidden by default.
+          status: 'ingested',
           reviewed: false,
           created_at: now()
         }
@@ -1965,7 +1968,7 @@ test.describe('Watchlists playground smoke', () => {
     await navigateWatchlistsDestination(page, 'Articles')
     await expect(page.getByTestId(/^watchlists-item-row-\d+$/)).toHaveCount(50)
 
-    await page.getByText('Saved views and bulk actions').click()
+    await page.getByTestId('watchlists-items-tools').getByText('Bulk actions', { exact: true }).click()
     await page.getByTestId('watchlists-items-mark-page').click()
     const firstConfirm = page.locator('.ant-modal-confirm').last()
     await firstConfirm.getByRole('button', { name: 'Mark as read' }).click()
@@ -1977,8 +1980,8 @@ test.describe('Watchlists playground smoke', () => {
     await expect(page.getByTestId('watchlists-items-mark-page')).toBeDisabled()
 
     await page.getByTestId('watchlists-items-mark-all-filtered').click()
-    const secondConfirm = page.locator('.ant-modal-confirm').last()
-    await secondConfirm.getByRole('button', { name: 'Mark as read' }).click()
+    // Only five unread items remain, below the 50-item confirmation threshold.
+    await expect(page.locator('.ant-modal-confirm:visible')).toHaveCount(0)
 
     await expect
       .poll(async () => page.evaluate(() => (window as any).__watchlistsItemReviewUpdates))
@@ -2166,6 +2169,7 @@ test.describe('Watchlists playground smoke', () => {
     await navigateWatchlistsDestination(page, 'Articles')
     await expect(page.getByTestId('watchlists-item-reader')).toContainText('Keyboard item one')
 
+    await expect(page.getByTestId('watchlists-item-row-2103')).toHaveCount(0)
     await page.keyboard.press('j')
     await expect(page.getByTestId('watchlists-item-reader')).toContainText('Keyboard item two')
 
@@ -2173,10 +2177,10 @@ test.describe('Watchlists playground smoke', () => {
     await expect(page.getByTestId('watchlists-item-reader')).toContainText('Keyboard item one')
 
     await page.getByTestId('watchlists-item-reader').click()
-    await page.keyboard.press(' ')
+    await page.keyboard.press('m')
     await expect
       .poll(async () => page.evaluate(() => (window as any).__watchlistsKeyboardReviewUpdates))
-      .toBeGreaterThanOrEqual(1)
+      .toBe(1)
 
     const openedUrlsBeforeShortcut = await page.evaluate(
       () => ((window as any).__watchlistsOpenedUrls || []) as string[]
@@ -2515,7 +2519,9 @@ test.describe('Watchlists playground smoke', () => {
           const data = uploadPayload?.file?.data
           if (!data) return ''
           let bytes: Uint8Array
-          if (data instanceof ArrayBuffer) {
+          if (typeof data === 'string' && data.startsWith('data:') && data.includes(';base64,')) {
+            bytes = Uint8Array.from(atob(data.slice(data.indexOf(',') + 1)), (char) => char.charCodeAt(0))
+          } else if (data instanceof ArrayBuffer) {
             bytes = new Uint8Array(data)
           } else if (ArrayBuffer.isView(data)) {
             bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
@@ -2639,6 +2645,7 @@ test.describe('Watchlists playground smoke', () => {
 
     const retryButton = importDialog.getByRole('button', { name: 'Retry failed only' })
     await expect(retryButton).toBeVisible()
+    expect(await page.evaluate(() => (window as any).__watchlistsImportUploadTexts[0])).toBe(opml)
     await retryButton.click()
 
     await expect
@@ -2975,8 +2982,24 @@ test.describe('Watchlists playground smoke', () => {
           return paginate(outputs, page, size)
         }
 
+        if (pathname === '/api/v1/watchlists/outputs/201/evidence' && method === 'GET') {
+          return {
+            output_id: 201,
+            immutable_snapshot: true,
+            snapshot: {
+              output_id: 201,
+              run_id: 101,
+              job_id: 11,
+              preset: 'news_briefing',
+              included_count: 2,
+              included_items: [{ id: 1 }, { id: 2 }]
+            }
+          }
+        }
+
         if (pathname === '/api/v1/watchlists/outputs' && method === 'POST') {
           ;(window as any).__watchlistsOutputCreateCalls += 1
+          ;(window as any).__watchlistsRegenerateBody = body
           if (body?.template_name !== 'briefing_markdown') {
             throw new Error('unexpected_template_name')
           }
@@ -3022,6 +3045,11 @@ test.describe('Watchlists playground smoke', () => {
     await expect
       .poll(async () => page.evaluate(() => (window as any).__watchlistsOutputCreateCalls))
       .toBe(1)
+    expect(await page.evaluate(() => (window as any).__watchlistsRegenerateBody)).toMatchObject({
+      template_name: 'briefing_markdown',
+      run_id: 101,
+      item_ids: [1, 2]
+    })
     await expect(page.getByTestId('watchlists-outputs-live-region')).toContainText(
       'Failed to regenerate Demo report with failed audio.'
     )

@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.tests.AuthNZ.legacy_schema import create_legacy_policy_and_sharing_tables
+
 pytestmark = pytest.mark.unit
 
 
@@ -433,7 +435,6 @@ def _migrate_version_089_database(db_path: Path) -> None:
     from tldw_Server_API.app.core.AuthNZ.migrations import (
         get_authnz_migrations,
         migration_015_create_llm_usage_tables,
-        migration_077_create_sharing_tables,
         migration_090_seed_notification_permissions,
     )
     from tldw_Server_API.app.core.DB_Management.migrations import MigrationManager
@@ -451,7 +452,7 @@ def _migrate_version_089_database(db_path: Path) -> None:
 
     with sqlite3.connect(db_path) as conn:
         migration_015_create_llm_usage_tables(conn)
-        migration_077_create_sharing_tables(conn)
+        create_legacy_policy_and_sharing_tables(conn)
         conn.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
             (89, "Seed MCP prompts.read permission"),

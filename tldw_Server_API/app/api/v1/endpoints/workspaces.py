@@ -3123,7 +3123,7 @@ def _is_user_admin_principal(current_user: Any) -> bool:
 
 
 def _require_workspace_pty_access(current_user: User) -> None:
-    """Enforce explicit opt-in AND single-user or admin authorization for host PTY shells."""
+    """Require explicit opt-in and an authenticated administrator for host PTY shells."""
     if not _is_workspace_pty_enabled():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -3132,15 +3132,15 @@ def _require_workspace_pty_access(current_user: User) -> None:
                 "message": "Workspace host PTY terminals are disabled on this server.",
             },
         )
-    from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 
-    if is_single_user_mode() or _is_user_admin_principal(current_user):
+    # The authenticated single-user identity already carries admin claims.
+    if _is_user_admin_principal(current_user):
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail={
             "code": "workspace_pty_admin_required",
-            "message": "Workspace host PTY terminals require single-user mode or administrator privileges.",
+            "message": "Workspace host PTY terminals require administrator privileges, including in single-user mode.",
         },
     )
 
@@ -3596,7 +3596,6 @@ async def stream_workspace_terminal(
     from_seq: int = Query(default=0, ge=0),
 ) -> None:
     """Bidirectional persistent PTY stream with scrollback replay and detach-safe lifecycle."""
-    from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
     from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
         auth_subprotocol,
         resolve_ws_principal,
@@ -3620,7 +3619,7 @@ async def stream_workspace_terminal(
             await websocket.close(code=4403)
         return
 
-    if not (is_single_user_mode() or _is_user_admin_principal(principal)):
+    if not _is_user_admin_principal(principal):
         with contextlib.suppress(Exception):
             await websocket.close(code=4403)
         return

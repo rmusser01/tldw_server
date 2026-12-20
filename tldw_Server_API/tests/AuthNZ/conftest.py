@@ -494,14 +494,14 @@ async def reset_singletons(request):
     from tldw_Server_API.app.core.Audit.unified_audit_service import shutdown_audit_service
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import reset_api_key_manager
     from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
-    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import close_all_chacha_db_instances
 
     # Disable CSRF protection for tests
     original_csrf_setting = settings.get('CSRF_ENABLED')
     settings['CSRF_ENABLED'] = False
 
-    close_all_chacha_db_instances()
-
+    # discard_app_services drains the existing ChaCha runtime before closing
+    # its databases. A separate close_all lookup creates a runtime even when
+    # the slot is empty, starting an executor just to shut it down.
     await discard_app_services()
     await reset_token_blacklist()
     await reset_security_alert_dispatcher()
@@ -622,10 +622,6 @@ async def reset_singletons(request):
         await shutdown_audit_service()
         await reset_api_key_manager()
         await reset_users_db()
-        try:
-            close_all_chacha_db_instances()
-        except Exception:
-            _ = None
         try:
             from tldw_Server_API.app.main import app as _app
             _app.dependency_overrides.clear()

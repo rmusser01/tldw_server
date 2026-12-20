@@ -340,6 +340,8 @@ async def test_preview_ingress_preserves_canonical_membership_and_revocation(
         JWT_SECRET_KEY=secrets.token_urlsafe(48), SINGLE_USER_API_KEY=secrets.token_urlsafe(48),
     ))
     monkeypatch.setattr(user_handling.get_settings(), "AUTH_MODE", "single_user" if admission == "single-user" else "multi_user")
+    # The ingress middleware derives CSRF keys from the shared settings, not the verifier above.
+    monkeypatch.setattr(user_handling.get_settings(), "API_KEY_PEPPER", secrets.token_urlsafe(48))
     claims = {
         "org_ids": [1],
         "team_ids": [10],

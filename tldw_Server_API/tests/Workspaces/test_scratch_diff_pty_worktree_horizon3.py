@@ -446,6 +446,29 @@ def test_workspace_pty_security_gates_and_unsupported_platform(
 
 
 @pytest.mark.asyncio
+async def test_workspace_pty_checks_authenticated_claims_even_in_single_user_mode(monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import workspaces
+    from tldw_Server_API.app.core.AuthNZ import settings, websocket_principal
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_single_user_instance
+
+    monkeypatch.setenv("WORKSPACE_PTY_ENABLED", "1")
+    monkeypatch.setattr(settings, "is_single_user_mode", lambda: True)
+    monkeypatch.setattr(pty_terminal_manager, "pty", None)
+    workspaces._require_workspace_pty_access(get_single_user_instance())
+    regular = SimpleNamespace(id=7, user_id=7, roles=["user"], is_admin=False)
+    with pytest.raises(HTTPException) as denied:
+        workspaces._require_workspace_pty_access(regular)
+    assert denied.value.status_code == 403
+
+    monkeypatch.setattr(websocket_principal, "resolve_ws_principal", AsyncMock(return_value=regular))
+    websocket = SimpleNamespace(close=AsyncMock())
+    await workspaces.stream_workspace_terminal(websocket, "ws", "pty_any", from_seq=0)
+    websocket.close.assert_awaited_once_with(code=4403)
+
+
+@pytest.mark.asyncio
 async def test_unsupported_platform_refuses_workspace_terminal_stream(monkeypatch: pytest.MonkeyPatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints.workspaces import stream_workspace_terminal
     from tldw_Server_API.app.core.AuthNZ import websocket_principal

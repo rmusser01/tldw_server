@@ -2699,7 +2699,14 @@ async def test_each_standalone_worker_loads_the_store_before_it_takes_jobs(monke
         worked.set()
 
     monkeypatch.setattr(module, run_name, _work)
-    await module.main()
+    if run_name == "run_media_ingest_jobs_worker":
+        # Exercise the wrapper without replacing the test runner's SIGTERM handler.
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "add_signal_handler", lambda *_args: None)
+        monkeypatch.setattr(loop, "remove_signal_handler", lambda *_args: True)
+        await module._run_cli(heavy=False)
+    else:
+        await module.main()
     assert worked.is_set()
     assert store._OVERRIDE_REFRESH_SERVICE_TASK is None
 
@@ -2769,7 +2776,7 @@ def test_an_evaluation_cli_that_cannot_load_the_store_says_why(
 @pytest.mark.parametrize(("module_name", "run_name"), _STANDALONE_WORKERS, ids=_WORKER_IDS)
 def test_each_standalone_worker_runs_main_as_a_module(monkeypatch, module_name, run_name):
     """TASK-15581 (fold 3, M5): sidecars start a worker with ``python -m <module>``, so its ``__main__`` block must run
-    ``main``, which loads the store, not the bare ``run_*`` coroutine."""
+    the store-loading entrypoint (including the media ingest signal wrapper) before taking jobs."""
     import runpy
     import sys
     import warnings
@@ -2783,7 +2790,8 @@ def test_each_standalone_worker_runs_main_as_a_module(monkeypatch, module_name, 
 
     monkeypatch.setattr(asyncio, "run", _run)
     monkeypatch.setattr(sys, "argv", [module_name])
-    with warnings.catch_warnings(), pytest.raises(_Ran, match=r"^main$"):
+    entrypoint = "_run_cli" if run_name == "run_media_ingest_jobs_worker" else "main"
+    with warnings.catch_warnings(), pytest.raises(_Ran, match=rf"^{entrypoint}$"):
         warnings.simplefilter("ignore", RuntimeWarning)  # runpy warns that the module is already imported
         runpy.run_module(module_name, run_name="__main__")
 
