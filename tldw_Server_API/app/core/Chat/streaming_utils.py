@@ -11,7 +11,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from typing import Any, Optional, Union
 
@@ -59,7 +59,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (  # noqa: F401 
     provider_stream_error_payload,
     sanitized_provider_stream_exception,
 )
-from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done, sse_event
+from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder, is_done_line, sse_data, sse_done, sse_event
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -787,32 +787,37 @@ async def _async_iter_sync_stream(
     stop_event = threading.Event()
     worker_released = threading.Event()
 
+    state_lock = threading.Lock()
+    pending_put: concurrent.futures.Future[None] | None = None
+    close_claimed = False
+
     def _queue_put(item: tuple[str, Any]) -> None:
-        if loop.is_closed():
-            return
-        try:
-            fut = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
-        except (RuntimeError, asyncio.InvalidStateError) as exc:
-            logger.debug("Failed to schedule sync stream enqueue error_type={}", type(exc).__name__)
-            return
-        while True:
+        nonlocal pending_put
+        with state_lock:
+            if loop.is_closed():
+                stop_event.set()
+            if stop_event.is_set():
+                return
+            put = queue.put(item)
             try:
-                fut.result(timeout=1.0)
-            except (concurrent.futures.TimeoutError, TimeoutError):
-                if stop_event.is_set() or loop.is_closed():
-                    try:
-                        fut.cancel()
-                    except (RuntimeError, asyncio.InvalidStateError) as cancel_err:
-                        logger.debug(
-                            "Failed to cancel sync stream enqueue error_type={}",
-                            type(cancel_err).__name__,
-                        )
+                pending_put = fut = asyncio.run_coroutine_threadsafe(put, loop)
+            except RuntimeError as exc:
+                put.close()
+                stop_event.set()
+                logger.debug("Stream queue unavailable error_type={}", type(exc).__name__)
+                return
+        try:
+            while not loop.is_closed():
+                try:
+                    fut.result(timeout=1.0)
                     return
-            except (RuntimeError, concurrent.futures.CancelledError) as exc:
-                logger.debug("Failed to enqueue sync stream chunk error_type={}", type(exc).__name__)
-                return
-            else:
-                return
+                except concurrent.futures.TimeoutError:
+                    continue
+        except concurrent.futures.CancelledError:
+            return
+        finally:
+            with state_lock:
+                pending_put = None
 
     def _safe_stream_failure(error: BaseException) -> SanitizedProviderStreamError:
         try:
@@ -824,28 +829,41 @@ async def _async_iter_sync_stream(
             )
             return sanitized_provider_stream_exception("provider_unavailable")
 
-    def _consume_stream() -> None:
-        failure: SanitizedProviderStreamError | None = None
-        try:
-            for chunk in stream:
-                if stop_event.is_set():
-                    break
-                _queue_put(("data", chunk))
-        except BaseException as exc:  # noqa: BLE001 - arbitrary adapters are untrusted
-            failure = _safe_stream_failure(exc)
-
+    def _close_once() -> SanitizedProviderStreamError | None:
+        nonlocal close_claimed
+        with state_lock:
+            if close_claimed:
+                return None
+            close_claimed = True
         try:
             close = getattr(stream, "close", None)
             if callable(close):
                 close()
         except BaseException as exc:  # noqa: BLE001 - close is an adapter boundary
-            if failure is None:
-                failure = _safe_stream_failure(exc)
             logger.debug(
                 "Exception while closing bridged sync stream stream_type={} error_type={}",
                 type(stream).__name__,
                 type(exc).__name__,
             )
+            return _safe_stream_failure(exc)
+        return None
+
+    def _consume_stream() -> None:
+        failure: SanitizedProviderStreamError | None = None
+        try:
+            iterator = iter(stream)
+            while not stop_event.is_set():
+                try:
+                    chunk = next(iterator)
+                except StopIteration:
+                    break
+                _queue_put(("data", chunk))
+        except BaseException as exc:  # noqa: BLE001 - arbitrary adapters are untrusted
+            failure = _safe_stream_failure(exc)
+
+        close_failure = _close_once()
+        if failure is None:
+            failure = close_failure
 
         try:
             if failure is not None:
@@ -873,6 +891,7 @@ async def _async_iter_sync_stream(
                     )
                 )
                 _queue_put(("done", None))
+
     try:
         start_bounded_stream_daemon(
             _worker,
@@ -903,13 +922,29 @@ async def _async_iter_sync_stream(
             elif kind == "done":
                 break
     finally:
-        # Never join or close synchronously on the event-loop thread. A provider
-        # may block forever in next() or close(); the daemon worker owns cleanup
-        # once it observes this signal and regains control.
-        stop_event.set()
+        # Interrupt a full queue immediately. Only a blocked reader needs a
+        # separate closer. A running Python generator must close on its own thread.
+        with state_lock:
+            stop_event.set()
+            put = pending_put
+            interrupt_read = put is None and not close_claimed and not inspect.isgenerator(stream)
+        if put is not None:
+            put.cancel()
+        close_released = None
+        if interrupt_read:
+            close_released = threading.Event()
+            try:
+                start_bounded_stream_cleanup_daemon(
+                    _close_once, name="sync-stream-interrupt", released_event=close_released
+                )
+            except DaemonCapacityError:
+                logger.debug("No cleanup slot available to interrupt sync stream read")
+                close_released = None
         deadline = time.monotonic() + STREAM_CLEANUP_TIMEOUT_SECONDS
-        while not worker_released.is_set() and time.monotonic() < deadline:
-            await asyncio.sleep(0)
+        while not worker_released.is_set() or (close_released is not None and not close_released.is_set()):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.001)
 
 
 async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
@@ -1062,6 +1097,21 @@ class _TextTransformStopped(Exception):
     """Carry a synchronous clean-stop signal across a coroutine boundary."""
 
 
+async def _decoded_stream(source: AsyncIterable[Any], *, strict_utf8: bool) -> AsyncIterator[tuple[Any, bool]]:
+    """Keep trusted local frames and structured adapter objects out of the wire decoder."""
+    decoder = ProviderStreamDecoder(strict_utf8=strict_utf8)
+    async for chunk in source:
+        if is_trusted_local_stream_frame(chunk) or not isinstance(chunk, (str, bytes, bytearray)):
+            for line in decoder.feed(b"", final=True):
+                yield line
+            yield chunk, False
+        else:
+            for line in decoder.feed(chunk):
+                yield line
+    for line in decoder.feed(b"", final=True):
+        yield line
+
+
 async def _apply_text_transform(transform: Callable[[str], str | Awaitable[str]], text: str) -> str:
     """Support synchronous transforms and callables returning actual awaitables."""
     try:
@@ -1130,7 +1180,9 @@ class StreamingResponseHandler:
         self.idle_timeout = idle_timeout
         self.heartbeat_interval = heartbeat_interval
         self.max_response_size = max_response_size
-        self.last_activity = time.time()
+        self.last_activity = time.monotonic()
+        self._idle_expired = False
+        self._upstream_finished = False
         self.is_cancelled = False
         self.full_response: list[str] = []
         self.provider_reasoning: list[str] | None = None
@@ -1273,11 +1325,15 @@ class StreamingResponseHandler:
 
     def update_activity(self):
         """Update the last activity timestamp."""
-        self.last_activity = time.time()
+        self.last_activity = time.monotonic()
+
+    def idle_remaining(self) -> float:
+        """Seconds to the next idle deadline, independent of wall-clock corrections."""
+        return max(0.0, self.last_activity + self.idle_timeout - time.monotonic())
 
     def is_timed_out(self) -> bool:
         """Check if the stream has timed out due to inactivity."""
-        return (time.time() - self.last_activity) > self.idle_timeout
+        return self.idle_remaining() == 0
 
     def cancel(self):
         """Mark the stream as cancelled."""
@@ -1528,6 +1584,29 @@ class StreamingResponseHandler:
         self.error_occurred = True
         return sse_data(payload)
 
+    def _alternative_tails(self, choices: list[dict[str, Any]] | None = None) -> list[str]:
+        """Release buffered alternatives before their finish frames or a bare DONE."""
+        pending = getattr(self.text_transform, "alternatives", None)
+        if not isinstance(pending, dict) or not pending:
+            return []
+        indexes = (
+            list(pending)
+            if choices is None
+            else [
+                choice.get("index", pos)
+                for pos, choice in enumerate(choices)
+                if choice.get("finish_reason") is not None
+            ]
+        )
+        frames = []
+        for index in indexes:
+            tail = pending.pop(index, "")
+            if tail:
+                payload = {"choices": [{"index": index, "delta": {"content": tail}}]}
+                self._attach_stream_metadata(payload)
+                frames.append(sse_data(payload))
+        return frames
+
     def _append_provider_frame(self, data: Any, outputs: list[str]) -> bool:
         """Keep deltas live and stage terminal frames for the local settlement verdict."""
         if not self.defer_provider_finish or not self.valid_finish_received or not isinstance(data, dict):
@@ -1693,14 +1772,45 @@ class StreamingResponseHandler:
             )
         return settlement
 
-    def _accumulate_tool_calls(self, tool_calls: list[dict[str, Any]]) -> None:
+    def _charge_strings(self, *values: str | None) -> bool:
+        """Reserve UTF-8 payload bytes, including space to close retained reasoning."""
+        size = sum(len(value.encode("utf-8")) for value in values if value)
+        closing = len("</think>") if self.reasoning_open else 0
+        if self.response_size + size + closing > self.max_response_size:
+            return False
+        self.response_size += size
+        return True
+
+    def _charge_tool(self, entry: dict[str, Any]) -> bool:
+        """Count each transmitted field before retaining it, including repeated metadata."""
+        function = entry.get("function") or {}
+        extra = entry.get("extra_content")
+        google = extra.get("google") if isinstance(extra, dict) else None
+        return self._charge_strings(
+            entry.get("id"), entry.get("type"), function.get("name"), function.get("arguments"),
+            google.get("thought_signature") if isinstance(google, dict) else None,
+        )
+
+    def _charge_alternative(self, choice: dict[str, Any]) -> bool:
+        """Forward alternate choices within the same budget without storing their deltas."""
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            return not isinstance(delta, str) or self._charge_strings(delta)
+        legacy = delta.get("function_call")
+        return (
+            self._charge_strings(delta.get("content"))
+            and (not legacy or self._charge_tool({"function": legacy}))
+            and all(self._charge_tool(entry) for entry in delta.get("tool_calls") or [])
+        )
+
+    def _accumulate_tool_calls(self, tool_calls: list[dict[str, Any]]) -> bool:
         """Merge incremental tool call deltas into a final structure.
 
         This method includes bounds checking to prevent memory exhaustion from
         malformed tool call indices.
         """
         if not isinstance(tool_calls, list):
-            return
+            return True
         for idx, entry in enumerate(tool_calls):
             if not isinstance(entry, dict):
                 continue
@@ -1713,6 +1823,8 @@ class StreamingResponseHandler:
                 )
                 continue
 
+            if not self._charge_tool(entry):
+                return False
             if call_index not in self.tool_call_accumulator:
                 self.tool_call_accumulator[call_index] = {
                     "id": None,
@@ -1740,25 +1852,18 @@ class StreamingResponseHandler:
                 new_args = function_delta["arguments"]
                 fn_block = accumulator["function"]
                 current_len = fn_block["arguments_len"]
-                # Enforce bounds on accumulated argument length to prevent OOM
                 if current_len + len(new_args) > MAX_TOOL_ARGUMENT_LENGTH:
-                    logger.warning(
-                        f"Tool call arguments exceeded max length ({MAX_TOOL_ARGUMENT_LENGTH}), truncating"
-                    )
-                    # Truncate to fit within bounds
-                    remaining = MAX_TOOL_ARGUMENT_LENGTH - current_len
-                    if remaining > 0:
-                        fn_block["arguments_parts"].append(new_args[:remaining])
-                        fn_block["arguments_len"] = current_len + remaining
-                    # Skip further argument accumulation for this tool call
-                else:
-                    fn_block["arguments_parts"].append(new_args)
-                    fn_block["arguments_len"] = current_len + len(new_args)
+                    return False
+                fn_block["arguments_parts"].append(new_args)
+                fn_block["arguments_len"] = current_len + len(new_args)
+        return True
 
-    def _accumulate_function_call(self, function_delta: dict[str, Any]) -> None:
+    def _accumulate_function_call(self, function_delta: dict[str, Any]) -> bool:
         """Merge incremental function call deltas into a final structure."""
         if not isinstance(function_delta, dict):
-            return
+            return True
+        if not self._charge_tool({"function": function_delta}):
+            return False
         if self.function_call_accumulator is None:
             # Same list-buffer + running-counter scheme as tool call arguments.
             self.function_call_accumulator = {"name": None, "arguments_parts": [], "arguments_len": 0}
@@ -1767,18 +1872,11 @@ class StreamingResponseHandler:
         if function_delta.get("arguments"):
             new_args = function_delta["arguments"]
             current_len = self.function_call_accumulator["arguments_len"]
-            # Enforce bounds on accumulated argument length to prevent OOM
             if current_len + len(new_args) > MAX_TOOL_ARGUMENT_LENGTH:
-                logger.warning(
-                    f"Function call arguments exceeded max length ({MAX_TOOL_ARGUMENT_LENGTH}), truncating"
-                )
-                remaining = MAX_TOOL_ARGUMENT_LENGTH - current_len
-                if remaining > 0:
-                    self.function_call_accumulator["arguments_parts"].append(new_args[:remaining])
-                    self.function_call_accumulator["arguments_len"] = current_len + remaining
-            else:
-                self.function_call_accumulator["arguments_parts"].append(new_args)
-                self.function_call_accumulator["arguments_len"] = current_len + len(new_args)
+                return False
+            self.function_call_accumulator["arguments_parts"].append(new_args)
+            self.function_call_accumulator["arguments_len"] = current_len + len(new_args)
+        return True
 
     def get_accumulated_tool_calls(self) -> Optional[list[dict[str, Any]]]:
         """Return the finalized list of tool calls, if any were streamed."""
@@ -1823,7 +1921,7 @@ class StreamingResponseHandler:
             or self.function_call_accumulator
         )
 
-    async def heartbeat_generator(self) -> AsyncIterator[str]:
+    async def heartbeat_generator(self, *, enforce_timeout: bool = True) -> AsyncIterator[str]:
         """
         Generate heartbeat messages to keep the connection alive.
 
@@ -1832,7 +1930,9 @@ class StreamingResponseHandler:
         """
         while not self.is_cancelled and not self.error_occurred:
             await asyncio.sleep(self.heartbeat_interval)
-            if self.is_timed_out():
+            if enforce_timeout and self.is_timed_out():
+                self.error_occurred = True
+                self.provider_interrupted = True
                 logger.warning(f"Stream timeout for conversation {self.conversation_id}")
                 self.cancel()
                 payload = provider_stream_error_payload("provider_unavailable")
@@ -1866,6 +1966,16 @@ class StreamingResponseHandler:
         self.update_activity()
         payload = {"choices": [{"delta": {"content": text}}]}
         return sse_data(self._attach_stream_metadata(payload)), False
+
+    def _stream_end_frame(self) -> str:
+        """Report the final status and any saved reply ID."""
+        payload = {
+            "conversation_id": self.conversation_id,
+            "success": not self.error_occurred,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        self._attach_stream_metadata(payload)
+        return sse_event("stream_end", payload)
 
     def _build_done_payload(self) -> dict[str, Any]:
         """Build the owner acknowledgement after local settlement."""
@@ -1957,17 +2067,6 @@ class StreamingResponseHandler:
             self._attach_stream_metadata(start_payload)
             yield sse_event("stream_start", start_payload)
             self.update_activity()
-
-            def iter_logical_lines(raw_chunk: str) -> list[str]:
-                return raw_chunk.splitlines() if ("\n" in raw_chunk or raw_chunk.count("data:") > 1) else [raw_chunk]
-
-            def is_sse_framed(raw_chunk: str) -> bool:
-                stripped_chunk = raw_chunk.lstrip("\ufeff\u200b\u200c\u200d\u2060")
-                return (
-                    "\n\n" in raw_chunk
-                    or "\r\n\r\n" in raw_chunk
-                    or stripped_chunk.startswith((":", "event:", "data:"))
-                )
 
             async def canonical_provider_error(value: Any) -> str:
                 err_payload = provider_stream_error_payload(value)
@@ -2118,12 +2217,16 @@ class StreamingResponseHandler:
                                 and _complete_indexed_text_choices(choices)
                             )
                             self.openai_sse_seen = True
-                            for choice in choices:
+                            for position, choice in enumerate(choices):
                                 if not isinstance(choice, dict):
                                     outputs.append(
                                         await canonical_provider_error("provider_unavailable")
                                     )
                                     return outputs, True
+                                index = choice.get("index", position)
+                                primary = index == 0
+                                if not primary and not self._charge_alternative(choice):
+                                    return [response_size_error()], True
                                 finish_reason = choice.get("finish_reason")
                                 if finish_reason is not None:
                                     if (
@@ -2134,7 +2237,8 @@ class StreamingResponseHandler:
                                             await canonical_provider_error("provider_unavailable")
                                         )
                                         return outputs, True
-                                    self.finish_reason = finish_reason
+                                    if primary:
+                                        self.finish_reason = finish_reason
                                     if finish_reason == "content_filter":
                                         self.semantic_output_seen = True
                                         first_output_pending = True
@@ -2161,23 +2265,29 @@ class StreamingResponseHandler:
                                     )
                                 tool_calls_delta = delta.get("tool_calls")
                                 if tool_calls_delta:
-                                    self._accumulate_tool_calls(tool_calls_delta)
-                                elif finish_reason == "tool_calls" and self.visual_calls.calls and not self.tool_call_accumulator:
+                                    if primary and not self._accumulate_tool_calls(tool_calls_delta):
+                                        return [response_size_error()], True
+                                elif (
+                                    primary and finish_reason == "tool_calls"
+                                    and self.visual_calls.calls and not self.tool_call_accumulator
+                                ):
                                     self.finish_reason = choice["finish_reason"] = "stop"
                                 function_call_delta = delta.get("function_call")
-                                if function_call_delta:
-                                    self._accumulate_function_call(function_call_delta)
+                                if primary and function_call_delta and not self._accumulate_function_call(function_call_delta):
+                                    return [response_size_error()], True
                                 if has_thinking:
                                     self.semantic_output_seen = True
                                     first_output_pending = True
-                                    self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)
-                                self._record_provider_continuation(data)
+                                    if primary:
+                                        self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)
+                                if primary:
+                                    self._record_provider_continuation(data)
                                 reasoning = delta.get("reasoning_content")
                                 if reasoning is None:
                                     reasoning = extra_reasoning
                                 if (
                                     self.provider_reasoning is not None
-                                    and choice.get("index", 0) == 0
+                                    and primary
                                     and isinstance(reasoning, str)
                                     and reasoning
                                 ):
@@ -2188,7 +2298,7 @@ class StreamingResponseHandler:
                                         self.provider_reasoning = None
                                 if (
                                     self.retain_reasoning
-                                    and choice.get("index", 0) == 0
+                                    and primary
                                     and isinstance(reasoning, str)
                                     and not self._append_response_content(reasoning, reasoning=True)
                                 ):
@@ -2203,7 +2313,15 @@ class StreamingResponseHandler:
                                         self.semantic_output_seen = True
                                         first_output_pending = True
                                     try:
-                                        if self.text_transform:
+                                        alternative = getattr(self.text_transform, "alternative", None)
+                                        if not primary and callable(alternative):
+                                            text_piece = await alternative(index, text_piece)
+                                            if finish_reason is not None:
+                                                # Keep the held tail after the final content in this same frame.
+                                                pending = getattr(self.text_transform, "alternatives", None)
+                                                if isinstance(pending, dict):
+                                                    text_piece += pending.pop(index, "")
+                                        elif self.text_transform:
                                             text_piece = await _apply_text_transform(self.text_transform, text_piece)
                                             if complete_choices:
                                                 # The whole candidate has been moderated. Never combine its
@@ -2245,13 +2363,15 @@ class StreamingResponseHandler:
                                         outputs.append(sse_data(err_payload))
                                         self.error_occurred = True
                                         return outputs, True
-                                    if not self._append_response_content(
-                                        text_piece, retain=not complete_choices or choice["index"] == 0,
-                                    ):
+                                    if primary and not self._append_response_content(text_piece):
                                         return [response_size_error()], True
-                                    delta["content"] = text_piece
+                                    if isinstance(choice.get("delta"), str):
+                                        choice["delta"] = text_piece
+                                    else:
+                                        delta["content"] = text_piece
                             # A transform can stop above without forwarding the choice.
                             self.valid_finish_received = self.finish_reason is not None
+                            outputs.extend(self._alternative_tails(choices))
                             self._attach_stream_metadata(data)
                             self.update_activity()
                             should_stop = self._append_provider_frame(data, outputs)
@@ -2286,7 +2406,7 @@ class StreamingResponseHandler:
             # Hard timeouts require every synchronous provider iterator to stay
             # off the event loop. The legacy flag is retained for configuration
             # compatibility but can no longer disable this safety invariant.
-            if hasattr(stream, "__aiter__"):
+            if isinstance(stream, AsyncIterable):
                 async_stream = stream
             else:
                 bridged_stream = _async_iter_sync_stream(
@@ -2299,7 +2419,9 @@ class StreamingResponseHandler:
 
             if async_stream is not None:
                 # Async iterator (native or bridged from sync)
-                async for chunk in async_stream:
+                async for chunk, sse_framed in _decoded_stream(
+                    async_stream, strict_utf8=self.selected_text_event_is_supported is not None
+                ):
                     if self.is_cancelled:
                         logger.info(f"Stream processing cancelled for {self.conversation_id}")
                         break
@@ -2333,48 +2455,16 @@ class StreamingResponseHandler:
                             if error_code is not None:
                                 yield await canonical_provider_error(error_code)
                                 break
-                        if isinstance(chunk, bytes):
-                            raw_str = chunk.decode(
-                                "utf-8", errors="strict" if self.selected_text_event_is_supported is not None else "replace"
-                            )
-                        elif isinstance(chunk, str):
-                            raw_str = chunk
-                        else:
-                            raw_str = json.dumps(chunk, default=str)
-                        stop_stream = False
-                        chunk_outputs: list[str] = []
-                        sse_framed = is_sse_framed(raw_str)
-                        for logical_line in iter_logical_lines(raw_str):
-                            if self.upstream_done_received and self.selected_text_event_is_supported is None:
-                                error_code = _stream_structural_error_code(logical_line)
-                                if error_code is not None:
-                                    chunk_outputs.append(
-                                        await canonical_provider_error(error_code)
-                                    )
-                                    stop_stream = True
-                                    break
-                                continue
-                            outputs, should_stop = await process_line(logical_line, sse_framed=sse_framed)
-                            chunk_outputs.extend(outputs)
-                            # Provider-use accounting belongs to the first
-                            # validated semantic frame, not clean stream
-                            # completion.  Keep the callback ahead of a later
-                            # frame-level failure while rejecting lines that
-                            # failed validation or output transformation.
-                            if first_output_pending and not self.error_occurred:
-                                await notify_first_output()
-                            if should_stop:
-                                if self.upstream_done_received and not self.error_occurred:
-                                    continue
-                                stop_stream = True
-                                break
-                        if self.error_occurred:
+                            chunk = json.dumps(chunk, default=str)
+                        outputs, should_stop = await process_line(chunk, sse_framed=sse_framed)
+                        # Charge the first validated output before a later frame can fail.
+                        if first_output_pending and not self.error_occurred:
+                            await notify_first_output()
+                        if self.error_occurred or self._moderation_failed:
                             await close_upstream()
-                        for out in chunk_outputs:
+                        for out in outputs:
                             yield out
-                        if stop_stream:
-                            if self.upstream_done_received and not self.error_occurred:
-                                continue
+                        if should_stop and (self.error_occurred or not self.upstream_done_received):
                             break
                     except _STREAMING_NONCRITICAL_EXCEPTIONS as e:
                         normalized_error = normalize_provider_stream_error(e)
@@ -2392,25 +2482,28 @@ class StreamingResponseHandler:
                             yield await canonical_provider_error(e)
                         break
                 else:
-                    if not self.error_occurred and (
-                        (
-                            self.openai_sse_seen
-                            and (
-                                not self.semantic_output_seen
-                                or not (self.valid_finish_received or self.upstream_done_received)
-                            )
+                    # Some providers translate cancellation to EOF.
+                    incomplete = (
+                        self.openai_sse_seen
+                        and (
+                            not self.semantic_output_seen
+                            or not (self.valid_finish_received or self.upstream_done_received)
                         )
-                        or (self.upstream_done_received and not self.semantic_output_seen)
-                    ):
+                    ) or (self.upstream_done_received and not self.semantic_output_seen)
+                    if not self.is_cancelled and not self.error_occurred and (self.is_timed_out() or incomplete):
                         yield await canonical_provider_error("provider_unavailable")
         except ModerationExecutionError:
             await close_upstream()
             yield self._moderation_error_frame()
         except asyncio.CancelledError:
-            # Client disconnected
-            logger.info(f"Client disconnected from stream for {self.conversation_id}")
-            self.cancel()
-            raise
+            if self._idle_expired and not self.is_cancelled:
+                # The watchdog interrupted a read. Keep normal provider-failure
+                # settlement, including the partial reply ID in stream_end.
+                yield await canonical_provider_error("provider_unavailable")
+            else:
+                logger.info(f"Client disconnected from stream for {self.conversation_id}")
+                self.cancel()
+                raise
         except GeneratorExit:
             # Generator is being closed; do not yield anything here
             logger.info(f"Stream generator closed for {self.conversation_id}")
@@ -2438,6 +2531,7 @@ class StreamingResponseHandler:
                 raise
 
         finally:
+            self._upstream_finished = True
             # Cleanup and final message
             try:
                 # A cancelled stream (client disconnect or stop request) is torn
@@ -2494,6 +2588,9 @@ class StreamingResponseHandler:
                         deferred_success_error = sse_data(err_payload)
 
                 if not self.is_cancelled and not self.error_occurred and self.text_transform:
+                    if deferred_success_error is None:
+                        for tail in self._alternative_tails():
+                            yield tail
                     flush_fn = getattr(self.text_transform, "flush", None)
                     if callable(flush_fn):
                         try:
@@ -2642,13 +2739,7 @@ class StreamingResponseHandler:
 
                 # Send stream end event (only when not cancelled)
                 if not self.is_cancelled:
-                    end_payload = {
-                        "conversation_id": self.conversation_id,
-                        "success": not self.error_occurred,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    }
-                    self._attach_stream_metadata(end_payload)
-                    yield sse_event("stream_end", end_payload)
+                    yield self._stream_end_frame()
                 # Ensure final [DONE] sentinel for client compatibility (unless already sent).
                 # If upstream already sent [DONE], defer emission until after stream_end.
                 if not self.is_cancelled:
@@ -2768,12 +2859,12 @@ async def create_streaming_response_with_timeout(
             partial_save_callback=partial_save_callback,
         )
         heartbeats_enabled = isinstance(heartbeat_interval, (int, float)) and heartbeat_interval > 0
-        heartbeat_gen = handler.heartbeat_generator() if heartbeats_enabled else None
+        heartbeat_gen = handler.heartbeat_generator(enforce_timeout=False) if heartbeats_enabled else None
 
         stream_task: Optional[asyncio.Future[Any]] = None
         heartbeat_task: Optional[asyncio.Task[Any]] = None
 
-        def capacity_error_frame() -> str:
+        def unavailable_error_frame() -> str:
             handler.error_occurred = True
             payload = provider_stream_error_payload("provider_unavailable")
             handler._attach_stream_metadata(payload)
@@ -2791,18 +2882,13 @@ async def create_streaming_response_with_timeout(
                         "Capacity-rejected stream close failed error_type={}",
                         type(close_error).__name__,
                     )
-            if guarded_finalize is not None:
-                try:
-                    await guarded_finalize(
-                        success=False,
-                        cancelled=False,
-                        error=True,
-                    )
-                except _STREAMING_NONCRITICAL_EXCEPTIONS as finalize_error:
-                    logger.debug(
-                        "Capacity-rejected stream finalize failed error_type={}",
-                        type(finalize_error).__name__,
-                    )
+            await finalize_failure()
+
+        async def finalize_failure() -> None:
+            try:
+                await finalize_once(success=False, cancelled=False, error=True)
+            except _STREAMING_NONCRITICAL_EXCEPTIONS as finalize_error:
+                logger.debug("Stream failure finalization failed error_type={}", type(finalize_error).__name__)
 
         try:
             stream_task = create_bounded_stream_task(stream_gen.__anext__())
@@ -2819,7 +2905,32 @@ async def create_streaming_response_with_timeout(
                 wait_set = {t for t in (stream_task, heartbeat_task) if t is not None}
                 if not wait_set:
                     break
-                done, pending = await asyncio.wait(wait_set, return_when=asyncio.FIRST_COMPLETED)
+                # Heartbeats do not count as activity. Recheck the deadline
+                # after the wait because some provider chunks emit no output.
+                timeout = None if handler.error_occurred or handler._upstream_finished else handler.idle_remaining()
+                done, _ = await asyncio.wait(wait_set, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                if (
+                    stream_task is not None
+                    and not stream_task.done()
+                    and not handler.error_occurred
+                    and not handler._upstream_finished
+                    and handler.is_timed_out()
+                ):
+                    handler._idle_expired = True
+                    stream_task.cancel()
+                    done, _ = await asyncio.wait(
+                        {stream_task}, timeout=STREAM_TASK_CANCEL_DRAIN_SECONDS + STREAM_CLEANUP_TIMEOUT_SECONDS
+                    )
+                    if not done or stream_task.cancelled():
+                        # A resistant provider must not hold the response open.
+                        handler.provider_interrupted = True
+                        handler.cancel()
+                        error_frame = unavailable_error_frame()
+                        await finalize_failure()
+                        yield error_frame
+                        yield handler._stream_end_frame()
+                        yield sse_done()
+                        break
 
                 should_exit = False
                 for task in done:
@@ -2845,19 +2956,8 @@ async def create_streaming_response_with_timeout(
                         # Task was cancelled (likely due to shutdown); exit loop
                         should_exit = True
                     except StreamTaskCapacityError:
-                        error_frame = capacity_error_frame()
-                        if guarded_finalize is not None:
-                            try:
-                                await guarded_finalize(
-                                    success=False,
-                                    cancelled=False,
-                                    error=True,
-                                )
-                            except _STREAMING_NONCRITICAL_EXCEPTIONS as finalize_error:
-                                logger.debug(
-                                    "Capacity-exhausted stream finalize failed error_type={}",
-                                    type(finalize_error).__name__,
-                                )
+                        error_frame = unavailable_error_frame()
+                        await finalize_failure()
                         yield error_frame
                         should_exit = True
                     except _STREAMING_NONCRITICAL_EXCEPTIONS as e:
@@ -2896,7 +2996,7 @@ async def create_streaming_response_with_timeout(
         except StreamTaskCapacityError:
             if stream_task is None:
                 await close_and_finalize_initial_capacity_rejection()
-            yield capacity_error_frame()
+            yield unavailable_error_frame()
             if not handler.done_sent and not handler.is_cancelled:
                 yield sse_done()
                 handler.done_sent = True
@@ -2951,8 +3051,10 @@ async def create_streaming_response_with_timeout(
                         type(heartbeat_close_err).__name__,
                     )
 
-    async with contextlib.aclosing(stream_with_heartbeat()) as messages:
-        async for message in messages:
+    # Closing the response must run bridge cleanup before returning to the
+    # caller, even when the consumer stops at a yielded frame.
+    async with contextlib.aclosing(stream_with_heartbeat()) as response:
+        async for message in response:
             yield message
 
 
