@@ -132,22 +132,57 @@ async def test_renewable_external_cancel_during_finally_cleanup_propagates(monke
 
 @pytest.mark.asyncio
 async def test_renewable_self_cancel_after_body_exits_does_not_leak_cancelling_count():
-    revoked = asyncio.Event()
-    loop = asyncio.get_running_loop()
-
-    def fail_renew(*_args, **_kwargs):
-        loop.call_soon_threadsafe(revoked.set)
-        return False
-
-    jm = SimpleNamespace(renew_live_lease=fail_renew)
+    # Exercise the finally path when the body consumed the heartbeat's
+    # cancellation. A callback posted by the renewal thread races its return.
+    jm = SimpleNamespace(renew_live_lease=lambda *args, **kwargs: False)
     attempt = SourceAttempt(jm, 5, "uuid-5", "lease-5", "w-1", 10)
     task = asyncio.current_task()
     assert task is not None
-
+    assert task.cancelling() == 0
     async with attempt.renewable(seconds=60, interval=0.001):
-        # Wait until renew_live_lease finishes; exit synchronously on the next tick.
-        await asyncio.wait_for(revoked.wait(), timeout=2.0)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=2.0)
+        assert attempt.lost.is_set()
+        assert task.cancelling() == 1
+    assert task.cancelling() == 0
 
+
+@pytest.mark.asyncio
+async def test_renewal_returning_after_body_exit_does_not_cancel_caller(monkeypatch):
+    from tldw_Server_API.app.core.Ingestion_Sources import attempt as attempt_module
+
+    cleanup = attempt_module.await_cancellation_safe_cleanup
+    heartbeats = []
+
+    async def observe_cleanup(heartbeat):
+        heartbeats.append(heartbeat)
+        return await cleanup(heartbeat)
+
+    monkeypatch.setattr(attempt_module, "await_cancellation_safe_cleanup", observe_cleanup)
+    started = asyncio.Event()
+    finished = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def fail_renew(*_args, **_kwargs):
+        loop.call_soon_threadsafe(started.set)
+        if release.wait(timeout=5.0):
+            loop.call_soon_threadsafe(finished.set)
+        return False
+
+    jm = SimpleNamespace(renew_live_lease=fail_renew)
+    attempt = SourceAttempt(jm, 6, "uuid-6", "lease-6", "w-1", 10)
+    task = asyncio.current_task()
+    assert task is not None
+    try:
+        async with attempt.renewable(seconds=60, interval=0.001):
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+        [heartbeat] = heartbeats
+        assert heartbeat.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(finished.wait(), timeout=2.0)
+    assert not attempt.lost.is_set()
     assert task.cancelling() == 0
 
 

@@ -424,14 +424,22 @@ async def test_current_product_schema_reopens_with_additive_receipts(runtime, si
     await process(jm, acquire(jm), source)
     db_path = DatabasePaths.get_chacha_db_path(1) if sink == "notes" else DatabasePaths.get_media_db_path(1)
     version_query = "SELECT * FROM db_schema_version" if sink == "notes" else "SELECT * FROM schema_version"
+    def product_version(conn):
+        rows = conn.execute(version_query).fetchall()
+        if sink == "notes":
+            # The repair marker follows SQLite DDL, unlike product migrations.
+            cookie = conn.execute("PRAGMA main.schema_version").fetchone()[0]
+            rows.remove(("chacha_sqlite_repairs_v1", cookie))
+        return rows
+
     with sqlite3.connect(db_path) as conn:
-        version = conn.execute(version_query).fetchall()
+        version = product_version(conn)
         conn.execute("DROP TABLE ingestion_sink_receipts")
     reset_schema_verification_cache()  # Model a new worker after deploying over a current database.
     product = worker._create_sink_db(sink_type=sink, user_id=1)
     assert IngestionSinkReceipts(product, sink, source).identities() == []
     with sqlite3.connect(db_path) as conn:
-        assert conn.execute(version_query).fetchall() == version
+        assert product_version(conn) == version
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     async with catalog.transaction() as db:
         (item,) = await list_source_items(db, source_id=source)
