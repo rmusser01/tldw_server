@@ -234,7 +234,7 @@ async def test_abtest_vector_metrics_use_media_ids(tmp_path, monkeypatch, stored
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("requested", "stored", "reuse"), [(None, None, True), (2, 2, True), (2, 3, False)])
+@pytest.mark.parametrize(("requested", "stored", "reuse"), [(None, 2, True), (None, None, False), (2, 2, True), (2, 3, False)])
 async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requested, stored, reuse):
     config = EmbeddingsABTestConfig(
         arms=[ABTestArm(provider="openai", model="text-embedding-3-small", dimensions=requested)],
@@ -247,7 +247,12 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
     )
     db = EvaluationsDatabase(str(tmp_path / "evals.db"))
     test_id_1 = db.create_abtest(name="reuse-1", config=config.model_dump(), created_by="tester")
-    collection_hash = _compute_collection_hash(config, 0)
+    import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
+
+    monkeypatch.setenv("TESTING", "true")
+    snapshot = service.load_snapshot(config, _StubMediaDB(), "1")
+    revision = service._get_model_revision(config.arms[0].provider, config.arms[0].model)
+    collection_hash = _compute_collection_hash(config, 0, corpus_hash=snapshot.digest, revision=revision)
     db.upsert_abtest_arm(
         test_id=test_id_1,
         arm_index=0,
@@ -255,18 +260,24 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
         model_id=config.arms[0].model,
         dimensions=stored,
         collection_hash=collection_hash,
+        stats_json={"embedding_dim": stored},
+        metadata_json=dict(
+            revision, corpus_hash=snapshot.digest, collection_hash=collection_hash,
+            requested_dimensions=requested, embedding_dim=stored,
+        ),
         collection_name="shared_collection",
         status="ready",
     )
     test_id_2 = db.create_abtest(name="reuse-2", config=config.model_dump(), created_by="tester")
 
     async def _fail_embed(*_args, **_kwargs):
-        raise AssertionError("embed should not be called for reuse")
-
-    import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
+        assert not reuse
+        return [[1.0, 0.0] for _ in _args[2]]
 
     monkeypatch.setattr(service, "_embed_texts", _fail_embed)
     monkeypatch.setattr(service, "_collection_exists", lambda _mgr, name: name == "shared_collection")
+    rebuilt = []
+    monkeypatch.setattr(_DummyChromaReuse, "store_in_chroma", lambda self, **kw: rebuilt.append(kw["embeddings"]))
     monkeypatch.setattr(service, "ChromaDBManager", _DummyChromaReuse)
 
     arm_info = await build_collections_vector_only(
@@ -278,6 +289,7 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
     )
 
     if not reuse:
+        assert rebuilt == [[[1.0, 0.0]]]
         assert arm_info[0]["collection_name"] != "shared_collection"  # nosec B101
         return
     assert arm_info[0]["collection_name"] == "shared_collection"

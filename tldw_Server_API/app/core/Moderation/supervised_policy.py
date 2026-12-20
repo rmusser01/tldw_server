@@ -249,7 +249,10 @@ class SupervisedPolicyEngine:
         with execution_scope() as scope:
             try:
                 request = snapshot_supervised_request(text, rules, phase, ExecutionBounds())
-                return get_execution_runner().execute(request, scope).result
+                result = get_execution_runner().execute(request, scope).result
+                if not isinstance(result, SupervisedBatchResult):
+                    raise ModerationExecutionError("invalid_response")
+                return result
             except ModerationExecutionError as error:
                 try:
                     if is_in_moderation_offload():
@@ -276,6 +279,8 @@ class SupervisedPolicyEngine:
         """Associate validated child indices with the exact submitted parent snapshot."""
         if batch.winner_index is None:
             return SupervisedCheckResult()
+        if batch.match_span is None:
+            raise ModerationExecutionError("invalid_response")
         pol, regex, gp = compiled_policies[batch.winner_index]
         snippet = self._build_snippet(text, batch.match_span, pol)
 

@@ -25,7 +25,10 @@ def local_schedule_stores(fixed_owner: int | str | None) -> ScheduleStoreInvento
     """Keep discovered directories and the fixed owner if scanning is interrupted."""
     inventory = ScheduleStoreInventory(set())
     try:
-        inventory.owners.add(int(fixed_owner))
+        if fixed_owner is None:
+            inventory.complete = False
+        else:
+            inventory.owners.add(int(fixed_owner))
     except (TypeError, ValueError):
         inventory.complete = False
     try:

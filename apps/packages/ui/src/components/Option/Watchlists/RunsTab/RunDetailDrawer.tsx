@@ -829,6 +829,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       width: 85,
       render: (_: boolean, record) => (
         <Switch
+          aria-label={reviewLabel(record)}
           checked={record.reviewed}
           onChange={(checked) => handleToggleReviewed(record, checked)}
           loading={updatingItemIds.includes(record.id)}
@@ -886,6 +887,14 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
   const getItemTitle = (item: ScrapedItem): string =>
     item.title || item.url || t("watchlists:runs.detail.itemsUntitled", "Untitled")
+
+  const reviewLabel = (item: ScrapedItem) => {
+    const title = getItemTitle(item)
+    const ambiguous = !item.title || items.some(other => other.id !== item.id && other.title === item.title)
+    return t("watchlists:runs.detail.toggleReviewedAria", "Toggle reviewed for {{title}}", {
+      title: ambiguous ? `${title} (#${item.id})` : title
+    })
+  }
 
   const renderItemSource = (sourceId: number) => {
     const sourceReference = t(
@@ -954,9 +963,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                   onChange={(checked) => handleToggleReviewed(item, checked)}
                   loading={updatingItemIds.includes(item.id)}
                   size="small"
-                  aria-label={t("watchlists:runs.detail.toggleReviewedAria", "Toggle reviewed for {{title}}", {
-                    title
-                  })}
+                  aria-label={reviewLabel(item)}
                 />
                 <span className="text-xs text-text-muted">
                   {item.reviewed
