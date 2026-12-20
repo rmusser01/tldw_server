@@ -48,6 +48,18 @@ describe("TaskChecklistPreview", () => {
     expect(screen.getByRole("checkbox", { name: /Review MCP tools/ })).toBeChecked()
   })
 
+  it("shows a dirty note's row from its unsaved Markdown, not the saved task", () => {
+    render(
+      <TaskChecklistPreview
+        content={"- [x] Draft PRD"}
+        tasks={[task("task-1", 1, "Draft PRD", "open")]}
+        isDirty
+      />
+    )
+
+    expect(screen.getByRole("checkbox", { name: "Task: Draft PRD" })).toBeChecked()
+  })
+
   it("routes dirty toggles to local markdown callbacks only", () => {
     const onToggleLocal = vi.fn()
     const onToggleTaskStatus = vi.fn()
@@ -108,7 +120,11 @@ describe("TaskChecklistPreview", () => {
       payload: { item, task: projected, lineNumber: 1, checked: false, nextStatus: "done" },
       target: "status"
     })
-    expect(resolveTaskToggle(item, projected, true).target).toBe("local")
+    // Dirty: the unsaved Markdown, not the task's saved status, is the state.
+    expect(resolveTaskToggle(item, projected, true)).toEqual({
+      payload: { item, task: projected, lineNumber: 1, checked: true, nextStatus: "open" },
+      target: "local"
+    })
     expect(resolveTaskToggle(item, undefined, true)).toEqual({
       payload: { item, task: undefined, lineNumber: 1, checked: true, nextStatus: "open" },
       target: "local"

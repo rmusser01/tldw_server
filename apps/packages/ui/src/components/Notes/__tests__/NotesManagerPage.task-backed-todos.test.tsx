@@ -520,4 +520,35 @@ describe("NotesManagerPage task-backed todos", () => {
 
     expect(await findPreviewTaskBox()).toBeDisabled()
   }, 60_000)
+
+  // A dirty note's box follows its unsaved Markdown, not the saved task status.
+  // A failed autosave (409) keeps the draft dirty, whatever the test's timing.
+  it.each([
+    ["open", "- [ ]", "- [x]"],
+    ["done", "- [x]", "- [ ]"]
+  ] as const)(
+    "ticks and unticks a %s task in Preview on a dirty note, line by line",
+    async (taskStatus, start, flipped) => {
+      await enableRealPreview()
+      setupTaskBackedNoteMock({ conflictOnSave: true, taskStatus })
+      await renderPage()
+      const rest = "\n- [x] Ship it\n\nlocal note"
+      fireEvent.change(await screen.findByDisplayValue("- [ ] Draft PRD"), {
+        target: { value: `${start} Draft PRD${rest}` }
+      })
+      fireEvent.click(screen.getByRole("button", { name: "Split" }))
+      const surface = await screen.findByTestId("notes-split-preview-surface")
+      const box = () =>
+        within(surface).findByRole("checkbox", { name: "Task: Draft PRD" }, { timeout: 15_000 })
+
+      fireEvent.click(await box())
+      expect(screen.getByLabelText("Note content")).toHaveValue(`${flipped} Draft PRD${rest}`)
+      fireEvent.click(await box())
+      expect(screen.getByLabelText("Note content")).toHaveValue(`${start} Draft PRD${rest}`)
+      expect(mockBgRequest).not.toHaveBeenCalledWith(
+        expect.objectContaining({ path: "/api/v1/notes/tasks/status" })
+      )
+    },
+    60_000
+  )
 })

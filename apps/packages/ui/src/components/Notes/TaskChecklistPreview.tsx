@@ -52,13 +52,15 @@ export const buildTaskLineMap = (tasks: NoteTask[]): Map<number, NoteTask> => {
  * How a task checkbox toggles, wherever it is drawn: the payload, and whether
  * it goes to the local Markdown toggle or the server status toggle. A clean
  * note's line with no projected task cannot toggle yet (`target` is null).
+ * A dirty note's state is its unsaved Markdown: the task keeps its saved
+ * status (and line) until the note is saved and reconciled.
  */
 export const resolveTaskToggle = (
   item: ParsedChecklistItem,
   task: NoteTask | undefined,
   isDirty: boolean
 ): { payload: TaskChecklistTogglePayload; target: "local" | "status" | null } => {
-  const checked = task ? task.status === "done" : item.checked
+  const checked = task && !isDirty ? task.status === "done" : item.checked
   return {
     payload: {
       item,
