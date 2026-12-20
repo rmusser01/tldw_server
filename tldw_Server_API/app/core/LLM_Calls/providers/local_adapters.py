@@ -1103,19 +1103,25 @@ def _kobold_request(
                 phase="nonstream_response_close",
             )
 
-        if response_data and 'results' in response_data and len(response_data['results']) > 0:
-            # Kobold /generate usually returns a list of results, each with 'text'
-            # If n > 1, there might be multiple. For now, taking the first.
-            generated_text = response_data['results'][0].get('text', '').strip()
-            logging.debug("KoboldAI (Native): Chat request successful.")
-            # To make it somewhat OpenAI-like for the dispatcher, wrap in a choices structure.
-            # This assumes non-streaming. Streaming would need a generator yielding SSE-like events.
-            return {"choices": [{"message": {"role": "assistant", "content": generated_text}, "finish_reason": "stop"}]} # Assuming "stop"
-        else:
+        results = response_data.get("results") if isinstance(response_data, dict) else None
+        if not isinstance(results, list) or not results or not all(
+            isinstance(result, dict) and isinstance(result.get("text"), str) for result in results
+        ):
             raise ChatProviderError(
                 provider="kobold",
                 message="KoboldAI returned an invalid response.",
             )
+        choices = []
+        indexed = len(results) > 1 or (isinstance(current_num_responses, int) and current_num_responses > 1)
+        for index, result in enumerate(results):
+            choice: dict[str, Any] = {
+                "message": {"role": "assistant", "content": result["text"].strip()},
+                "finish_reason": "stop",
+            }
+            if indexed:
+                choice["index"] = index
+            choices.append(choice)
+        return {"choices": choices}
 
     except _LOCAL_ADAPTERS_NONCRITICAL_EXCEPTIONS as e_http:
         _raise_sanitized_local_provider_error(
@@ -2275,6 +2281,24 @@ class KoboldAdapter(_LocalAdapterBase):
     supports_streaming = False
     supports_tools = False
     _handler = staticmethod(_kobold_request)
+
+    def _wrap_non_streaming(self, response: dict[str, Any]) -> Iterable[str]:
+        """Convert a completed native generation into indexed SSE choices."""
+        choices = response["choices"]
+        if "index" not in choices[0]:
+            yield from super()._wrap_non_streaming(response)
+            return
+        yield sse_data({
+            "choices": [
+                {
+                    "index": choice["index"],
+                    "delta": {"content": choice["message"]["content"]},
+                    "finish_reason": choice["finish_reason"],
+                }
+                for choice in choices
+            ]
+        })
+        yield sse_done()
 
     def _to_handler_args(self, request: dict[str, Any], *, streaming: bool | None) -> dict[str, Any]:
         stream_flag = request.get("stream")

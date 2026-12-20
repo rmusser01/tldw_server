@@ -1,6 +1,6 @@
 # TASK-13950.22 PR F: four class constants the PostgreSQL helpers read that t05 did not select (A.3: "another constant -> schema_sql").
 # Run `split.py constants` on this file first (it appends to chacha/schema_sql.py), then `split.py functions` on t07_postgres_schema.py.
-# Post-constants hand fix: the constants run leaves a second schema_sql import block in the class body; `ruff --select I` merges it and keeps both F401 noqa comments, so delete the duplicate comment.
+# Post-constants hand fix: the constants run leaves a second schema_sql import block in the class body; `ruff --select I` merges it and keeps both F401 suppression comments, so delete the duplicate comment.
 # The hand edits before apply: ChaChaContext.normalize_postgres_catalog_expression (a pure static helper, A.3) and the class forwarder `_normalize_postgres_catalog_expression` (structural in t07_postgres_schema.py).
 MANIFEST = {
     "task": "T7",
