@@ -153,14 +153,24 @@ export function RpgTurnComposer({
   const transcript = useRef<HTMLDivElement>(null)
   const visible = useMemo(() => {
     // Keep live receipts (including unsaved replies) through background refreshes.
-    const liveIds = new Set(turns.flatMap((turn) => turn.messageIds ?? []))
+    // Anchor each local receipt at its first matching server message. Older
+    // local rolls and unconfirmed turns keep their position with that receipt.
+    const liveIds = new Map<string, number>()
+    turns.forEach((turn, index) => {
+      turn.messageIds?.forEach((id) => liveIds.set(id, index))
+    })
     const saved: Turn[] = []
+    let next = 0
     for (const message of history ?? []) {
-      if (liveIds.has(message.id)) continue
+      const index = liveIds.get(message.id)
+      if (index !== undefined) {
+        while (next <= index) saved.push(turns[next++])
+        continue
+      }
       const row = savedMessage(message)
       if (row) saved.push({ ...row, messageIds: [message.id], saved: true })
     }
-    return [...saved, ...turns]
+    return [...saved, ...turns.slice(next)]
   }, [history, turns])
 
   useEffect(() => {

@@ -2,7 +2,6 @@ import {
   rpg,
   type RpgCampaign,
   type RpgSessionSummary,
-  type RpgSession,
   type RpgEvent
 } from "@/services/tldw/rpg"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -152,12 +151,12 @@ export function launchAdventure(input: Setup, signal?: AbortSignal) {
   const campaignKey = newUuid(),
     sessionKey = newUuid(),
     seedKey = newUuid(),
-    chatId = newUuid(),
-    linkKey = newUuid()
+    chatId = newUuid()
   let campaign: RpgCampaign | undefined
   let session: RpgSessionSummary | undefined
   let seeded = false
-  let linkBase: RpgSession | undefined
+  let chatReady = false
+  let pendingLink: { version: number; manual: boolean; key: string } | undefined
   function check() {
     signal?.throwIfAborted()
     if (getAuthConnectionRevision() !== revision)
@@ -182,24 +181,38 @@ export function launchAdventure(input: Setup, signal?: AbortSignal) {
       seeded = true
     }
     check()
-    if (!input.gm || manual) return { campaign, manual: true }
-    const chat = await tldwClient.createChat(
-      { id: chatId, title: input.title, source: "rpg", ...input.gm },
-      { scope: { type: "global" }, signal }
-    )
-    check()
-    if (chat.id !== chatId || chat.resume_eligible !== true)
-      throw new Error("GM unavailable")
-    linkBase ??= await rpg.session(
+    if (!input.gm) return { campaign, manual: true }
+    if (!manual && !chatReady) {
+      const chat = await tldwClient.createChat(
+        { id: chatId, title: input.title, source: "rpg", ...input.gm },
+        { scope: { type: "global" }, signal }
+      )
+      check()
+      if (chat.id !== chatId || chat.resume_eligible !== true)
+        throw new Error("GM unavailable")
+      chatReady = true
+    }
+    // A failed PATCH may already have committed. Reconcile before retrying or
+    // switching to manual play, and never replace a different conversation.
+    const current = await rpg.session(
       session.id,
       signal ?? new AbortController().signal
     )
     check()
-    if (linkBase.linked_chat_id && linkBase.linked_chat_id !== chatId)
+    if (current.linked_chat_id != null && current.linked_chat_id !== chatId)
       throw new Error("Link changed")
-    if (!linkBase.linked_chat_id)
-      await rpg.updateSession(linkKey, linkBase, { linked_chat_id: chatId })
-    check()
-    return { campaign, manual: false }
+    const desired = manual ? null : chatId
+    if (current.linked_chat_id !== desired) {
+      if (
+        pendingLink?.version !== current.version ||
+        pendingLink.manual !== manual
+      )
+        pendingLink = { version: current.version, manual, key: newUuid() }
+      await rpg.updateSession(pendingLink.key, current, {
+        linked_chat_id: desired
+      })
+      check()
+    }
+    return { campaign, manual }
   }
 }

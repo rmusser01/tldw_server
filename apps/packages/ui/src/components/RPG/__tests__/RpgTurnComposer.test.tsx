@@ -220,6 +220,50 @@ describe("linked RPG actions", () => {
     expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
   })
 
+  it("shows a newer saved reply after a local receipt with the newest choices", async () => {
+    const first = { ...final, events: [], choices: ["Wait here"] }
+    replies.push(JSON.stringify(first))
+    api.listChatMessages
+      .mockResolvedValueOnce([])
+      .mockImplementation(async () => {
+        const input = api.appendRoleplayResumeInput.mock.calls[0][1]
+        const reply =
+          api.completeCharacterChatTurn.mock.calls[0][1].tldw_roleplay_resume_v1
+        return [
+          { role: "user", id: input.message_id, content: input.content },
+          {
+            role: "assistant",
+            id: reply.assistant_message_id,
+            content: JSON.stringify(first)
+          },
+          {
+            role: "assistant",
+            id: "new",
+            content: JSON.stringify({
+              ...first,
+              narration: "The ferry arrives.",
+              choices: ["Board the ferry"]
+            })
+          }
+        ]
+      })
+    const { container } = render(soloChat())
+    await waitFor(() => expect(api.listChatMessages).toHaveBeenCalledOnce())
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Wade across" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await screen.findByText("The ferry arrives.")
+    expect(container.textContent).toMatch(
+      /You reach the shore.*The ferry arrives/
+    )
+    expect(screen.getAllByText(final.narration)).toHaveLength(1)
+    expect(
+      screen.getByRole("button", { name: "Board the ferry" })
+    ).toBeVisible()
+    expect(screen.queryByText("Wait here")).toBeNull()
+  })
+
   it("reconciles a live turn by message ID and restores it on a fresh mount", async () => {
     replies.push(JSON.stringify(final))
     api.listChatMessages

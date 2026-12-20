@@ -81,6 +81,43 @@ describe("Quick Play", () => {
       { linked_chat_id: vi.mocked(tldwClient.createChat).mock.calls[0][0].id }
     )
   })
+  it.each([true, false])(
+    "reconciles an already saved GM link when retrying with manual=%s",
+    async (manual) => {
+      const start = launchAdventure(input)
+      vi.mocked(rpg.updateSession).mockRejectedValueOnce(
+        new Error("lost receipt")
+      )
+      await expect(start()).rejects.toThrow("lost receipt")
+      const linked = {
+        ...session,
+        version: 3,
+        linked_chat_id: vi.mocked(tldwClient.createChat).mock.calls[0][0].id
+      }
+      vi.mocked(rpg.session).mockResolvedValue(linked)
+      await expect(start(manual)).resolves.toMatchObject({ manual })
+      if (manual)
+        expect(rpg.updateSession).toHaveBeenLastCalledWith(
+          expect.any(String),
+          linked,
+          { linked_chat_id: null }
+        )
+      else expect(rpg.updateSession).toHaveBeenCalledTimes(1)
+      expect(tldwClient.createChat).toHaveBeenCalledTimes(1)
+    }
+  )
+  it("leaves a concurrently changed link alone during recovery", async () => {
+    const start = launchAdventure(input)
+    vi.mocked(rpg.updateSession).mockRejectedValueOnce(new Error("conflict"))
+    await expect(start()).rejects.toThrow("conflict")
+    vi.mocked(rpg.session).mockResolvedValue({
+      ...session,
+      linked_chat_id: "other"
+    })
+    await expect(start(true)).rejects.toThrow("Link changed")
+    await expect(start()).rejects.toThrow("Link changed")
+    expect(rpg.updateSession).toHaveBeenCalledTimes(1)
+  })
   it("never continues setup as a different account", async () => {
     const start = launchAdventure(input)
     vi.mocked(getAuthConnectionRevision).mockReturnValue(2)
