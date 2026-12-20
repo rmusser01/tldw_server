@@ -103,7 +103,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
       setReady(false)
       setOutput(null)
       setDefinitions([])
-      showError("The authenticated workflow owner changed. Reopen the editor to reconnect.")
+      setConnectionError("The authenticated workflow owner changed. Reopen the editor to reconnect.")
     }
     void loadServicePromptSnapshot([], { signal: controller.signal }).then((resolved) => {
       if (!mounted.current || controller.signal.aborted || resolved.scopeSignal.aborted || resolved.scopeInvalidatedSignal.aborted) { resolved.release(); return }
@@ -197,11 +197,13 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
         if (!currentRun(binding)) return
         if (run.workflow_id !== binding.workflowId || run.definition_version !== binding.version) throw new Error("Workflow status belongs to a different saved version.")
         const watch = retryWatch.current
-        if (watch?.runId === binding.id && run.status === "failed" && (run.ended_at ?? null) === watch.endedAt && Date.now() < watch.until) {
+        const sameFailure = watch?.runId === binding.id && run.status === "failed" && (run.ended_at ?? null) === watch.endedAt
+        if (sameFailure && Date.now() < watch.until) {
           pollTimer.current = setTimeout(() => void refresh(binding), 1500)
           return
         }
         retryWatch.current = null
+        if (sameFailure) showError("The retry didn't start, so the run is still failed. Check the failure below before trying again.")
         let definition: SavedWorkflowDefinition | null = null
         let definitionFailed = false
         if (run.status === "waiting_human" || run.status === "waiting_approval") {

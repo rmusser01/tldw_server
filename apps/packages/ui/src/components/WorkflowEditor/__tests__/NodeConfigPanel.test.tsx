@@ -99,6 +99,15 @@ describe("NodeConfigPanel selectors", () => {
     expect(screen.getByPlaceholderText("Leave empty to assign the person who starts the run.")).toBeInTheDocument()
   })
 
+  it("Human Approval without a server schema shows one instructions field", () => {
+    setupStore("wait_for_human", {})
+    vi.mocked(useWorkflowDynamicOptions).mockReturnValue({ optionsByKey: {}, loadingByKey: {} })
+
+    render(<NodeConfigPanel />)
+    expect(screen.getByText("Instructions for the reviewer")).toBeInTheDocument()
+    expect(screen.queryByText("Approval Prompt")).not.toBeInTheDocument()
+  })
+
   it("shows loading state for dynamic select options", async () => {
     const schema: WorkflowStepSchema = {
       type: "object",

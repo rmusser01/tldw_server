@@ -654,12 +654,49 @@ describe("workflow editor server integration", () => {
       fireEvent.click(retry)
       expect((await screen.findAllByText("Retry the failed step?")).length).toBeGreaterThan(0)
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
-      await act(async () => { await Promise.resolve() })
+      await waitFor(() => expect(screen.getByRole("dialog")).toHaveClass("ant-zoom-leave"))
       expect(posts()).toHaveLength(0)
       fireEvent.click(retry)
       await screen.findAllByText("Retry the failed step?")
       fireEvent.click(screen.getAllByRole("button", { name: "Retry" }).at(-1) as HTMLElement)
       await waitFor(() => expect(posts()).toHaveLength(1))
+    })
+
+    it("a retry the server never starts says so after the watch", async () => {
+      seedFailed()
+      let retried = false
+      let skipped = 0
+      const realNow = Date.now.bind(Date)
+      const now = vi.spyOn(Date, "now")
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ path, method }) => {
+        if (method === "POST") { retried = true; return { ok: true, result: "applied" } }
+        if (retried && path.endsWith("/actual-failed")) { skipped += 1; if (skipped > 1) now.mockImplementation(() => realNow() + 16_000); return failedRun }
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      fireEvent.click(retry)
+      expect(await screen.findByText("The retry didn't start, so the run is still failed. Check the failure below before trying again.", undefined, { timeout: 5000 })).toBeInTheDocument()
+      expect(await screen.findByRole("button", { name: "Retry failed step" })).toBeInTheDocument()
+      now.mockRestore()
+    }, 15_000)
+
+    it("a not_found refusal does not re-read the run", async () => {
+      seedFailed()
+      let posted = false
+      let readsAfterPost = 0
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ path, method }) => {
+        if (method === "POST") { posted = true; return { ok: true, result: "not_found" } }
+        if (posted && method === "GET" && path.endsWith("/actual-failed")) readsAfterPost += 1
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      fireEvent.click(retry)
+      expect(await screen.findByText("Retry refused: the run no longer exists.")).toBeInTheDocument()
+      expect(readsAfterPost).toBe(0)
     })
 
     it("focus moves to the panel heading when a confirmed Retry settles while the dialog still holds focus", async () => {
@@ -747,6 +784,13 @@ describe("workflow editor server integration", () => {
     expect(useWorkflowEditorStore.getState().ownerScopeKey).toBeNull()
     expect(useWorkflowEditorStore.getState().nodes.some((node) => node.id === "clean")).toBe(false)
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByText("Not connected to the tldw server")).toBeInTheDocument()
+    expect(alert).toHaveTextContent(/The authenticated workflow owner changed\. Reopen the editor to reconnect\./)
+    expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("aria-describedby", "workflow-connection-notice")
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "Save" }).parentElement as HTMLElement)
+    expect(await screen.findByText("Connect to the tldw server to save")).toBeInTheDocument()
+    expect(screen.queryByText(/Connecting/)).not.toBeInTheDocument()
   })
 
   describe("saving and reopening the current graph", () => {

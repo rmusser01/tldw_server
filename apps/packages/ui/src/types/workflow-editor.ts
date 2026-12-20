@@ -317,7 +317,6 @@ export interface MapStepData extends BaseStepData {
 export interface WaitForHumanStepData extends BaseStepData {
   stepType: "wait_for_human"
   config: {
-    promptMessage?: string
     allowEdit?: boolean
     editableFields?: string[]
     timeoutSeconds?: number

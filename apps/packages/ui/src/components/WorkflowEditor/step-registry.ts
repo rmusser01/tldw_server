@@ -331,13 +331,6 @@ export const BASE_STEP_REGISTRY: StepRegistry = {
         description: "Leave empty to assign the person who starts the run."
       },
       {
-        key: "promptMessage",
-        type: "textarea",
-        label: "Approval Prompt",
-        description: "Message shown to the reviewer",
-        required: true
-      },
-      {
         key: "allowEdit",
         type: "checkbox",
         label: "Allow Editing",
