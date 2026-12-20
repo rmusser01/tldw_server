@@ -68,7 +68,7 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-_CONNECTOR_STATE_ERRORS = _CONNECTOR_NONCRITICAL_EXCEPTIONS + (
+_CONNECTOR_STATE_ERRORS: tuple[type[BaseException], ...] = _CONNECTOR_NONCRITICAL_EXCEPTIONS + (
     DatabaseError, MediaDatabaseError, BackendDatabaseError, sqlite3.Error, *_PG_ERRORS,
 )
 _GMAIL_OPERATION_ERRORS = _CONNECTOR_STATE_ERRORS
@@ -142,7 +142,7 @@ def _record_gmail_item_error(
     gmail_sync_errors: set[str],
     source_id: int,
     stage: str,
-    exc: Exception | None = None,
+    exc: BaseException | None = None,
 ) -> int:
     gmail_sync_errors.add(stage)
     logger.warning(
@@ -186,12 +186,13 @@ async def _settle_gmail_source(
 
     def write_checkpoint() -> dict[str, Any] | None:
         if outcome == "success" and ctx.gmail_sync_state_supported:
-            return ctx.mdb.mark_email_sync_run_succeeded(
+            checkpoint: dict[str, Any] | None = ctx.mdb.mark_email_sync_run_succeeded(
                 provider="gmail",
                 source_key=str(ctx.source_id),
                 tenant_id=str(ctx.user_id),
                 cursor=_merge_gmail_history_cursor(ctx.previous_cursor, ctx.cursor_candidate),
             )
+            return checkpoint
         return None
 
     stage = "checkpoint_finalize_failed"
@@ -582,7 +583,7 @@ def _compute_exponential_backoff_seconds(
     return min(int(max_backoff_seconds), max(int(base_seconds), int(delay)))
 
 
-def _extract_error_status_code(err: Exception) -> int | None:
+def _extract_error_status_code(err: BaseException) -> int | None:
     try:
         response = getattr(err, "response", None)
         if response is not None:
@@ -599,7 +600,7 @@ def _extract_error_status_code(err: Exception) -> int | None:
     return None
 
 
-def _is_gmail_history_cursor_invalid(err: Exception) -> bool:
+def _is_gmail_history_cursor_invalid(err: BaseException) -> bool:
     status_code = _extract_error_status_code(err)
     text = str(err or "").strip().lower()
     if "starthistoryid" in text and ("too old" in text or "invalid" in text):
@@ -842,10 +843,10 @@ async def _convert_document_bytes_to_text(raw: bytes, name: str, effective_mime:
         not isinstance(result, dict)
         or result.get("status") not in ("Success", "Warning")
         or result.get("error")
-        or not isinstance(result.get("content"), str)
+        or not isinstance(content := result.get("content"), str)
     ):
         raise _ConnectorPDFConversionError("PDF text extraction failed")
-    return result["content"].strip()
+    return content.strip()
 
 
 @dataclass(slots=True)
@@ -1109,7 +1110,7 @@ async def _process_file_sync_changes(
                     if skip_reason:
                         if binding:
                             terminal_policy = True
-                            raise ValueError(f"File sync change blocked by policy: {skip_reason}")  # noqa: TRY003
+                            raise ValueError(f"File sync change blocked by policy: {skip_reason}")
                         logger.info(
                             "Skipping file sync change for provider={} source_id={} remote_id={} reason={}",
                             provider,
@@ -1449,16 +1450,17 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
-            jid = int(job["id"]) if job.get("id") is not None else None
+            jid = int(job["id"])
             lease_id = str(job.get("lease_id")) if job.get("lease_id") else None
             pool = None
             source_id = None
+            user_id = None
             previous_source = None
             try:
                 # Process import job
                 payload: dict[str, Any] = job.get("payload") or {}
-                source_id = int(payload.get("source_id")) if payload.get("source_id") is not None else None
-                user_id = int(payload.get("user_id")) if payload.get("user_id") is not None else None
+                source_id = int(payload["source_id"]) if payload.get("source_id") is not None else None
+                user_id = int(payload["user_id"]) if payload.get("user_id") is not None else None
                 if not source_id or not user_id:
                     raise ValueError("invalid job payload")
                 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -1515,9 +1517,11 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             except _GmailLeaseLost:
                 continue
             except _GmailSyncFailure as failure:
+                if pool is None or source_id is None or user_id is None:
+                    raise
                 try:
                     failed_acked = bool(
-                        jm.owns_live_lease(jid, lease_id)
+                        lease_id is not None and jm.owns_live_lease(jid, lease_id)
                         and jm.fail_job(
                             jid,
                             error=str(failure),
@@ -1560,6 +1564,8 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             except _FileSyncLeaseLost:
                 continue
             except _FileSyncIncomplete as partial:
+                if pool is None or source_id is None:
+                    raise
                 try:
                     if jm.update_job_progress(jid, lease_id=lease_id, progress_message=json.dumps(partial.counts)) is False:
                         continue
@@ -2132,7 +2138,7 @@ async def _import_connector_source(
             ),
         )
         if not renewed or not renewed.subscription_id:
-            raise ValueError(f"Webhook renewal failed for provider={provider} source_id={source_id}")  # noqa: TRY003
+            raise ValueError(f"Webhook renewal failed for provider={provider} source_id={source_id}")
 
         async with pool.transaction() as db:
             await upsert_source_sync_state(
@@ -2164,7 +2170,7 @@ async def _import_connector_source(
 
     try:
         if await _process_subscription_renewal():
-            return
+            return None
         file_sync_counts, file_sync_state = await _process_file_sync_changes(
             pool=pool,
             mdb=mdb,
@@ -2258,7 +2264,7 @@ async def _import_connector_source(
                     lease_id=lease_id,
                     completion_token=lease_id,
                 )
-                return
+                return None
             bootstrap_file_sync_scan = provider in FILE_SYNC_PROVIDERS
             if bootstrap_file_sync_scan:
                 async with pool.transaction() as db:
@@ -2750,7 +2756,7 @@ async def _import_connector_source(
                 jid, result=counts, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
             ) is False:
                 raise _FileSyncLeaseLost
-            return
+            return None
     except (asyncio.CancelledError, _FileSyncLeaseLost, _FileSyncIncomplete, _GmailSyncFailure, _GmailLeaseLost):
         raise
     except Exception as e:

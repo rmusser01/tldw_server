@@ -2325,8 +2325,13 @@ class SyncV2Store:
     ) -> SyncBlobUploadSession:
         return self.db.cancel_blob_upload_session(upload_id, dataset_id=dataset_id)
 
-    def record_blob_chunk(self, chunk: SyncBlobChunkCreate) -> SyncBlobChunk:
-        return self.db.record_blob_chunk(chunk)
+    def record_blob_chunk(
+        self,
+        chunk: SyncBlobChunkCreate,
+        *,
+        publish: Callable[[bool], None] | None = None,
+    ) -> SyncBlobChunk:
+        return self.db.record_blob_chunk(chunk, publish=publish)
 
     def get_blob_chunk(
         self,
@@ -2369,7 +2374,8 @@ class SyncV2Store:
         )
 
     def product_blob_binding(self, **binding) -> SyncBlobObject | None:
-        return self.db.product_blob_binding(**binding, connection=self._connection)
+        blob: SyncBlobObject | None = self.db.product_blob_binding(**binding, connection=self._connection)
+        return blob
 
     def get_blob_object(
         self,

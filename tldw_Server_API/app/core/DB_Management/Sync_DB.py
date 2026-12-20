@@ -15,18 +15,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.Sync_Contracts.errors import (
-    SyncConflictNotFoundError,
-    SyncDatasetNotFoundError,
-    SyncHeadConflictError,
-    SyncIdempotencyConflictError,
-    SyncInvalidDomainError,
-    SyncMaterializationBusyError,
-    SyncMaterializationPredecessorError,
-    SyncNoteAlreadyExistsError,
-    SyncStoreConfigurationError,
-    SyncStoreError,
-)
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS
 from tldw_Server_API.app.core.Sync_Contracts.models import (
     DEFAULT_M1_ENCRYPTION_POLICY,
@@ -96,7 +84,9 @@ from tldw_Server_API.app.core.Sync_Contracts.models import (
     resolve_personal_context_ingress_result_revision,
 )
 from tldw_Server_API.app.core.Sync_Contracts.mutation_group_validation import (
+    RESEARCH_MEMBERSHIP_CHANGED,
     SYNC_MUTATION_GROUP_MAX_SIZE,
+    unpublished_research_step,
 )
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_readiness import (
     NOTES_MOODBOARD_STUDIO_READINESS_REASON_CODES_BY_KEY,
@@ -117,6 +107,18 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_task_readiness import (
     parse_notes_task_readiness_record,
 )
 from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
+from tldw_Server_API.app.core.Utils.sync_wire.errors import (
+    SyncConflictNotFoundError,
+    SyncDatasetNotFoundError,
+    SyncHeadConflictError,
+    SyncIdempotencyConflictError,
+    SyncInvalidDomainError,
+    SyncMaterializationBusyError,
+    SyncMaterializationPredecessorError,
+    SyncNoteAlreadyExistsError,
+    SyncStoreConfigurationError,
+    SyncStoreError,
+)
 
 from .backends.base import (
     BackendType,
@@ -2560,7 +2562,7 @@ class SyncDatabase:
             from .notes_deletion_home import ensure_notes_deletion_schema
 
             ensure_notes_deletion_schema(self, conn)
-            from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import ensure_schema as ensure_notes_purge_schema
+            from .notes_purge_registration import ensure_schema as ensure_notes_purge_schema
 
             ensure_notes_purge_schema(self, conn)
             self._ensure_background_sync_tables(connection=conn)
@@ -3964,7 +3966,7 @@ class SyncDatabase:
                     connection=conn,
                 )
             if capabilities_resolver is not None and "features" in device.capabilities:
-                from tldw_Server_API.app.core.Sync.v2.notes_purge_receipts import record_registration
+                from .notes_purge_registration import record_registration
 
                 record_registration(self, device, fresh=not existing, connection=conn)
             row = _first(
@@ -9791,11 +9793,6 @@ class SyncDatabase:
 
     def retire_unprojected_research_group(self, group: Sequence[SyncEnvelope], *, connection: Any) -> list[SyncEnvelope]:
         """Restore prior heads for a native placement which failed in its first product transaction."""
-        from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
-            RESEARCH_MEMBERSHIP_CHANGED,
-            unpublished_research_step,
-        )
-
         root = group[0]
         if (
             root.domain != "notes.note" or root.apply_status != "conflict"
@@ -10667,6 +10664,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if updated is None:
+            raise SyncStoreError("Updated Sync envelope unavailable")
         return _envelope_from_row(updated)
 
     def reconcile_bootstrap_envelope_superseded(
@@ -10770,6 +10769,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if updated is None:
+            raise SyncStoreError("Updated Sync envelope unavailable")
         return _envelope_from_row(updated)
 
     def list_failed_applies(
@@ -10959,6 +10960,8 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
+        if row is None:
+            raise SyncStoreError("Sync cursor unavailable")
         return _cursor_from_row(row)
 
     def get_device_cursor(
@@ -11021,7 +11024,7 @@ class SyncDatabase:
                 "SELECT 1 FROM sync_notes_deletion_barriers WHERE dataset_id=? AND note_id=? LIMIT 1",
                 (conflict.dataset_id, conflict.entity_id), connection=conn,
             ).rows:
-                from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError
+                from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncNotePurgedError
 
                 raise SyncNotePurgedError()
             existing = _first(
@@ -12015,7 +12018,7 @@ class SyncDatabase:
             availability_at_acceptance=(
                 "available" if blob_available else "metadata_only"
             ),
-            resolved_blob_id=(None if not blob_available else str(blob_row["blob_id"])),
+            resolved_blob_id=(None if not blob_available or blob_row is None else str(blob_row["blob_id"])),
         )
         return self._create_attachment_revision_binding(
             binding,
@@ -12979,16 +12982,25 @@ class SyncDatabase:
         return self._blob_upload_session_with_chunks(row)
 
     def get_blob_upload_admission(
-        self, upload_id: str, *, dataset_id: str, connection: Any | None = None
+        self,
+        upload_id: str,
+        *,
+        dataset_id: str,
+        connection: Any | None = None,
+        for_update: bool = False,
     ) -> SyncBlobUploadAdmission:
-        """Fetch only the fields needed for a single chunk, scoped to its dataset."""
+        """Fetch the scoped layout and lock this session when publishing a receipt."""
+        query = """
+            SELECT owner_user_id, device_id, status, expires_at, size_bytes, chunk_size, chunk_count
+              FROM sync_blob_upload_sessions
+             WHERE upload_id = ? AND dataset_id = ?
+        """
+        # SQLite already holds an immediate transaction during publication.
+        if for_update and self.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         row = _first(
             self.execute(
-                """
-                SELECT owner_user_id, device_id, status, expires_at, size_bytes, chunk_size, chunk_count
-                  FROM sync_blob_upload_sessions
-                 WHERE upload_id = ? AND dataset_id = ?
-                """,
+                query,
                 (upload_id, dataset_id),
                 connection=connection,
             )
@@ -13172,16 +13184,21 @@ class SyncDatabase:
             return None
         return _blob_chunk_from_row(row)
 
-    def record_blob_chunk(self, chunk: SyncBlobChunkCreate) -> SyncBlobChunk:
-        """Record one uploaded blob chunk idempotently."""
-
-        now = utcnow_iso()
+    def record_blob_chunk(
+        self,
+        chunk: SyncBlobChunkCreate,
+        *,
+        publish: Callable[[bool], None] | None = None,
+    ) -> SyncBlobChunk:
+        """Publish under the session lock, telling the publisher whether the receipt is new."""
         with self.backend.transaction() as conn:
             session = self.get_blob_upload_admission(
                 chunk.upload_id,
                 dataset_id=chunk.dataset_id,
                 connection=conn,
+                for_update=True,
             )
+            now = utcnow_iso()
             if session.status not in {"created", "uploading"}:
                 raise SyncStoreError("Sync blob upload session is not accepting chunks")
             if blob_upload_session_is_expired(session.expires_at, now=now):
@@ -13207,6 +13224,8 @@ class SyncDatabase:
                     raise SyncIdempotencyConflictError(
                         "Sync blob chunk was reused with different content"
                     )
+                if publish is not None:
+                    publish(False)
                 return _blob_chunk_from_row(existing)
             self.execute(
                 """
@@ -13250,6 +13269,8 @@ class SyncDatabase:
             )
             if row is None:
                 raise SyncStoreError("Sync blob chunk insert did not produce a retrievable record")
+            if publish is not None:
+                publish(True)
             return _blob_chunk_from_row(row)
 
     def require_blob_upload_completion_allowed(

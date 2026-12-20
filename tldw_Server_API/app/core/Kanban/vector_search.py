@@ -429,10 +429,16 @@ class KanbanVectorSearch:
             collection_name=self._collection_name,
             include_fields=["metadatas", "distances"],
         )
-        return {
-            metadata["card_id"]: 1 / (1 + max(0.0, distance))
-            for metadata, distance in zip(result["metadatas"][0], result["distances"][0], strict=True)
-        }
+        metadatas, distances = result["metadatas"], result["distances"]
+        if metadatas is None or distances is None:
+            raise ValueError("Kanban search requires card metadata and distances")
+        scores: dict[int, float] = {}
+        for metadata, distance in zip(metadatas[0], distances[0], strict=True):
+            card_id = metadata["card_id"]
+            if not isinstance(card_id, int):
+                raise ValueError("Kanban card ID must be an integer")
+            scores[card_id] = 1 / (1 + max(0.0, distance))
+        return scores
 
     def count_indexed_cards(self, card_ids: list[int], board_id: int | None, priority: str | None) -> int:
         """Count indexed candidates without calculating distances after the ranking bound is met."""

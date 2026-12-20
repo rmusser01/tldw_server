@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
@@ -43,6 +44,34 @@ class _MissingBlobDirectoryError(SyncBlobStoreError):
     """Raised when a no-create directory chain is absent."""
 
 
+@dataclass(frozen=True)
+class StagedUploadChunk:
+    """A private, hash-verified candidate for one upload slot."""
+
+    storage_key: str
+    temporary: Path
+    target: Path
+    expected_hash: str
+
+    def publish(self, new_record: bool) -> None:
+        """Replace uncommitted bytes only while holding a newly inserted receipt."""
+        try:
+            if new_record:
+                # A process interruption or failed COMMIT can leave an unclaimed part.
+                # The session lock and unique receipt establish exclusive ownership.
+                self.temporary.replace(self.target)
+            else:
+                # Replays may repair a missing file but never replace an accepted one.
+                os.link(self.temporary, self.target)
+        except FileExistsError:
+            if _sha256_file(self.target) != self.expected_hash:
+                raise SyncBlobStoreError(
+                    "Sync blob chunk storage key already contains different content"
+                ) from None
+        except OSError as exc:
+            raise SyncBlobStoreError("Sync blob chunk write failed") from exc
+
+
 class LocalSyncBlobStore:
     """Path-contained local blob store rooted under a user's sync blob directory."""
 
@@ -60,29 +89,42 @@ class LocalSyncBlobStore:
     ) -> str:
         """Write one verified upload chunk and return its relative storage key."""
 
-        actual_hash = _sha256(payload)
-        if actual_hash != expected_hash:
+        with self.stage_upload_chunk(
+            upload_id=upload_id, chunk_index=chunk_index, payload=payload, expected_hash=expected_hash
+        ) as staged:
+            staged.publish(new_record=False)
+            return staged.storage_key
+
+    @contextmanager
+    def stage_upload_chunk(
+        self,
+        *,
+        upload_id: str,
+        chunk_index: int,
+        payload: bytes,
+        expected_hash: str,
+    ) -> Iterator[StagedUploadChunk]:
+        """Write a verified candidate outside the database lock and clean it on exit."""
+        if _sha256(payload) != expected_hash:
             raise SyncBlobStoreError("Sync blob chunk hash does not match payload")
         upload_segment = _safe_segment(upload_id, field_name="upload_id")
         if chunk_index < 0:
             raise SyncBlobStoreError("chunk_index must be non-negative")
         storage_key = f"_uploads/{upload_segment}/{chunk_index}.part"
         target = self.resolve_storage_key(storage_key)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = _chunk_temp_path(target, chunk_index=chunk_index)
         try:
-            temp_path.write_bytes(payload)
-            os.link(temp_path, target)
-        except FileExistsError:
-            if _sha256_file(target) != expected_hash:
-                raise SyncBlobStoreError(
-                    "Sync blob chunk storage key already contains different content"
-                ) from None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = _chunk_temp_path(target, chunk_index=chunk_index)
         except OSError as exc:
-            raise SyncBlobStoreError("Sync blob chunk write failed") from exc
+            raise SyncBlobStoreError("Sync blob chunk staging failed") from exc
+        try:
+            try:
+                temporary.write_bytes(payload)
+            except OSError as exc:
+                raise SyncBlobStoreError("Sync blob chunk write failed") from exc
+            yield StagedUploadChunk(storage_key, temporary, target, expected_hash)
         finally:
-            _discard_temp_path(temp_path)
-        return storage_key
+            _discard_temp_path(temporary)
 
     def commit_upload(
         self,
