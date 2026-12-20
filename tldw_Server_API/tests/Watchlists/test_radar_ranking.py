@@ -197,7 +197,8 @@ async def test_local_service_bypasses_shared_cache(monkeypatch):
     )
 
 
-async def test_revocation_during_ranking_without_workspace_discards_scores(rated, monkeypatch):
+@pytest.mark.parametrize("outage", [False, True])
+async def test_revocation_during_ranking_without_workspace_discards_result(rated, monkeypatch, outage):
     """The endpoint's Media grant remains necessary even without a Workspace."""
     from tldw_Server_API.app.core.Watchlists import academic_ranking as rank
 
@@ -209,6 +210,8 @@ async def test_revocation_during_ranking_without_workspace_discards_scores(rated
     async def revoke(*args):
         nonlocal allowed
         allowed = False
+        if outage:
+            raise RuntimeError("model unavailable")
         return await embed(*args)
 
     reader.side_effect = revoke

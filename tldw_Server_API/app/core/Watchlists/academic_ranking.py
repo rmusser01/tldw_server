@@ -152,7 +152,8 @@ async def rank(ledger: RankingStore, watchlist_id: int, notes: Any, workspace_id
         asyncio.TimeoutError,
     ) as exc:
         logger.warning("Radar ranking unavailable ({})", type(exc).__name__)
-        return {**result, "status": "unavailable"}
+        # Counts also describe private memberships and Workspace contents.
+        evaluation = {"status": "unavailable"}
     if (
         model != _model()
         or context != await _workspace(ledger.owner, notes, workspace_id)

@@ -298,6 +298,15 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Rollout pending.** Complete the [ranking pilot](../../Design/Research_Radar_Ranking_Pilot.md) before expanding beyond opt-in evaluation. Keep the server switch off by default. Review model policy, costs, sampling bias and both date and relevance precision.
 
+**5E · RR-08 · Journal coverage** · TASK-16940 · In progress
+
+**ADR check.** ADR required: no. Reuse [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) for identities and [ADR-347](../../ADR/347-research-radar-ranking.md) for access checks. [Local measurement](../../Design/Research_Radar_Journal_Coverage.md) adds no runtime provider, persistence or outbound policy.
+
+1. [x] Review 5D. Reproduce revocation during an embedding outage and require the same final checks on success and failure.
+2. [ ] Compare known journal works against matching OpenAlex and arXiv searches. Separate collection losses and provider misses. Measure DOAJ overlap and gain where captures exist.
+3. [ ] Verify identifiers, page completeness, rate limits, budget and pilot requirements in `T/Research/test_radar_doaj.py`. Record the evidence and release decision.
+4. [ ] Conditional on representative incremental coverage within budget, review provider terms and egress, implement the Discovery catalog entry, registry and adapters behind a disabled switch, then test rollback before enabling.
+
 **Subsequent work · RR-08 through RR-10**
 
 Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.
