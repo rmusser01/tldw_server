@@ -43,8 +43,7 @@ Key variables:
 - `NEXT_PUBLIC_API_BASE_URL`: Optional. Absolute base URL for static assets and WebUI links. If set, this takes precedence over deriving the base from `NEXT_PUBLIC_API_URL`. Useful when the API is mounted under `/api/vN` behind a reverse proxy.
 - `NEXT_PUBLIC_API_VERSION`: API version (default: `v1`)
 - `AUTH_MODE`: Server-side runtime auth mode used by `/api/_tldw-webui/runtime-config` (no `NEXT_PUBLIC_` prefix); set to `single_user` for local single-user setups to match the backend.
-- `NEXT_PUBLIC_X_API_KEY`: Optional. Single-user mode API key (sent as `X-API-KEY`).
-- `NEXT_PUBLIC_API_BEARER`: Optional. Bearer token for chat module when server sets `API_BEARER`.
+- Production builds reject public API keys and bearer tokens. Remove legacy credential settings from build environments and rotate any credentials shipped to browsers.
 - `NEXT_PUBLIC_RUNS_CSV_SERVER_THRESHOLD`: Optional. Runs row-count threshold for preferring server-side CSV export (default: `2000`).
 
 3) Run the development server (use port 8080 to match the server's built-in local browser defaults):
@@ -178,7 +177,7 @@ Run a quick connectivity check against the API:
 cd apps/tldw-frontend
 NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 \
 NEXT_PUBLIC_API_VERSION=v1 \
-NEXT_PUBLIC_X_API_KEY=your_api_key \
+TLDW_API_KEY=your_api_key \
 bun run smoke
 
 # npm fallback:
@@ -191,7 +190,7 @@ The script exercises providers, chat, RAG, audio voices, and connectors (optiona
 
 This WebUI supports both single-user API key mode and multi-user JWT mode:
 
-- In **single_user** mode, set `NEXT_PUBLIC_X_API_KEY` (and optionally `NEXT_PUBLIC_API_BEARER` for chat) and navigate directly to the app. Most flows (media, search, chat, audio) should work without logging in.
+- In **single_user** mode, use the local quickstart session or enter credentials through the WebUI at runtime. Keep server credentials out of browser build settings.
 - In **multi_user** mode, use the `/login` page to authenticate against `/api/v1/auth/login`. On success, the app will hydrate the current user from `/api/v1/users/me`.
 
 You can inspect the current user and roles via the `/profile` page:

@@ -4,15 +4,15 @@
   Usage:
     NEXT_PUBLIC_API_URL=http://127.0.0.1:8000 \
     NEXT_PUBLIC_API_VERSION=v1 \
-    NEXT_PUBLIC_X_API_KEY=... \
+    TLDW_API_KEY=... \
     node scripts/smoke.mjs
 */
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
 const API_VERSION = process.env.NEXT_PUBLIC_API_VERSION || 'v1';
 const BASE = `${API_URL}/api/${API_VERSION}`;
-const X_API_KEY = process.env.NEXT_PUBLIC_X_API_KEY || '';
-const API_BEARER = process.env.NEXT_PUBLIC_API_BEARER || '';
+const X_API_KEY = process.env.TLDW_API_KEY || '';
+const API_BEARER = process.env.TLDW_API_BEARER || '';
 
 function authHeaders() {
   const h = { 'Accept': 'application/json' };

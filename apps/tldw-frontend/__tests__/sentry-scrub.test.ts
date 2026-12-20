@@ -26,7 +26,7 @@ describe("scrubTokens", () => {
 
   it("redacts a value stored under a token key", () => {
     expect(scrubTokens({ query: { token: "abc" }, access_token: "keep", extra: [{ token: 42 }] })).toEqual({
-      query: { token: "[redacted]" }, access_token: "keep", extra: [{ token: "[redacted]" }]
+      query: { token: "[redacted]" }, access_token: "[redacted]", extra: [{ token: "[redacted]" }]
     })
   })
 
@@ -36,17 +36,27 @@ describe("scrubTokens", () => {
       query_string: [["token", "abc"], ["x", "1"]],
       url: "/auth/magic-link?Token=abc&TOKEN=def"
     })).toEqual({
-      body: '{"token":"[redacted]","new_password":"x"}',
+      body: '{"token":"[redacted]","new_password":"[redacted]"}',
       query_string: [["token", "[redacted]"], ["x", "1"]],
       url: "/auth/magic-link?Token=[redacted]&TOKEN=[redacted]"
     })
     expect(scrubTokens('{"access_token":"keep","accessToken":"keep"}')).toBe(
-      '{"access_token":"keep","accessToken":"keep"}'
+      '{"access_token":"[redacted]","accessToken":"[redacted]"}'
     )
   })
 
-  it("does not touch access_token or similar names", () => {
-    expect(scrubTokens("access_token=keep")).toBe("access_token=keep")
+  it("redacts credentials in URLs, headers and request bodies while preserving counters", () => {
+    expect(scrubTokens({
+      url: "/api/v1/sharing/public/fixture/verify?access_token=fixture",
+      headers: { Authorization: "Bearer fixture", "X-API-Key": "fixture", Cookie: "fixture" },
+      data: [["refreshToken", "fixture"], ["token_count", 20]],
+      message: "Authorization: Bearer fixture"
+    })).toEqual({
+      url: "/api/v1/sharing/public/[redacted]/verify?access_token=[redacted]",
+      headers: { Authorization: "[redacted]", "X-API-Key": "[redacted]", Cookie: "[redacted]" },
+      data: [["refreshToken", "[redacted]"], ["token_count", 20]],
+      message: "Authorization: [redacted]"
+    })
   })
 
   it.each([

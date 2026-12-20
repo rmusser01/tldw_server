@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from tldw_Server_API.app.core.testing import is_production_like_env
+
 _SHOW_KEY_TRUE_VALUES = {"true", "1", "yes"}
 _LOGURU_LEVELS = {
     "TRACE",
@@ -30,6 +32,6 @@ def mask_api_key_for_startup_logs(api_key: str) -> str:
 
 
 def startup_api_key_log_value(api_key: str) -> str:
-    """Return full key only when explicitly requested via env flag."""
+    """Allow explicit key display only in non-production environments."""
     show_key = os.getenv("SHOW_API_KEY_ON_STARTUP", "false").lower() in _SHOW_KEY_TRUE_VALUES
-    return api_key if show_key else mask_api_key_for_startup_logs(api_key)
+    return api_key if show_key and not is_production_like_env() else mask_api_key_for_startup_logs(api_key)

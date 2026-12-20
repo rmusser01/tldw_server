@@ -26,6 +26,14 @@ describe("resolveBuildProfile", () => {
 })
 
 describe("shapeWebuiBuildEnv", () => {
+  it.each(["NEXT_PUBLIC_X_API_KEY", "NEXT_PUBLIC_API_BEARER"])(
+    "rejects %s before spawning a production build even without NODE_ENV",
+    (name) => {
+      expect(() => shapeWebuiBuildEnv("production", { [name]: "private-fixture" }))
+        .toThrow(/Public WebUI credentials are forbidden/)
+    }
+  )
+
   it("forces quickstart settings for production", () => {
     const env = shapeWebuiBuildEnv("production", {
       NEXT_PUBLIC_API_URL: "http://127.0.0.1:8000",

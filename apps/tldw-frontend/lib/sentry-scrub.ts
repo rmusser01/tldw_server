@@ -1,28 +1,30 @@
-// Mailed sign-in and reset links carry `?token=`. Sentry events and
-// breadcrumbs copy URLs (request.url, query_string, navigation `to`), so
-// every string loses its token values before anything is sent.
-// `token=abc` in a URL or query, and `"token":"abc"` in a JSON string, in any letter case. The word
-// boundary keeps `access_token` and `accessToken` out.
-const TOKEN_VALUE = /(\btoken"?\s*[=:]\s*"?)[^&#"\\\s]*/gi
-const isTokenKey = (key: unknown): boolean => typeof key === "string" && key.toLowerCase() === "token"
+// Sentry copies request URLs, headers and navigation breadcrumbs into events.
+const CREDENTIAL_NAME = /(?:access[_-]?|refresh[_-]?|id[_-]?)?token|(?:new[_-]?|old[_-]?)?password|(?:x[_-]?)?api[_-]?key|authorization|(?:set-)?cookie/i
+const CREDENTIAL_KEY = new RegExp('^(?:' + CREDENTIAL_NAME.source + ')$', "i")
+const CREDENTIAL_VALUE = new RegExp(
+  '(\\b(?:' + CREDENTIAL_NAME.source + ')"?\\s*[=:]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|(?:bearer\\s+|basic\\s+)?[^&#"\\s]*)',
+  "gi"
+)
+const SHARE_PATH = /(\/(?:api\/v1\/(?:sharing\/public|chats?\/shared\/conversations|audio-studio\/media-tickets|websub\/callback\/[^/?#\s]+)|knowledge\/shared)\/)[^/?#\s"']+/gi
+
+const isCredentialKey = (key: unknown): boolean =>
+  typeof key === "string" && CREDENTIAL_KEY.test(key)
+
+const scrubString = (text: string): string =>
+  text.replace(SHARE_PATH, "$1[redacted]").replace(CREDENTIAL_VALUE, (match, prefix: string) =>
+    prefix + (match[prefix.length] === '"' ? '"[redacted]"' : "[redacted]")
+  )
 
 const isPlainObject = (value: object): boolean => {
   const proto = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
 }
 
-/**
- * A copy of `value` in which every string, in plain objects and arrays at any
- * depth, has its `token=` values replaced by `token=[redacted]`, and every
- * value stored under the key `token` (a parsed query, as an object or as a
- * `["token", value]` pair) is `[redacted]`. Other keys, `access_token`
- * included, keep their values. Circular data is copied as circular; the input
- * is never changed.
- */
+/** Scrub nested event fields and query pairs without mutating the original or losing cycles. */
 export function scrubTokens<T>(value: T): T {
   const copies = new WeakMap<object, unknown>()
   const scrub = (item: unknown): unknown => {
-    if (typeof item === "string") return item.replace(TOKEN_VALUE, "$1[redacted]")
+    if (typeof item === "string") return scrubString(item)
     if (typeof item !== "object" || item === null) return item
     if (!Array.isArray(item) && !isPlainObject(item)) return item
     const known = copies.get(item)
@@ -30,9 +32,9 @@ export function scrubTokens<T>(value: T): T {
     const copy = (Array.isArray(item) ? [] : {}) as Record<string, unknown>
     copies.set(item, copy)
     // A query given as pairs: ["token", value].
-    const pair = Array.isArray(item) && item.length === 2 && isTokenKey(item[0])
+    const pair = Array.isArray(item) && item.length === 2 && isCredentialKey(item[0])
     for (const [key, child] of Object.entries(item)) {
-      copy[key] = isTokenKey(key) || (pair && key === "1") ? "[redacted]" : scrub(child)
+      copy[key] = isCredentialKey(key) || (pair && key === "1") ? "[redacted]" : scrub(child)
     }
     return copy
   }
