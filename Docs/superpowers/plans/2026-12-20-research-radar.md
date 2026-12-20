@@ -99,7 +99,9 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 ### Stage 2 · Durable monitoring and recovery
 
-**Status:** Not Started
+**Status:** In Progress · TASK-16930
+
+**ADR check.** ADR required: yes. [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) proposes the durable monitoring, alias ownership and schedule recovery contract. Phase 1 review found that confirmed filters need an explicit empty-day path, a merged result can hide distinct provider records and non-adjacent duplicates can escape the previous-page guard. Test these before persisting a watermark.
 
 **Goal:** Capture each work once per Watchlist, survive interruptions and surface missed coverage without needing an LLM.
 
