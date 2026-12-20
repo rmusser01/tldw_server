@@ -5,6 +5,7 @@ Benchmark evaluation commands for the CLI.
 import asyncio
 import hashlib
 import json
+import sys
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
@@ -114,7 +115,7 @@ def benchmark_info(ctx, benchmark_name):
             print(f"  {key}: {value}")
 
 
-def _read_config(path):
+def _read_config(path) -> BenchmarkConfig:
     try:
         return BenchmarkConfig.from_file(path)
     except ValidationError as exc:
@@ -220,13 +221,16 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
     registry = get_registry()
     if not benchmark_name and not config_file:
         raise click.UsageError("Supply a benchmark name or --config-file.")
-    config = _read_config(config_file) if config_file else registry.get(benchmark_name)
+    config: BenchmarkConfig | None
     if config_file:
+        config = _read_config(config_file)
         if benchmark_name and benchmark_name != config.name:
             raise click.UsageError("The benchmark name must match the name in --config-file.")
         benchmark_name = config.name
         registry.register(config)
-    elif config is None and benchmark_name == "wordbench":
+    else:
+        config = registry.get(benchmark_name)
+    if config is None and benchmark_name == "wordbench":
         config = _read_config(Path(__file__).resolve().parents[1] / "configs" / "wordbench.yaml")
     if config is None:
         raise click.ClickException(f"Benchmark '{benchmark_name}' not found")
@@ -243,7 +247,7 @@ def run_benchmark(ctx, benchmark_name, config_file, prompts, use_stdin, model, a
         if ctx.get_parameter_source("parallel") == click.core.ParameterSource.COMMANDLINE:
             raise click.UsageError("WordBench analyzes its prompts sequentially and does not support --parallel.")
         from tldw_Server_API.app.core.Evaluations.wordbench_runner import WordBenchRunner
-        stream = click.get_text_stream("stdin") if use_stdin else prompts
+        stream = sys.stdin if use_stdin else prompts
         prompts_iter = (line.rstrip("\r\n") for line in stream if line.strip()) if stream is not None else recipe.example_prompts
         items = list(islice(prompts_iter, limit))
         if not items:

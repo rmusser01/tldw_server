@@ -382,7 +382,7 @@ def run_evaluation_with_llm(
         try:
             metric = _benchmark_metric(sample, config, evaluator)
         except _EVALS_CLI_NONCRITICAL_EXCEPTIONS:
-            result = {"error": "invalid_sample", "score": None}
+            result: dict[str, Any] = {"error": "invalid_sample", "score": None}
         else:
             try:
                 result = _score_benchmark_sample(sample, metric, config, evaluator, manager, api_name, api_key, model)

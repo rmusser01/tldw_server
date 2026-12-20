@@ -12,10 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from loguru import logger
 
 import tldw_Server_API.app.core.Chat.chat_metrics as chat_metrics
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, RequireRole
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS
 from tldw_Server_API.app.core.Chat.chat_metrics import get_chat_metrics
-import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 
 try:
     from redis.exceptions import RedisError

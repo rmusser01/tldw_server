@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from loguru import logger
 
+import tldw_Server_API.app.core.feature_flags as _feature_flags
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
     get_personalization_db_for_user,
@@ -33,7 +34,6 @@ from tldw_Server_API.app.api.v1.utils.pagination import (
     build_page_pagination_meta,
 )
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB, SemanticMemory
-import tldw_Server_API.app.core.feature_flags as _feature_flags
 
 router = APIRouter()
 

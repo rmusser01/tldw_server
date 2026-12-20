@@ -48,7 +48,7 @@ def test_manual_edit_during_scoring(
     db.link_conversation_to_keyword(cid, db.add_keyword("curated"))
     for _ in range(3):
         db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
-    latest = db.get_recent_tagging_messages(cid, 1)[0]["id"]
+    latest = db.message_store.get_recent_tagging_messages(cid, 1)[0]["id"]
     extract = enrichment._extract_keywords
     attempts = 0
 
