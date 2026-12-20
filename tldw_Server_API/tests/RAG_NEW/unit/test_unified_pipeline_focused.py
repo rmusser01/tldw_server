@@ -1913,7 +1913,16 @@ class TestUnifiedPipelineFeatures:
         assert media_retriever.hybrid_calls or media_retriever.retrieve_calls
 
     @pytest.mark.asyncio
-    async def test_preextracted_claims_use_managed_media_database(self):
+    @pytest.mark.parametrize(
+        ("scope", "expected_params"),
+        [
+            (None, (7, 25)),
+            (ScopeContext(user_id=42, org_ids=[9], team_ids=[3], active_org_id=9, active_team_id=3), (7, "42", 3, 9, 25)),
+        ],
+    )
+    async def test_preextracted_claims_use_managed_media_database(
+        self, scope: ScopeContext | None, expected_params: tuple[int | str, ...]
+    ) -> None:
         """Pre-extracted claims verification must use the managed DB helper."""
 
         class NullCache:
@@ -1946,7 +1955,7 @@ class TestUnifiedPipelineFeatures:
         class StubManagedDb:
             def execute_query(self, sql, params):
                 assert "SELECT claim_text FROM Claims" in sql
-                assert params == (7, 25)
+                assert params == expected_params
                 return types.SimpleNamespace(fetchall=lambda: [("stored claim text",)])
 
         class StubVerification:
@@ -2017,6 +2026,7 @@ class TestUnifiedPipelineFeatures:
                     "tldw_Server_API.app.core.Claims_Extraction.claims_engine": dummy_claims_engine_module,
                 },
             ),
+            patch.object(up, "get_scope", return_value=scope),
             patch.object(up, "managed_media_database", _managed_media_database, create=True),
             patch("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.SemanticCache", return_value=NullCache()),
             patch("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.MultiDatabaseRetriever") as mock_retriever,

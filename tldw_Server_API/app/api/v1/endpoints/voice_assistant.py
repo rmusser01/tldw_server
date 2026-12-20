@@ -10,12 +10,11 @@ import asyncio
 import base64
 import contextlib
 import json
-import os
 import time
 import uuid
 from collections.abc import Iterator
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import numpy as np
 from fastapi import (
@@ -33,10 +32,13 @@ from loguru import logger
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
+import tldw_Server_API.app.core.VoiceAssistant as _VoiceAssistant
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     VoiceActionType,
     VoiceAnalytics,
@@ -72,17 +74,17 @@ from tldw_Server_API.app.api.v1.schemas.voice_assistant_schemas import (
     WSWorkflowCompleteMessage,
     WSWorkflowProgressMessage,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.Audio.Realtime.constants import REALTIME_MAX_BUFFERED_AUDIO_SECONDS
+from tldw_Server_API.app.core.AuthNZ.websocket_principal import resolve_ws_principal_or_deprecated_query
+from tldw_Server_API.app.core.config_sections.audio import voice_assistant_max_audio_bytes
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.Audio.Realtime.constants import REALTIME_MAX_BUFFERED_AUDIO_SECONDS
 from tldw_Server_API.app.core.exceptions import AudioProtocolError
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError
 from tldw_Server_API.app.core.TTS.tts_request_resolution import (
     resolve_tts_request_defaults,
 )
-import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
-from tldw_Server_API.app.core.AuthNZ.websocket_principal import resolve_ws_principal_or_deprecated_query
 from tldw_Server_API.app.core.VoiceAssistant import (
     ActionType,
     VoiceCommand,
@@ -94,7 +96,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_analytics_summary_stats,
     get_voice_command_counts,
     get_voice_command_usage_stats,
-    get_voice_session_manager,
     get_voice_top_commands,
     get_voice_usage_by_day,
     save_voice_command,
@@ -111,8 +112,9 @@ from tldw_Server_API.app.core.VoiceAssistant import (
 from tldw_Server_API.app.core.VoiceAssistant import (
     get_voice_session as get_voice_session_db,
 )
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
-import tldw_Server_API.app.core.VoiceAssistant as _VoiceAssistant
+from tldw_Server_API.app.core.VoiceAssistant import (
+    get_voice_session_manager as get_voice_session_manager,
+)
 from tldw_Server_API.app.core.VoiceAssistant.workflow_handler import VoiceWorkflowCaller, workflow_caller
 
 # REST router
@@ -208,7 +210,7 @@ async def _generate_tts_audio(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     voice: Optional[str] = None,
-    response_format: str = "mp3",
+    response_format: Literal["mp3", "opus", "wav", "pcm"] = "mp3",
     *,
     user_id: Optional[int] = None,
 ) -> tuple[bytes, str]:
@@ -1294,11 +1296,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
 def _voice_audio_byte_limit() -> int:
     """Return the per-utterance limit for mono float32 PCM."""
     default = REALTIME_MAX_BUFFERED_AUDIO_SECONDS * 16000 * 4
-    try:
-        limit = int(os.getenv("VOICE_ASSISTANT_MAX_AUDIO_BYTES", str(default)))
-    except ValueError:
-        return default
-    return limit if limit > 0 else default
+    return voice_assistant_max_audio_bytes(default)
 
 
 def _append_voice_audio(buffer: bytearray, encoded: str, limit: int) -> None:

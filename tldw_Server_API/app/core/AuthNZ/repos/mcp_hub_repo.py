@@ -118,6 +118,8 @@ def _workspace_profile_readonly_sqlite_uri(pool: DatabasePool) -> str | None:
         return None
     if pool._sqlite_uri:
         # A named in-memory DB or a custom VFS need not refer to the OS file at this path.
+        if pool.db_path is None:
+            return None
         options = parse_qs(urlsplit(pool.db_path).query, keep_blank_values=True)
         if "memory" in options.get("mode", []) or "vfs" in options:
             return None
@@ -342,6 +344,13 @@ class _WorkspaceHubReadPool:
         for row in rows:
             _validate_workspace_hub_policy_row(row)
         return rows
+
+
+# SQLite datetime() drops fractions. Compare instants at full precision and
+# keep timezone-less approval expiries ineligible, as in the original lookup.
+_SQLITE_APPROVAL_UNEXPIRED = """
+    (substr(expires_at, 11) GLOB '*[+Z-]*' AND tldw_utc_iso(expires_at) > ?)
+"""
 
 
 @dataclass
@@ -816,7 +825,8 @@ class McpHubRepo:
         cursor = (
             await self.db_pool.execute(query, params) if conn is None else await self._conn_execute(conn, query, params)
         )
-        return cursor.lastrowid
+        row_id: int | None = cursor.lastrowid
+        return row_id
 
     async def create_governance_pack(
         self,
@@ -3462,8 +3472,11 @@ class McpHubRepo:
         decision: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any] | None:
-        rows = await self.db_pool.fetchall(
-            """
+        """Read the latest eligible decision without claiming a one-shot approval."""
+        current = now or datetime.now(timezone.utc)
+        conversation = str(conversation_id).strip() if conversation_id is not None else None
+        outcome = str(decision).strip().lower() if decision is not None else None
+        query = """
             SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                    decision, consume_on_match, expires_at, consumed_at, created_by, created_at
             FROM mcp_approval_decisions
@@ -3476,39 +3489,28 @@ class McpHubRepo:
               AND tool_name = ?
               AND scope_key = ?
               AND (CAST(? AS TEXT) IS NULL OR decision = ?)
+              AND consumed_at IS NULL
+              AND (expires_at IS NULL OR {unexpired})
             ORDER BY id DESC
-            """,
-            (
-                approval_policy_id,
-                approval_policy_id,
-                str(context_key).strip(),
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(conversation_id).strip() if conversation_id is not None else None,
-                str(tool_name).strip(),
-                str(scope_key).strip(),
-                str(decision).strip().lower() if decision is not None else None,
-                str(decision).strip().lower() if decision is not None else None,
-            ),
-        )
-        current = now or datetime.now(timezone.utc)
-        for row in rows:
-            normalized = self._normalize_approval_decision_row(self._row_to_dict(row)) or {}
-            if normalized.get("consumed_at") is not None:
-                continue
-            expires_at = normalized.get("expires_at")
-            if expires_at:
-                try:
-                    expiry_dt = (
-                        expires_at
-                        if isinstance(expires_at, datetime)
-                        else datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
-                    )
-                    if expiry_dt <= current:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-            return normalized
-        return None
+            LIMIT 1
+        """
+        cutoff: datetime | str = current
+        unexpired = "expires_at > ?"
+        async with self.db_pool.acquire() as conn:
+            if getattr(self.db_pool, "pool", None) is None:
+                await conn.enable_utc_timestamp_comparison()
+                unexpired = _SQLITE_APPROVAL_UNEXPIRED
+                cutoff = current.astimezone(timezone.utc).isoformat(timespec="microseconds")
+            row = await self._conn_fetchone(
+                conn,
+                query.replace("{unexpired}", unexpired),
+                (
+                    approval_policy_id, approval_policy_id, str(context_key).strip(),
+                    conversation, conversation, str(tool_name).strip(), str(scope_key).strip(),
+                    outcome, outcome, cutoff,
+                ),
+            )
+        return self._normalize_approval_decision_row(row)
 
     async def consume_active_approval_decision(
         self,
@@ -3575,8 +3577,8 @@ class McpHubRepo:
                 return item
 
         async with self.db_pool.transaction() as conn:
-            cursor = await conn.execute(
-                """
+            await conn.enable_utc_timestamp_comparison()
+            query = """
                 SELECT id, approval_policy_id, context_key, conversation_id, tool_name, scope_key,
                        decision, consume_on_match, expires_at, consumed_at, created_by, created_at
                 FROM mcp_approval_decisions
@@ -3591,10 +3593,12 @@ class McpHubRepo:
                   AND decision = 'approved'
                   AND consume_on_match = 1
                   AND consumed_at IS NULL
-                  AND (expires_at IS NULL OR datetime(expires_at) > datetime(?))
+                  AND (expires_at IS NULL OR {unexpired})
                 ORDER BY id DESC
                 LIMIT 1
-                """,
+            """
+            cursor = await conn.execute(
+                query.replace("{unexpired}", _SQLITE_APPROVAL_UNEXPIRED),
                 (
                     approval_policy_id,
                     approval_policy_id,
@@ -3603,7 +3607,7 @@ class McpHubRepo:
                     conversation_value,
                     str(tool_name).strip(),
                     str(scope_key).strip(),
-                    consume_time.isoformat(),
+                    consume_time.astimezone(timezone.utc).isoformat(timespec="microseconds"),
                 ),
             )
             row = await cursor.fetchone()
@@ -4322,6 +4326,58 @@ class McpHubRepo:
         usage_rules: dict[str, Any],
         actor_id: int | None,
     ) -> dict[str, Any]:
+        """Create or update one binding while preserving its original creator."""
+        return await self._write_credential_binding(
+            binding_target_type=binding_target_type,
+            binding_target_id=binding_target_id,
+            external_server_id=external_server_id,
+            slot_name=slot_name,
+            credential_ref=credential_ref,
+            binding_mode=binding_mode,
+            usage_rules=usage_rules,
+            actor_id=actor_id,
+            create_only=False,
+        )
+
+    async def create_credential_binding(
+        self,
+        *,
+        binding_target_type: str,
+        binding_target_id: str,
+        external_server_id: str,
+        slot_name: str | None = None,
+        credential_ref: str,
+        binding_mode: str,
+        usage_rules: dict[str, Any],
+        actor_id: int | None,
+    ) -> dict[str, Any]:
+        """Create a binding without replacing an existing slot."""
+        return await self._write_credential_binding(
+            binding_target_type=binding_target_type,
+            binding_target_id=binding_target_id,
+            external_server_id=external_server_id,
+            slot_name=slot_name,
+            credential_ref=credential_ref,
+            binding_mode=binding_mode,
+            usage_rules=usage_rules,
+            actor_id=actor_id,
+            create_only=True,
+        )
+
+    async def _write_credential_binding(
+        self,
+        *,
+        binding_target_type: str,
+        binding_target_id: str,
+        external_server_id: str,
+        slot_name: str | None = None,
+        credential_ref: str,
+        binding_mode: str,
+        usage_rules: dict[str, Any],
+        actor_id: int | None,
+        create_only: bool,
+    ) -> dict[str, Any]:
+        """Use the composite key as the arbiter for concurrent creates and replacements."""
         normalized_target_type = _normalize_credential_binding_target_type(binding_target_type)
         normalized_binding_mode = _normalize_credential_binding_mode(binding_mode)
         target_id = str(binding_target_id or "").strip()
@@ -4361,8 +4417,7 @@ class McpHubRepo:
             slot_name=normalized_slot_name,
         )
 
-        await self.db_pool.execute(
-            """
+        query = """
             INSERT INTO mcp_credential_bindings (
                 binding_target_type,
                 binding_target_id,
@@ -4376,85 +4431,66 @@ class McpHubRepo:
                 created_at,
                 updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                normalized_target_type,
-                target_id,
-                external_server_id.strip(),
-                normalized_slot_name,
-                normalized_credential_ref,
-                normalized_binding_mode,
-                json.dumps(usage),
-                actor_id,
-                actor_id,
-                ts,
-                ts,
-            ),
-        )
-        row = await self.db_pool.fetchone(
+            ON CONFLICT(binding_target_type, binding_target_id, external_server_id, slot_name)
+        """
+        if create_only:
+            query += " DO NOTHING"
+        else:
+            query += """
+                DO UPDATE SET
+                    credential_ref = excluded.credential_ref,
+                    binding_mode = excluded.binding_mode,
+                    usage_rules_json = excluded.usage_rules_json,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
             """
-            SELECT id,
-                   binding_target_type,
-                   binding_target_id,
-                   external_server_id,
-                   slot_name,
-                   credential_ref,
-                   binding_mode,
-                   usage_rules_json,
-                   created_by,
-                   updated_by,
-                   created_at,
-                   updated_at
-            FROM mcp_credential_bindings
-            WHERE binding_target_type = ?
-              AND binding_target_id = ?
-              AND external_server_id = ?
-              AND slot_name = ?
-            """,
-            (normalized_target_type, target_id, external_server_id.strip(), normalized_slot_name),
+        params = (
+            normalized_target_type,
+            target_id,
+            external_server_id.strip(),
+            normalized_slot_name,
+            normalized_credential_ref,
+            normalized_binding_mode,
+            json.dumps(usage),
+            actor_id,
+            actor_id,
+            ts,
+            ts,
         )
-        return self._normalize_credential_binding_row(self._row_to_dict(row) if row else None) or {}
+        # Read our own write before releasing the row lock, including on SQLite without RETURNING.
+        async with self.db_pool.transaction() as conn:
+            result = await self._conn_execute(conn, query, params)
+            if self._command_touched_rows(result):
+                row = await self._conn_fetchone(
+                    conn,
+                    """
+                    SELECT id,
+                           binding_target_type,
+                           binding_target_id,
+                           external_server_id,
+                           slot_name,
+                           credential_ref,
+                           binding_mode,
+                           usage_rules_json,
+                           created_by,
+                           updated_by,
+                           created_at,
+                           updated_at
+                    FROM mcp_credential_bindings
+                    WHERE binding_target_type = ?
+                      AND binding_target_id = ?
+                      AND external_server_id = ?
+                      AND slot_name = ?
+                    """,
+                    (normalized_target_type, target_id, external_server_id.strip(), normalized_slot_name),
+                )
+                if not row:
+                    raise RuntimeError("Credential binding missing after write")
+                return self._normalize_credential_binding_row(row) or {}
 
-    async def create_credential_binding(
-        self,
-        *,
-        binding_target_type: str,
-        binding_target_id: str,
-        external_server_id: str,
-        slot_name: str | None = None,
-        credential_ref: str,
-        binding_mode: str,
-        usage_rules: dict[str, Any],
-        actor_id: int | None,
-    ) -> dict[str, Any]:
-        existing = await self.db_pool.fetchone(
-            """
-            SELECT id
-            FROM mcp_credential_bindings
-            WHERE binding_target_type = ?
-              AND binding_target_id = ?
-              AND external_server_id = ?
-              AND slot_name = ?
-            """,
-            (
-                _normalize_credential_binding_target_type(binding_target_type),
-                str(binding_target_id or "").strip(),
-                external_server_id.strip(),
-                _normalize_slot_name(slot_name, allow_blank=True),
-            ),
-        )
-        if existing is not None:
+        if create_only:
             raise ValueError("credential binding already exists for target, server, and slot")
-        return await self.upsert_credential_binding(
-            binding_target_type=binding_target_type,
-            binding_target_id=binding_target_id,
-            external_server_id=external_server_id,
-            slot_name=slot_name,
-            credential_ref=credential_ref,
-            binding_mode=binding_mode,
-            usage_rules=usage_rules,
-            actor_id=actor_id,
-        )
+        raise RuntimeError("Credential binding was not updated")
 
     async def list_credential_bindings(
         self,

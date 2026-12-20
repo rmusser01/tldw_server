@@ -18,6 +18,7 @@ import { QuickChatGuidesPanel } from "./QuickChatGuidesPanel"
 import { buildQuickChatPopoutState } from "./popout-state"
 import { useLocation, useNavigate } from "react-router-dom"
 import { useStartTutorial } from "@/hooks/useStartTutorial"
+import { getTutorialHelpPath } from "@/tutorials/help-path"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 const EMPTY_POP_OUT_TOOLTIP_STYLES = {
@@ -285,7 +286,7 @@ export const QuickChatHelperModal: React.FC<Props> = ({ open, onClose, getTutori
               onAskGuide={handleAskGuide}
               onOpenRoute={openWorkflowRoute}
               askDisabled={false}
-              currentRoute={location.pathname}
+              currentRoute={getTutorialHelpPath(location.pathname, location.search)}
               onStartTutorial={handleStartTutorial}
             />
           </div>

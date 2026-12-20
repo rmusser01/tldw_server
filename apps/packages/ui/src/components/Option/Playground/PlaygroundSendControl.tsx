@@ -3,6 +3,7 @@ import { Button, Popover, Space, Tooltip } from "antd"
 import {
   BookOpen,
   ChevronDown,
+  ListChecks,
   PaperclipIcon,
   StopCircleIcon,
   Settings2
@@ -25,6 +26,8 @@ export interface PlaygroundAttachmentButtonProps {
   onOpenKnowledgePanel: (tab: KnowledgeTab) => void
   /** Opens the message-only saved-prompt picker. */
   onInsertSavedPrompt?: () => void
+  /** Opens the recipe builder; Improve, its other home, is hidden on an empty draft. */
+  onBuildFromRecipe?: () => void
   attachmentMenuOpen: boolean
   onAttachmentMenuChange: (open: boolean) => void
   t: (key: string, defaultValue?: string, options?: any) => any
@@ -39,6 +42,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       onDocumentUpload,
       onOpenKnowledgePanel,
       onInsertSavedPrompt,
+      onBuildFromRecipe,
       attachmentMenuOpen,
       onAttachmentMenuChange,
       t
@@ -88,6 +92,16 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
               </span>
             </span>
             <BookOpen className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : null}
+        {onBuildFromRecipe ? (
+          <button
+            type="button"
+            onClick={onBuildFromRecipe}
+            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
+          >
+            <span>{t("playground:actions.buildFromRecipe", "Build from recipe…")}</span>
+            <ListChecks className="h-4 w-4" aria-hidden="true" />
           </button>
         ) : null}
         <div className="border-t border-border my-1" />

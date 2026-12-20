@@ -5,6 +5,7 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
@@ -56,7 +57,7 @@ def client(monkeypatch):
     async def fake_adapter_for_user(user, embedding_dim):
         fake.config.embedding_dim = embedding_dim
         return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_adapter_for_user)
     async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         return [[0.0]*fake.config.embedding_dim for _ in texts]
     monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
@@ -67,18 +68,18 @@ def client(monkeypatch):
         yield c
 
 
-def test_create_from_media_chunking_words_language(client, monkeypatch):
-    # Fake DB returning one item with English content
-    class FakeDB:
-        def get_media_by_id(self, mid, **kwargs):
-            return {'id': mid, 'title': 'T', 'content': 'This is a sentence. And another.'}
+def test_create_from_media_chunking_words_language(client, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import get_media_db_for_user
-    app.dependency_overrides[get_media_db_for_user] = lambda: FakeDB()
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+
+    db = MediaDatabase(str(tmp_path / "source.db"), client_id="1")
+    mid, _, _ = db.add_media_with_keywords(title="T", media_type="doc", content="This is a sentence. And another.")
+    app.dependency_overrides[get_media_db_for_user] = lambda: db
 
     # Create target store
     s = client.post('/api/v1/vector_stores', json={'name':'ChunkStore','dimensions':16}).json()
     body = {
-        'store_name':'ignore', 'dimensions':16, 'media_ids':[99],
+        'store_name':'ignore', 'dimensions':16, 'media_ids':[mid],
         'chunk_size':3, 'chunk_overlap':1, 'chunk_method':'words', 'language':'en',
         'update_existing_store_id': s['id']
     }
