@@ -29,9 +29,9 @@ The requester chose 2026-12-18 and 2028-12-18T12:00:00Z. The source-only manifes
 All 460 tests passed with release source verification enabled, including strict MkDocs and release record consistency. Fast CI passed including Bandit, Ruff, mypy, 117 static tests and 192 selected tests. Both 0.1.48 server distributions passed backend-only and Twine checks. Installed wheel smoke passed with existing Python 3.12 dependencies. Live platform qualification, PR and license review, and post-merge verification remain pending for the separate promotion.
 
 Current candidate
-Protected source: `b821921250cd6fc3ccd9d77887ebccec226465de`.
-Protected manifest SHA-256: `58b7b4c743c30e633f7091040d658242f382e9030db8c95a193c11d582deb6b8`.
-The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The latest record also covers the corrected Watchlists translations in all 17 non-English locales. New human review is required. TASK-16558 tracks qualification.
+Protected source: `5eeec112ea432a0c5d56385c1fcdcd5b6ae77c82`.
+Protected manifest SHA-256: `cfd4cd45032182120872be54c9aca7bf7801f83443fdc5c42860687fd863f1fa`.
+The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The latest record also covers the corrected Watchlists translations in all 17 non-English locales. The latest twelve shared UI changes cover navigation, sidebar defaults, media ownership and regression tests. New human review is required. TASK-16558 tracks qualification.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
