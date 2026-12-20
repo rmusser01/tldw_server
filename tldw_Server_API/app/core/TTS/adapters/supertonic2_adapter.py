@@ -24,6 +24,7 @@ from ..tts_exceptions import (
 )
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, tts_model_load_lock
+from ..vendors.supertonic_common import MAX_STEPS, VoiceStyleCache, validate_steps
 
 #
 # Local Imports
@@ -63,7 +64,10 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         ).expanduser()
         self.default_voice = extras.get("default_voice", "supertonic2_m1")
         self.voice_files: dict[str, str] = extras.get("voice_files", {}) or {}
-        self.default_total_step = int(extras.get("default_total_step", 5))
+        self.max_total_step = validate_steps(extras.get("max_total_step", MAX_STEPS), self.PROVIDER_KEY)
+        self.default_total_step = validate_steps(
+            extras.get("default_total_step", 5), self.PROVIDER_KEY, self.max_total_step
+        )
         self.default_speed = float(extras.get("default_speed", 1.05))
         self.n_test = int(extras.get("n_test", 1))
         self.device = cfg.get("device", "cpu")
@@ -100,11 +104,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
 
             self._status = ProviderStatus.INITIALIZING
             success = await self.initialize()
-            if success:
-                self._capabilities = await self.get_capabilities()
-                self._status = ProviderStatus.AVAILABLE
-                self._initialized = True
-            else:
+            if not success and self._status is not ProviderStatus.EVICTED:
                 self._status = ProviderStatus.ERROR
             return success
 
@@ -156,14 +156,14 @@ class Supertonic2OnnxAdapter(TTSAdapter):
             ) from exc
 
         self._engine = engine
-        self._load_voice_style = vendor.load_voice_style
+        self._load_voice_style = VoiceStyleCache(vendor.load_voice_style)
         try:
             from ..tts_resource_manager import get_resource_manager
             resource_manager = await get_resource_manager()
             await self._register_managed_model(
                 resource_manager,
                 provider=self.PROVIDER_KEY,
-                model_instance=self._engine,
+                model_instance=engine,
                 cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                 model_key=str(self.onnx_dir),
             )
@@ -173,8 +173,11 @@ class Supertonic2OnnxAdapter(TTSAdapter):
                 type(registration_error).__name__,
             )
 
+        # Cleanup of the displaced registration can evict this engine too.
+        if self._engine is not engine:
+            return False
         try:
-            self.sample_rate = int(getattr(self._engine, "sample_rate", self.sample_rate))
+            self.sample_rate = int(getattr(engine, "sample_rate", self.sample_rate))
         except Exception:
             logger.debug(
                 'Supertonic2: unable to read sample_rate from engine, using default {}',
@@ -184,6 +187,8 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         self._voice_to_path, self._voice_infos = self._load_voice_mappings()
 
         self._capabilities = await self.get_capabilities()
+        if self._engine is not engine:
+            return False
         self._initialized = True
         self._status = ProviderStatus.AVAILABLE
         logger.info(
@@ -272,6 +277,11 @@ class Supertonic2OnnxAdapter(TTSAdapter):
     # ---------------------------------------------------------------------------------
     async def generate(self, request: TTSRequest) -> TTSResponse:
         """Generate audio using Supertonic2 (non-streaming and pseudo-streaming)."""
+        total_step = validate_steps(
+            (request.extra_params or {}).get("total_step", self.default_total_step),
+            self.PROVIDER_KEY,
+            self.max_total_step,
+        )
         if not await self.ensure_initialized():
             raise TTSProviderNotConfiguredError(
                 "Supertonic2 adapter not initialized",
@@ -303,13 +313,12 @@ class Supertonic2OnnxAdapter(TTSAdapter):
                 details={"voice": voice_id},
             )
 
-        extras = request.extra_params or {}
-        total_step = int(extras.get("total_step", self.default_total_step))
         speed = float(request.speed if request.speed is not None else self.default_speed)
         language = (request.language or "en").lower()
 
+        engine = self._engine
         try:
-            style = await asyncio.to_thread(self._load_voice_style, [str(style_path)], False)
+            style = await asyncio.to_thread(self._load_voice_style, style_path)
         except Exception as exc:
             raise TTSModelLoadError(
                 f"Failed to load Supertonic2 voice style {style_path}",
@@ -320,7 +329,7 @@ class Supertonic2OnnxAdapter(TTSAdapter):
         try:
             async with hold_tts_engine(self._engine_lock) as run:
                 wav, duration = await run(
-                    self._engine, request.text, language, style, total_step, speed
+                    engine, request.text, language, style, total_step, speed
                 )
         except Exception as exc:
             raise TTSGenerationError(
@@ -414,6 +423,10 @@ class Supertonic2OnnxAdapter(TTSAdapter):
     async def _cleanup_resources(self):
         """Clean up Supertonic2 resources and reset state."""
         self._engine = None
+        if self._load_voice_style is not None:
+            clear_styles = getattr(self._load_voice_style, "clear", None)
+            if callable(clear_styles):
+                clear_styles()
         self._load_voice_style = None
         self._voice_infos = []
         self._voice_to_path = {}

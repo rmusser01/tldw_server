@@ -7,6 +7,7 @@ import os
 import signal
 from dataclasses import dataclass
 from time import monotonic
+from typing import Any, TypedDict
 
 from loguru import logger
 
@@ -36,12 +37,21 @@ _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS = (
     ValueError,
 )
 
+_LEASE_RENEW_EXCEPTIONS: tuple[type[Exception], ...]
 try:
     from psycopg.errors import LockNotAvailable, QueryCanceled
 except ImportError:
     _LEASE_RENEW_EXCEPTIONS = _CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS
 else:
     _LEASE_RENEW_EXCEPTIONS = (*_CORE_JOBS_WORKER_NONCRITICAL_EXCEPTIONS, LockNotAvailable, QueryCanceled)
+
+
+class _JobAuthority(TypedDict):
+    worker_id: str
+    lease_id: str
+    completion_token: str
+    expected_uuid: str | None
+    enforce: bool
 
 
 @dataclass
@@ -213,11 +223,18 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 logger.warning("Core Jobs worker: claim has no live lease budget for job {}", job["id"])
                 continue
 
-            owner = job.get("owner_user_id") or (job.get("payload") or {}).get("user_id")
-            if not owner:
-                jm.fail_job(int(job["id"]), error="missing owner_user_id", retryable=False, worker_id=worker_id, lease_id=str(job.get("lease_id")))
+            raw_id = job["id"]
+            if not isinstance(raw_id, (int, str)):
+                raise ValueError("Invalid Chatbooks job ID")
+            job_id = int(raw_id)
+            payload = job.get("payload") or {}
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid Chatbooks job payload")
+            owner = job.get("owner_user_id") or payload.get("user_id")
+            if not owner or not isinstance(owner, (int, str)):
+                jm.fail_job(job_id, error="missing owner_user_id", retryable=False, worker_id=worker_id, lease_id=str(job.get("lease_id")))
                 continue
-            lease_id = job.get("lease_id")
+            lease_id = str(job.get("lease_id"))
             # Build a per-user service
             # This job owns the ChaCha checkouts it takes, on whichever thread.
             job_scope.enter_context(chacha_operation(independent=True))
@@ -227,11 +244,11 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 err_msg = f"invalid owner_user_id: {e}"
                 logger.warning(f"Core Jobs Worker: {err_msg}")
                 jm.fail_job(
-                    int(job["id"]),
+                    job_id,
                     error=err_msg,
                     retryable=False,
                     worker_id=worker_id,
-                    lease_id=str(lease_id),
+                    lease_id=lease_id,
                 )
                 continue
             owner_int: int | None = None
@@ -241,7 +258,6 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                 owner_int = None
             svc = ChatbookService(owner, db, user_id_int=owner_int)
 
-            payload: dict = job.get("payload") or {}
             action = payload.get("action") or job.get("job_type")
 
             async def _start_renewal(
@@ -290,8 +306,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                     svc, payload, job, jm, worker_id, lease_id, _start_renewal, lease_budget,
                 )
                 continue
-            if action not in {"export", "import"}:
-                jm.fail_job(int(job["id"]), error="unknown action", retryable=False, worker_id=worker_id, lease_id=str(lease_id), completion_token=str(lease_id))
+            if not isinstance(action, str) or action not in {"export", "import"}:
+                jm.fail_job(job_id, error="unknown action", retryable=False, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
                 continue
             from tldw_Server_API.app.core.Chatbooks.leased_execution import (
                 CancelledChatbook,
@@ -302,8 +318,8 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             if action == "import" and (payload.get("source_format") or "chatbook") == "chatbook":
                 # Historical managed Jobs omitted these flags. Preserve their restore policy.
                 job = {**job, "payload": {"import_media": False, "import_embeddings": False, **payload}}
-            renewal = await _start_renewal(int(job["id"]))
-            authority = {"worker_id": worker_id, "lease_id": str(lease_id), "completion_token": str(lease_id),
+            renewal = await _start_renewal(job_id)
+            authority: _JobAuthority = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id,
                          "expected_uuid": str(job["uuid"]) if job.get("uuid") is not None else None, "enforce": True}
             try:
                 outcome = await execute(jm, svc, job, action, _handle_export if action == "export" else _handle_import)
@@ -312,26 +328,29 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
             except CancelledChatbook:
                 if lease_budget.remaining() <= 0:
                     continue
+                expected_uuid = authority["expected_uuid"]
+                if expected_uuid is None:
+                    continue
                 jm.finalize_cancelled(
-                    int(job["id"]),
+                    job_id,
                     reason="cancel requested during processing",
-                    expected_uuid=authority["expected_uuid"],
+                    expected_uuid=expected_uuid,
                     worker_id=worker_id,
-                    lease_id=str(lease_id),
+                    lease_id=lease_id,
                 )
             except Exception as exc:  # noqa: BLE001 -- Preserve the worker handler retry contract.
                 if lease_budget.remaining() <= 0:
                     continue
-                jm.fail_job(int(job["id"]), error=str(exc), retryable=bool(getattr(exc, "retryable", True)),
+                jm.fail_job(job_id, error=str(exc), retryable=bool(getattr(exc, "retryable", True)),
                             backoff_seconds=getattr(exc, "backoff_seconds", 1) or 1, **authority)
             else:
                 if lease_budget.remaining() <= 0:
                     continue
                 source_format = str(payload.get("source_format") or "chatbook").strip().lower()
-                result = {"path": outcome["path"]} if action == "export" and "path" in outcome else outcome
+                result: dict[str, Any] | None = {"path": outcome["path"]} if action == "export" and "path" in outcome else outcome
                 if action == "import" and source_format == "chatbook":
                     result = None
-                jm.complete_job(int(job["id"]), result=result, **authority)
+                jm.complete_job(job_id, result=result, **authority)
             finally:
                 renewal.cancel()
                 await asyncio.gather(renewal, return_exceptions=True)

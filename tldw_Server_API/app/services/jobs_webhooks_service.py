@@ -167,6 +167,7 @@ async def _handoff(
             "X-Jobs-Signature": f"v1={signature}",
             "Content-Type": "application/json",
         }
+        status: int | None
         try:
             response = await afetch(
                 method="POST",
