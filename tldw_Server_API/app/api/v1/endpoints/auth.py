@@ -1108,7 +1108,8 @@ def _log_auth_rg_diagnostics_only_shim(
     )
 
 
-def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any) -> bool:
+def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any, fail_open: bool = True) -> bool:
+    """Strict reservations require a usable entity bucket, even when ingress already charged."""
     if not policy_id:
         return False
     loader = None
@@ -1119,11 +1120,17 @@ def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any) -> 
     if loader is None:
         loader = getattr(governor, "_policy_loader", None)
     if loader is None:
-        return True
+        return fail_open
     try:
         policy = loader.get_policy(policy_id)
+        if not fail_open:
+            return (
+                bool(policy)
+                and "entity" in policy.get("scopes", ())
+                and float(policy.get("requests", {}).get("rpm", 0)) > 0
+            )
     except _AUTH_NONCRITICAL_EXCEPTIONS:
-        return True
+        return fail_open
     return bool(policy)
 
 
@@ -1180,7 +1187,12 @@ async def _reserve_auth_rg_requests(
     tags: Optional[dict[str, str]] = None,
     fail_open: bool = True,
 ) -> tuple[bool, Optional[int]]:
-    _ = fail_open  # Compatibility parameter; legacy fallback limiter is retired.
+    def unavailable(reason: str) -> tuple[bool, None]:
+        if fail_open:
+            _log_auth_rg_diagnostics_only_shim(reason=reason, policy_id=policy_id)
+        else:
+            logger.warning("Auth throttle unavailable for {} ({}), request suppressed", policy_id, reason)
+        return fail_open, None
 
     rg_entity = entity or f"ip:{_auth_request_client_ip(request)}"
 
@@ -1195,16 +1207,16 @@ async def _reserve_auth_rg_requests(
     # limit when ingress charged the IP) still apply.
     state = getattr(request, "state", None)
     ingress_entity = getattr(state, "rg_ingress_entity", None)
-    if getattr(state, "rg_policy_id", None) == policy_id and ingress_entity and rg_entity == ingress_entity:
+    charged = getattr(state, "rg_policy_id", None) == policy_id and ingress_entity == rg_entity
+    if charged and fail_open:
         return True, None
 
     governor = await _get_auth_endpoint_rg_governor(request)
     if governor is None:
-        _log_auth_rg_diagnostics_only_shim(reason="governor_unavailable", policy_id=policy_id)
-        return True, None
-
-    if not _auth_rg_policy_defined(request, policy_id, governor):
-        _log_auth_rg_diagnostics_only_shim(reason="policy_missing", policy_id=policy_id)
+        return unavailable("governor_unavailable")
+    if not _auth_rg_policy_defined(request, policy_id, governor, fail_open):
+        return unavailable("policy_missing")
+    if charged:
         return True, None
 
     op_id = f"auth-rg-{policy_id}-{time.time_ns()}"
@@ -1226,14 +1238,12 @@ async def _reserve_auth_rg_requests(
             op_id=op_id,
         )
         if handle_id:
-            with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
-                await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
+            await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
         if decision.allowed:
             return True, None
         return False, int(decision.retry_after or 1)
-    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-        _log_auth_rg_diagnostics_only_shim(reason="rg_reserve_failed", policy_id=policy_id, exc=exc)
-        return True, None
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        return unavailable("rg_reserve_failed")
 
 
 async def _ensure_mfa_cache_available(session_manager: SessionManager, settings: Settings) -> None:
@@ -2973,14 +2983,24 @@ async def resend_verification(
     Sends a new verification email if the account exists and is not verified.
     """
     try:
-        # Per-IP throttling to mitigate verification email abuse.
+        # Charge by IP first so an IP denial cannot exhaust the recipient bucket.
         client_ip = _auth_request_client_ip(request)
         allowed, _retry_after = await _reserve_auth_rg_requests(
             request,
             policy_id="authnz.resend_verification",
             entity=f"ip:{client_ip}",
             tags={"auth_endpoint": "resend_verification"},
+            fail_open=False,
         )
+        if allowed:
+            recipient = hash_entity(_normalize_magic_email(data.email))
+            allowed, _retry_after = await _reserve_auth_rg_requests(
+                request,
+                policy_id="authnz.resend_verification.email",
+                entity=f"email:{recipient}",
+                tags={"auth_endpoint": "resend_verification"},
+                fail_open=False,
+            )
         if not allowed:
             return {"message": "If the account exists and needs verification, an email has been sent"}
         # Check if user exists and needs verification
@@ -3007,8 +3027,8 @@ async def resend_verification(
         # Always return success for security
         return {"message": "If the account exists and needs verification, an email has been sent"}
 
-    except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Resend verification error: {e}")
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Resend verification failed ({})", type(exc).__name__)
         return {"message": "If the account exists and needs verification, an email has been sent"}
 
 

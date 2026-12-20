@@ -80,6 +80,12 @@ policies:
   authnz.resend_verification:
     requests: { rpm: 10, burst: 1.0 }
     scopes: [global, entity]
+    fail_mode: fail_closed
+
+  authnz.resend_verification.email:
+    requests: { rpm: 1, burst: 1.0 }
+    scopes: [entity]
+    fail_mode: fail_closed
 
   authnz.magic_link.request:
     requests: { rpm: 10, burst: 1.0 }

@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.encoders import jsonable_encoder
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
+
 try:
     import httpx
 except ImportError:
@@ -91,7 +93,7 @@ from tldw_Server_API.app.core.Third_Party import PubMed as PubMed
 from tldw_Server_API.app.core.Third_Party import Semantic_Scholar as Semantic_Scholar
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_request_user)])
 
 
 def _raw_passthrough_responses(*media_types: str) -> dict[int, dict[str, Any]]:
