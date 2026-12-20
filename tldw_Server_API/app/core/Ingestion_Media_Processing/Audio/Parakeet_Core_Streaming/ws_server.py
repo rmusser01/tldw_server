@@ -285,9 +285,9 @@ async def websocket_parakeet_core(
                     await publish_frame(frame)
 
             elif mtype == "commit":
-                frame = await transcriber.flush()
-                if frame:
-                    await publish_frame(frame)
+                final_frame = await transcriber.flush()
+                if final_frame:
+                    await publish_frame(final_frame)
                 await websocket.send_json({
                     "type": "full_transcript",
                     "text": transcriber.get_full_transcript(),

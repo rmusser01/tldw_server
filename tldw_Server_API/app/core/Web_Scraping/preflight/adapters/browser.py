@@ -6,9 +6,10 @@ import asyncio
 import base64
 import inspect
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -91,7 +92,7 @@ class _FetchGuard:
         self._commands: set[asyncio.Task] = set()
         self._exited = asyncio.Event()
         self._retired = False
-        self._transfers = None
+        self._transfers: TransferSessions | None = None
         self._callback_capacity = _FETCH_CALLBACK_CAPACITY
         browser.on("disconnected", self._disconnected)
 
@@ -125,6 +126,9 @@ class _FetchGuard:
 
         async def observe() -> None:
             try:
+                if self._transfers is None:
+                    self._fail()
+                    return
                 await self._transfers.created(event)
             except (ParentStop, asyncio.CancelledError) as error:
                 self.probe._stop_from_callback(error)
@@ -139,7 +143,7 @@ class _FetchGuard:
             return None, "unobserved"
         return self._own(operation, self._commands, name), "owned"
 
-    def _own(self, operation: Awaitable[Any], tasks: set[asyncio.Task], name: str) -> asyncio.Task:
+    def _own(self, operation: Coroutine[Any, Any, Any], tasks: set[asyncio.Task], name: str) -> asyncio.Task:
         try:
             task = asyncio.create_task(operation, name=name)
         except BaseException:
@@ -539,6 +543,8 @@ class _GuardedPlaywrightPage:
             html, _ = await self._invoke(
                 lambda: serialize_document(self._session, DEFAULT_MAX_ARTICLE_BYTES, failure=failure)
             )
+            if not isinstance(html, str):
+                raise ProbeError("probe_error", "Probe failed.")
             return html
         return str(await self._invoke(self._page.content))
 
@@ -875,7 +881,11 @@ class GuardedPlaywrightBrowserProbe:
     ) -> Any:
         decision = self._resolve_transport_decision()
         if not decision.allowed:
-            raise ProbeUnavailable(error_code=decision.reason)
+            if decision.reason == "browser_transport_disabled":
+                raise ProbeUnavailable(error_code="browser_transport_disabled")
+            if decision.reason == "browser_transport_unattested":
+                raise ProbeUnavailable(error_code="browser_transport_unattested")
+            raise ProbeUnavailable(error_code="browser_transport_config_invalid")
         try:
             available = bool(self._capability_check())
         except Exception:  # noqa: BLE001 - capability introspection is optional
@@ -949,7 +959,7 @@ class GuardedPlaywrightBrowserProbe:
             for script in options.init_scripts:
                 await _await_shared_deadline(
                     self._controls,
-                    lambda script=script: context.add_init_script(script=script),
+                    partial(context.add_init_script, script=script),
                     check_after=False,
                 )
 
@@ -970,6 +980,8 @@ class GuardedPlaywrightBrowserProbe:
             session = await self._install_parent_transfer(context, page, handles)
             if session is not None:
                 info = (await session.send("Target.getTargetInfo"))["targetInfo"]
+                if guard._transfers is None:
+                    raise ProbeUnavailable()
                 guard._transfers.context_id = info["browserContextId"]
                 guard._transfers.main_target = info["targetId"]
                 await guard._transfers.track()

@@ -453,9 +453,9 @@ _REVIEWED_ABSENT_PIPELINE_KWARGS = frozenset(
         "answer_override",
         "faithfulness_llm",
         # Shared FTS never uses an evaluation corpus, vector namespace override or embedder.
-        "evaluation_query_embedder",
         "evaluation_fixed_base",
         "evaluation_corpus_index",
+        "evaluation_query_embedder",
     }
 )
 
