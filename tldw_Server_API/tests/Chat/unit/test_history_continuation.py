@@ -59,6 +59,7 @@ def test_continued_reply_prefix_returns_plain_saved_text():
     [
         {"message": "", "images": ()},
         {"message": "   ", "images": ()},
+        {"message": '__tldw_error__:{"summary":"Failed","hint":"Retry"}'},
         {"message": "Text", "images": ("data:image/png;base64,AA==",)},
         {"message": "Text", "images": (), "tool_calls": [{"id": "t"}]},
         {"message": "Text", "images": (), "extra_metadata": {"function_call": {"name": "f"}}},

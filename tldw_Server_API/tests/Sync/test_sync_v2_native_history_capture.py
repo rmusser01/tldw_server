@@ -329,7 +329,7 @@ def test_native_completion_capture_qualifies_service_backed_sync_ownership(
     sync_service: SyncV2Service,
     workspace: bool,
 ) -> None:
-    """Global enrolled ownership is unsupported; Workspace uses its independent owner."""
+    """Both scopes support capture, without a Sync write in either scope."""
     query = "?include_native_completion=true"
     body = dict(CHAT_BODY)
     if workspace:
@@ -355,14 +355,14 @@ def test_native_completion_capture_qualifies_service_backed_sync_ownership(
     assert response.status_code == 200, response.text
     assert response.json()["native_completion_v1"] == {
         "policy": "selected_history_v1",
-        "supported": workspace,
+        "supported": True,
         "storage_context_digest": response.json()["storage_context_digest"],
     }
     assert _log(sync_service) == before
     assert chacha_db.count_messages_for_conversation(CHAT_ID) == 0
 
 
-def test_native_completion_capture_cannot_turn_sync_lookup_failure_into_support(
+def test_native_completion_capture_is_independent_of_sync_lookup(
     client: TestClient,
     chacha_db: CharactersRAGDB,
     sync_service: SyncV2Service,
@@ -379,22 +379,19 @@ def test_native_completion_capture_cannot_turn_sync_lookup_failure_into_support(
     response = client.post(
         f"/api/v1/chat/conversations/{CHAT_ID}/history/selection?include_native_completion=true", json=request
     )
-    assert response.status_code == 500
+    assert response.status_code == 200, response.text
+    assert response.json()["native_completion_v1"]["supported"] is True
     assert _log(sync_service) == before
     assert chacha_db.count_messages_for_conversation(CHAT_ID) == 0
 
 
-def test_capture_of_a_character_chat_is_still_refused(
+def test_capture_of_a_character_chat_advertises_completion_with_sync(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
     sync_service: SyncV2Service,
     chacha_db: CharactersRAGDB,
 ) -> None:
-    """A character chat takes server-settled turns, which a Sync v2 owner cannot use yet.
-
-    Capture is the handshake, so it refuses as before and the client dispatches
-    nothing. Without a profile the same chat captures.
-    """
+    """A character chat supports the same owner-bound capture with and without Sync."""
     character_id = chacha_db.add_character_card({"name": "Guide"})
     created = client.post(
         "/api/v1/chats/", json={"id": CHAT_ID, "character_id": character_id, "title": "With a character"}
@@ -402,10 +399,14 @@ def test_capture_of_a_character_chat_is_still_refused(
     assert created.status_code == 201, created.text
     before = _log(sync_service)
 
-    refused = _capture(client, CHAT_ID)
-
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["detail"] == {"status": "unsupported_history_capability", "code": "sync_owner_unsupported"}
+    captured = _capture(client, CHAT_ID)
+    assert captured.status_code == 200, captured.text
+    response = client.post(
+        f"/api/v1/chat/conversations/{CHAT_ID}/history/selection?include_native_completion=true",
+        json={"purpose": "send", "view": captured.json()["view"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["native_completion_v1"]["supported"] is True
     assert _log(sync_service) == before
     without_profile = _capture(_client(monkeypatch, chacha_db, None), CHAT_ID)
     assert without_profile.status_code == 200, without_profile.text

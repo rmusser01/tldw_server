@@ -929,6 +929,17 @@ class ConversationStore:
                 (conversation_id, row["source_incarnation_id"], owner_id, media_uuid),
             )
 
+    def has_document_chat_link(self, conversation_id: str, *, owner_id: str, conn: Any = None) -> bool:
+        """Check the live incarnation without relying on client-supplied document parameters."""
+        sql = (
+            "SELECT 1 FROM document_chat_links AS link JOIN conversations AS c "
+            "ON c.id = link.conversation_id AND c.source_incarnation_id = link.source_incarnation_id "
+            "AND c.client_id = link.owner_id WHERE c.id = ? AND link.owner_id = ? AND NOT c.deleted"
+        )
+        params = (conversation_id, owner_id)
+        cursor = conn.execute(sql, params) if conn is not None else self._ctx.execute_query(sql, params, read_only=True)
+        return cursor.fetchone() is not None
+
     def get_document_chat_link(
         self, conversation_id: str, *, owner_id: str, media_uuid: str, conn: Any = None,
     ) -> dict[str, Any] | None:

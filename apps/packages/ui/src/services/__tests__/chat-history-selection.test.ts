@@ -141,6 +141,20 @@ it.each(["capture", "confirm", "admit", "settle"] as const)(
   }
 )
 describe("native completion capture capability", () => {
+  it("accepts explicit saved context row support on a send capture", async () => {
+    calls.capture.mockResolvedValue({
+      ...capture(),
+      native_completion_v1: {
+        policy: "selected_history_v1",
+        supported: true,
+        saved_context_rows_supported: true,
+        storage_context_digest: "storage"
+      }
+    })
+    const result = await service.captureHistorySnapshot(owner(), view, "send")
+    if (result.status !== "captured") throw Error(result.status)
+    expect(result.native_completion_v1?.saved_context_rows_supported).toBe(true)
+  })
   it.each([true, false, undefined])(
     "preserves original owner capability %s without writes",
     async (supported) => {
@@ -175,6 +189,7 @@ describe("native completion capture capability", () => {
   it.each([
     "wrong-policy",
     "coerced",
+    "coerced-saved-context",
     "foreign-context",
     "extra",
     "null",
@@ -192,6 +207,7 @@ describe("native completion capture capability", () => {
     }
     if (kind === "wrong-policy") capability.policy = "future_v2"
     if (kind === "coerced") capability.supported = "true"
+    if (kind === "coerced-saved-context") capability.saved_context_rows_supported = "true"
     if (kind === "foreign-context") capability.storage_context_digest = "other"
     if (kind === "extra") capability.owner_override = "foreign"
     if (kind === "null") response.native_completion_v1 = null

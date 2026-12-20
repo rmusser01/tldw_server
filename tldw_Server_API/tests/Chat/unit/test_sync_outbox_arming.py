@@ -52,7 +52,7 @@ from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain,
 
 pytestmark = pytest.mark.unit
 
-_SAVE = {"owner_id": "7", "persists": True, "scope_type": "global", "media_analysis": False, "versioned": False}
+_SAVE = {"owner_id": "7", "persists": True, "scope_type": "global", "media_analysis": False, "selected_durable": False}
 
 
 @pytest.fixture(autouse=True)
@@ -266,7 +266,7 @@ async def test_a_failed_lookup_names_its_owner(warnings_logged: list[str]) -> No
         {"persists": False},
         {"scope_type": "workspace"},
         {"media_analysis": True},
-        {"versioned": True},
+        {"selected_durable": True},
         {"owner_id": None},
         {"owner_id": ""},
     ],
@@ -304,7 +304,7 @@ async def test_a_workspace_save_is_armed_only_when_it_forks_a_new_global_chat() 
 
 @pytest.mark.parametrize(
     "change",
-    [{"scope_type": "global"}, {"persists": False}, {"media_analysis": True}, {"versioned": True}],
+    [{"scope_type": "global"}, {"persists": False}, {"media_analysis": True}, {"selected_durable": True}],
 )
 async def test_only_a_saving_workspace_completion_can_arm_a_fork(change: dict[str, Any]) -> None:
     current_sync_outbox_fork_arming.set(lambda: None)  # left by an earlier request

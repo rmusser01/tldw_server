@@ -1,6 +1,6 @@
-"""Arming the unversioned completion save for the Sync v2 outbox (#3182, Wave 12).
+"""Arming completion saves for the Sync v2 outbox (#3182, Waves 12 and 12b).
 
-``POST /chat/completions`` with ``save_to_db`` and no history selection writes
+``POST /chat/completions`` with ``save_to_db`` writes
 the chat and its messages itself, with no Sync envelope. For an owner with an
 active Sync v2 profile, each of those writes also records its object in the
 ChaChaNotes outbox (``db.sync_outbox``) in the row's own transaction, so the row
@@ -13,6 +13,7 @@ result (``None`` when it is not). The writers read it:
 
 - ``_save_message_turn_to_db`` in the chat endpoint, for every message row
   (system, user, assistant, tool and tool-loop replies, streamed or not);
+- Selected history admission and settlement, for the input chain and each result;
 - ``history_context``, for the conversation create (passed explicitly to
   ``chat_helpers.get_or_create_conversation``) and the retry instruction block.
 
@@ -30,8 +31,8 @@ still are. The drain drops it when Sync already has it, and withholds it when
 another dataset holds it.
 
 A save is armed when it persists, is in the global scope (workspace chats are
-never routed to Sync), is neither a saved-media analysis nor a versioned
-history turn, and its owner has an active Sync v2 profile whose default
+never routed to Sync), is neither a saved-media analysis nor a selected
+durable turn, and its owner has an active Sync v2 profile whose default
 dataset can take chats: not client-private, with ``chat.conversation`` and
 ``chat.message`` enrolled. Rows such a dataset refuses could only be marked
 failed, so they are never written.
@@ -53,7 +54,7 @@ forks it into a new global chat. For that case the arming leaves
 creates the chat. It looks the owner's profile up then, as for a global save,
 and arms the rest of the request; a save that does not fork never looks it up.
 
-Every unversioned completion sets both variables before its first write, so a
+Every completion sets both variables before its first write, so a
 value can never carry into another request's saves, even where a caller runs
 the app in its own task (an in-process ASGI transport).
 
@@ -248,7 +249,7 @@ async def arm_completion_save(
     persists: bool,
     scope_type: str,
     media_analysis: bool,
-    versioned: bool,
+    selected_durable: bool,
     lookup_active_profile: Callable[[], object | None],
     tenant_id: str | None = None,
     lookup_timeout_sec: float = PROFILE_LOOKUP_TIMEOUT_SEC,
@@ -274,7 +275,7 @@ async def arm_completion_save(
     fault: the save goes ahead unarmed, as before the outbox (decision 20).
     """
     arming: SyncOutboxArming | None = None
-    eligible = bool(persists and owner_id and not media_analysis and not versioned)
+    eligible = bool(persists and owner_id and not media_analysis and not selected_durable)
     current_sync_outbox_fork_arming.set(
         functools.partial(
             arm_completion_save,
@@ -282,7 +283,7 @@ async def arm_completion_save(
             persists=True,
             scope_type="global",
             media_analysis=False,
-            versioned=False,
+            selected_durable=False,
             lookup_active_profile=lookup_global_profile,
             tenant_id=tenant_id,
             lookup_timeout_sec=lookup_timeout_sec,

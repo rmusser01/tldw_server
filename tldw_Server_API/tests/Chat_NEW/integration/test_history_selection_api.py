@@ -90,7 +90,7 @@ def test_opted_in_native_completion_capability_matches_original_owner(history_ap
     body = response.json()
     assert body["native_completion_v1"] == {
         "policy": "selected_history_v1",
-        "supported": not sync_enrolled,
+        "supported": True,
         "storage_context_digest": body["storage_context_digest"],
     }
     assert {k: v for k, v in body.items() if k != "native_completion_v1"} == legacy.json()
@@ -130,7 +130,7 @@ def test_native_completion_capability_uses_original_chat_scope(history_api, monk
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
-    query = "?include_native_completion=true"
+    query = "?include_native_completion=true&include_saved_context_rows_support=true"
     if scope_type == "workspace":
         db.workspace_store.upsert_workspace("completion-workspace", "Completion workspace")
         created = client.post(
@@ -163,14 +163,14 @@ def test_native_completion_capability_uses_original_chat_scope(history_api, monk
         },
     )
     assert response.status_code == 200, response.text
-    assert response.json()["native_completion_v1"]["supported"] is (scope_type == "workspace")
-    assert observed == [
-        {"scope_type": scope_type, "workspace_id": "completion-workspace" if scope_type == "workspace" else None}
-    ]
+    capability = response.json()["native_completion_v1"]
+    assert capability["supported"] is True
+    assert capability["saved_context_rows_supported"] is True
+    assert observed == []  # Profile lookup belongs to save, not read-only capture.
     assert db.count_messages_for_conversation(cid) == 0
 
 
-def test_capability_does_not_authorize_completion_after_sync_enrollment(history_api, monkeypatch):
+def test_completion_checks_current_sync_enrollment_after_capture(history_api, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
@@ -185,7 +185,13 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     body = captured.json()
     assert body["native_completion_v1"]["supported"] is True
     selection = resolve_history_selection(body["snapshot"], body["view"], "send", "enrollment-race")["selection"]
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: object())
+    observed = []
+
+    def enrolled(user, scope):
+        observed.append((str(user.id), scope.scope_type))
+        return object()
+
+    monkeypatch.setattr(character_messages, "_active_message_sync_service", enrolled)
     response = client.post(
         "/api/v1/chat/completions",
         headers=headers,
@@ -198,10 +204,12 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
             "tldw_history_selection_v1": selection,
         },
     )
-    assert response.status_code == 409, response.text
-    assert response.json()["detail"] == {"code": "sync_owner_unsupported", "status": "unsupported_history_capability"}
-    assert db.count_messages_for_conversation(cid) == 0
-    assert db.get_conversation_settings(cid) is None
+    assert response.status_code == 200, response.text
+    assert observed == [("1", "global")]
+    assert db.count_messages_for_conversation(cid) == 2
+    assert db.get_message_by_id(response.json()["tldw_message_id"])["parent_message_id"] == (
+        response.json()["tldw_history_admission_v1"]["input_message_id"]
+    )
 
 
 @pytest.mark.parametrize("kind", ["foreign-owner", "foreign-workspace", "expected-user"])
@@ -758,12 +766,7 @@ def test_selected_history_rejects_unresolved_skill_directory_before_admission(hi
     assert db.count_messages_for_conversation(cid) == 0
 
 
-def test_sync_owner_captures_but_server_settled_completion_is_rejected_before_mutation(history_api, monkeypatch):
-    """A Sync v2 owner can capture; only the server-settled turn is still refused.
-
-    Client-managed admission and settlement for a Sync v2 owner are covered in
-    tests/Sync/test_sync_v2_native_history_capture.py.
-    """
+def test_sync_owner_can_settle_selected_completion_once(history_api, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import character_messages
     client, db, cid, headers = history_api
     monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: object())
@@ -775,10 +778,14 @@ def test_sync_owner_captures_but_server_settled_completion_is_rejected_before_mu
     response = client.post("/api/v1/chat/completions", headers=headers, json={"api_provider": "openai", "model": "gpt-4o-mini",
         "conversation_id": cid, "save_to_db": True, "messages": [{"role": "user", "content": "hello"}],
         "tldw_history_selection_v1": selection})
-    assert response.status_code == 409, response.text
-    assert response.json()["detail"] == {"code": "sync_owner_unsupported", "status": "unsupported_history_capability"}
-    assert db.count_messages_for_conversation(cid) == 0
-    assert db.get_conversation_settings(cid) is None
+    assert response.status_code == 200, response.text
+    assert db.count_messages_for_conversation(cid) == 2
+    repeated = client.post("/api/v1/chat/completions", headers=headers, json={
+        "api_provider": "openai", "model": "gpt-4o-mini", "conversation_id": cid,
+        "save_to_db": True, "messages": [{"role": "user", "content": "hello"}],
+        "tldw_history_selection_v1": selection})
+    assert repeated.status_code == 409, repeated.text
+    assert db.count_messages_for_conversation(cid) == 2
 
 
 def test_before_first_admission_has_explicit_null_parent(history_api):
@@ -2007,7 +2014,7 @@ def test_b02_existing_question_provider_failure_keeps_exact_saved_input(history_
     assert "tldw_history_admission_v1" not in response.text  # nosec B101 - Never invent a new admission for the saved input.
 
 
-def test_b02_existing_question_capability_refuses_sync_owner(history_api, monkeypatch):
+def test_b02_existing_question_capability_acknowledges_sync_owner(history_api, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
@@ -2017,8 +2024,8 @@ def test_b02_existing_question_capability_refuses_sync_owner(history_api, monkey
     monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: object())
     response = client.post(f"/api/v1/chat/conversations/{cid}/history/selection", headers=headers, json={
         "purpose": "send", "view": body["view"], "required_capability": "tldw_history_server_existing_input_v1"})
-    assert response.status_code == 409, response.text  # nosec B101 - The new capability cannot bypass Sync settlement ownership.
-    assert response.json()["detail"]["code"] == "sync_owner_unsupported"  # nosec B101 - Explicit refusal, never a legacy fallback.
+    assert response.status_code == 200, response.text
+    assert response.json()["acknowledged_capability"] == "tldw_history_server_existing_input_v1"
     assert db.get_messages_for_conversation(cid) == [original]  # nosec B101 - Capability probing is read-only.
 
 
