@@ -2070,11 +2070,11 @@ class ACPSessionsDB:
                 return d["decision"]
         return None
 
-    def delete_permission_decision(self, decision_id: str) -> bool:
-        """Delete a permission decision by ID. Returns True if a row was removed."""
+    def delete_permission_decision(self, decision_id: str, *, user_id: int) -> bool:
+        """Revoke a decision only while the requesting user still owns it."""
         conn = self._get_conn()
         cursor = conn.execute(
-            "DELETE FROM permission_decisions WHERE id = ?", (decision_id,)
+            "DELETE FROM permission_decisions WHERE id = ? AND user_id = ?", (decision_id, user_id)
         )
         conn.commit()
         return cursor.rowcount > 0

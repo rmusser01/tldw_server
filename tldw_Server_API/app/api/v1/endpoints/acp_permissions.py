@@ -149,5 +149,6 @@ async def revoke_permission_decision(
         raise HTTPException(status_code=404, detail="Decision not found")
     if existing["user_id"] != user.id:
         raise HTTPException(status_code=403, detail="Not your decision to revoke")
-    db.delete_permission_decision(decision_id)
+    if not db.delete_permission_decision(decision_id, user_id=user.id):
+        raise HTTPException(status_code=404, detail="Decision not found")
     return PermissionDecisionDeleteResponse(status="deleted", id=decision_id)
