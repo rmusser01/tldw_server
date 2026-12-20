@@ -102,6 +102,7 @@ export function SoloDashboard({
         <a href="#rpg-sheets">Party</a>
         {!readOnly && <a href="#rpg-dice">Dice</a>}
         {!readOnly && <a href="#rpg-oracle">Oracle</a>}
+        <a href="#rpg-objectives">Objectives</a>
         <a href="#rpg-contacts">People</a>
         <a href="#rpg-journal">Journal</a>
         <a href="#rpg-log">Session log</a>

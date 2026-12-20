@@ -5,8 +5,10 @@ from dataclasses import replace
 from typing import Any
 
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
+from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.events import validate_event_envelope
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
+from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS, reduce_progress
 from tldw_Server_API.app.core.RPG.tabletop import reduce_board
 
 
@@ -57,7 +59,12 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
         )
     if event_type == "npc.upserted":
         return replace(snapshot, npcs=_merged_mapping(snapshot.npcs, payload["npc_id"], payload))
+    if event_type in PROGRESS_IDS:
+        return reduce_progress(snapshot, event_type, payload)
     if event_type == "quest.upserted":
+        key = payload["quest_id"]
+        if key in snapshot.quest_plans and "status" in payload and payload["status"] != snapshot.quests[key]["status"]:
+            raise RPGValidationError("use_quest_steps_for_progress")
         return replace(
             snapshot,
             quests=_merged_mapping(snapshot.quests, payload["quest_id"], payload),

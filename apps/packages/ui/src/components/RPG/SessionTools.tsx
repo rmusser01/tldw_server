@@ -88,6 +88,7 @@ function State({ session, readOnly, snapshot }: ToolsProps) {
         "encounter",
         "memory",
         "journal",
+        "quest_plans",
         "board"
       ].includes(key) &&
       value &&

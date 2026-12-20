@@ -50,6 +50,7 @@ def _ranked_state(snapshot: RPGSnapshotState, query: str | None) -> list[tuple[i
     groups = (
         ("actors", snapshot.actors),
         ("quests", snapshot.quests),
+        ("objectives", snapshot.quest_plans),
         ("journal", snapshot.journal),
         ("inventory", snapshot.inventory),
         ("clocks", snapshot.clocks),
