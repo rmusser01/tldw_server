@@ -222,10 +222,16 @@ the current attempt so losing a pointer cannot turn a retry into first use.
   `workspace-vector-v1-<base>` route and compatible-worker lookup using
   DB time. Verify generic producers and normal/old workers cannot consume
   or inject this work. Test queue flags, malformed names and mismatches.
-- [ ] Run green with T/Jobs/test_jobs_resource_lifecycle.py and both
+- [x] Run green with T/Jobs/test_jobs_resource_lifecycle.py and both
   test_jobs_resource_admission_sqlite.py and test_jobs_resource_admission_postgres.py.
   Verify rollback of an injected pointer-write failure on both backends.
-- [ ] Commit: `Bind workspace index retries and cancellation to Jobs authority`.
+- [x] Commit: `Bind workspace index retries and cancellation to Jobs authority`.
+  Checkpoint 3cd9933f464 and review fixes f0c3c199d8b. Independent
+  re-review approved. 612 Jobs/Claims controls passed before review fixes.
+  The expanded SQLite/PostgreSQL run passed 179 cases, plus separate
+  lock-wait and mixed-privilege expiry tests. Both 88-case renewal and
+  workflow control groups passed. No rollout; see TASK-12020.45 for
+  verification details and the non-blocking retention batching follow-up.
 
 ### Task 5: Authorize and execute bounded work (findings 1, 2, 7)
 
