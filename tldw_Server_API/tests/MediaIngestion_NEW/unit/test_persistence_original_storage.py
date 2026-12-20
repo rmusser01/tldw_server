@@ -60,6 +60,9 @@ class _FakeStorage:
         )
         return f"storage/{media_id}/{filename}"
 
+    async def get_size(self, path: str) -> int:
+        return len(self.calls[-1]["data"])
+
     async def delete(self, path: str) -> bool:
         """Record attempted compensating deletion and simulate its configured outcome."""
         self.delete_calls.append(path)
@@ -96,20 +99,10 @@ class _FailingMediaFileDB(_FakeDB):
         raise self.error
 
 
-class _FakeQuotaService:
-    async def initialize(self) -> None:
-        return None
-
-    async def check_quota(
-        self,
-        user_id: int,
-        new_bytes: int,
-        raise_on_exceed: bool = False,
-    ) -> tuple[bool, Dict[str, Any]]:
-        return True, {"current_usage_mb": 0, "new_size_mb": 0, "quota_mb": 1, "available_mb": 1}
-
-
 class _FakeUploadQuotaService:
+    async def register_media_original(self, user_id: int, db: Any, **metadata: Any) -> None:
+        db.insert_media_file(file_type="original", replace_original=True, **metadata)
+
     async def check_quota(
         self,
         user_id: int,
@@ -251,7 +244,6 @@ async def test_original_storage_uses_processing_source(monkeypatch, fake_db, fak
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -315,7 +307,6 @@ async def test_original_storage_deletes_blob_when_media_file_registration_fails(
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -391,7 +382,6 @@ async def test_original_storage_preserves_registration_errors_and_cancellation(
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -490,7 +480,6 @@ async def test_original_storage_cleanup_failure_is_logged_without_masking_regist
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", fake_save_uploaded_files)
     monkeypatch.setattr(ingestion_persistence, "process_document_like_item", fake_process_doc_item_fn)
     monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
 
     form_data = SimpleNamespace(
         media_type="pdf",
@@ -567,15 +556,13 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         class InterruptedReader:
             def __init__(self, source):
                 self.source = source
-                self.copying = False
 
             def read(self, size):
-                if self.copying and self.source.tell():
+                if self.source.tell():
                     raise OSError("interrupted source read")
-                return self.source.read(3 if self.copying else size)
+                return self.source.read(min(size, 3))
 
             def seek(self, offset):
-                self.copying = True
                 return self.source.seek(offset)
 
             def close(self):
@@ -588,7 +575,6 @@ async def test_original_storage_replaces_binary_and_preserves_plaintext_history(
         monkeypatch.setattr(input_sourcing, "save_uploaded_files", save_uploads)
         monkeypatch.setattr(ingestion_persistence, "process_document_like_item", process_document)
         monkeypatch.setattr(Storage, "get_storage_backend", lambda: storage)
-        monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
         if failure_stage == "registration":
             db.get_connection().execute("CREATE TRIGGER reject_file BEFORE INSERT ON MediaFiles "
                                         "BEGIN SELECT RAISE(ABORT, 'registration unavailable'); END")
@@ -1242,3 +1228,76 @@ def test_first_saved_filename_preserves_upload_selection(saved_files, expected):
 def test_first_saved_filename_leaves_malformed_input_to_the_callers_error_policy():
     with pytest.raises(AttributeError):
         input_sourcing.first_saved_filename([None])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_original_copy_hashes_one_pass_outside_event_loop(monkeypatch, tmp_path: Path) -> None:
+    """A multi-chunk copy must yield to the loop and hash exactly the bytes stored."""
+    import threading
+
+    source = tmp_path / "upload.pdf"
+    data = bytes(range(256)) * 8193
+    source.write_bytes(data)
+    storage = FileSystemStorage(tmp_path / "store")
+    loop = asyncio.get_running_loop()
+    main = threading.get_ident()
+    resumed = threading.Event()
+    reads = []
+    opener = ingestion_persistence.open_safe_local_path
+
+    class CountingFile:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def read(self, size=-1):
+            if not reads and threading.get_ident() != main:
+                loop.call_soon_threadsafe(resumed.set)
+                if not resumed.wait(5):
+                    raise TimeoutError("Loop blocked during source read")
+            chunk = self.handle.read(size)
+            reads.append((threading.get_ident(), len(chunk)))
+            return chunk
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+    monkeypatch.setattr(
+        ingestion_persistence, "open_safe_local_path", lambda *args, **kwargs: CountingFile(opener(*args, **kwargs))
+    )
+    key, checksum = await ingestion_persistence._hash_and_store_original_file(
+        storage, source, tmp_path, user_id="18", media_id=7, mime_type="application/pdf"
+    )
+    assert sum(size for _, size in reads) == len(data)
+    assert len([size for _, size in reads if size]) >= 3
+    assert resumed.is_set() and all(thread != main for thread, _ in reads)
+    assert checksum == sha256(data).hexdigest()
+    assert await storage.get_size(key) == len(data)
+    assert (await storage.retrieve(key)).read() == data
+    assert Path(key).parent == Path("18/media/7")
+    assert Path(key).suffix == ".pdf"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_original_storage_digest_tracks_copy_after_backend_preview(tmp_path: Path) -> None:
+    """Backends can inspect the first bytes, rewind, then consume a reusable buffer."""
+    source = tmp_path / "input.pdf"
+    payload = b"%PDF contents"
+    source.write_bytes(payload)
+    copied = bytearray()
+
+    async def copy_with_preview(*, data, filename, **kwargs):
+        data.read(4)
+        data.seek(0)
+        buf = bytearray(5)
+        while count := data.readinto(buf):
+            copied.extend(buf[:count])
+        data.seek(0)
+        return filename
+
+    _, checksum = await ingestion_persistence._hash_and_store_original_file(
+        SimpleNamespace(store=copy_with_preview), source, tmp_path, user_id="1", media_id=9, mime_type="application/pdf"
+    )
+    assert copied == payload
+    assert checksum == sha256(payload).hexdigest()

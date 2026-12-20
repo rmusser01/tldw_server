@@ -136,9 +136,8 @@ def save_chat_history_to_db_wrapper(
             return conversation_id, "Critical internal error: Could not determine character for chat."
 
         current_conversation_id = conversation_id
-        is_new_conversation = not current_conversation_id
-
-        if is_new_conversation:
+        if not current_conversation_id:
+            is_new_conversation = True
             conv_title_base = f"Chat with {final_character_name_for_title}"
             timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
             conversation_title = f"{conv_title_base} ({timestamp_str})"
@@ -162,6 +161,7 @@ def save_chat_history_to_db_wrapper(
                 logging.error("Error creating new conversation: %s", exc, exc_info=True)
                 return None, f"Error creating conversation: {exc}"
         else:
+            is_new_conversation = False
             logging.info(
                 "Resaving history for existing conv ID: %s. Char context ID: %s ('%s')",
                 current_conversation_id,

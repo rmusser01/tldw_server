@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import core_jobs_worker as managed
-from tldw_Server_API.tests.Chatbooks.test_chatbook_import_selection import archive  # noqa: F401
+from tldw_Server_API.tests.Chatbooks.test_chatbook_import_selection import archive  # noqa: F401 -- pytest discovers the imported fixtures in this module
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
