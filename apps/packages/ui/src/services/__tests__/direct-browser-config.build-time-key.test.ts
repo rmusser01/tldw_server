@@ -170,3 +170,99 @@ describe("direct requests and the build-time API key", () => {
     lease.release()
   })
 })
+
+describe("editor ownership on a settings write", () => {
+  const sessionConfig = {
+    ...keylessConfig,
+    credentialSource: "manual",
+    apiKeyPersistence: "session",
+    apiKeyServerOrigin: serverUrl
+  }
+
+  const bindOwner = (apiKey: string) => {
+    const lease = createServicePromptScopeLease()
+    lease.bind({
+      config: {
+        ...keylessConfig,
+        orgId: undefined,
+        authSource: undefined,
+        expectedSingleUserApiKeyScope: deriveSingleUserApiKeyCredentialScope(
+          "single-user", apiKey
+        )!
+      },
+      scopeKey: "editor",
+      userId: null,
+      clientPrincipalVerified: true
+    })
+    const watched = boundary.watch.mock.calls.at(-1)![0] as {
+      tldwConfig: (change: { newValue?: unknown }) => void | Promise<void>
+    }
+    return { lease, save: (newValue: unknown) => watched.tldwConfig({ newValue }) }
+  }
+
+  it.each([
+    ["a replaced key", { ...sessionConfig, apiKey: "replacement" }],
+    ["a removed key", null],
+    ["a different origin", { ...sessionConfig, apiKey: "session-key", apiKeyServerOrigin: "https://other.example" }]
+  ])("retains a session owner across a save and revokes it for %s", async (_, next) => {
+    const session = "tldwManualSessionApiKey"
+    boundary.local.set("tldwConfig", sessionConfig)
+    boundary.session.set(session, { ...sessionConfig, apiKey: "session-key" })
+    expect(await directApiKey()).toBe("session-key")
+    const { lease, save } = bindOwner("session-key")
+    try {
+      await save({ ...sessionConfig, requestTimeout: 2000 })
+      expect(lease.scopeInvalidatedSignal.aborted).toBe(false)
+      expect(boundary.local.get("tldwConfig")).not.toHaveProperty("apiKey")
+      boundary.session.set(session, next)
+      await save(sessionConfig)
+      expect(lease.signal.aborted).toBe(true)
+      expect(lease.scopeInvalidatedSignal.aborted).toBe(true)
+    } finally {
+      lease.release()
+    }
+  })
+
+  it("ignores a session read that finishes after release", async () => {
+    const { lease, save } = bindOwner("previous-session")
+    const pending = save(sessionConfig)
+    lease.release()
+    await pending
+    expect(lease.scopeInvalidatedSignal.aborted).toBe(false)
+  })
+
+  it("revokes a changed target immediately while a session read is pending", async () => {
+    const { lease, save } = bindOwner("env-key")
+    try {
+      const pending = save(sessionConfig)
+      void save({ ...sessionConfig, serverUrl: "https://other.example" })
+      expect(lease.signal.aborted).toBe(true)
+      await pending
+      expect(lease.scopeInvalidatedSignal.aborted).toBe(true)
+    } finally {
+      lease.release()
+    }
+  })
+
+  it("ignores a legacy bare key and revokes the fallback owner for a valid device key", async () => {
+    const legacy = { ...keylessConfig, apiKey: "legacy" }
+    boundary.local.set("tldwConfig", legacy)
+    expect(await directApiKey()).toBe("env-key")
+    const { lease, save } = bindOwner("env-key")
+    try {
+      await save(legacy)
+      expect(lease.signal.aborted).toBe(false)
+      await save(deviceKeyConfig)
+      expect(lease.signal.aborted).toBe(true)
+    } finally {
+      lease.release()
+    }
+  })
+
+  it("keeps a cookie session free of build-time credentials", async () => {
+    boundary.local.set("tldwConfig", { serverUrl, authMode: "multi-user", authSource: "cookie-session" })
+    const direct = await resolveDirectBrowserConfig(storage)
+    expect(direct?.authSource).toBe("cookie-session")
+    expect(direct?.apiKey).toBeUndefined()
+  })
+})
