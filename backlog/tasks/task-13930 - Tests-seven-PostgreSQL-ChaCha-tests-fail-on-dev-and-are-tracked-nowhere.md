@@ -1,7 +1,7 @@
 ---
 id: TASK-13930
 title: 'Tests: seven PostgreSQL ChaCha tests fail on dev and are tracked nowhere'
-status: To Do
+status: Done
 labels:
 - chacha
 - postgres
@@ -16,25 +16,27 @@ Found by TASK-13896/TASK-13899's review sweep, and re-run on origin/dev e06eeec6
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The 7 tests pass on PostgreSQL, or each is fixed or removed with its reason
+- [x] #1 The 7 tests pass on PostgreSQL, or each is fixed or removed with its reason
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+TASK-13950.94 verified the seven historical failures. 10e41e1dc34 supplied the owner ID and dictionary verifier previously missing in the doubles. Both complete test files now pass (63/63) after unrelated later SQL drift was repaired in TASK-13950.94.1. Additional isolated AuthNZ PostgreSQL verification passed. Bandit and Ruff passed on the changed test scope.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Historical PostgreSQL double failures cleared on dev. Follow-up fixture repair and verification are under TASK-13950.94 and TASK-13950.94.1.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
