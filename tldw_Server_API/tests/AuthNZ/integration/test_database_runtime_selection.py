@@ -21,6 +21,7 @@ def _runtime_env(tmp_path, database_url, *, backend=None, mode="single_user"):
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),  # Windows Path.home() ignores HOME.
         "PYTHONPATH": os.pathsep.join(
             str(path) for path in (
                 REPO_ROOT, REPO_ROOT / "packages/tldw_profile_core/src", REPO_ROOT / "apps/mcp-unified/src",
@@ -111,14 +112,16 @@ def test_runtime_accepts_large_unicode_script_without_long_command_line(
 
     monkeypatch.setattr(subprocess, "run", windows_length_limited_run)
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "must-not-reach-child")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path.parent))
     env = _runtime_env(tmp_path, "sqlite:///:memory:")
     env["PYTHONIOENCODING"] = output_encoding
     script = "#" + "x" * 40000 + "\n" + """
 import json
+import ntpath
 import os
 import sys
 assert 'PYTEST_CURRENT_TEST' not in os.environ
-assert os.getcwd() == os.environ['HOME']
+assert os.getcwd() == os.environ['HOME'] == ntpath.expanduser('~')
 sys.stderr.buffer.write(b'non-UTF8 diagnostic: \\xe9')
 print('RUNTIME_RESULT=' + json.dumps({'value': '\u00e9\U0001f600'}))
 """
