@@ -248,7 +248,7 @@ class JobProcessor:
         row: dict[str, Any],
         raw_result: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Return completed fields from the authoritative Prompt row."""
+        """Return terminal metrics from the authoritative Prompt row, including scored zeroes."""
 
         def _metrics(value: Any) -> dict[str, Any]:
             if isinstance(value, dict):
@@ -696,6 +696,7 @@ class JobProcessor:
         holdout_attempt: tuple[int, str] | None = None,
         validate_holdout_lease: Callable[[], bool] | None = None,
         validate_holdout_access: Callable[[str], Awaitable[None]] | None = None,
+        job_cancelled: Callable[[], bool] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_completion_applied: Callable[[], None] | None = None,
@@ -748,20 +749,7 @@ class JobProcessor:
 
             optimization_status = str(optimization.get("status") or "").lower()
             if optimization_status == "cancelled":
-                final_metrics = optimization.get("final_metrics")
-                if isinstance(final_metrics, str):
-                    try:
-                        final_metrics = json.loads(final_metrics)
-                    except Exception:
-                        final_metrics = {}
-                if not isinstance(final_metrics, dict):
-                    final_metrics = {}
-
-                best_metric = (
-                    final_metrics.get("score")
-                    or final_metrics.get("accuracy")
-                    or final_metrics.get("best_metric")
-                )
+                best_metric = self._completed_optimization_result(optimization_id, optimization)["best_metric"]
                 logger.info(
                     "PS optimization.skip_cancelled optimization_id={} strategy={} status=cancelled",
                     optimization_id,
@@ -893,6 +881,8 @@ class JobProcessor:
                     engine_kwargs["holdout_attempt"] = holdout_attempt
                     engine_kwargs["validate_holdout_lease"] = validate_holdout_lease
                     engine_kwargs["validate_holdout_access"] = validate_holdout_access
+                if job_cancelled is not None:
+                    engine_kwargs["job_cancelled"] = job_cancelled
                 if before_finalize is not None:
                     engine_kwargs["before_finalize"] = before_finalize
                 if before_completion is not None:
@@ -956,7 +946,7 @@ class JobProcessor:
             measured = isinstance(metrics, dict) and isinstance(metrics.get("held_out"), dict)
             if manage_failure_status and not measured:
                 try:
-                    self.db.set_optimization_status(
+                    terminal = self.db.set_optimization_status(
                         optimization_id,
                         "failed",
                         error_message=(
@@ -966,6 +956,8 @@ class JobProcessor:
                         ),
                         mark_completed=True,
                     )
+                    if terminal and terminal.get("status") == "cancelled":
+                        return {"optimization_id": optimization_id, "status": "cancelled"}
                 except Exception as status_exc:  # noqa: BLE001
                     logger.warning(
                         "PS optimization.mark_failed_failed optimization_id={} error_type={}",

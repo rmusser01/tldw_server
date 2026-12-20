@@ -2,8 +2,11 @@ import { readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createInstance } from "i18next"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { optionRoutes } from "../route-registry"
 import optionEnglish from "../../assets/locale/en/option.json"
+
+vi.mock("../option-index", () => ({ default: () => null }))
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const frontendRoot = resolve(testDirectory, "../../../../../tldw-frontend")
@@ -20,6 +23,10 @@ describe("calendar route wiring", () => {
     expect(page).toContain('import("@/routes/option-calendar")')
     expect(routeSource()).toContain("CalendarPage")
     expect(routeSource()).toContain("RouteErrorBoundary")
+  })
+
+  it("registers the Calendar route in the packaged extension options", () => {
+    expect(optionRoutes.filter((route) => route.path === "/calendar")).toHaveLength(1)
   })
 
   it("registers the extension route with the Calendar navigation label", () => {
