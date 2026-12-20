@@ -1,5 +1,5 @@
 ---
-id: TASK-16925
+id: TASK-16927
 title: Restore MCP prerequisites in the version 98 usage index fixture
 status: Done
 labels:
@@ -24,6 +24,7 @@ The legacy LLM usage index test constructs a version 98 schema without the MCP p
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Test-only. Reuse the fixture from release commit d6cf4ebf6f3 without changing production schema or migration behavior. ADR assessment: no new decision. Existing AuthNZ migration order is unchanged.
 Reproduced the missing mcp_permission_profiles error at migration 113 on dev and on #5089. Tested both fresh and historical SQLite fixtures. Using the full migration catalog up to 98, removing the later user_id, ts index, and upgrading through 99 restored the composite index. Two runs to latest retained it and the MCP revision columns. 16 tests passed on dev and all 24 passed with #5089 and #5921, including PostgreSQL rollups. Ruff checks passed. Bandit reported test assertions only. No change to public behavior or documentation.
+Renumbered with backlog-py for #5922 because queued #5923 also claimed the original ID. The test files are unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
