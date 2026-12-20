@@ -18,6 +18,8 @@ Use the inventory panel for a character with a sheet. The owner records `invento
 
 Build a text card first from a disclosed scene or reviewed milestone. Preview the exact source and proposed illustration prompt. Require the owner to choose an available image backend and approve generation. Allow one request per confirmation. Provide a downloadable keepsake. A canceled or unavailable provider leaves a usable text card.
 
+Select a table-visible scene from the adventure library or choose **Allow cards and exports** on a reviewed journal milestone. The latter stores an explicit `publication` decision through the existing owner-only journal event. An omitted decision on the next revision withdraws consent. A milestone decision does not make other journal entries visible. Review the text and source before generating art. The configured backend receives the displayed illustration prompt only. Generation can incur a charge even when canceled. A canceled generation never retries automatically. Refresh before retrying if the session changes.
+
 ## 20. Campaign editions
 
 Let the owner select and preview a range of committed history. Use an allowlist and current disclosure checks. Include event and source attribution. Omit private notes, raw chat, undiscovered data and internal payloads. Offer readable journal and book downloads, a structured archive, and a narrated recording. A canceled or failed audio export leaves the selection available for retry. Local copies already saved by the user cannot be recalled.

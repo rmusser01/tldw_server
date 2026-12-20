@@ -45,6 +45,7 @@ import {
   useRpgWrite
 } from "./workspace-data"
 import { AdventureLibrary } from "./AdventureLibrary"
+import { MilestoneCards } from "./MilestoneCards"
 import { WorldAtlas } from "./WorldAtlas"
 import { TacticalActions } from "./TacticalActions"
 import { Inventory } from "./Inventory"
@@ -442,6 +443,7 @@ function Sessions({
     <OwnerTable
       key={session.id}
       session={session}
+      sessionCurrent={detail.isSuccess}
       mode={mode}
       navigation={
         <>
@@ -456,11 +458,13 @@ function Sessions({
 
 function OwnerTable({
   session,
+  sessionCurrent,
   mode,
   readOnly,
   navigation
 }: {
   session: RpgSession
+  sessionCurrent: boolean
   mode: OwnerMode
   readOnly: boolean
   navigation: React.ReactNode
@@ -573,6 +577,19 @@ function OwnerTable({
             readOnly={readOnly || stale}
           />
         )}
+        {sessionCurrent &&
+          state &&
+          !readOnly &&
+          !stale &&
+          snapshot.data?.snapshot_version ===
+            session.current_snapshot_version &&
+          snapshot.data.last_event_sequence === session.last_event_sequence && (
+            <MilestoneCards
+              key={`${session.id}-${session.version}-${session.current_snapshot_version}-${session.last_event_sequence}`}
+              session={session}
+              state={state}
+            />
+          )}
         {state && (
           <WorldAtlas
             session={session}

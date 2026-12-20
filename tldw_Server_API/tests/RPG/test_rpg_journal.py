@@ -43,3 +43,25 @@ async def test_journal_is_owner_reviewed_and_carries_source_through_continuation
     service.record_events(child, [dict(event, event_payload={**data, "resolved": True})], "user", 1, "close")
     assert service.get_snapshot(child).snapshot.journal["e1"]["resolved"]
     assert service.get_snapshot(sid).snapshot.journal == {"e1": entry}
+
+
+def test_milestone_publication_is_opt_in_and_edits_withdraw_prior_consent():
+    """Only the owner can release a milestone, bound to the exact revision."""
+    from tldw_Server_API.app.core.RPG.events import journal_payload
+    from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
+    from tldw_Server_API.app.core.RPG.reducer import reduce_event
+
+    base = {"entry_id": "m", "kind": "Milestone", "text": "Rescued", "resolved": False}
+    approved = {**base, "publication": True}
+    for invalid in [dict(approved, kind="Promise"), dict(approved, publication=1), dict(approved, publication=None)]:
+        with pytest.raises(RPGValidationError):
+            journal_payload(invalid, 1, 1, True)
+    with pytest.raises(RPGValidationError):
+        journal_payload(approved, 1, 1, False)
+    event = {"event_type": "journal.upserted", "source_type": "user",
+             "event_payload": journal_payload(approved, 1, 1, True)}
+    state = reduce_event(RPGSnapshotState(), event)
+    assert state.journal["m"]["publication"]
+    for edit in (dict(base, text="Secret"), dict(base, publication=False)):
+        changed = reduce_event(state, {**event, "event_payload": journal_payload(edit, 1, 2, True)})
+        assert not changed.journal["m"].get("publication")

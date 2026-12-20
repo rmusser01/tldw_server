@@ -58,7 +58,8 @@ def journal_payload(
 ) -> dict[str, Any]:
     """Stamp reviewed world entries with their actual origin in the committed batch."""
     if (
-        not owner_action or set(data) != {"entry_id", "kind", "text", "resolved"}
+        not owner_action or set(data) - {"publication"} != {"entry_id", "kind", "text", "resolved"}
+        or ("publication" in data and (data["kind"] != "Milestone" or not isinstance(data["publication"], bool)))
         or len(data["entry_id"]) > 120 or data["kind"] not in JOURNAL_KINDS
         or not isinstance(data["resolved"], bool) or not isinstance(data["text"], str)
         or not data["text"].strip() or len(data["text"]) > 1000
