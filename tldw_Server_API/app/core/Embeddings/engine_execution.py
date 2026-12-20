@@ -64,13 +64,15 @@ try:
     )
 
     EMBEDDINGS_AVAILABLE = True
-except (ImportError, *_EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
+except ((ImportError,) + _EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
     # A missing package raises ImportError. Do not raise here; allow the API to import and mark the embeddings service as unavailable.
     logger.error(f"Embeddings implementation unavailable: {e}")
     logger.error("Embeddings endpoints will respond 503 until dependencies are installed")
     EMBEDDINGS_AVAILABLE = False
 
-    def resolve_model_storage_base_dir(*_args, **_kwargs):
+    def resolve_model_storage_base_dir(
+        embedding_settings: dict[str, Any] | None = None, default: str | None = None,
+    ) -> str:
         return "./models/embedding_models_data/"
 
 
@@ -82,7 +84,7 @@ async def run_engine_embeddings(provider: str, request: Mapping[str, Any]) -> li
     metadata = request["metadata"]
     config = request["provider_config"]
 
-    # Build proper typed ModelCfg based on provider
+    model_cfg: HFModelCfg | OpenAIModelCfg | ONNXModelCfg | LocalAPICfg
     if provider == "huggingface":
         model_cfg = HFModelCfg(
             provider="huggingface",

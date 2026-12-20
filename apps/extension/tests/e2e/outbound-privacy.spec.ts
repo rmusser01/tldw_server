@@ -135,6 +135,7 @@ async function openFixturePopup(context: BrowserContext, worker: Worker, url: st
 }
 
 test("packaged worker uses the configured fixture", async ({}, testInfo) => {
+  let workerOrigin: string | undefined
   let authenticatedChatPosts = 0
   const close = await listen(18083, (request, response) => {
     const pathname = new URL(request.url ?? "/", apiOrigin).pathname
@@ -143,8 +144,11 @@ test("packaged worker uses the configured fixture", async ({}, testInfo) => {
       response.end(fixturePage)
       return
     }
-    response.setHeader("Access-Control-Allow-Origin", request.headers.origin ?? "*")
-    response.setHeader("Access-Control-Allow-Credentials", "true")
+    response.setHeader("Vary", "Origin")
+    if (workerOrigin && request.headers.origin === workerOrigin) {
+      response.setHeader("Access-Control-Allow-Origin", workerOrigin)
+      response.setHeader("Access-Control-Allow-Credentials", "true")
+    }
     if (request.method === "OPTIONS") {
       response.setHeader("Access-Control-Allow-Headers", "content-type, x-api-key, authorization")
       response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -228,6 +232,7 @@ test("packaged worker uses the configured fixture", async ({}, testInfo) => {
   try {
     const { context, recorder, worker, extensionBase } =
       await launch(testInfo.outputPath("worker"), true)
+    workerOrigin = extensionBase
     try {
       await worker.evaluate(async ({ model, serverUrl, key }) => {
         const stored = {

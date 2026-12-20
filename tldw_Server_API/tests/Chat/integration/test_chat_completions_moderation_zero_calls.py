@@ -7,8 +7,8 @@ import pytest
 
 from tldw_Server_API.app.core.Moderation.policy_evaluator import PolicyEvaluator
 from tldw_Server_API.tests.Moderation.conftest import DONE, finish_frame, openai_frame, reply
-from tldw_Server_API.tests.Moderation.conftest import make_service as make_service  # noqa: F401
-from tldw_Server_API.tests.Moderation.conftest import stub_llm_registry as stub_llm_registry  # noqa: F401
+from tldw_Server_API.tests.Moderation.conftest import make_service as make_service  # noqa: F401 -- pytest discovers the imported fixtures in this module
+from tldw_Server_API.tests.Moderation.conftest import stub_llm_registry as stub_llm_registry  # noqa: F401 -- pytest discovers the imported fixtures in this module
 
 pytestmark = pytest.mark.integration
 
