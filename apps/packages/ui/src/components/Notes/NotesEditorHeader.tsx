@@ -70,6 +70,7 @@ interface NotesEditorHeaderProps {
   onChatAboutNote?: () => void
   onCreateStudyPack?: () => void
   onOpenNotesStudio?: () => void
+  onInsertUploadedAttachment?: () => void
   onExport: (format: 'md' | 'json' | 'print') => void
   onSave: () => void
   onSaveAndNew?: () => void
@@ -123,6 +124,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onChatAboutNote,
   onCreateStudyPack,
   onOpenNotesStudio,
+  onInsertUploadedAttachment,
   onExport,
   onSave,
   onSaveAndNew,
@@ -293,6 +295,16 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         })
       }
 
+      if (onInsertUploadedAttachment) {
+        organizeChildren.push({
+          key: 'insert-uploaded-attachment',
+          label: t('option:notesSearch.insertUploadedAttachment', {
+            defaultValue: 'Insert uploaded attachment'
+          }),
+          disabled: selectedId == null
+        })
+      }
+
       if (organizeChildren.length > 0) {
         items.push({
           type: 'group' as const,
@@ -414,6 +426,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     onSaveAndNew,
     onApplyTemplate,
     onTogglePin,
+    onInsertUploadedAttachment,
+    selectedId,
     onChatAboutNote,
     onGenerateQuiz,
     studyMenuItems,
@@ -457,6 +471,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         break
       case 'notes-studio':
         onOpenNotesStudio?.()
+        break
+      case 'insert-uploaded-attachment':
+        onInsertUploadedAttachment?.()
         break
       case 'copy-content':
         onCopy('content')
@@ -732,7 +749,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         <MenuButton
           menu={{
             items: overflowMenuItems,
-            onClick: handleOverflowMenuClick
+            onClick: handleOverflowMenuClick,
+            triggerSubMenuAction: 'click'
           }}
         >
           {(triggerProps) => (

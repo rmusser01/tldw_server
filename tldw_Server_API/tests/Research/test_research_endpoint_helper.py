@@ -224,7 +224,9 @@ async def test_websearch_endpoint_sanitizes_unexpected_error_log(
     def _fail_generate_and_search(*_args, **_kwargs):
         raise RuntimeError("search backend exploded /private/research/search-cache.db")
 
-    monkeypatch.setattr(research, "generate_and_search", _fail_generate_and_search)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs.generate_and_search", _fail_generate_and_search
+    )
 
     try:
         with pytest.raises(HTTPException) as exc_info:

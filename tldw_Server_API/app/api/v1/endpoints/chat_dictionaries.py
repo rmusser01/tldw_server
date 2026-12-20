@@ -5,7 +5,7 @@ import json
 import re
 import time
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from decimal import Decimal
 from typing import Any
 
@@ -85,7 +85,7 @@ class _DictionaryIdRequest(Request):
 
 
 class _DictionaryRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handler = super().get_route_handler()
         id_models = (ChatDictionaryCreate, ChatDictionaryUpdate, ProcessTextRequest, ImportDictionaryJSONRequest)
         if self.body_field is None or self.body_field.field_info.annotation not in id_models:
