@@ -2,7 +2,7 @@
 
 from dataclasses import asdict
 from functools import cache
-from typing import Annotated, Any, Literal, Optional
+from typing import Any, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -51,7 +51,7 @@ def _warn_once(message: str) -> None:
 @cache
 def _field_adapter(model: type[BaseModel], name: str) -> TypeAdapter:
     field = model.model_fields[name]
-    return TypeAdapter(Annotated[(field.annotation, *field.metadata)] if field.metadata else field.annotation)
+    return TypeAdapter(field.rebuild_annotation())
 
 
 def _apply_contextual_defaults(model: BaseModel, fields: tuple[str, ...]) -> None:

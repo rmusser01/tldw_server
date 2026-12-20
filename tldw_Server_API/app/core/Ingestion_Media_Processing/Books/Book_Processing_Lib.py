@@ -197,7 +197,13 @@ def _read_epub_book(path: str) -> epub.EpubBook:
     return book
 
 
-def _iter_epub_chapters(book: epub.EpubBook) -> Iterator[epub.EpubHtml]:
+def _epub_chapter_text(item: epub.EpubItem, *, errors: str = "strict") -> str:
+    """EbookLib document items can already contain decoded text."""
+    content = item.get_content()
+    return content if isinstance(content, str) else content.decode("utf-8", errors=errors)
+
+
+def _iter_epub_chapters(book: epub.EpubBook) -> Iterator[epub.EpubItem]:
     """Yield spine chapters once, salvaging an unusable or dangling spine in manifest order."""
     manifest = {item.get_id(): item for item in book.get_items()}
     remaining = {
@@ -260,7 +266,7 @@ def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
 
         # Process each chapter
         for item in _iter_epub_chapters(book):
-            chapter_content = item.get_content().decode('utf-8')
+            chapter_content = _epub_chapter_text(item)
             soup = BeautifulSoup(chapter_content, 'html.parser')
 
             # Process chapter content
@@ -383,7 +389,7 @@ def read_epub_filtered(epub_path) -> tuple[str, Optional[epub.EpubBook]]:
                 continue
 
             # Otherwise, parse and extract text
-            content = item.get_content().decode('utf-8', errors='replace')
+            content = _epub_chapter_text(item, errors="replace")
             soup = BeautifulSoup(content, 'html.parser')
 
             # You can adjust which tags to extract
@@ -465,7 +471,7 @@ def read_epub(file_path) -> tuple[str, Optional[epub.EpubBook]]:
         all_paragraphs = []
 
         for item in _iter_epub_chapters(book):
-            html_content = item.get_content().decode('utf-8', errors='replace')
+            html_content = _epub_chapter_text(item, errors="replace")
             soup = BeautifulSoup(html_content, 'html.parser')
 
             # Extract headings and paragraphs (no nested loop!)

@@ -339,7 +339,7 @@ class TemplateProcessor:
             return data
 
         chunks = data.get("chunks", [])
-        provenance = [
+        provenance: list[dict[str, Any]] = [
             chunk["metadata"] if isinstance(chunk, dict) and isinstance(chunk.get("metadata"), dict) else {}
             for chunk in chunks
         ]

@@ -77,8 +77,11 @@ async def finish_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
                     contexts = evidence_context_by_chunk(evidence_chain_result.chains)
                     for citation in [*state.result.metadata.get("chunk_citations", []), *state.result.citations]:
-                        key = (citation.get("source_document_id"), citation.get("chunk_id"))
-                        context = contexts.get(key)
+                        document_id = citation.get("source_document_id")
+                        chunk_id = citation.get("chunk_id")
+                        if not isinstance(document_id, str) or not isinstance(chunk_id, str):
+                            continue
+                        context = contexts.get((document_id, chunk_id))
                         original = citation.get("usage_context") or ""
                         if context and not original.endswith(context):
                             citation["usage_context"] = f"{original}. {context}" if original else context

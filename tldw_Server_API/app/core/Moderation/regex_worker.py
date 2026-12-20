@@ -66,7 +66,8 @@ def _reconstruct_policy(snapshot: dict) -> ModerationPolicy:
                     item["phase"],
                 )
             )
-    values = dict(snapshot, block_patterns=rules)
+    values = snapshot.copy()
+    values["block_patterns"] = rules
     categories = values["categories_enabled"]
     values["categories_enabled"] = set(categories) if categories is not None else None
     return ModerationPolicy(**values)

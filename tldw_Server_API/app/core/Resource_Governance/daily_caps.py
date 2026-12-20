@@ -44,7 +44,7 @@ except ImportError:  # pragma: no cover - safe fallback
 _daily_ledger: ResourceDailyLedger | None = None  # type: ignore[name-defined]
 _daily_ledger_lock = asyncio.Lock()
 _ASYNC_PG_EXCEPTIONS = (asyncpg.PostgresError,) if asyncpg is not None else ()
-_LEDGER_NONCRITICAL_EXCEPTIONS = (
+_LEDGER_NONCRITICAL_EXCEPTIONS: tuple[type[Exception], ...] = (
     OSError,
     RuntimeError,
     SQLiteError,

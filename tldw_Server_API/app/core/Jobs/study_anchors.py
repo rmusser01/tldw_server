@@ -72,7 +72,7 @@ def legacy_page(
     """Find a fixed high-water ID or classify one ascending page up to that boundary."""
     marker = "%s" if pg else "?"
     owner_clause = f" AND owner_user_id = {marker}" if owner is not None else ""
-    params = (queue, owner) if owner is not None else (queue,)
+    params: tuple[str, ...] = (queue, owner) if owner is not None else (queue,)
     where = (
         f"{SCOPE} AND queue = {marker}{owner_clause} "
         "AND (study_anchor_key IS NULL OR substr(study_anchor_key, 1, 1) = '!') "

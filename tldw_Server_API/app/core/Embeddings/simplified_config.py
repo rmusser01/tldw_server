@@ -7,7 +7,7 @@ import math
 import os
 import sys
 from dataclasses import asdict, dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, get_type_hints
 
 import yaml
 from loguru import logger
@@ -275,7 +275,8 @@ def _validate_explicit_preset(data: dict[str, Any]) -> None:
     def check_fields(section: str, values: Any, model: type) -> None:
         if not isinstance(values, dict):
             raise ValueError(f"EMBEDDINGS_CONFIG_PATH requires a mapping for {section}")
-        types = {option.name: option.type for option in dataclasses.fields(model)}
+        hints = get_type_hints(model, include_extras=True)
+        types = {option.name: hints[option.name] for option in dataclasses.fields(model)}
         for key, value in values.items():
             if key not in types:
                 raise ValueError(f"EMBEDDINGS_CONFIG_PATH contains an unknown option in {section}")

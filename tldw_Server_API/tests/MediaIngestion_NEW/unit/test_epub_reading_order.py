@@ -11,6 +11,23 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Books import Book_Proce
 READERS = [books.epub_to_markdown, books.read_epub, books.read_epub_filtered]
 
 
+@pytest.mark.parametrize("reader", READERS)
+def test_document_item_with_decoded_content_keeps_its_text(reader, monkeypatch):
+    class TextDocument(epub.EpubItem):
+        def get_type(self):
+            return books.ebooklib.ITEM_DOCUMENT
+
+    book = epub.EpubBook()
+    document = TextDocument(uid="chapter", file_name="chapter.xhtml", media_type="application/xhtml+xml")
+    document.set_content("<p>Déjà lu</p>")
+    book.add_item(document)
+    book.spine = [("chapter", "yes")]
+    monkeypatch.setattr(books, "_read_epub_book", lambda path: book)
+    text, parsed = reader("decoded.epub")
+    assert parsed is book
+    assert "Déjà lu" in text
+
+
 def write_book(path: Path, spine: list) -> Path:
     book = epub.EpubBook()
     book.set_title("Reading Order")

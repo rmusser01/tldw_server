@@ -417,6 +417,10 @@ class PromptSearchResponse(BaseModel):
     pagination: PagePaginationMeta
 
 
+def _legacy_prompt_format() -> Literal["legacy"]:
+    return "legacy"
+
+
 class PromptVersionResponse(BaseModel):
     version: int
     created_at: Optional[datetime] = None
@@ -429,7 +433,7 @@ class PromptVersionResponse(BaseModel):
 
     # Non-null schema defaults become required properties in openapi-typescript.
     # Factories keep existing clients' version objects valid and supply server defaults.
-    prompt_format: Literal["legacy", "structured"] = Field(default_factory=lambda: "legacy")
+    prompt_format: Literal["legacy", "structured"] = Field(default_factory=_legacy_prompt_format)
     prompt_schema_version: int | None = None
     prompt_definition: dict[str, Any] | None = None
     keywords: list[str] | None = Field(None, description="Recorded keyword membership, or null when unknown.")
