@@ -1072,3 +1072,30 @@ def test_summary_expansion_spends_only_available_characters_on_a_complete_unit(b
         assert 0 <= left <= start < end <= right <= len(text)
         assert start - left + right - end <= budget
         assert left in (0, start) and right in (end, len(text))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["recover", "page", "section", "lookup", "different", "other", "too_far"])
+async def test_summary_preserves_clipped_subgroup_and_requested_previous_label(mode):
+    """Do not mistake an unlabeled subgroup value for the preceding total."""
+    previous = "**All trips** together accounted for 420 bookings."
+    if mode == "too_far":
+        previous += " More detail." * 100
+    current = "**Charter trips** accounted for 70 bookings."
+    text = previous + "\n\n" + current + "\n\n" + " " * 2200
+    left = text.index(current)
+    start = text.index("trips", left)
+    end = left + len(current)
+    db = OwnedParentReader(text)
+    if mode == "page":
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = left
+    doc = seed(text, start, end, chunk_type="text", retrieval_method="vector",
+               section_start=left if mode == "section" else 0, section_end=end)
+    question = {"lookup": "Find all trips.", "different": "Summarize charter trips.",
+                "other": "Summarize fares."}.get(mode, "Summarize all trips and fees.")
+    hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                           finish_pdf_sentences=True, query=question)
+    expected = 0 if mode == "recover" else start if mode == "lookup" else left
+    assert hits[0].content == text[expected:end]
+    assert (hits[0].start_char, hits[0].end_char) == (expected, end)
+    assert hits[0].page_number == (2 if mode == "page" else 1)

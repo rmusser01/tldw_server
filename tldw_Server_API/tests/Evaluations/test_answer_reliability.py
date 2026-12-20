@@ -231,3 +231,20 @@ def test_comparison_coverage_rechecks_brevity_unless_the_reader_sets_scope(scope
     closing = focused_coverage_check("Compare the teams" + scope + ".", passages)
     assert "P2" in closing
     assert ("150 words" in closing) == (not scope)
+
+
+@pytest.mark.parametrize("question", [
+    "Compare how the librarian and archivist approve loans.",
+    "Contrast how couriers and dispatchers share responsibilities.",
+])
+def test_compact_comparison_preserves_control_and_the_object_of_each_action(question):
+    """Shortening an explanation must preserve authority, scope and limiting conditions."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    rows = [{"id": "P8", "text": "Management must define payment policy and review individual returns."},
+            {"id": "P9", "text": "Only supervisors may authorize refunds if a slip and receipt are present."}]
+    check = focused_coverage_check(question, rows)
+    assert "P8" in check and "P9" in check
+    assert "authority" in check and "full object" in check and "joint condition" in check
+    assert "optional" in check and "150 words" in check
+    assert "payment" not in check and "refunds" not in check

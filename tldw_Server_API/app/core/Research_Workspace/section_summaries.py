@@ -402,9 +402,13 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
     )
     if _concise_comparison(instruction):
         checks.append(
-            "Count the prose across the selected rows once. If over 150 words, shorten the rows "
-            "before returning them. Keep each requested mechanism, qualification and citation. "
-            "Do not reproduce the private checklist or give an inventory of supporting examples."
+            "Keep the answer close to 150 words by removing optional examples or a repeated rationale. "
+            "For each side retain the decision maker, scope of authority, how control is organized, "
+            "and the specific means of carrying out the decision where relevant. Check who can do "
+            "what and under which conditions. Keep each verb with its full object, including words "
+            "limiting it to policy, oversight or review. Never turn setting rules into doing the work. "
+            "Keep all parts of a joint condition or omit the optional consequence. "
+            "Use short sentences. Keep the checklist private."
         )
     return "\n\n" + "\n".join(checks)
 

@@ -574,6 +574,38 @@ def _paragraph_neighbors(
     return start, end
 
 
+def _summary_label_start(
+    content: str, start: int, end: int, floor: int, pages: list[dict[str, Any]], query: str, budget: int,
+) -> int:
+    """Restore a clipped bold label and a directly preceding named paragraph, if requested."""
+    if budget <= 0:
+        return start
+    page = next((p for p in pages if p["start_char"] <= start < p["end_char"]), None)
+    if not page:
+        return start
+    lower = max(floor, page["start_char"])
+    window = max(lower, start - min(budget, 1000))
+    boundary = content.rfind("\n\n", window, start)
+    label_start = boundary + 2 if boundary >= 0 else lower
+    if start - label_start > min(120, budget):
+        return start
+    label = re.match(r"\*\*([^*\n|]{1,120})\*\*(?=\s)", content[label_start:min(page["end_char"], end)])
+    if not label or start >= label_start + label.end():
+        return start
+    if boundary < 0:
+        return label_start
+    prior = content.rfind("\n\n", window, boundary)
+    if prior < 0 and window != lower:
+        return label_start
+    begin = prior + 2 if prior >= 0 else lower
+    text = content[begin:boundary]
+    title = re.match(r"\*\*([^*|\n]{1,120})\*\*\s", text)
+    if (title and len(title[1].split()) >= 2 and "|" not in text and text.endswith((".", "!", "?"))
+            and re.search(r"(?<!\w)" + re.escape(title[1]) + r"(?!\w)", query, re.I)):
+        return begin
+    return label_start
+
+
 def _summary_neighbors(
     content: str, start: int, end: int, lower: int, upper: int, pages: list[dict[str, Any]],
     kind: str, query: str, terms: set[str], budget: int,
@@ -847,6 +879,12 @@ async def expand_media_context(
                     floor = section_start if section_start is not None and 0 <= section_start <= start else 0
                     expanded_start = _list_item_start(content, start, end, floor, page_map)
                     expanded_end = _sentence_end(content, end, limit, page_map)
+                    if summary and metadata.get("chunk_type") == "text":
+                        restored = _summary_label_start(
+                            content, expanded_start, expanded_end, floor, page_map, query, neighbor_budget,
+                        )
+                        neighbor_budget -= expanded_start - restored
+                        expanded_start = restored
                     earlier, later = _paragraph_neighbors(
                         content, expanded_start, expanded_end, floor, limit, page_map, neighbors_terms, neighbor_budget,
                     )
