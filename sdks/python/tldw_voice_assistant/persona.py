@@ -17,6 +17,7 @@ import aiohttp
 from yarl import URL
 
 POLL_SECONDS = 5
+CAPTURE_SECONDS = 10
 MAX_REPLY = 8 * 1024 * 1024
 Mic = Callable[[], AbstractContextManager[Callable[[], Awaitable[bytes]]]]
 Detector = Callable[[], Callable[[bytes], str]]
@@ -100,10 +101,19 @@ def client(api_key: str, token: str | None = None) -> aiohttp.ClientSession:
     )
 
 
+async def _response_object(response: aiohttp.ClientResponse) -> dict:
+    try:
+        body = await response.json()
+    except ValueError as exc:
+        raise CompanionError("Invalid Persona response") from exc
+    if not isinstance(body, dict):
+        raise CompanionError("Expected a Persona response object")
+    return body
+
+
 async def _probe(http: aiohttp.ClientSession, origin: URL) -> None:
     async with http.get(origin / "api/v1/persona/live/sessions", params={"limit": 1}, timeout=3) as response:
-        body = await response.json() if response.status == 200 else None
-        if not isinstance(body, dict) or not isinstance(body.get("sessions"), list):
+        if response.status != 200 or not isinstance((await _response_object(response)).get("sessions"), list):
             raise CompanionError(f"Persona Live unavailable (HTTP {response.status})")
 
 
@@ -138,12 +148,17 @@ async def _event(ws: aiohttp.ClientWebSocketResponse, sid: str) -> dict:
         msg = await ws.receive()
         if msg.type != aiohttp.WSMsgType.TEXT:
             raise CompanionError("Voice stream interrupted")
-        event = json.loads(msg.data)
+        try:
+            event = json.loads(msg.data)
+        except ValueError as exc:
+            raise CompanionError("Invalid Persona event") from exc
         if not isinstance(event, dict):
             raise CompanionError("Invalid Persona event")
         if event.get("session_id") != sid:
             continue
         code = event.get("reason_code")
+        if code is not None and (not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9_]{1,100}", code)):
+            raise CompanionError("Invalid Persona reason code")
         if (
             event.get("level") == "error"
             or event.get("ready") is False
@@ -158,10 +173,20 @@ async def _event(ws: aiohttp.ClientWebSocketResponse, sid: str) -> dict:
                 "TTS_UNAVAILABLE_TEXT_ONLY",
                 "AUDIO_RATE_LIMITED",
                 "VOICE_STOPPED",
+                "SESSION_TERMINAL",
+                "WAKE_DEACTIVATED",
             }
         ):
             raise CompanionError(f"Persona Live declined the turn: {code}")
         return event
+
+
+async def _notice(ws: aiohttp.ClientWebSocketResponse, sid: str, code: str, turn: str | None = None) -> None:
+    while True:
+        event = await _event(ws, sid)
+        if event.get("event") == "notice" and event.get("reason_code") == code:
+            if turn is None or event.get("client_message_id") == turn:
+                return
 
 
 async def _prepare(ws: aiohttp.ClientWebSocketResponse, sid: str, route: Route, turn: str) -> None:
@@ -174,8 +199,7 @@ async def _prepare(ws: aiohttp.ClientWebSocketResponse, sid: str, route: Route, 
             "tts": route.tts,
         }
     )
-    while (await _event(ws, sid)).get("reason_code") != "VOICE_CONFIG_UPDATED":
-        pass
+    await _notice(ws, sid, "VOICE_CONFIG_UPDATED")
     await ws.send_json({"type": "voice_prepare", "session_id": sid, "client_message_id": turn})
     while True:
         event = await _event(ws, sid)
@@ -194,36 +218,45 @@ async def _prepare(ws: aiohttp.ClientWebSocketResponse, sid: str, route: Route, 
             "detector_kind": "native_companion",
         }
     )
-    while (await _event(ws, sid)).get("reason_code") != "WAKE_ACTIVATION_ACCEPTED":
-        pass
+    await _notice(ws, sid, "WAKE_ACTIVATION_ACCEPTED")
 
 
-async def _send_command(ws: aiohttp.ClientWebSocketResponse, sid: str, turn: str, mic: Mic) -> None:
+async def _send_command(
+    ws: aiohttp.ClientWebSocketResponse, sid: str, turn: str, mic: Mic, stopped: Callable[[], bool]
+) -> None:
+    if stopped():
+        return
     meta = {"session_id": sid, "client_message_id": turn}
     with mic() as read:
         log.info("Ready for one command")
         # Server VAD normally commits sooner. Bound manual-mode capture as well.
-        deadline = asyncio.get_running_loop().time() + 10
-        while asyncio.get_running_loop().time() < deadline:
-            data = await read()
-            await ws.send_json(
-                dict(
-                    meta, type="audio_chunk", audio_format="pcm16", bytes_base64=base64.b64encode(data).decode("ascii")
-                )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CAPTURE_SECONDS
+        while not stopped() and loop.time() < deadline:
+            try:
+                data = await asyncio.wait_for(read(), deadline - loop.time())
+            except asyncio.TimeoutError:
+                if loop.time() < deadline:
+                    raise
+                break
+            # The final read and server commit can complete in the same loop tick.
+            if stopped() or loop.time() >= deadline:
+                break
+            payload = dict(
+                meta, type="audio_chunk", audio_format="pcm16", bytes_base64=base64.b64encode(data).decode("ascii")
             )
-    await ws.send_json(dict(meta, type="voice_commit"))
-
-
-async def _committed(ws: aiohttp.ClientWebSocketResponse, sid: str, turn: str) -> None:
-    while True:
-        event = await _event(ws, sid)
-        if event.get("reason_code") == "VOICE_TURN_COMMITTED" and event.get("client_message_id") == turn:
-            return
+            try:
+                await asyncio.wait_for(ws.send_json(payload), deadline - loop.time())
+            except asyncio.TimeoutError as exc:
+                # Never ask the server to act on a partially uploaded command.
+                raise CompanionError("Command upload timed out") from exc
+    if not stopped():
+        await ws.send_json(dict(meta, type="voice_commit"))
 
 
 async def _reply(ws: aiohttp.ClientWebSocketResponse, sid: str, turn: str, mic: Mic) -> bytes:
-    sender = asyncio.create_task(_send_command(ws, sid, turn, mic))
-    committed = asyncio.create_task(_committed(ws, sid, turn))
+    committed = asyncio.create_task(_notice(ws, sid, "VOICE_TURN_COMMITTED", turn))
+    sender = asyncio.create_task(_send_command(ws, sid, turn, mic, committed.done))
     try:
         await asyncio.wait({sender, committed}, return_when=asyncio.FIRST_COMPLETED)
         if sender.done():
@@ -237,19 +270,23 @@ async def _reply(ws: aiohttp.ClientWebSocketResponse, sid: str, turn: str, mic: 
     audio = bytearray()
     index = 0
     count = None
+    audio_format = None
     while True:
         header = await _event(ws, sid)
         if header.get("event") != "tts_audio":
             continue
         if count is None:
             count = header.get("chunk_count")
+            audio_format = header.get("audio_format")
         if (
             header.get("client_message_id") != turn
-            or type(count) is not int
+            or type(header.get("chunk_count")) is not int
             or not 1 <= count <= 4096
             or header.get("chunk_count") != count
+            or type(header.get("chunk_index")) is not int
             or header.get("chunk_index") != index
-            or header.get("audio_format") not in {"mp3", "wav"}
+            or audio_format not in ("mp3", "wav")
+            or header.get("audio_format") != audio_format
         ):
             raise CompanionError("Invalid or unrelated speech chunk")
         chunk = await ws.receive()
@@ -284,9 +321,11 @@ async def once(
     }
     async with http.post(sessions, json=body) as response:
         response.raise_for_status()
-        session = (await response.json())["session"]
-    sid = session["session_id"]
-    if session["persona_id"] != route.persona_id or not re.fullmatch(r"[\w-]+", sid):
+        session = (await _response_object(response)).get("session")
+    if not isinstance(session, dict) or session.get("persona_id") != route.persona_id:
+        raise CompanionError("Unexpected live session")
+    sid = session.get("session_id")
+    if not isinstance(sid, str) or not re.fullmatch(r"[\w-]+", sid):
         raise CompanionError("Unexpected live session")
     try:
         url = (origin / "api/v1/persona/stream").with_scheme("wss" if origin.scheme == "https" else "ws")

@@ -50,6 +50,39 @@ def test_invalid_audio_rejected():
         wake.play(b"broken")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("device", ["input", "output"])
+async def test_temporary_device_failure_is_retryable(monkeypatch, device):
+    import sounddevice as sd
+
+    def unavailable(*args, **kwargs):
+        raise sd.PortAudioError("unplugged")
+
+    monkeypatch.setattr(sd, "RawInputStream", unavailable)
+    monkeypatch.setattr(sd, "play", unavailable)
+    with pytest.raises(wake.CompanionError):
+        if device == "input":
+            with wake.microphone():
+                pytest.fail("unexpected capture")
+        else:
+            wake.cue()
+
+
+def test_stalled_output_is_aborted_and_closed(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import sounddevice as sd
+
+    stream = MagicMock(active=True)
+    monkeypatch.setattr(sd, "play", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sd, "get_stream", lambda: stream)
+    monkeypatch.setattr(wake, "OUTPUT_GRACE_SECONDS", -1, raising=False)
+    with pytest.raises(wake.CompanionError, match="timed out"):
+        wake.cue()
+    stream.abort.assert_called_once()
+    stream.close.assert_called_once()
+
+
 def test_mic_is_closed_on_cancel(monkeypatch):
     import asyncio
 

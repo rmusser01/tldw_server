@@ -54,11 +54,15 @@ async def server(unused_tcp_port):
             state.stopped = True
             return web.json_response({})
         if request.method == "GET":
+            if state.mode == "bad_probe":
+                return web.Response(text="{", content_type="application/json")
             if state.mode == "offline":
                 raise web.HTTPServiceUnavailable()
             return web.json_response({"sessions": []})
         data = await request.json()
         assert data["persona_id"] == "second" and data["reuse_policy"] == "create_new"
+        if state.mode == "bad_session":
+            return web.json_response({"session": None})
         return web.json_response({"session": {"persona_id": "second", "session_id": "ours"}})
 
     async def redirect_target(request):
@@ -90,12 +94,22 @@ async def server(unused_tcp_port):
             elif frame["type"] == "wake_activation":
                 assert frame["detector_kind"] == "native_companion"
                 assert frame["matched_phrase"] == "Lovely Child"
+                if state.mode == "bad_event":
+                    await ws.send_str("{")
+                    break
+                if state.mode == "not_notice":
+                    await ws.send_json(dict(meta, event="assistant_delta", reason_code="WAKE_ACTIVATION_ACCEPTED"))
+                    break
                 code = "WAKE_ACTIVATION_REJECTED" if state.mode == "reject" else "WAKE_ACTIVATION_ACCEPTED"
                 await ws.send_json(dict(meta, event="notice", reason_code=code))
             else:
                 assert frame["type"] == "audio_chunk"
                 assert base64.b64decode(frame["bytes_base64"]) == b"command only"
                 if state.mode == "disconnect":
+                    break
+                if state.mode == "terminal":
+                    await ws.send_json(dict(meta, event="notice", level="info", reason_code="SESSION_TERMINAL"))
+                    await ws.receive()
                     break
                 await ws.send_json(dict(meta, event="notice", reason_code="VOICE_TURN_COMMITTED"))
                 if state.mode == "text":
@@ -108,6 +122,10 @@ async def server(unused_tcp_port):
                         header["client_message_id"] = "different"
                     if state.mode == "gap":
                         header["chunk_index"] = 1
+                    if state.mode == "mixed" and idx:
+                        header["audio_format"] = "wav"
+                    if state.mode == "bool_index":
+                        header["chunk_index"] = bool(idx)
                     await ws.send_json(header)
                     await ws.send_bytes(part)
                 break
@@ -128,7 +146,25 @@ async def server(unused_tcp_port):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "mode", ["ok", "reject", "gap", "foreign", "redirect", "offline", "unready", "disconnect", "text"]
+    "mode",
+    [
+        "ok",
+        "reject",
+        "gap",
+        "foreign",
+        "redirect",
+        "offline",
+        "unready",
+        "disconnect",
+        "text",
+        "terminal",
+        "not_notice",
+        "bad_event",
+        "bad_session",
+        "bad_probe",
+        "mixed",
+        "bool_index",
+    ],
 )
 async def test_one_turn(server, mode):
     server.mode = mode
@@ -169,13 +205,94 @@ async def test_one_turn(server, mode):
         if mode == "ok":
             await asyncio.wait_for(turn, 3)
         else:
-            with pytest.raises(live.CompanionError):
+            with pytest.raises(live.CompanionError, match="SESSION_TERMINAL" if mode == "terminal" else None):
                 await asyncio.wait_for(turn, 3)
     assert played == ([b"onetwo"] if mode == "ok" else [])
     assert not server.leaked
-    assert server.stopped == (mode != "offline")
-    assert len(opened) == {"reject": 1, "offline": 0, "redirect": 1, "unready": 1}.get(mode, 2)
+    assert server.stopped == (mode not in {"offline", "bad_probe", "bad_session"})
+    if mode in {"offline", "bad_probe"}:
+        assert not opened
+    elif mode in {"reject", "unready", "redirect", "not_notice", "bad_event", "bad_session"}:
+        assert len(opened) == 1
+    else:
+        assert len(opened) == 2
+    if mode == "terminal":
+        assert server.events.count("audio_chunk") == 1
     assert not any(opened)
+
+
+@pytest.mark.asyncio
+async def test_late_microphone_block_is_discarded_after_commit():
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    sent = []
+
+    @contextmanager
+    def mic():
+        async def read():
+            reading.set()
+            await release.wait()
+            return b"late audio"
+
+        yield read
+
+    async def send_json(payload):
+        sent.append(payload)
+        raise AssertionError("sent after commit")
+
+    async def receive():
+        await reading.wait()
+        if not release.is_set():
+            release.set()
+            return SimpleNamespace(
+                type=live.aiohttp.WSMsgType.TEXT,
+                data=(
+                    '{"event":"notice","reason_code":"VOICE_TURN_COMMITTED","session_id":"sid","client_message_id":"turn"}'
+                ),
+            )
+        return SimpleNamespace(type=live.aiohttp.WSMsgType.CLOSE)
+
+    ws = SimpleNamespace(receive=receive, send_json=send_json)
+    with pytest.raises(live.CompanionError, match="interrupted"):
+        await asyncio.wait_for(live._reply(ws, "sid", "turn", mic), 1)
+    assert not sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stall", ["read", "upload"])
+async def test_capture_deadline_closes_mic_before_manual_commit(monkeypatch, stall):
+    monkeypatch.setattr(live, "CAPTURE_SECONDS", 0.05, raising=False)
+    sent = []
+    closed = asyncio.Event()
+
+    @contextmanager
+    def mic():
+        async def read():
+            if stall == "read" and sent:
+                await asyncio.sleep(5)
+            return b"pcm"
+
+        try:
+            yield read
+        finally:
+            closed.set()
+
+    async def send_json(payload):
+        sent.append(payload["type"])
+        if payload["type"] == "voice_commit":
+            assert closed.is_set()
+        elif stall == "upload":
+            await asyncio.sleep(5)
+
+    command = live._send_command(SimpleNamespace(send_json=send_json), "sid", "turn", mic, lambda: False)
+    if stall == "upload":
+        with pytest.raises(live.CompanionError):
+            await asyncio.wait_for(command, 1)
+        assert sent == ["audio_chunk"]
+    else:
+        await asyncio.wait_for(command, 1)
+        assert sent == ["audio_chunk", "voice_commit"]
+    assert closed.is_set()
 
 
 @pytest.mark.asyncio

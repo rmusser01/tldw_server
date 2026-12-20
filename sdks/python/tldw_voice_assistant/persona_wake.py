@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,6 +20,7 @@ from .persona import CompanionError, Detector, client, once, routes, server_orig
 
 RATE = 16000
 BLOCK = 4096
+OUTPUT_GRACE_SECONDS = 3
 log = logging.getLogger(__name__)
 
 
@@ -109,14 +111,30 @@ def microphone():
             raise CompanionError("Microphone overflow")
         return data
 
-    with sd.RawInputStream(samplerate=RATE, blocksize=BLOCK, channels=1, dtype="int16", callback=callback):
-        yield read
+    try:
+        with sd.RawInputStream(samplerate=RATE, blocksize=BLOCK, channels=1, dtype="int16", callback=callback):
+            yield read
+    except sd.PortAudioError as exc:
+        raise CompanionError("Microphone unavailable") from exc
 
 
 def _play(data, rate: int) -> None:
     import sounddevice as sd
 
-    sd.play(data, samplerate=rate, blocking=True)
+    try:
+        sd.play(data, samplerate=rate, blocking=False)
+        stream = sd.get_stream()
+        try:
+            deadline = time.monotonic() + len(data) / rate + OUTPUT_GRACE_SECONDS
+            while stream.active:
+                if time.monotonic() >= deadline:
+                    stream.abort()
+                    raise CompanionError("Audio output timed out")
+                time.sleep(0.02)
+        finally:
+            stream.close()
+    except sd.PortAudioError as exc:
+        raise CompanionError("Audio output unavailable") from exc
 
 
 def cue() -> None:

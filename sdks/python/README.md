@@ -49,12 +49,15 @@ endpoint below. It does not install a service or change browser wake settings.
 5. Start `tldw-persona-wake persona.json`. Say one configured phrase, **wait for the
    short tone**, then say the command. The first preparation can take longer while
    the server loads models. Pause for server VAD. The microphone closes on commit
-   or after about ten seconds, when the client requests a manual commit. The reply
+   or after ten seconds, when the client requests a manual commit. A server stop
+   or stalled upload aborts capture without sending a manual commit. The reply
    plays once before local detection resumes. Press Ctrl+C to stop.
 
 The client checks authenticated Live availability before listening and every five
 seconds while idle (three-second request timeout). Failure closes the mic and starts
-retries with a two to thirty second backoff. Idle samples stay on device. A match
+retries with a two to thirty second backoff. Temporary audio device failures also
+trigger a retry. Stalled output is aborted three seconds after the expected end
+of playback. Idle samples stay on device. A match
 creates and focuses a new session, which can change the focused Buddy. Only after
 voice preparation and server acceptance does a fresh microphone stream send PCM.
 The server can process and retain commands under its existing policies. The client
