@@ -29,7 +29,6 @@
   "api/v1/endpoints/audio/audio_health.py": {"monkeypatch": 24, "other": 4, "reason": null},
   "api/v1/endpoints/audio/audio_history.py": {"monkeypatch": 3, "other": 0, "reason": null},
   "api/v1/endpoints/audio/audio_jobs.py": {"monkeypatch": 2, "other": 0, "reason": null},
-  "api/v1/endpoints/audio/audio_presets.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/audio/audio_realtime.py": {"monkeypatch": 2, "other": 0, "reason": null},
   "api/v1/endpoints/audio/audio_streaming.py": {"monkeypatch": 36, "other": 0, "reason": null},
   "api/v1/endpoints/audio/audio_studio.py": {"monkeypatch": 1, "other": 0, "reason": null},

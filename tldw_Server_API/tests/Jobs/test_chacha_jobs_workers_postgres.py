@@ -15,6 +15,7 @@ import pytest
 from tldw_Server_API.app.core.Chat_Macros import jobs as chat_macro_jobs
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import BranchPromptResult
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.Chatbooks.chatbook_models import ExportJob, ExportStatus
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker as chatbooks_worker
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
@@ -208,6 +209,53 @@ async def test_a_cancel_check_that_reads_the_owners_handle(pg_owner, monkeypatch
 
     assert stored["status"] == "cancelled"
     assert pg_owner.outstanding() == []
+
+
+async def test_chatbooks_cached_export_releases_checkouts(pg_owner, chatbooks_path, monkeypatch, tmp_path):
+    """Export must release PostgreSQL checkouts even while the worker retains its service."""
+    used = []
+    records = {"export-1": ExportJob(job_id="export-1", user_id="1", status=ExportStatus.PENDING, chatbook_name="sample")}
+
+    def save(record, *, active_only):
+        assert active_only
+        records[record.job_id] = record
+
+    def service_for(user_id):
+        return SimpleNamespace(
+            db=chatbooks_worker._get_db(user_id),
+            export_dir=tmp_path / "exports",
+            _get_export_job=records.get,
+            _save_export_job=save,
+        )
+
+    monkeypatch.setattr(chatbooks_worker, "_jobs_manager", lambda: pg_owner.jobs)
+    monkeypatch.setattr(chatbooks_worker, "_get_service", service_for)
+
+    async def export(service, _payload, job_id):
+        used.append(service.db)
+        await asyncio.to_thread(service.db.get_character_card_by_name, "nobody")
+        service._get_export_job(job_id).status = ExportStatus.COMPLETED
+        return {"status": "exported"}
+
+    monkeypatch.setattr(chatbooks_worker, "_handle_export", export)
+
+    pool = chatbooks_worker._WorkerServices(1)
+
+    async def handle(job):
+        return await chatbooks_worker._handle_job(job, services=pool)
+
+    try:
+        stored = await _run(
+            pg_owner.jobs, domain="chatbooks", handler=handle,
+            payload={"action": "export", "chatbooks_job_id": "export-1"},
+        )
+        assert stored["status"] == "completed", stored.get("error_message")
+        assert records["export-1"].status == ExportStatus.COMPLETED
+        with pool.borrow("1") as cached:
+            assert cached.db is used[0]
+        assert pg_owner.outstanding() == []
+    finally:
+        pool.close()
 
 
 async def test_chatbooks_idle_handle_releases_checkouts_after_each_attempt(pg_owner, chatbooks_path, monkeypatch):
