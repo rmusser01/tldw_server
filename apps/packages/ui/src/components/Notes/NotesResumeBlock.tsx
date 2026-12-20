@@ -16,7 +16,7 @@ export const summarizeDueTasks = (tasks: NoteTask[], today: string): DueCounts =
   for (const task of tasks) {
     if (task.status !== "open") continue
     const due = task.metadata?.due_date?.slice(0, 10)
-    if (!due) continue
+    if (!due || !/^\d{4}-\d{2}-\d{2}$/.test(due)) continue
     if (due < today) counts.overdue += 1
     else if (due === today) counts.dueToday += 1
   }
@@ -30,8 +30,11 @@ export interface NotesResumeBlockProps {
   onOpenTasks: () => void
 }
 
+/** 44 px touch targets below the sm breakpoint, like the other Notes controls. */
+export const RESUME_TOUCH_TARGET_CLASS = "inline-flex min-h-[44px] items-center sm:min-h-0"
+
 const buttonClass =
-  "pointer-events-auto rounded text-text-muted underline-offset-2 hover:text-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+  `${RESUME_TOUCH_TARGET_CLASS} pointer-events-auto rounded text-text-muted underline-offset-2 hover:text-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary`
 
 export const NotesResumeBlock: React.FC<NotesResumeBlockProps> = ({
   lastNote,
@@ -80,7 +83,7 @@ export interface NotesResumeCuesProps {
   isOnline: boolean
   recentNotes: NotesRecentOpenedEntry[]
   onOpenNote: (id: string) => void
-  onOpenTasks?: () => void
+  onOpenTasks: () => void
 }
 
 /**
@@ -113,7 +116,7 @@ export const NotesResumeCues: React.FC<NotesResumeCuesProps> = ({
         lastNote={recentNotes[0] ?? null}
         dueCounts={dueCounts}
         onOpenNote={onOpenNote}
-        onOpenTasks={onOpenTasks ?? (() => undefined)}
+        onOpenTasks={onOpenTasks}
       />
     </div>
   )

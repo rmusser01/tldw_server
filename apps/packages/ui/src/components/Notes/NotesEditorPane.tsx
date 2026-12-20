@@ -2014,7 +2014,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     activeQuery={activeWikilinkQuery?.query}
                     onCreateNote={createNoteFromMarkdownWikilink}
                   />
-                  {isBlankUnsavedDraft ? (
+                  {isBlankUnsavedDraft && onOpenTasksWorkspace ? (
                     <NotesResumeCues
                       isOnline={isOnline}
                       recentNotes={recentNotes ?? []}

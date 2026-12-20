@@ -1,7 +1,7 @@
 import React from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { localDateString, NotesResumeBlock, summarizeDueTasks } from "../NotesResumeBlock"
+import { RESUME_TOUCH_TARGET_CLASS, localDateString, NotesResumeBlock, summarizeDueTasks } from "../NotesResumeBlock"
 import type { NoteTask } from "@/services/notes-tasks"
 
 vi.mock("react-i18next", () => ({
@@ -23,7 +23,8 @@ describe("summarizeDueTasks", () => {
       task("open", "2026-12-19T09:00:00Z"),
       task("done", "2026-12-19"),
       task("open", "2026-12-20"),
-      task("open", null)
+      task("open", null),
+      task("open", "12/18/2026")
     ]
     expect(summarizeDueTasks(tasks, "2026-12-19")).toEqual({ overdue: 1, dueToday: 1 })
   })
@@ -53,6 +54,21 @@ describe("NotesResumeBlock", () => {
     )
     fireEvent.click(screen.getByRole("button", { name: "Continue “Alpha”" }))
     expect(onOpenNote).toHaveBeenCalledWith("a1")
+  })
+
+  it("gives both buttons a 44 px touch target", () => {
+    render(
+      <NotesResumeBlock
+        lastNote={{ id: "a1", title: "Alpha" }}
+        dueCounts={{ overdue: 1, dueToday: 0 }}
+        onOpenNote={vi.fn()}
+        onOpenTasks={vi.fn()}
+      />
+    )
+    for (const button of screen.getAllByRole("button")) {
+      expect(button.className).toContain(RESUME_TOUCH_TARGET_CLASS)
+      expect(button.className).toContain("min-h-[44px]")
+    }
   })
 
   it("shows due counts beside an Open tasks button", () => {
