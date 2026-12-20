@@ -286,10 +286,12 @@ const resolveRenderTarget = (
     if (answer) {
       // The server confirmed there is no live note with this id.
       if (!answer.noteId) return { kind: "plain" }
+      // One line, so the preview keeps the note's line numbers (RN-TSK-01).
+      const title = collapseWikilinkTitle(answer.noteTitle ?? "")
       return {
         kind: "note",
         noteId: answer.noteId,
-        label: answer.noteTitle ? `[[${answer.noteTitle}]]` : token.raw
+        label: title ? `[[${title}]]` : token.raw
       }
     }
     return { kind: "note", noteId: token.noteId, label: token.raw }

@@ -2,6 +2,7 @@ import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { MarkdownPreviewProps } from "@/components/Common/MarkdownPreview"
 import NotesManagerPage from "../NotesManagerPage"
 
 // Pin the notes authority scope like stage44. Without it, whether the notes
@@ -165,11 +166,19 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
+// The preview task toggle test swaps in the real MarkdownPreview: its line
+// numbers must survive every rewrite made before Markdown parses the note.
+const realPreview = vi.hoisted(() => ({
+  Component: null as React.ComponentType<MarkdownPreviewProps> | null
+}))
+
 // A stand-in preview that renders the wikilink anchors the page emitted. The
 // real Markdown rendering is covered by wikilinks.ux-contract.test.tsx and
 // wikilinks.markdown-render.test.tsx.
 vi.mock("@/components/Common/MarkdownPreview", () => ({
-  MarkdownPreview: ({ content }: { content: string }) => {
+  MarkdownPreview: (props: MarkdownPreviewProps) => {
+    if (realPreview.Component) return <realPreview.Component {...props} />
+    const { content } = props
     const links = Array.from(
       content.matchAll(/\]\((#note(?:-new)?:[^\s)]+)(?:\s+"([^"]*)")?\)/g)
     )
@@ -220,6 +229,7 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   beforeEach(() => {
     // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
     localStorage.setItem("notes-inspector-open", "true")
+    realPreview.Component = null
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -513,6 +523,32 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     })
     // The new note is a draft: its body is empty and ready for typing.
     expect(getEditor()).toHaveValue("")
+  })
+
+  // RN-TSK-01 (Review Focus 2): a rewritten wikilink on line 1, a fenced
+  // checklist line and inline math must not shift the line a Preview tick edits.
+  it("ticks the task on its own editor line from the Preview", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    const note = "See [[Alpha]]\n\n```md\n- [ ] not a task\n```\n\n$x$\n- [ ] first\n- [ ] second"
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: note } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    // Wait for the server's answer, so line 1 holds the rewritten create-note link.
+    await within(surface).findByRole("link", { name: "[[Alpha]]" }, { timeout: 15_000 })
+    fireEvent.click(within(surface).getAllByRole("checkbox")[1])
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }))
+    const expected = note.split("\n")
+    expected[8] = "- [x] second"
+    await waitFor(() => expect(getEditor()).toHaveValue(expected.join("\n")))
   })
 
   it("shows the note that links here by [[Title]] under Backlinks", async () => {

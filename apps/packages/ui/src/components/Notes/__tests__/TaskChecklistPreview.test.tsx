@@ -2,7 +2,8 @@ import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
-import TaskChecklistPreview from "@/components/Notes/TaskChecklistPreview"
+import TaskChecklistPreview, { resolveTaskToggle } from "@/components/Notes/TaskChecklistPreview"
+import { parseChecklistItems } from "@/components/Notes/task-markdown"
 import type { NoteTask } from "@/services/notes-tasks"
 
 const task = (
@@ -96,6 +97,23 @@ describe("TaskChecklistPreview", () => {
       })
     )
     expect(onToggleLocal).not.toHaveBeenCalled()
+  })
+
+  // The checklist row and the Preview share this rule (RN-TSK-01).
+  it("resolves a toggle's payload and target, and disables a clean unprojected line", () => {
+    const [item] = parseChecklistItems("- [x] Review MCP tools")
+    const projected = task("task-2", 1, "Review MCP tools", "open")
+
+    expect(resolveTaskToggle(item, projected, false)).toEqual({
+      payload: { item, task: projected, lineNumber: 1, checked: false, nextStatus: "done" },
+      target: "status"
+    })
+    expect(resolveTaskToggle(item, projected, true).target).toBe("local")
+    expect(resolveTaskToggle(item, undefined, true)).toEqual({
+      payload: { item, task: undefined, lineNumber: 1, checked: true, nextStatus: "open" },
+      target: "local"
+    })
+    expect(resolveTaskToggle(item, undefined, false).target).toBeNull()
   })
 
   it("renders non-blocking badges for unsafe projection states", () => {

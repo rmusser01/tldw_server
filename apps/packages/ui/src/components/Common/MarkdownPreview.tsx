@@ -9,13 +9,16 @@ export interface MarkdownPreviewProps {
   className?: string
   size?: "xs" | "sm" | "base"
   variant?: MarkdownVariant
+  /** Enables task checkboxes; called with the item's 1-based line in `content`. */
+  onTaskToggle?: (sourceLine: number, checked: boolean) => void
 }
 
 export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   content,
   className = "",
   size = "sm",
-  variant
+  variant,
+  onTaskToggle
 }) => {
   const sizeClass = size === "xs" ? "prose-xs" : size === "sm" ? "prose-sm" : ""
 
@@ -26,6 +29,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
         <Markdown
           message={content}
           variant={variant}
+          onTaskToggle={onTaskToggle}
           enableCodeArtifactActions={false}
           className={`prose ${sizeClass} break-words dark:prose-invert max-w-none prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark [&_.task-list-item]:list-none [&_.task-list-item]:pl-0 ${className}`}
         />

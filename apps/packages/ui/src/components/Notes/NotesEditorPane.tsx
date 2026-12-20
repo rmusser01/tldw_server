@@ -25,7 +25,12 @@ import CollapsibleSection from '@/components/Notes/CollapsibleSection'
 import TaskChecklistToggle from '@/components/Notes/TaskChecklistToggle'
 import NotesSectionHelpButton from '@/components/Notes/NotesSectionHelpButton'
 import { MetaText } from '@/components/Common/MetaText'
-import type { TaskChecklistTogglePayload } from '@/components/Notes/TaskChecklistPreview'
+import {
+  buildTaskLineMap,
+  resolveTaskToggle,
+  type TaskChecklistTogglePayload,
+} from '@/components/Notes/TaskChecklistPreview'
+import { formatTaskTokensForPreview, parseChecklistItems } from '@/components/Notes/task-markdown'
 import TaskActivityNotice from '@/components/Notes/TaskActivityNotice'
 import type { ActiveWikilinkQuery, WikilinkCandidate } from '@/components/Notes/wikilinks'
 import {
@@ -880,6 +885,24 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     []
   )
 
+  // RN-TSK-01: a Preview checkbox toggles the line it was rendered from, by the
+  // checklist list's rule. The task-token rewrite keeps every line in place.
+  const taskByLine = React.useMemo(() => buildTaskLineMap(noteTasks), [noteTasks])
+  const togglePreviewTask = React.useCallback(
+    (sourceLine: number) => {
+      const item = parseChecklistItems(content).find((entry) => entry.lineNumber === sourceLine)
+      if (!item) return
+      const { payload, target } = resolveTaskToggle(item, taskByLine.get(item.lineNumber), isDirty)
+      if (target === 'local') toggleTaskCheckboxLocal(payload)
+      else if (target === 'status') toggleTaskCheckboxStatus(payload)
+    },
+    [content, isDirty, taskByLine, toggleTaskCheckboxLocal, toggleTaskCheckboxStatus]
+  )
+  const taskPreviewContent = React.useMemo(
+    () => formatTaskTokensForPreview(previewContent),
+    [previewContent]
+  )
+
   const renderMarkdownPreviewSurface = (
     testId: string,
   ) => (
@@ -889,7 +912,12 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       data-testid={testId}
     >
       <React.Suspense fallback={null}>
-        <LazyMarkdownPreview content={previewContent} size="sm" variant="document" />
+        <LazyMarkdownPreview
+          content={taskPreviewContent}
+          size="sm"
+          variant="document"
+          onTaskToggle={editorDisabled ? undefined : togglePreviewTask}
+        />
       </React.Suspense>
     </div>
   )
