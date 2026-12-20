@@ -52,3 +52,15 @@ it.each([modelsAudioMethods.transcribeAudio])("B05 timeout preserves an explicit
   await method.call({ensureConfigForRequest:vi.fn(),upload},new Blob(["unit audio"]),{model:"parakeet",timeoutMs:45000});
   expect(upload.mock.calls[0][0].timeoutMs).toBe(45000);
 });
+
+it("does not retry a private recording on a retention-capable endpoint", async () => {
+  const upload = vi.fn().mockRejectedValue(new Error("unavailable"));
+  const context = { ensureConfigForRequest: vi.fn(), upload };
+  await expect(modelsAudioMethods.transcribeAudio.call(context, new Blob(["sample"]), {
+    ephemeral: true, requestScope: {config: {serverUrl:"http://unit-server",authMode:"multi-user"},userId:42}
+  })).rejects.toThrow("unavailable");
+  expect(upload).toHaveBeenCalledOnce();
+  expect(upload.mock.calls[0][0]).toMatchObject({
+    path: "/api/v1/audio/transcriptions/ephemeral", headers: {"X-TLDW-Expected-User-ID":"42"}
+  });
+});

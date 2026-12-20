@@ -97,6 +97,7 @@ function VoiceControls({
   const controller = useRef<AbortController>()
   const audio = useRef<HTMLAudioElement>()
   const recording = recorder.status === "recording"
+  const capturing = recorder.starting || recording
   const { blob, clearRecording } = recorder
 
   const stop = useCallback(() => {
@@ -131,7 +132,14 @@ function VoiceControls({
   }, [stop])
 
   function start(source: number | string) {
-    if (hold.current !== null || busy || blob || scope.scopeSignal.aborted)
+    // The recorder still owns the last take until its final chunk arrives.
+    if (
+      hold.current !== null ||
+      capturing ||
+      busy ||
+      blob ||
+      scope.scopeSignal.aborted
+    )
       return
     hold.current = source
     setError("")
@@ -155,8 +163,9 @@ function VoiceControls({
   function release(source: number | string) {
     if (hold.current !== source) return
     hold.current = null
+    // A quick release can arrive before the permission state has rendered.
     if (recording) recorder.stopRecording()
-    else if (recorder.starting) stop()
+    else if (!blob) controller.current?.abort()
   }
 
   async function transcribe() {
@@ -169,6 +178,7 @@ function VoiceControls({
     try {
       const result = await tldwClient.transcribeAudio(blob, {
         model: model.trim() || undefined,
+        ephemeral: true,
         requestScope: scope.requestScope,
         signal
       })
@@ -218,7 +228,6 @@ function VoiceControls({
     }
   }
 
-  const capturing = recorder.starting || recording
   const issue =
     error ||
     (recorder.error && "Recording failed. Check your microphone and try again.")
@@ -267,7 +276,7 @@ function VoiceControls({
           <>
             <p className="text-xs">
               {blob.size
-                ? "Transcribing sends this recording to your server. Its audio retention policy applies."
+                ? "Transcribing sends this clip to your server without saving it there. Your speech provider’s data policy applies."
                 : "No audio captured. Discard and try again."}
             </p>
             <label className="block">

@@ -423,3 +423,29 @@ def test_audio_transcriptions_registers_retained_audio_when_retention_enabled(
         assert call_kwargs["expires_at"] is not None
         retained_path = outputs_dir / call_kwargs["storage_path"]
         assert retained_path.exists()
+
+
+def test_ephemeral_transcription_enforces_redaction_without_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bypass_api_limits,
+) -> None:
+    """The private upload path must tighten retention independently of moderation."""
+    monkeypatch.setenv("STT_DELETE_AUDIO_AFTER_SUCCESS", "0")
+    monkeypatch.setenv("STT_AUDIO_RETENTION_HOURS", "1")
+    monkeypatch.setenv("STT_REDACT_PII", "1")
+    monkeypatch.setenv("STT_REDACT_CATEGORIES", "pii_email")
+    storage = AsyncMock()
+    app = _setup_stubbed_audio_app(
+        monkeypatch, transcript_text="contact alice@example.com", temp_outputs_dir=tmp_path,
+        storage_service=storage,
+    )
+    with bypass_api_limits(app), TestClient(app) as client:
+        response = client.post(
+            "/api/v1/audio/transcriptions/ephemeral",
+            headers={"X-API-KEY": TEST_API_KEY},
+            files={"file": ("sample.wav", _make_wav_bytes(), "audio/wav")},
+            data={"model": "external:stub", "response_format": "json"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "contact [PII]"
+    storage.register_generated_file.assert_not_awaited()
+    assert not list(tmp_path.rglob("*.wav"))

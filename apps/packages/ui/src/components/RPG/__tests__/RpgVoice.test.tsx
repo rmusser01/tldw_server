@@ -33,6 +33,7 @@ let account: AbortController
 
 class Recorder {
   static current: Recorder
+  delay?: Promise<void>
   onerror?: () => void
   state = "inactive"
   mimeType = "audio/webm"
@@ -42,12 +43,11 @@ class Recorder {
     Recorder.current = this
     this.state = "recording"
   }
-  stop() {
+  async stop() {
     this.state = "inactive"
-    queueMicrotask(() => {
-      this.ondataavailable?.({ data: new Blob(["speech"]) })
-      this.onstop?.()
-    })
+    await this.delay
+    this.ondataavailable?.({ data: new Blob(["speech"]) })
+    this.onstop?.()
   }
 }
 
@@ -151,7 +151,12 @@ describe("RPG voice", () => {
     await screen.findByDisplayValue("I sing.")
     expect(api.transcribeAudio).toHaveBeenCalledWith(
       expect.objectContaining({ type: "audio/webm", size: 6 }),
-      { requestScope, signal: expect.any(AbortSignal), model: "base" }
+      {
+        requestScope,
+        signal: expect.any(AbortSignal),
+        model: "base",
+        ephemeral: true
+      }
     )
     expect(screen.getByLabelText("Player action")).toHaveValue("I stand.")
     change("Transcript", "I speak.")
@@ -175,6 +180,34 @@ describe("RPG voice", () => {
     expect(mic).toHaveBeenCalledOnce()
     expect(stopTrack).toHaveBeenCalledOnce()
     expect(api.transcribeAudio).not.toHaveBeenCalled()
+  })
+
+  it("discards the pending clip after a second press and cancel during finalization", async () => {
+    const { hold } = await openVoice()
+    const finalize = pending<void>()
+    fireEvent.pointerDown(hold, { button: 0, pointerId: 1 })
+    await screen.findByText(/Recording…/)
+    Recorder.current.delay = finalize.promise
+    fireEvent.pointerUp(hold, { pointerId: 1 })
+    expect(stopTrack).toHaveBeenCalledOnce()
+    fireEvent.pointerDown(hold, { button: 0, pointerId: 2 })
+    click("Cancel recording")
+    await act(async () => finalize.resolve())
+    expect(screen.queryByText("Transcribe recording")).toBeNull()
+    expect(coordinator.getActiveOwner()).toBeNull()
+    expect(mic).toHaveBeenCalledOnce()
+    expect(api.transcribeAudio).not.toHaveBeenCalled()
+  })
+
+  it("releases the microphone when the hold ends before the first render", async () => {
+    const { hold } = await openVoice()
+    await act(async () => {
+      fireEvent.pointerDown(hold, { button: 0, pointerId: 1 })
+      fireEvent.pointerUp(hold, { pointerId: 1 })
+    })
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(coordinator.getActiveOwner()).toBeNull()
+    expect(screen.queryByText("Transcribe recording")).toBeNull()
   })
 
   it.each(["release", "cancel"])(

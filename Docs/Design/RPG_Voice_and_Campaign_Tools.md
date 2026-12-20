@@ -6,7 +6,7 @@ TASK-16928.17–.22 extend the [adventure tools](RPG_Adventure_Tools.md). The ow
 
 Hold to talk in the linked character chat. Show the transcript for correction before it can be sent. Support keyboard operation, cancellation during capture or recognition, explicit playback of visible narration and an optional NPC voice. Stop speech on demand. Speech failures leave the text intact. Do not store microphone recordings or include unrelated prompt data in speech requests.
 
-Choose Voice to opt in. Hold the microphone button, Space or Enter, then release. Discard locally or explicitly transcribe on the configured server, whose retention policy applies. Edit the transcript and insert it into the draft before sending. Playback reads the latest visible reply. The local compatibility check used Kokoro ONNX with Heart and Michael at 24 kHz and offline Whisper tiny.en on synthetic samples. It did not require a live microphone.
+Choose Voice to opt in. Hold the microphone button, Space or Enter, then release. Discard locally or explicitly transcribe through `/audio/transcriptions/ephemeral`. The server applies its normal limits and moderation and removes the temporary audio. An older server without this route cannot transcribe the clip. The UI never retries it on a route that permits retention. External speech providers may have separate data policies. Edit the transcript and insert it into the draft before sending. Playback reads the latest visible reply. The local compatibility check used Kokoro ONNX with Heart and Michael at 24 kHz and offline Whisper tiny.en on synthetic samples. It did not require a live microphone.
 
 ## 18. Inventory
 

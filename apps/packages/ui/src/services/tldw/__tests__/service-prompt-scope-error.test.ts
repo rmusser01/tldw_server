@@ -655,6 +655,8 @@ describe("owned Persona transport: bounded setup scope", () => {
 // Transcript uploads and Studio speech use scoped writes; other audio operations stay excluded.
 it.each([
   ["/api/v1/audio/transcriptions", "POST", true],
+  ["/api/v1/audio/transcriptions/ephemeral", "POST", true],
+  ["/api/v1/audio/transcriptions/ephemeral", "GET", false],
   ["/api/v1/audio/transcriptions", "GET", false],
   ["/api/v1/audio/transcriptions/extra", "POST", false],
   ["/api/v1/audio/translations", "POST", false],
