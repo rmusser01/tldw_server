@@ -861,6 +861,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         if (command) slashMenu.apply(command)
       }}
       ariaLabel={t('option:notesSearch.slashMenuLabel', { defaultValue: 'Insert block' })}
+      formatCount={(count) => String(t('option:notesSearch.slashMenuCount', {
+        count,
+        defaultValue: '{{count}} blocks',
+        defaultValue_one: '{{count}} block'
+      }))}
     />
   ) : null
   const richWikilinkCombobox = useComposerCombobox({

@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -111,6 +111,12 @@ describe("NotesManagerPage slash menu", { timeout: 60_000 }, () => {
     type("/che")
     const list = await screen.findByRole("listbox", { name: "Insert block" })
     expect(list).toHaveTextContent("Checklist")
+    // This file's translator leaves "{{count}}" as written.
+    await waitFor(() => {
+      const live = screen.getAllByTestId("suggestion-count-status").map((n) => n.textContent).join(" ")
+      expect(live).toContain("blocks")
+      expect(live).not.toContain("notes")
+    })
     expect(editor()).toHaveAttribute("aria-controls", list.id)
     fireEvent.keyDown(editor(), { key: "Enter" })
     expect(editor()).toHaveValue("- [ ] ")
