@@ -106,6 +106,16 @@ def test_library_headers_and_cookie_precedence(prompt_library_client):
         assert response.status_code == 401, response.text
         assert response.json() == {"detail": "Invalid authentication token"}
 
+    # Upstream router deps (e.g. X-TLDW-Expected-User-ID) populate request.state from the cookie;
+    # an explicit invalid legacy Token must still be validated and rejected with 401.
+    response = client.get(
+        PROMPTS_PATH,
+        params=LIST_PARAMS,
+        headers={"Token": "invalid-legacy-key", "X-TLDW-Expected-User-ID": "1"},
+    )
+    assert response.status_code == 401, response.text
+    assert response.json() == {"detail": "Invalid authentication token"}
+
 
 def test_prompt_library_rejects_revoked_cookie(prompt_library_client):
     client, api_key = prompt_library_client

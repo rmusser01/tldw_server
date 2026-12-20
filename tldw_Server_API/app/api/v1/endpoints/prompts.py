@@ -400,6 +400,12 @@ async def _resolve_prompts_auth_user(
         bearer = bearer_credential(legacy)
         if bearer is None:
             api_key = legacy
+        # Clear any cookie-derived principal cached upstream so AuthNZ validates
+        # the explicit legacy Token instead of reusing cached cookie state.
+        state = getattr(request, "state", None)
+        if state is not None:
+            state.auth = None
+            state._auth_user = None
 
     try:
         return await _auth_deps.get_request_user(
