@@ -5,7 +5,7 @@ import contextlib
 import random
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 
 import numpy as np
 from loguru import logger
@@ -29,6 +29,23 @@ from .test_runner import TestRunner
 
 ########################################################################################################################
 # Hyperparameter Optimizer
+
+class _TestArguments(TypedDict, total=False):
+    prompt_id: int
+    test_case_id: int
+    model_config: dict[str, Any]
+    provider_credentials: ProviderCallCredentials
+    on_provider_success: Callable[[], Awaitable[None]]
+    strict_provider_errors: bool
+
+
+class _Refinement(TypedDict):
+    iteration: int
+    prompt_id: int
+    score: float
+    errors_addressed: int
+    refinement: str
+
 
 class HyperparameterOptimizer:
     """
@@ -86,7 +103,7 @@ class HyperparameterOptimizer:
             if params_to_optimize is None:
                 params_to_optimize = ["temperature", "max_tokens", "top_p"]
 
-            observations = []
+            observations: list[tuple[dict, float]] = []
             for i in range(max_iterations):
                 if i < 5:
                     params = self._sample_random_params(params_to_optimize)
@@ -113,7 +130,7 @@ class HyperparameterOptimizer:
 
     def _sample_random_params(self, params_to_optimize: list[str]) -> dict[str, Any]:
         """Sample random parameters from search space."""
-        params = {}
+        params: dict[str, int | float] = {}
 
         for param in params_to_optimize:
             if param in self.param_spaces:
@@ -205,7 +222,7 @@ class HyperparameterOptimizer:
 
         # Check if recent scores are stable
         recent_scores = [score for _, score in observations[-5:]]
-        return np.std(recent_scores) < 0.01
+        return bool(np.std(recent_scores) < 0.01)
 
 ########################################################################################################################
 # Iterative Refinement Optimizer
@@ -252,7 +269,7 @@ class IterativeRefinementOptimizer:
             logger.info("Starting iterative refinement for prompt {}", prompt_id)
 
             current_prompt_id = prompt_id
-            iteration_history = []
+            iteration_history: list[_Refinement] = []
             partial_refinement = False
 
             for iteration in range(max_iterations):
@@ -261,7 +278,7 @@ class IterativeRefinementOptimizer:
                 # Run evaluation
                 test_runs = []
                 for test_case_id in test_case_ids:
-                    runner_kwargs = {
+                    runner_kwargs: _TestArguments = {
                         "prompt_id": current_prompt_id,
                         "test_case_id": test_case_id,
                         "model_config": model_config,
@@ -269,10 +286,8 @@ class IterativeRefinementOptimizer:
                     if provider_credentials is not None:
                         runner_kwargs["provider_credentials"] = provider_credentials
                     if on_provider_success is not None:
-                        runner_kwargs.update(
-                            strict_provider_errors=True,
-                            on_provider_success=on_provider_success,
-                        )
+                        runner_kwargs["strict_provider_errors"] = True
+                        runner_kwargs["on_provider_success"] = on_provider_success
                     result = await self.test_runner.run_single_test(**runner_kwargs)
                     test_runs.append(result)
 
@@ -464,7 +479,7 @@ Suggest specific refinements to fix these errors:"""
         scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
-            runner_kwargs = {
+            runner_kwargs: _TestArguments = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
                 "model_config": model_config,
@@ -472,10 +487,8 @@ Suggest specific refinements to fix these errors:"""
             if provider_credentials is not None:
                 runner_kwargs["provider_credentials"] = provider_credentials
             if on_provider_success is not None:
-                runner_kwargs.update(
-                    strict_provider_errors=True,
-                    on_provider_success=on_provider_success,
-                )
+                runner_kwargs["strict_provider_errors"] = True
+                runner_kwargs["on_provider_success"] = on_provider_success
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
             scores.add(test_case_id, result)
@@ -536,7 +549,7 @@ class GeneticOptimizer:
         population = await self._initialize_population(prompt_id, population_size)
 
         best_individual = None
-        best_score = -1
+        best_score = -1.0
         generation_history = []
 
         for generation in range(generations):

@@ -26,10 +26,11 @@ from typing import Any, Callable, Optional, Union
 import pymupdf
 import pymupdf4llm
 
+from tldw_Server_API.app.core.config import loaded_config_data
+
 #
 # Import Local
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.config import loaded_config_data
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as _get_ocr_backend
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import (
     effective_page_concurrency as _effective_ocr_page_concurrency,
@@ -662,7 +663,8 @@ def _run_pdf_vlm_analysis(
                     img_bytes = pix.tobytes("png")
                     check_pdf_job()
                     res = backend.process_image(img_bytes, context={"page": i, "pdf_path": path_for_processing})
-                    if isinstance(getattr(res, "extra", None), dict) and res.extra.get("complete") is False:
+                    extra = getattr(res, "extra", None)
+                    if isinstance(extra, dict) and extra.get("complete") is False:
                         vlm_summary["complete"] = False
 
                     page_dets = []

@@ -754,7 +754,7 @@ class AuthnzSessionsRepo:
                         found = await cursor.fetchone()
                         reason = found[0] if found else None
                     if reason:
-                        return reason
+                        return str(reason)
                 return None
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
