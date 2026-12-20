@@ -1121,7 +1121,7 @@ async def test_mcp_hub_event_stream_subscribes_before_replay(monkeypatch, restar
 
     try:
         response = await mcp_hub_management.stream_mcp_hub_events(
-            request=_NeverDisconnectedRequest(),  # type: ignore[arg-type]
+            request=_NeverDisconnectedRequest(),  # type: ignore[arg-type]  # Replay race test supplies only the disconnect probe.
             after_event_id=None,
             event_type=["mcp_hub.external_server.updated"],
             owner_scope_type=None,

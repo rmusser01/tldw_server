@@ -6,20 +6,33 @@ import base64
 import contextlib
 import json
 import os
-import platform
 import re
-import signal
 import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from threading import RLock
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.http_client import RetryPolicy, create_client, fetch
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR import managed_processes
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
 from tldw_Server_API.app.core.Utils.Utils import logging
+
+# Preserve the original provider and caller imports while keeping service shutdown lightweight.
+ManagedProcessRecord = managed_processes.ManagedProcessRecord
+cleanup_managed_process = managed_processes.cleanup_managed_process
+clear_managed_process = managed_processes.clear_managed_process
+get_managed_process = managed_processes.get_managed_process
+get_managed_process_record = managed_processes.get_managed_process_record
+is_process_running = managed_processes.is_process_running
+managed_process_generation = managed_processes.managed_process_generation
+managed_process_running = managed_processes.managed_process_running
+register_managed_process = managed_processes.register_managed_process
+reset_managed_process_registry = managed_processes.reset_managed_process_registry
+shutdown_managed_processes = managed_processes.shutdown_managed_processes
+start_managed_process = managed_processes.start_managed_process
+terminate_process = managed_processes.terminate_process
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -185,7 +198,7 @@ class ManagedOCRProfile(_BaseOCRProfile):
     prompt: str | None = None
 
     def is_available(self, backend_name: str | None = None) -> bool:
-        if _lookup_managed_process(backend_name) is not None:
+        if backend_name is not None and get_managed_process(backend_name) is not None:
             return True
         return (
             self.normalized_mode() == "managed"
@@ -211,171 +224,6 @@ class OCRRuntimeProfiles:
     managed: ManagedOCRProfile
     cli: CLIOCRProfile
     active: _BaseOCRProfile
-
-
-@dataclass(slots=True)
-class ManagedProcessRecord:
-    process: Any
-    host: str | None = None
-    port: int | None = None
-    argv: tuple[str, ...] = field(default_factory=tuple)
-
-    def is_running(self) -> bool:
-        return is_process_running(self.process)
-
-    @property
-    def base_url(self) -> str | None:
-        if not self.host or self.port is None:
-            return None
-        return f"http://{self.host}:{self.port}"
-
-
-_MANAGED_PROCESS_REGISTRY: dict[str, ManagedProcessRecord] = {}
-_MANAGED_PROCESS_LOCK = RLock()
-
-
-def register_managed_process(
-    backend_name: str,
-    process: Any,
-    *,
-    host: str | None = None,
-    port: int | None = None,
-    argv: Sequence[str] | None = None,
-) -> Any:
-    with _MANAGED_PROCESS_LOCK:
-        _MANAGED_PROCESS_REGISTRY[backend_name] = ManagedProcessRecord(
-            process=process,
-            host=host,
-            port=port,
-            argv=tuple(str(item) for item in (argv or ())),
-        )
-    return process
-
-
-def get_managed_process(backend_name: str) -> Any | None:
-    with _MANAGED_PROCESS_LOCK:
-        record = _MANAGED_PROCESS_REGISTRY.get(backend_name)
-    if record is None:
-        return None
-    if not record.is_running():
-        clear_managed_process(backend_name)
-        return None
-    return record.process
-
-
-def get_managed_process_record(backend_name: str) -> ManagedProcessRecord | None:
-    with _MANAGED_PROCESS_LOCK:
-        record = _MANAGED_PROCESS_REGISTRY.get(backend_name)
-    if record is None:
-        return None
-    if not record.is_running():
-        clear_managed_process(backend_name)
-        return None
-    return record
-
-
-def clear_managed_process(backend_name: str) -> Any | None:
-    with _MANAGED_PROCESS_LOCK:
-        record = _MANAGED_PROCESS_REGISTRY.pop(backend_name, None)
-    if record is None:
-        return None
-    return record.process
-
-
-def reset_managed_process_registry() -> None:
-    with _MANAGED_PROCESS_LOCK:
-        _MANAGED_PROCESS_REGISTRY.clear()
-
-
-def _lookup_managed_process(backend_name: str | None) -> Any | None:
-    if backend_name is None:
-        return None
-    return get_managed_process(backend_name)
-
-
-def is_process_running(process: Any) -> bool:
-    if process is None:
-        return False
-    try:
-        poll = getattr(process, "poll", None)
-        if callable(poll):
-            return poll() is None
-        return getattr(process, "returncode", None) is None
-    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-        return False
-
-
-def managed_process_running(backend_name: str) -> bool:
-    return get_managed_process_record(backend_name) is not None
-
-
-def cleanup_managed_process(backend_name: str, *, timeout: float = 5.0) -> bool:
-    process = clear_managed_process(backend_name)
-    return terminate_process(process, timeout=timeout)
-
-
-def terminate_process(process: Any, *, timeout: float = 5.0) -> bool:
-    if process is None or not is_process_running(process):
-        return True
-
-    is_windows = platform.system().lower().startswith("win")
-    try:
-        if is_windows:
-            terminate = getattr(process, "terminate", None)
-            if callable(terminate):
-                terminate()
-        else:
-            pid = getattr(process, "pid", None)
-            if pid:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
-            else:
-                terminate = getattr(process, "terminate", None)
-                if callable(terminate):
-                    terminate()
-    except (AttributeError, OSError, ProcessLookupError, RuntimeError, ValueError):
-        terminate = getattr(process, "terminate", None)
-        if callable(terminate):
-            try:
-                terminate()
-            except (AttributeError, OSError, RuntimeError, ValueError):
-                pass
-
-    wait = getattr(process, "wait", None)
-    if callable(wait):
-        deadline = time.monotonic() + max(timeout, 0.0)
-        while time.monotonic() < deadline:
-            try:
-                wait(timeout=0.1)
-                return True
-            except TypeError:
-                break
-            except Exception:
-                if not is_process_running(process):
-                    return True
-        try:
-            wait(timeout=max(timeout, 0.0))
-            return True
-        except TypeError:
-            pass
-        except Exception:
-            if not is_process_running(process):
-                return True
-
-    if is_process_running(process):
-        kill = getattr(process, "kill", None)
-        if callable(kill):
-            try:
-                kill()
-            except (AttributeError, OSError, RuntimeError, ValueError):
-                return False
-        wait = getattr(process, "wait", None)
-        if callable(wait):
-            try:
-                wait(timeout=max(timeout, 0.0))
-                return True
-            except (TypeError, Exception):
-                pass
-    return not is_process_running(process)
 
 
 def wait_for_managed_http_ready(

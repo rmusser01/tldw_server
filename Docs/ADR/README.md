@@ -36,6 +36,8 @@ The proposed decision on Persona visual import and export publication is [ADR-32
 
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
 
+The proposed setup provisioning contract covers operation-specific polling and interrupted installs. [ADR-295](295-setup-provisioning-operation-receipts.md)
+
 | ADR | Status | Decision |
 | --- | --- | --- |
 | [ADR-001](001-adr-workflow-and-governance.md) | Accepted | Adopt `Docs/ADR/` as the canonical ADR workflow. |
@@ -124,6 +126,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-094](094-jobs-resource-admission-and-domain-publication.md) | Accepted | Keep exclusive resource admission and monotonic authority in shared Jobs, with atomic output fences and replay receipts in domain storage. |
 | [ADR-095](095-coordinated-chroma-sdk-storage-lifetimes.md) | Proposed | Coordinate validation and complete canonical Chroma SDK lifetimes in shared storage sessions; fail closed on unsupported or incomplete existing storage. |
 | [ADR-096](096-tiered-development-and-release-ci.md) | Proposed | Run focused CI on dev PRs and require full same-commit qualification on main PRs and server publication. |
+| [ADR-322](322-watchlist-schedule-generation-ownership.md) | Proposed | Fence recurring Watchlist runs by the attached schedule generation and retire only owner-proven scheduler rows. |
 | [ADR-089](089-data-table-completion-before-publication.md) | Proposed | Complete exact-attempt Data Tables Jobs before replayable owner/version-guarded Media publication. |
 | [ADR-090](090-configured-searx-egress-policy.md) | Accepted | Reuse exact server-configured origin scope for Searx while preserving ordinary URL capture policy. |
 | [ADR-105](105-web-scraping-crawl-and-process-local-job-ownership.md) | Accepted | Separate crawl and bounded process-local job state behind injected canonical execution, preserving public outcomes and compatibility while deferring durable Jobs migration. |
@@ -152,11 +155,12 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-118](118-file-artifact-job-handoffs.md) | Proposed | Recover pending File Artifacts with a shared generation across Jobs, Collections publication and generated-file accounting. |
 | [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
-| [ADR-121](121-workspace-tool-profile-admission.md) | Proposed | Resolve the current owned Workspace tool profile at dispatch as a narrowing constraint independent of saved Persona identity. |
+| [ADR-121](121-workspace-tool-profile-admission.md) | Accepted | Resolve the current owned Workspace tool profile at dispatch as a narrowing constraint independent of saved Persona identity. |
 | [ADR-122](122-local-hugging-face-model-publication.md) | Proposed | Publish complete local Hugging Face installations atomically, bind managed cache reuse to the full source, and preserve pre-existing operator files. |
 | [ADR-123](123-media-embedding-publication.md) | Proposed | Publish complete per-media vector generations with ordered admissions and recoverable native Chroma replacements. |
 | [ADR-124](124-research-run-output-retirement.md) | Proposed | Fence Research artifact writers and retain owner-scoped deletion receipts through physical output cleanup. |
 | [ADR-125](125-watchlist-template-revisions.md) | Proposed | Commit Watchlist revisions by replacing one body-free index after staging immutable revision files. |
+| [ADR-297](297-watchlist-run-output-version-allocation.md) | Proposed | Reserve one output version per manual Watchlist publication group within its owner and run. |
 | [ADR-126](126-pdf-visual-detection-identity.md) | Proposed | Reconcile completed PDF detections by durable generated identity while preserving hand-authored visual records. |
 | [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
 | [ADR-128](128-persona-live-session-transactions.md) | Proposed | Serialize Persona Live focus, creation claims and preference changes in the owner’s ChaCha transaction. |
@@ -194,6 +198,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-164](164-studio-presentation-history.md) | Accepted | Sync workspace presentation history and restore earlier versions on the same card. |
 | [ADR-165](165-studio-artifact-history.md) | Accepted | Retain and restore saved Studio outputs and original files in the same workspace. |
 | [ADR-166](166-studio-text-history.md) | Accepted | Include saved Studio mind maps, timelines and data tables in version history. |
+| [ADR-304](304-household-invite-recovery.md) | Proposed | Reserve a server-issued AuthNZ UUID for household invite recovery and commit local acceptance in Guardian. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
 | [ADR-307](307-watchlists-creation-boundaries.md) | Proposed | Scope Watchlists drafts to the current owner and retain original item provenance in private combined reports. |
@@ -207,9 +212,24 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-316](316-managed-library-originals.md) | Proposed | Native Library original exchange. |
 | [ADR-317](317-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
+| [ADR-324](324-dev-pr-backend-static-ratchets.md) | Proposed | Amend ADR-106 dev PR backend sanity checks to enforce blocking diff-gated `ruff`/`mypy` ratchets and the bare-Python pure-AST lint suite shared with `run_local_ci.py`. |
+| [ADR-325](325-frontend-hooks-monolith-and-strict-ts-ratchets.md) | Proposed | Promote React hooks and `no-explicit-any` to ratcheted ESLint errors, enforce tight auto-shrink ceilings on `frozenUiFiles`, and require `strict: true` TypeScript on newly added frontend source files. |
+| [ADR-327](327-chatbook-export-cleanup-checkpoint.md) | Proposed | Retain expired Chatbook archive paths through retryable physical cleanup. |
+| [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
+| [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
+| [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
+
+The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
+The proposed Watchlists decision uses indexed pending outputs to recover deferred enrichment through Scheduler. [ADR-292](292-watchlists-output-enrichment-recovery.md)
+
 Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task-reference-reconciliation.md) when an older ADR cites a renumbered Backlog task.
 
+[ADR-293](293-ordinary-workspace-soft-deletion.md) records the workspace soft deletion transaction boundaries.
+
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
+
+The proposed setup model asset publication and forced-refresh decision is [ADR-296](296-setup-model-asset-publication.md).
