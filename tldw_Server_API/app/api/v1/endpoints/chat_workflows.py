@@ -785,7 +785,7 @@ def _materialize_workflow_conversation(
     run_id = str(run["run_id"])
     existing_id = run.get("free_chat_conversation_id")
     if isinstance(existing_id, str) and existing_id.strip():
-        existing_conv = chacha_db.get_conversation_by_id(existing_id.strip())
+        existing_conv = chacha_db.conversation_store.get_conversation_by_id(existing_id.strip())
         if existing_conv is not None:
             return existing_id.strip()
 
@@ -802,7 +802,7 @@ def _materialize_workflow_conversation(
     client_id = str(user_context.get("client_id") or user_context.get("user_id") or "chat_workflows")
     conv_id = str(uuid4())
 
-    created_id = chacha_db.add_conversation(
+    created_id = chacha_db.conversation_store.add_conversation(
         {
             "id": conv_id,
             "character_id": character_id,
@@ -828,7 +828,7 @@ def _materialize_workflow_conversation(
             continue
         raw_role = str(entry.get("role") or "assistant").strip().lower()
         sender = "user" if raw_role == "user" else "assistant"
-        msg_id = chacha_db.add_message(
+        msg_id = chacha_db.message_store.add_message(
             {
                 "conversation_id": created_id,
                 "parent_message_id": parent_message_id,
@@ -839,7 +839,7 @@ def _materialize_workflow_conversation(
         )
         if msg_id:
             parent_message_id = msg_id
-            chacha_db.add_message_metadata(
+            chacha_db.message_store.add_message_metadata(
                 msg_id,
                 extra={
                     "chat_workflow": {
@@ -892,7 +892,7 @@ async def continue_chat(
         existing_id = run.get("free_chat_conversation_id")
         if isinstance(existing_id, str) and existing_id.strip():
             existing_conv = await asyncio.to_thread(
-                chacha_db.get_conversation_by_id, existing_id.strip()
+                chacha_db.conversation_store.get_conversation_by_id, existing_id.strip()
             )
             if existing_conv is not None:
                 return {"conversation_id": existing_id.strip()}

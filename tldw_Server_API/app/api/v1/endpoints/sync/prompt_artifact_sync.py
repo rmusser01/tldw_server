@@ -6,13 +6,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, require_expected_user_if_present
+from tldw_Server_API.app.api.v1.API_Deps.prompt_access import is_prompt_persistence_authorized
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.personal_collections import _Ancestry
-from tldw_Server_API.app.api.v1.endpoints.prompts import _is_prompt_persistence_authorized
-from tldw_Server_API.app.api.v1.endpoints.reading_bookmark_sync import _ContentScan, _Enable, _Write
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bindings
 from tldw_Server_API.app.core.DB_Management import prompt_artifact_exchange as store
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, PromptsDatabase
+
+from .personal_collections import _Ancestry
+from .reading_bookmark_sync import _ContentScan, _Enable, _Write
 
 Database = Annotated[PromptsDatabase, Depends(get_prompts_db_for_user)]
 ScopeId = Annotated[str, Query(min_length=1, max_length=255)]
@@ -24,7 +25,7 @@ def install(sync_router: APIRouter, get_service, user_id) -> None:
 
     @contextmanager
     def checked(service, db, user, dataset, device):
-        if not _is_prompt_persistence_authorized(user):
+        if not is_prompt_persistence_authorized(user):
             raise HTTPException(403, "Prompt Library access requires an administrator.")
         try:
             bindings.check_binding(service, db, user_id(user), dataset, device)
