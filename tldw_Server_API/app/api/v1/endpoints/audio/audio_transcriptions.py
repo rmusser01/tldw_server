@@ -666,6 +666,8 @@ async def create_transcription(
         )
         total_read = 0
         with tempfile.NamedTemporaryFile(suffix=file_extension, delete=False) as tmp_file:
+            # Register for cleanup before a read, write or cancellation can interrupt the upload.
+            temp_audio_path = tmp_file.name
             pending_chunk = first_chunk
             while True:
                 chunk = pending_chunk
@@ -676,13 +678,11 @@ async def create_transcription(
                         break
                 total_read += len(chunk)
                 if total_read > max_file_size:
-                    temp_audio_path = tmp_file.name
                     raise HTTPException(
                         status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail=f"File size exceeds maximum of {int(max_file_size/1024/1024)}MB",
                     )
                 tmp_file.write(chunk)
-            temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
         def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:

@@ -449,3 +449,26 @@ def test_ephemeral_transcription_enforces_redaction_without_retention(
     assert response.json()["text"] == "contact [PII]"
     storage.register_generated_file.assert_not_awaited()
     assert not list(tmp_path.rglob("*.wav"))
+
+
+def test_ephemeral_upload_removes_partial_recording_on_read_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bypass_api_limits,
+) -> None:
+    """An interrupted second chunk must not leave the first one in the system temp directory."""
+    from starlette.datastructures import UploadFile
+
+    app = _setup_stubbed_audio_app(monkeypatch, transcript_text="unused", temp_outputs_dir=tmp_path)
+    recording = _make_wav_bytes()
+    read = AsyncMock(side_effect=[recording, OSError("interrupted")])
+    monkeypatch.setattr(UploadFile, "read", read)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with bypass_api_limits(app), TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/api/v1/audio/transcriptions/ephemeral",
+            headers={"X-API-KEY": TEST_API_KEY},
+            files={"file": ("sample.wav", recording, "audio/wav")},
+            data={"model": "external:stub"},
+        )
+    assert read.await_count == 2
+    assert response.status_code == 500
+    assert not list(tmp_path.rglob("*.wav"))
