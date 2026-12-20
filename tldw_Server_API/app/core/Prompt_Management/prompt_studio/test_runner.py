@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
@@ -128,6 +129,17 @@ def _observed_usage(provider: str, response: Any, latency_ms: float) -> dict:
     return result
 
 
+def _normalized_json_value(value: Any) -> Any:
+    """Normalize finite integral floats to int while keeping booleans distinct."""
+    if isinstance(value, dict):
+        return {k: _normalized_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalized_json_value(item) for item in value]
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return value
+
+
 def _score_named_fields(expected: dict[str, Any], text: str) -> float:
     """Compare the output fields captured when the case was generated, with equal weight."""
     single_text = len(expected) == 1 and isinstance(next(iter(expected.values())), str)
@@ -150,8 +162,8 @@ def _score_named_fields(expected: dict[str, Any], text: str) -> float:
     # nested objects. Missing fields cannot match an explicit null.
     matches = sum(
         name in answer
-        and json.dumps(answer[name], sort_keys=True, allow_nan=False)
-        == json.dumps(reference, sort_keys=True, allow_nan=False)
+        and json.dumps(_normalized_json_value(answer[name]), sort_keys=True, allow_nan=False)
+        == json.dumps(_normalized_json_value(reference), sort_keys=True, allow_nan=False)
         for name, reference in expected.items()
     )
     return matches / len(expected)

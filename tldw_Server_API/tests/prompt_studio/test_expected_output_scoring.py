@@ -73,6 +73,9 @@ async def test_generated_expectations_drive_run_and_evaluation_scores(
         ({"result": {"a": 1, "b": False}}, '{"result":{"b":false,"a":1}}', 1.0),
         ({"summary": "a", "detail": None}, '{"summary":"a"}', 0.5),
         ({"response": "a", "rating": 1}, '{"response":"a","rating":false}', 0.5),
+        ({"score": 3.0}, '{"score": 3}', 1.0),
+        ({"score": 0.0, "nested": [2.0, {"n": 4.0}]}, '{"score": 0, "nested": [2, {"n": 4}]}', 1.0),
+        ({"score": 1}, '{"score": true}', 0.0),
     ],
 )
 async def test_fields_and_legacy_overlap(
