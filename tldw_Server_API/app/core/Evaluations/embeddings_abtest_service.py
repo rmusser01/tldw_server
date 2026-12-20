@@ -889,21 +889,28 @@ async def run_abtest_full(
     run_start = time.monotonic()
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
+    if not db.get_abtest(test_id, created_by=user_id):
+        raise EmbeddingsABTestRunError("A/B test not found", retryable=False)
     try:
         validate_abtest_policy(config)
-        db.set_abtest_status(test_id, 'running', stats_json={"progress": {"phase": 0.05}})
+        db.set_abtest_status(test_id, 'running', created_by=user_id, stats_json={"progress": {"phase": 0.05}})
         arm_info = await build_collections_vector_only(db, config, test_id, user_id, media_db)
-        db.set_abtest_status(test_id, 'running', stats_json={"progress": {"phase": 0.5}})
+        db.set_abtest_status(test_id, 'running', created_by=user_id, stats_json={"progress": {"phase": 0.5}})
         aggregates = await run_vector_search_and_score(db, config, test_id, user_id, arm_info)
         sig = compute_significance(db, test_id, metric='ndcg')
-        db.set_abtest_status(test_id, 'completed', stats_json={"aggregates": aggregates, "significance": sig, "progress": {"phase": 1.0}})
+        db.set_abtest_status(
+            test_id, "completed", created_by=user_id,
+            stats_json={"aggregates": aggregates, "significance": sig, "progress": {"phase": 1.0}},
+        )
         with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="completed")
         run_logger.info("Embeddings A/B test run completed")
         cleanup = getattr(config, "cleanup_policy", None)
         if cleanup and bool(getattr(cleanup, "on_complete", False)):
             try:
-                cleanup_abtest_resources(db, user_id, test_id, delete_db=True, delete_idempotency=True)
+                cleanup_abtest_resources(
+                    db, user_id, test_id, delete_db=True, delete_idempotency=True, created_by=user_id,
+                )
             except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(f"Failed to cleanup A/B test {test_id} after completion: {exc}")
         elif cleanup and getattr(cleanup, "ttl_hours", None):

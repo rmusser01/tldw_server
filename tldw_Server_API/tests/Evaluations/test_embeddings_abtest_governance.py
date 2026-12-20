@@ -119,7 +119,7 @@ async def test_abtest_worker_quota_blocks_execution(tmp_path, monkeypatch):
         "queries": [{"text": "hello"}],
         "metric_level": "media",
     }
-    test_id = svc.db.create_abtest(name="quota-worker", config=config, created_by="tester")
+    test_id = svc.db.create_abtest(name="quota-worker", config=config, created_by="1")
 
     job = {
         "job_type": "embeddings_abtest_run",

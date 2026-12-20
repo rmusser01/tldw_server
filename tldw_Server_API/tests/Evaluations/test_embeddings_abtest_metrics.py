@@ -97,7 +97,7 @@ async def test_abtest_run_metrics_emitted_on_success(tmp_path, monkeypatch):
         metric_level="media",
         reuse_existing=False,
     )
-    test_id = db.create_abtest(name="metrics-success", config=config.model_dump(), created_by="tester")
+    test_id = db.create_abtest(name="metrics-success", config=config.model_dump(), created_by="1")
 
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
 
@@ -139,7 +139,7 @@ async def test_abtest_run_metrics_emitted_on_failure(tmp_path, monkeypatch):
         metric_level="media",
         reuse_existing=False,
     )
-    test_id = db.create_abtest(name="metrics-run-fail", config=config.model_dump(), created_by="tester")
+    test_id = db.create_abtest(name="metrics-run-fail", config=config.model_dump(), created_by="1")
 
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
 
