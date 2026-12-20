@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loguru import logger
 
-if TYPE_CHECKING:
-    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
 
 @dataclass(frozen=True)
@@ -69,36 +68,6 @@ def _build_enrichment_payload(
     return payload
 
 
-def _schedule_enrichment_fallback(
-    *,
-    payload: dict[str, Any],
-    fallback_submitter: Callable[..., Any] | None,
-    reason: str,
-) -> OutputEnrichmentScheduleResult:
-    if fallback_submitter is None:
-        logger.warning(
-            "Output enrichment scheduler unavailable for output {} (reason={})",
-            payload["output_id"],
-            reason,
-        )
-        return OutputEnrichmentScheduleResult(status="queue_unavailable", reason=reason)
-    try:
-        fallback_submitter(enrich_output, **payload)
-    except Exception as exc:
-        logger.warning(
-            "Output enrichment fallback scheduling failed for output {} (error_type={})",
-            payload["output_id"],
-            type(exc).__name__,
-        )
-        return OutputEnrichmentScheduleResult(status="enqueue_failed", reason="fallback_submit_failed")
-    logger.warning(
-        "Output enrichment using in-process fallback for output {} (reason={})",
-        payload["output_id"],
-        reason,
-    )
-    return OutputEnrichmentScheduleResult(status="fallback_scheduled", reason=reason)
-
-
 async def schedule_output_enrichment(
     *,
     output_id: int,
@@ -106,14 +75,8 @@ async def schedule_output_enrichment(
     grouping_config: Any | None = None,
     summary_config: Any | None = None,
     scheduler: Any | None = None,
-    fallback_submitter: Callable[..., Any] | None = None,
 ) -> OutputEnrichmentScheduleResult:
-    """Submit output enrichment to the durable Scheduler.
-
-    ``fallback_submitter`` is an optional compatibility path, normally
-    FastAPI's ``BackgroundTasks.add_task``. It is used only when Scheduler
-    resolution or submission fails.
-    """
+    """Wake the registered consumer. The persisted output remains retryable on admission failure."""
     payload = _build_enrichment_payload(
         output_id=output_id,
         user_id=user_id,
@@ -127,25 +90,14 @@ async def schedule_output_enrichment(
     }
 
     try:
+        # This service registers the built-in Watchlists handlers and provisions a worker for their queue.
+        from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_queue_worker
+
         if scheduler is None:
             from tldw_Server_API.app.core.Scheduler import get_global_scheduler
 
             scheduler = await get_global_scheduler()
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        logger.warning(
-            "Output enrichment scheduler resolution failed for output {} (error_type={})",
-            payload["output_id"],
-            type(exc).__name__,
-        )
-        return _schedule_enrichment_fallback(
-            payload=payload,
-            fallback_submitter=fallback_submitter,
-            reason="scheduler_unavailable",
-        )
-
-    try:
+        await ensure_schedule_queue_worker(scheduler, "watchlists")
         task_id = await scheduler.submit(
             "watchlists_enrich_output",
             payload=payload,
@@ -168,11 +120,7 @@ async def schedule_output_enrichment(
             payload["output_id"],
             type(exc).__name__,
         )
-        return _schedule_enrichment_fallback(
-            payload=payload,
-            fallback_submitter=fallback_submitter,
-            reason="scheduler_submit_failed",
-        )
+        return OutputEnrichmentScheduleResult(status="queue_unavailable", reason="scheduler_submit_failed")
 
 
 async def enrich_output(
@@ -189,17 +137,28 @@ async def enrich_output(
     Stores phase results in output metadata. The durable caller can request a
     retry for transient provider failures after the failed attempt is recorded.
     """
+    with CollectionsDatabase.for_user(user_id) as db:
+        metadata = json.loads(db.get_output_artifact(output_id).metadata_json or "{}")
+        if metadata.get("enrichment_status") == "completed":
+            return "completed"
+        if metadata.get("enrichment_status") == "failed" and metadata.get("enrichment_error") not in {
+            "rate_limit", "provider_failure",
+        }:
+            return "failed"
+        return await _enrich_output(db, output_id, user_id, metadata, grouping_config, summary_config, retry_transient)
+
+
+async def _enrich_output(
+    collections_db: CollectionsDatabase, output_id: int, user_id: int, metadata: dict[str, Any],
+    grouping_config: dict[str, Any] | None, summary_config: dict[str, Any] | None, retry_transient: bool,
+) -> str:
     from tldw_Server_API.app.services.outputs_service import (
+        build_source_name_map,
         classify_items_by_topic,
         generate_briefing_summary,
         generate_group_summaries,
-        group_items,
+        group_watchlist_items,
     )
-
-    loaded = _load_output_metadata(output_id=output_id, user_id=user_id)
-    if loaded is None:
-        return "failed"
-    collections_db, metadata = loaded
 
     # Merge configs from metadata if not passed as arguments
     if grouping_config is None and metadata.get("_enrichment_grouping_config"):
@@ -230,12 +189,12 @@ async def enrich_output(
     provider_errors: list[str] = []
     summaries_failed = False
     groups: list[dict[str, Any]] = []
+    watchlists_db = WatchlistsDatabase.for_user(user_id)
+    items_data = _reconstruct_items_data(watchlists_db, item_ids)
     try:
         # Phase 1: Grouping
-        groups = metadata.get("_groups", [])
-        if grouping_config and not groups:
+        if grouping_config:
             group_by = grouping_config.get("group_by", "tag")
-            items_data = _reconstruct_items_data(collections_db, item_ids)
 
             if group_by == "topic":
                 topic_groups = await classify_items_by_topic(
@@ -249,16 +208,15 @@ async def enrich_output(
                     metadata["grouping_status"] = "completed"
                 else:
                     # Fallback to tag grouping when topic classification fails
-                    groups = group_items(items_data, group_by="tag")
+                    groups = group_watchlist_items(items_data, {**grouping_config, "group_by": "tag"})
                     metadata["grouping_status"] = "fallback_tag"
             else:
                 # Non-topic modes: tag, source, custom
-                groups = group_items(
-                    items_data,
-                    group_by=group_by,
-                    custom_rules=grouping_config.get("custom_rules"),
-                    source_name_map=grouping_config.get("source_name_map"),
-                )
+                source_names = None
+                if group_by == "source":
+                    source_ids = list(dict.fromkeys(item["source_id"] for item in items_data if item.get("source_id")))
+                    source_names = build_source_name_map(watchlists_db, source_ids)
+                groups = group_watchlist_items(items_data, grouping_config, source_name_map=source_names)
                 metadata["grouping_status"] = "completed"
 
             metadata["group_count"] = len(groups)
@@ -282,7 +240,6 @@ async def enrich_output(
         # Phase 3: Briefing summary
         briefing_summary = ""
         if summary_config and summary_config.get("enabled", True):
-            items_data = _reconstruct_items_data(collections_db, item_ids)
             prior_errors = len(provider_errors)
             metadata["summary_status"] = "failed"
             briefing_summary = await generate_briefing_summary(
@@ -334,76 +291,37 @@ async def enrich_output(
     return "completed"
 
 
-def _reconstruct_items_data(collections_db: CollectionsDatabase, item_ids: list[int]) -> list[dict[str, Any]]:
-    """Reconstruct item data from IDs using DB abstraction. Best-effort."""
-    items: list[dict[str, Any]] = []
-    for item_id in item_ids:
-        try:
-            row = collections_db.get_content_item(item_id)
-            tags = getattr(row, "tags", []) or []
-            items.append({
-                "id": getattr(row, "id", item_id),
-                "title": getattr(row, "title", "Untitled") or "Untitled",
-                "url": getattr(row, "url", "") or "",
-                "summary": getattr(row, "summary", "") or "",
-                "tags": tags if isinstance(tags, list) else [],
-            })
-        except Exception as exc:
-            logger.warning(f"enrich_output: failed to reconstruct item {item_id}: {exc}")
-            items.append({"id": item_id, "title": f"Item {item_id}", "tags": []})
-    return items
-
-
-def _load_output_metadata(*, output_id: int, user_id: int) -> tuple[CollectionsDatabase, dict[str, Any]] | None:
-    """Open the user's collections store and decode one output's metadata; None (logged) on failure."""
-    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase as _CollectionsDB
-
-    try:
-        collections_db = _CollectionsDB.for_user(user_id)
-    except Exception as exc:
-        logger.error(f"_load_output_metadata: failed to get collections DB for user {user_id}: {exc}")
-        return None
-
-    try:
-        output_row = collections_db.get_output_artifact(output_id)
-    except Exception as exc:
-        logger.error(f"_load_output_metadata: failed to load output {output_id}: {exc}")
-        return None
-
-    metadata: dict[str, Any] = {}
-    raw_meta = getattr(output_row, "metadata_json", None)
-    if raw_meta:
-        try:
-            metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            metadata = {}
-    return collections_db, metadata
+def _reconstruct_items_data(db: WatchlistsDatabase, item_ids: list[int]) -> list[dict[str, Any]]:
+    """Read distinct selected Watchlists items once and reconstruct the saved order, including missing IDs."""
+    unique_ids = list(dict.fromkeys(item_ids))
+    by_id = {}
+    for start in range(0, len(unique_ids), 500):
+        for row in db.get_items_by_ids(unique_ids[start:start + 500]):
+            by_id[row.id] = {
+                "id": row.id, "title": row.title or "Untitled", "url": row.url or "",
+                "summary": row.summary or "", "tags": row.tags(), "source_id": row.source_id,
+            }
+    return [by_id.get(item_id, {"id": item_id, "title": f"Item {item_id}", "tags": []}) for item_id in item_ids]
 
 
 def mark_enrichment_skipped(*, output_id: int, user_id: int, reason: str) -> None:
-    """End a skipped enrichment as failed with ``reason``; the output is kept unenriched."""
-    loaded = _load_output_metadata(output_id=output_id, user_id=user_id)
-    if loaded is None:
-        return
-    collections_db, metadata = loaded
-    _update_enrichment_status(collections_db, output_id, metadata, "failed", error=reason)
+    """Persist blocked-owner evidence before acknowledging a skipped delivery."""
+    with CollectionsDatabase.for_user(user_id) as db:
+        metadata = json.loads(db.get_output_artifact(output_id).metadata_json or "{}")
+        if metadata.get("enrichment_status") != "completed":
+            _update_enrichment_status(db, output_id, metadata, "failed", error=reason)
 
 
 def _update_enrichment_status(
     collections_db: CollectionsDatabase, output_id: int, metadata: dict[str, Any], status: str, *, error: str | None = None,
 ) -> None:
-    """Update enrichment status in metadata."""
-    metadata["enrichment_status"] = status
+    """Publish only enrichment-owned fields. A failed terminal write must reach Scheduler."""
+    fields = ("grouping_status", "group_summary_status", "summary_status", "group_count",
+              "enriched_groups", "briefing_summary_text")
+    updates = {key: metadata[key] for key in fields if key in metadata}
+    updates["enrichment_status"] = status
     if error:
-        metadata["enrichment_error"] = error
-    _update_metadata(collections_db, output_id, metadata)
-
-
-def _update_metadata(collections_db: CollectionsDatabase, output_id: int, metadata: dict[str, Any]) -> None:
-    """Persist metadata update to the DB via the collections DB abstraction."""
-    try:
-        collections_db.update_output_artifact_metadata(
-            output_id, metadata_json=json.dumps(metadata),
-        )
-    except Exception as exc:
-        logger.error(f"enrich_output: failed to update metadata for output {output_id}: {exc}")
+        updates["enrichment_error"] = error
+    collections_db.patch_output_artifact_metadata(
+        output_id, updates=updates, remove=("enrichment_error",), required_status=metadata.get("enrichment_status"),
+    )

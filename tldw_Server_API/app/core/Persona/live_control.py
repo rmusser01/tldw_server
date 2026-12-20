@@ -265,8 +265,8 @@ def _persona_names_for_rows(db: CharactersRAGDB, *, user_id: str, rows: list[dic
 def _resolve_live_control_persona_id(db: CharactersRAGDB, *, user_id: str, persona_id: str | None) -> str:
     requested_persona_id = str(persona_id or "").strip()
     if not requested_persona_id:
-        profile = ensure_default_persona_profile(db, user_id=user_id)
-        return str((profile or {}).get("id") or DEFAULT_PERSONA_ID).strip() or DEFAULT_PERSONA_ID
+        default_profile = ensure_default_persona_profile(db, user_id=user_id)
+        return str((default_profile or {}).get("id") or DEFAULT_PERSONA_ID).strip() or DEFAULT_PERSONA_ID
     profile = db.get_persona_profile(requested_persona_id, user_id=user_id, include_deleted=False)
     if profile is None and requested_persona_id == DEFAULT_PERSONA_ID:
         profile = ensure_default_persona_profile(db, user_id=user_id)
@@ -448,41 +448,6 @@ def list_live_session_summaries(
     }
 
 
-def _find_session_by_idempotency_key(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    persona_id: str,
-    surface: str | None,
-    idempotency_key: str,
-) -> dict[str, Any] | None:
-    digest = creation_key_digest(surface, idempotency_key)
-    rows = _iter_persona_session_rows(db, user_id=user_id, persona_id=persona_id)
-    for row in rows:
-        if not _is_terminal(row) and digest in creation_claims(_live_control_preferences(row), row.get("activity_surface")):
-            return row
-    return None
-
-
-def _find_resume_compatible_session(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    persona_id: str,
-    surface: str | None,
-) -> dict[str, Any] | None:
-    rows = _iter_persona_session_rows(
-        db,
-        user_id=user_id,
-        persona_id=persona_id,
-        surface=normalize_persona_activity_surface(surface),
-    )
-    for row in rows:
-        if not _is_terminal(row):
-            return row
-    return None
-
-
 def create_or_resume_live_session(
     db: CharactersRAGDB,
     *,
@@ -498,17 +463,26 @@ def create_or_resume_live_session(
     with db.persona_state_store.live_control_transaction(user_id):
         resolved_persona_id = _resolve_live_control_persona_id(db, user_id=user_id, persona_id=persona_id)
         requested_key = str(idempotency_key or "").strip() or None
-        row = None
-        if requested_key:
-            row = _find_session_by_idempotency_key(
-                db, user_id=user_id, persona_id=resolved_persona_id, surface=surface, idempotency_key=requested_key,
-            )
-        if row is None and reuse_policy == "resume_compatible":
-            row = _find_resume_compatible_session(db, user_id=user_id, persona_id=resolved_persona_id, surface=surface)
         live_surface = normalize_persona_activity_surface(surface)
+        resume_id = None
+        if requested_key:
+            resume_id = db.persona_state_store.find_live_session_id(
+                user_id=user_id,
+                persona_id=resolved_persona_id,
+                activity_surface=live_surface,
+                idempotency_key=requested_key,
+            )
+        if resume_id is None and reuse_policy == "resume_compatible":
+            resume_id = db.persona_state_store.find_live_session_id(
+                user_id=user_id, persona_id=resolved_persona_id, activity_surface=live_surface
+            )
         materialized = persist_persona_session(
-            db, session_manager=session_manager, user_id=user_id, persona_id=resolved_persona_id,
-            resume_session_id=row["id"] if row else None, surface=live_surface,
+            db,
+            session_manager=session_manager,
+            user_id=user_id,
+            persona_id=resolved_persona_id,
+            resume_session_id=resume_id,
+            surface=live_surface,
         )
         if requested_key:
             _update_live_control_preferences(

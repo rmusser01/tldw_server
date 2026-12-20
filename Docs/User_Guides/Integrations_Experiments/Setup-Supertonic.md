@@ -35,9 +35,21 @@ providers:
         supertonic_m1: "M1.json"
         supertonic_f1: "F1.json"
       default_total_step: 5
+      max_total_step: 20
       default_speed: 1.05
       n_test: 1
 ```
+
+Each synthesis chunk runs one model iteration per step. Use integers from 1 through 20.
+Set `max_total_step` to lower the ceiling for a deployment. Both `default_total_step`
+and any request override (`total_step`) must stay within that ceiling.
+
+The adapter splits long sentences at word boundaries when possible and splits long
+tokens when necessary. Each chunk contains at most 300 characters.
+
+Each loaded model reuses decoded styles across requests. Replace the configured
+JSON file atomically to update a style. The next request reads the replacement,
+and closing or evicting the model releases its cached styles.
 
 ## 3) Run the server
 From repo root:

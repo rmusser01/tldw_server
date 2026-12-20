@@ -15,6 +15,7 @@ from ....exception_types import PromptCatalogError
 from ...persona_scope import assert_identifier_in_scope
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
+from ..health_probe import check_ephemeral_database
 from .prompts_catalog import (
     CONFIG_PROMPT_PREFIX,
     LIBRARY_PROMPT_PREFIX,
@@ -80,19 +81,14 @@ class PromptsModule(BaseModule):
             checks["disk_space"] = free_gb > 1
         except (AttributeError, OSError, TypeError, ValueError):
             checks["disk_space"] = False
-        # Optional ephemeral DB write test (heavy) for deeper validation
-        try:
-            import os
-            if str(os.getenv("MCP_HEALTHCHECK_DB_WRITE_TEST", "")).lower() in {"1", "true", "yes"}:
-                from tempfile import NamedTemporaryFile
-                with NamedTemporaryFile(prefix="mcp_prompts_health_", suffix=".db", delete=True) as tf:
-                    db = PromptsDatabase(db_path=tf.name, client_id=f"mcp_prompts_{self.config.name}")
-                    # Trivial read to confirm
-                    _ = db.get_prompt_by_name("nonexistent")
-                checks["ephemeral_db_ok"] = True
-        except _PROMPTS_HEALTHCHECK_EXCEPTIONS:
-            checks["ephemeral_db_ok"] = False
-
+        await check_ephemeral_database(
+            checks,
+            client_id=f"mcp_prompts_{self.config.name}",
+            factory=PromptsDatabase,
+            read=lambda db: db.get_prompt_by_name("nonexistent"),
+            errors=_PROMPTS_HEALTHCHECK_EXCEPTIONS,
+            close=lambda db: db.close_connection(),
+        )
         return checks
 
     async def get_tools(self) -> list[dict[str, Any]]:
