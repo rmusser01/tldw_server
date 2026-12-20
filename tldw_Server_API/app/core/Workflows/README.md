@@ -31,6 +31,14 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
 - For `media_ingest`, supply one of `url`, `file_uri`, or inline `content`. Existing workflows may supply a `sources` list instead. HTTP(S) uses the tenant's download policy. Local UTF-8 text and inline content support chunking and optional persistence to the run owner's media database with `indexing.index_in_rag`. Title, author, keywords, tags and overwrite apply to those writes. Use the separate STT and embedding steps for transcription and vector generation.
 - `pdf_extract` accepts `file_uri` or legacy `pdf_uri` and returns the parser's text for the entire document. Choose a PDF `parser` and set `ocr_enabled` for scanned pages. Use `document_table_extract` for structured tables. `ocr` accepts an image's `file_uri` or legacy `image_uri`. Its `engine` (legacy `backend`) must be installed and support the requested output format. File-based steps resolve inputs under the server's workflow file-access policy.
 
+### Academic search and paper downloads
+
+- [PubMed](https://pubmed.ncbi.nlm.nih.gov/help/) receives inclusive publication years (for example, `2020:2024`), publication types and sort order. Google Scholar forwards year bounds and date ordering to the [scholarly SDK](https://scholarly.readthedocs.io/en/stable/scholarly_user.html).
+- arXiv checks UTC publication dates and accepts any selected category. Semantic Scholar checks inclusive years, case-insensitive venue and open access, including an explicit `false`. Patent search checks publication year and authority (US, EP or WO). These filters examine only the first `max_results` candidates. The filtered count covers this page. Missing evidence excludes the record.
+- Invalid values return `invalid_search_filter`. Unknown options and patent classification restrictions return `unsupported_search_filter` before dispatch. The patent adapter lacks reliable classification data.
+- Up to four academic SDK calls run concurrently per process. A cancelled call holds its slot until its worker exits. SDK calls have a 300-second ceiling and downloads a 60-second ceiling. A shorter step timeout takes precedence.
+- Both arXiv IDs and direct paper URLs use guarded streaming. Each redirect is checked. Downloads require an identity-encoded PDF, a version header and a final EOF marker, and are limited to 50 MiB or the lower ingestion limit. These checks do not parse the full document.
+
 Related Endpoints (file:line)
 - Router (prefix `/api/v1/workflows`): tldw_Server_API/app/api/v1/endpoints/workflows.py:46
   - Create definition: 104
@@ -108,7 +116,8 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
   - Presence gating, concurrency mode (skip vs queue), jitter, misfire/coalesce, next‑run persistence handled in service.
 - Security & RBAC
   - Endpoint gates: claim-first dependencies (`RequirePermission(...)`) plus token scope (`TokenScopeGuard("workflows", ...)`) on scheduler routes; per‑user scoping for definitions/runs.
-  - Optional minting of short‑lived virtual keys for scheduled runs (env‑gated) in `workflows_scheduler`.
+  - With `WORKFLOWS_MINT_VIRTUAL_KEYS` enabled, recurring saved workflow tasks carry a schedule ID. The workflow engine checks the setting again after concurrency admission and revalidates the live schedule against the owner, tenant, workflow, inputs and execution modes. A stale binding fails the run before its steps start.
+  - The engine issues a per-run `workflows` token scoped to that schedule, with a lifetime set by `WORKFLOWS_VIRTUAL_KEY_TTL_MIN` (default 15). Neither Scheduler payloads nor dead-letter records receive the token. Manual runs, watchlists and ACP schedules do not request one. Existing queue records created by older releases are unaffected.
 - Configuration
   - `WORKFLOWS_SCHEDULER_ENABLED`, `WORKFLOWS_SCHEDULER_TZ`, `WORKFLOWS_SCHEDULER_RESCAN_SEC`, `WORKFLOWS_SCHEDULER_DATABASE_URL`, `WORKFLOWS_SCHEDULER_SQLITE_PATH`.
   - Engine heartbeat and secrets TTL in `EngineConfig`; content backend selected via `DB_Management` helpers.

@@ -1003,7 +1003,7 @@ class TransportAdapter(Protocol):
         timeout: Any | None = None,
         proxies: str | dict[str, str] | None = None,
         retry: RetryPolicy | None = None,
-        chunk_size: int = 65536,
+        chunk_size: int | None = 65536,
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
@@ -1145,7 +1145,7 @@ class HttpxAdapter:
         timeout: float | httpx.Timeout | None = None,
         proxies: str | dict[str, str] | None = None,
         retry: RetryPolicy | None = None,
-        chunk_size: int = 65536,
+        chunk_size: int | None = 65536,
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
@@ -1303,7 +1303,7 @@ class AiohttpAdapter:
         timeout: Any | None = None,
         proxies: str | dict[str, str] | None = None,
         retry: RetryPolicy | None = None,
-        chunk_size: int = 65536,
+        chunk_size: int | None = 65536,
         cert_pinning: dict[str, set[str]] | None = None,
         sensitive_observability: bool = False,
         on_response: ResponseHeadersCallback | None = None,
@@ -2460,7 +2460,7 @@ def _httpx_hop_client(client: _Client, hop: _RedirectHop) -> _Client:
     view = copy(client)
     view.headers = {}
     view.cookies = {}
-    view.auth = None
+    view.auth = httpx.Auth()
     view.params = {}
     view.event_hooks = {"response": client.event_hooks["response"]}
     return view
@@ -3004,7 +3004,7 @@ def _check_cert_pins_for_url(
     url: str,
     pins_map: dict[str, set[str]] | None,
     *,
-    configured_endpoint: ConfiguredEndpointScope | None,
+    configured_endpoint: ConfiguredEndpointScope | None = None,
     dns_pin_cache: dict[str, tuple[str, ...]],
     sensitive_observability: bool = False,
     deadline: float | None = None,
@@ -4540,7 +4540,7 @@ async def _afetch_aiohttp(
                                         cur_url,
                                     ),
                                     max_response_bytes=max_response_bytes,
-                                    **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
+                                    on_response_chunk=on_response_chunk,
                                 )
                             with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                                 tm.set_attributes({"http.status_code": int(r2_wrap.status_code)})
@@ -5766,6 +5766,7 @@ async def _afetch_json_bounded(
     require_json_ct: bool,
     max_bytes: int,
     on_response: ResponseHeadersCallback | None,
+    configured_endpoint: ConfiguredEndpointScope | None = None,
     **kwargs: Any,
 ) -> Any:
     allow_redirects = bool(kwargs.pop("allow_redirects", True))
@@ -5809,7 +5810,7 @@ async def _afetch_json_bounded(
         body = bytearray()
         if hop.downgrade:
             await _avalidate_egress_or_raise(
-                hop.url, configured_endpoint=kwargs.get("configured_endpoint"),
+                hop.url, configured_endpoint=configured_endpoint,
                 sensitive_observability=kwargs.get("sensitive_observability", False),
             )
             hop.check_downgrade()
@@ -5829,6 +5830,7 @@ async def _afetch_json_bounded(
                 data=hop.data,
                 files=hop.files,
                 chunk_size=max(1, min(65536, max_bytes + 1)),
+                configured_endpoint=configured_endpoint,
                 on_response=_validate_response_headers,
                 raise_for_status=False,
                 **kwargs,
@@ -6014,7 +6016,7 @@ async def _astream_bytes_httpx(
     timeout: float | httpx.Timeout | None = None,
     proxies: str | dict[str, str] | None = None,
     retry: RetryPolicy | None = None,
-    chunk_size: int = 65536,
+    chunk_size: int | None = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
     sensitive_observability: bool = False,
     on_response: ResponseHeadersCallback | None = None,
@@ -6302,7 +6304,7 @@ async def _astream_bytes_aiohttp(
     timeout: Any | None = None,
     proxies: str | dict[str, str] | None = None,
     retry: RetryPolicy | None = None,
-    chunk_size: int = 65536,
+    chunk_size: int | None = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
     sensitive_observability: bool = False,
     on_response: ResponseHeadersCallback | None = None,
@@ -6570,7 +6572,7 @@ async def astream_bytes(
     timeout: Any | None = None,
     proxies: str | dict[str, str] | None = None,
     retry: RetryPolicy | None = None,
-    chunk_size: int = 65536,
+    chunk_size: int | None = 65536,
     cert_pinning: dict[str, set[str]] | None = None,
     max_response_bytes: int | None = None,
     sensitive_observability: bool = False,
@@ -6580,7 +6582,10 @@ async def astream_bytes(
     verify: bool | str | ssl.SSLContext | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
 ) -> AsyncGenerator[bytes, None]:
-    """Stream decoded bytes, optionally stopping after the first overflow byte."""
+    """Stream decoded bytes, optionally stopping after the first overflow byte.
+
+    Set chunk_size to None to forward native frames without re-buffering.
+    """
     if max_response_bytes is not None and (type(max_response_bytes) is not int or max_response_bytes < 0):
         raise ValueError("max_response_bytes must be a non-negative integer")
     native_ready_kwargs: dict[str, Any] = (
