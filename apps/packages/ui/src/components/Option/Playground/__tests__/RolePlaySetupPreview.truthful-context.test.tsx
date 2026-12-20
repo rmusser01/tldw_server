@@ -40,6 +40,13 @@ describe("RolePlaySetupPreview context evidence", () => {
     const after = deriveRolePlayState({ identity: { kind: "character", id: "5", name: "A very long replacement character name" } })
     render(<RolePlaySetupPreview before={before} after={after} />)
 
+    expect(
+      screen.getByRole("heading", { name: "Role-play preview" })
+    ).toHaveClass("text-body")
+    expect(screen.getByText("Character")).toHaveClass("text-label")
+    expect(
+      screen.getByText("A very long replacement character name").closest(".text-caption")
+    ).toBeInTheDocument()
     expect(screen.getByText("A very long current character name").parentElement).toHaveTextContent("Current")
     expect(screen.getByText("A very long replacement character name").parentElement).toHaveTextContent("After applying")
     expect(screen.getByText("A very long replacement character name")).toHaveClass("break-words")

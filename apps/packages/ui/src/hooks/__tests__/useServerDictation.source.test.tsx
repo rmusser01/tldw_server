@@ -21,7 +21,8 @@ const micState = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key
+    t: (key: string, fallback?: string | { defaultValue: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) ?? key
   })
 }))
 
@@ -311,9 +312,13 @@ describe("useServerDictation selected source handling", () => {
     expect(onTranscript).toHaveBeenNthCalledWith(2, "corrected rewrite")
   })
 
-  it("reports microphone startup failures through onError", async () => {
+  it.each([
+    ["NotAllowedError", "Allow microphone access in your browser, then try again."],
+    ["NotFoundError", "Connect a microphone or choose another input, then try again."],
+    ["NotReadableError", "Check the microphone in your device settings, then try again."]
+  ])("reports %s through onError and shows microphone recovery", async (name, hint) => {
     const onError = vi.fn()
-    const startupError = new Error("Requested microphone unavailable")
+    const startupError = new DOMException("Private microphone diagnostic", name)
     micState.start.mockRejectedValueOnce(startupError)
     const { result } = renderHook(() => buildHook({ onError }))
 
@@ -333,7 +338,50 @@ describe("useServerDictation selected source handling", () => {
 
     expect(onError).toHaveBeenCalledWith(startupError)
     expect(mockNotificationError).toHaveBeenCalledTimes(1)
+    expect(mockNotificationError).toHaveBeenCalledWith({
+      message: "Dictation failed",
+      description: `Could not access the microphone. ${hint}`
+    })
     expect(result.current.isServerDictating).toBe(false)
+  })
+
+  it.each([
+    [{ code: "quota_exceeded", message: "Private provider quota diagnostics" }, "Check the audio limits for your account before trying again."],
+    [{ message: "Invalid or expired credentials" }, "Sign in again or check your API key in Settings."],
+    [{ code: "model_unavailable", message: "Private model diagnostics" }, "Check the transcription model in Settings, then try again."],
+    [{ code: "unknown", message: "Private server diagnostic" }, "Try again."]
+  ])("preserves a dictation error frame for fallback and shows shared recovery (%j)", async (error, hint) => {
+    const onError = vi.fn()
+    const { result } = renderHook(() => buildHook({ onError }))
+    await act(async () => { await result.current.startServerDictation() })
+    const ws = MockWebSocket.instances[0]
+    await act(async () => { ws.open() })
+
+    const frame = { type: "error", ...error }
+    act(() => ws.message(frame))
+
+    expect(onError).toHaveBeenCalledWith(frame)
+    expect(mockNotificationError).toHaveBeenCalledWith({
+      message: "Dictation failed",
+      description: `Could not transcribe your speech. ${hint}`
+    })
+  })
+
+  it("suggests checking the server connection when the dictation socket fails", async () => {
+    const onError = vi.fn()
+    const { result } = renderHook(() => buildHook({ onError }))
+    await act(async () => { await result.current.startServerDictation() })
+    const ws = MockWebSocket.instances[0]
+    await act(async () => { ws.open() })
+
+    act(() => ws.onerror?.())
+
+    expect(onError).toHaveBeenCalledWith(expect.any(Error))
+    expect(mockNotificationError).toHaveBeenCalledWith({
+      message: "Dictation failed",
+      description: "Could not transcribe your speech. Check the server connection and try again."
+    })
+    expect(ws.readyState).toBe(MockWebSocket.CLOSED)
   })
 
   it("does not create a second websocket on a rapid double-start", async () => {
