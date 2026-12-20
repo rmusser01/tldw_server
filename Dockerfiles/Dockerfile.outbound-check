@@ -10,10 +10,12 @@ COPY pyproject.toml README.md LICENSE ./
 COPY LICENSES LICENSES
 
 # CPU wheels keep this test image independent of the runner's accelerator.
+# Isolated SDK probes run in fresh processes with bytecode writes disabled.
+# Compile each install here to keep that work out of the shared pytest budget.
 RUN --mount=type=cache,target=/root/.cache/uv \
     python -m pip install --no-cache-dir uv \
-    && uv pip install --system --no-deps --index-url https://download.pytorch.org/whl/cpu 'torch>=2.11.0' \
-    && uv pip install --system -r pyproject.toml --extra dev 'huggingface-hub>=1,<2'
+    && uv pip install --system --compile-bytecode --no-deps --index-url https://download.pytorch.org/whl/cpu 'torch>=2.11.0' \
+    && uv pip install --system --compile-bytecode -r pyproject.toml --extra dev 'huggingface-hub>=1,<2'
 
 COPY --chown=10001:10001 tldw_Server_API tldw_Server_API
 COPY --chown=10001:10001 apps/mcp-unified/src apps/mcp-unified/src
@@ -23,7 +25,9 @@ COPY --chown=10001:10001 apps/packages/ui/src/components/Option/ResearchWorkspac
 COPY --chown=10001:10001 packages/tldw_profile_core packages/tldw_profile_core
 COPY --chown=10001:10001 Helper_Scripts Helper_Scripts
 COPY --chown=10001:10001 Docs/Published Docs/Published
-RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system --no-deps -e .
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install --system --no-deps -e . \
+    && python -m compileall -q tldw_Server_API/app
 
 RUN useradd -m -u 10001 -U outbound \
     && install -d -o outbound -g outbound /outbound-report \

@@ -15,6 +15,26 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_isolated_children_can_load_precompiled_imports() -> None:
+    """Fresh opt-in processes must not each compile the app and SDKs from source."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import find_spec
+
+    class RequireBytecode(SourceFileLoader):
+        def source_to_code(self, *args, **kwargs):
+            pytest.fail(f"missing or stale bytecode for {self.name}")
+
+    sources = {"install_manager": ROOT / "tldw_Server_API/app/core/Setup/install_manager.py"}
+    for name in ("httpx", "huggingface_hub"):
+        spec = find_spec(name)
+        if spec is None or not spec.origin:
+            pytest.fail(f"missing SDK source for {name}")
+        sources[name] = Path(spec.origin)
+    for name, path in sources.items():
+        if RequireBytecode(name, str(path)).get_code(name) is None:
+            pytest.fail(f"no executable code for {name}")
+
+
 @pytest.mark.parametrize(
     ("case", "operation", "events", "rejection", "raw_attempts"),
     [
