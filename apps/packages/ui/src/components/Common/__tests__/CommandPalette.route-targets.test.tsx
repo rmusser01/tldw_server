@@ -147,4 +147,31 @@ describe("CommandPalette route target governance", () => {
 
     expect(duplicateLabels).toEqual([])
   })
+
+  const renderPaletteAt = async (path: string) => {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <CommandPalette />
+      </MemoryRouter>
+    )
+    window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
+    return within(await screen.findByRole("dialog")).getAllByRole("option")
+  }
+
+  it("lists New note first on /notes", async () => {
+    const options = await renderPaletteAt("/notes")
+    expect(options[0]).toHaveAttribute("data-command-id", "action-new-note")
+  })
+
+  it("keeps the default order elsewhere", async () => {
+    const options = await renderPaletteAt("/chat")
+    expect(options[0]).not.toHaveAttribute("data-command-id", "action-new-note")
+  })
+
+  it("says it searches notes and chats", async () => {
+    await renderPaletteAt("/notes")
+    expect(
+      screen.getByPlaceholderText("Search notes, chats and commands…")
+    ).toBeInTheDocument()
+  })
 })
