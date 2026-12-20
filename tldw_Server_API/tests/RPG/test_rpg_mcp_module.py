@@ -756,13 +756,59 @@ async def test_rpg_mcp_context_build_awaits_async_service(tmp_path: Path, monkey
 
 
 @pytest.mark.asyncio
-async def test_rpg_mcp_read_tools_require_media_read_for_attached_refs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tool", ["rpg.rules.lookup", "rpg.context.build"])
+async def test_mcp_excludes_raw_adventure_source_even_if_linked_as_rules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+) -> None:
+    """Do not send a reviewed document back through unfiltered media retrieval."""
+    media_path = str(tmp_path / "rpg-mcp-media.sqlite")
+    media_id = _seed_media(media_path, title="MCP Rules", content="Hidden ending")
+    chacha_path = _chacha_path(tmp_path)
+    sid = _seed_session_with_rules_pack(chacha_path, media_id)
+    db = CharactersRAGDB(chacha_path, "rpg-mcp-rules-seed")
+    try:
+        service = RPGService(repo=RPGRepository.initialized(db), owner_user_id=42)
+        row = {
+            "media_id": media_id,
+            "index": 0,
+            "line": 1,
+            "text": "Hidden ending",
+            "kind": "scene",
+            "visibility": "hidden",
+            "revision": "private",
+        }
+        payload = {"source_id": str(media_id), "sections": {f"{media_id}-0": row}}
+        service.record_events(
+            sid,
+            [{"event_type": "adventure.published", "event_payload": payload}],
+            "user",
+            0,
+            "publish",
+            internal_command="adventure.published",
+        )
+    finally:
+        db.close_connection()
+    _FakeRagRetriever.calls = []
+    monkeypatch.setattr(rpg_module, "MultiDatabaseRetriever", _FakeRagRetriever)
+    result = await RPGModule(ModuleConfig(name="rpg")).execute_tool(
+        tool, {"session_id": sid, "query": "stress"}, context=_context(tmp_path, media_path=media_path)
+    )
+    assert "Hidden ending" not in str(result)
+    assert "MCP retrieved rules evidence" not in str(result)
+    assert _FakeRagRetriever.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["rpg.rules.lookup", "rpg.context.build"])
+async def test_rpg_mcp_read_tools_require_media_read_for_attached_refs(tmp_path: Path, tool: str) -> None:
     session_id = _seed_session_with_rules_pack(_chacha_path(tmp_path), media_id=123)
     module = RPGModule(ModuleConfig(name="rpg"))
 
     with pytest.raises(ValueError, match="Media DB path not available"):
         await module.execute_tool(
-            "rpg.rules.lookup",
+            tool,
             {"session_id": session_id, "query": "stress"},
             context=_context(tmp_path),
         )
