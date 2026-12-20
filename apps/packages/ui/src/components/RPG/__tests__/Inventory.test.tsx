@@ -101,13 +101,13 @@ const tonic = {
   name: "Tonic",
   quantity: 3,
   resource: "fate_points",
-  restore: 2,
-  gear_system: "fate"
+  restore: 2
 }
 const uuid = expect.stringMatching(/^[0-9a-f-]{36}$/i)
 
 function mount(
   inventory: object = {},
+  managed_items?: Record<string, string>,
   party: object = actors,
   adapter = "fate",
   custom_rules?: CustomDefinition
@@ -116,7 +116,7 @@ function mount(
   const view = (sequence: number, readOnly: boolean) => (
     <QueryClientProvider client={client}>
       <Inventory
-        state={{ actors: party, inventory }}
+        state={{ actors: party, inventory, managed_items }}
         session={{
           ...session,
           adapter_key: adapter,
@@ -149,7 +149,7 @@ async function recorded(event_type: string, event_payload: object) {
 }
 
 it("requires a sheet before giving gear", () => {
-  mount({}, { c: actors.c })
+  mount({}, undefined, { c: actors.c })
   expect(screen.getByText(/character sheet/i)).toBeVisible()
   expect(screen.queryByText("Add item")).toBeNull()
 })
@@ -219,17 +219,19 @@ it("blocks an empty name, out-of-range quantities and invalid bonuses", async ()
 })
 
 it("equips starter gear only in an open slot supported by the system", async () => {
-  mount({
-    kit: starter,
-    wand: {
-      ...starter,
-      gear_system: "fate",
-      name: "Wand",
-      slot: "hand",
-      attribute: "Fight",
-      bonus: 1
-    }
-  })
+  mount(
+    {
+      kit: starter,
+      wand: {
+        ...starter,
+        name: "Wand",
+        slot: "hand",
+        attribute: "Fight",
+        bonus: 1
+      }
+    },
+    { wand: "fate" }
+  )
   open(/Field journal/)
   expect(
     screen.queryByRole("button", { name: /hand|body|consume/i })
@@ -250,7 +252,12 @@ it.each(["pf2e", "dnd5e_srd"])("supports the %s body slot", async (system) => {
     resources: { hp: { current: 9, maximum: 9 } },
     abilities: []
   }
-  mount({ kit: starter }, { a: { name: "Ada", sheet: adventurer } }, system)
+  mount(
+    { kit: starter },
+    undefined,
+    { a: { name: "Ada", sheet: adventurer } },
+    system
+  )
   open(/Field journal/)
   click("Equip on body")
   await recorded("inventory.equipped", {
@@ -261,15 +268,17 @@ it.each(["pf2e", "dnd5e_srd"])("supports the %s body slot", async (system) => {
 })
 
 it("requires unequipping before transfer", async () => {
-  mount({
-    kit: {
-      ...starter,
-      gear_system: "fate",
-      slot: "hand",
-      attribute: "Notice",
-      bonus: 2
-    }
-  })
+  mount(
+    {
+      kit: {
+        ...starter,
+        slot: "hand",
+        attribute: "Notice",
+        bonus: 2
+      }
+    },
+    { kit: "fate" }
+  )
   open(/Field journal.*hand.*Notice.*\+2/)
   expect(screen.queryByLabelText("Transfer to")).toBeNull()
   click("Unequip")
@@ -278,7 +287,8 @@ it("requires unequipping before transfer", async () => {
 
 it("uses custom sheets, roll-under bonuses and slots even on a d20 base adapter", async () => {
   mount(
-    { kit: { ...starter, gear_system: "custom", attribute: "Grit", bonus: 1 } },
+    { kit: { ...starter, attribute: "Grit", bonus: 1 } },
+    { kit: "custom" },
     {
       a: {
         name: "Ada",
@@ -310,39 +320,66 @@ it("uses custom sheets, roll-under bonuses and slots even on a d20 base adapter"
 })
 
 it("keeps gear visible without applying an effect missing from the edited sheet", () => {
-  mount({
-    kit: { ...starter, gear_system: "fate", attribute: "Drive", bonus: 1 }
-  })
+  mount(
+    {
+      kit: { ...starter, attribute: "Drive", bonus: 1 }
+    },
+    { kit: "fate" }
+  )
   open(/Field journal/)
   expect(screen.getByText(/missing.*Drive/i)).toBeVisible()
   expect(screen.queryByRole("button", { name: /equip/i })).toBeNull()
 })
 
 it("consumes one compatible item without sending a resource update", async () => {
-  mount({ brew: tonic })
+  mount({ brew: tonic }, { brew: "fate" })
   open(/Tonic.*3/)
   expect(screen.queryByRole("button", { name: /equip/i })).toBeNull()
   click("Consume one")
   await recorded("inventory.consumed", { actor_id: "a", item_id: "brew" })
 })
 
-it("treats legacy metadata as plain gear", async () => {
-  mount({
-    kit: { ...starter, slot: "hand", resource: "fate_points", restore: 2 }
-  })
-  open(/Field journal/)
-  expect(screen.queryByRole("button", { name: /consume|unequip/i })).toBeNull()
-  click("Equip in hand")
-  await recorded("inventory.equipped", {
-    actor_id: "a",
-    item_id: "kit",
-    slot: "hand"
-  })
+it.each([
+  ["absent", undefined],
+  ["different system", { " kit ": "pf2e" }],
+  ["different ID", { kit: "fate" }],
+  ["inherited", Object.create({ " kit ": "fate" })]
+] as const)(
+  "ignores historical bonuses and slots when the marker is %s",
+  async (_, markers) => {
+    mount(
+      {
+        " kit ": {
+          ...starter,
+          gear_system: "fate",
+          slot: "hand",
+          attribute: "Fight",
+          bonus: 3
+        }
+      },
+      markers
+    )
+    open(/^Field journal$/)
+    expect(screen.queryByRole("button", { name: /unequip/i })).toBeNull()
+    click("Equip in hand")
+    await recorded("inventory.equipped", {
+      actor_id: "a",
+      item_id: " kit ",
+      slot: "hand"
+    })
+  }
+)
+
+it("does not consume an unmarked historical item with a fake gear system", () => {
+  mount({ brew: { ...tonic, gear_system: "fate" } }, { other: "fate" })
+  open(/Tonic/)
+  expect(screen.queryByRole("button", { name: "Consume one" })).toBeNull()
 })
 
 it("prevents waste at capacity and omits incompatible recipients", () => {
   mount(
     { brew: { ...tonic, resource: "stamina", quantity: 1 } },
+    { brew: "fate" },
     {
       a: {
         name: "Ada",
@@ -362,7 +399,7 @@ it("prevents waste at capacity and omits incompatible recipients", () => {
 })
 
 it("moves an entire stack under its existing ID", async () => {
-  mount({ brew: tonic })
+  mount({ brew: tonic }, { brew: "fate" })
   open(/Tonic/)
   set("Transfer to", "b")
   set("Transfer quantity", "4")
@@ -379,7 +416,7 @@ it("moves an entire stack under its existing ID", async () => {
 
 it("retries an unconfirmed split with the original cursor, key and new stack ID", async () => {
   request.mockRejectedValueOnce(new Error("offline"))
-  const refresh = mount({ brew: tonic })
+  const refresh = mount({ brew: tonic }, { brew: "fate" })
   open(/Tonic/)
   set("Transfer to", "b")
   set("Transfer quantity", "2")
@@ -399,7 +436,7 @@ it("retries an unconfirmed split with the original cursor, key and new stack ID"
 })
 
 it("drops unfinished edits on character and event changes and hides writes when read-only", () => {
-  const refresh = mount({ brew: tonic })
+  const refresh = mount({ brew: tonic }, { brew: "fate" })
   open(/Tonic/)
   set("Transfer to", "b")
   set("Transfer quantity", "2")

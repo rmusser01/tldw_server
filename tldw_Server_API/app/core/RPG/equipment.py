@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from .constants import RPG_ADAPTER_DND5E_SRD, RPG_ADAPTER_PF2E
 from .errors import RPGValidationError
@@ -16,6 +16,8 @@ from .sheets import validate_sheet
 class Item(Command):
     """Identify a stack and the actor expected to hold it."""
 
+    # The original log preserves whitespace on existing identifiers.
+    model_config = ConfigDict(str_strip_whitespace=False)
     item_id: Identifier
     actor_id: Identifier
 
@@ -24,6 +26,15 @@ class Acquire(Item):
     """Plain gear, a bonus on a named check or a consumable restoring a named pool."""
 
     name: Text
+
+    @field_validator("item_id", "name")
+    @classmethod
+    def require_canonical_value(cls, value: str) -> str:
+        """New item identifiers and labels must not have surrounding spaces."""
+        if not value or value.strip() != value:
+            raise ValueError("noncanonical_item")
+        return value
+
     quantity: int = Field(ge=1, le=9999)
     attribute: Identifier | None = None
     bonus: int | None = Field(default=None, ge=1, le=3)
@@ -60,7 +71,7 @@ def check_legacy_item(state: RPGSnapshotState, data: dict[str, Any]) -> None:
     quantity = data.get("quantity", 1)
     if (
         {"bonus", "slot", "restore", "gear_system"}.intersection(data)
-        or "gear_system" in existing
+        or data["item_id"] in state.managed_items
         or ("actor_id" in data and (not isinstance(data["actor_id"], str) or data["actor_id"] not in state.actors))
         or type(quantity) is not int
         or not 1 <= quantity <= 9999
@@ -99,22 +110,25 @@ def reduce_inventory(state: RPGSnapshotState, kind: str, data: dict[str, Any]) -
     key = cmd.item_id
     sheet = _sheet(state, cmd.actor_id)
     inventory = state.inventory.copy()
+    managed = state.managed_items.copy()
     if isinstance(cmd, Acquire):
         if key in inventory:
             raise RPGValidationError("duplicate_item_id")
         item = {**cmd.model_dump(exclude_none=True), "gear_system": sheet["system"]}
         _compatible(item, sheet)
-        return replace(state, inventory={**inventory, key: item})
+        managed[key] = sheet["system"]
+        return replace(state, inventory={**inventory, key: item}, managed_items=managed)
 
     item = inventory.get(key, {}).copy()
     count = item.get("quantity", 1)
     if item.get("actor_id") != cmd.actor_id or type(count) is not int or not 1 <= count <= 9999:
         raise RPGValidationError("inventory_owner_or_quantity")
-    if "gear_system" not in item:
+    if key not in managed:
         # Old inventory metadata has never been an executable effect.
         for field in ("attribute", "bonus", "resource", "restore", "slot"):
             item.pop(field, None)
         item.update(gear_system=sheet["system"], quantity=count)
+        managed[key] = sheet["system"]
     inventory[key] = item
     if kind == "inventory.unequipped":
         if not item.pop("slot", None):
@@ -129,10 +143,10 @@ def reduce_inventory(state: RPGSnapshotState, kind: str, data: dict[str, Any]) -
             or "resource" in item
             or (cmd.slot == "body" and sheet["system"] not in (RPG_ADAPTER_DND5E_SRD, RPG_ADAPTER_PF2E))
             or any(
-                row.get("gear_system") == sheet["system"]
+                managed.get(other_id) == sheet["system"]
                 and row.get("actor_id") == cmd.actor_id
                 and row.get("slot") == cmd.slot
-                for row in inventory.values()
+                for other_id, row in inventory.items()
             )
         ):
             raise RPGValidationError("invalid_equipment_slot")
@@ -146,8 +160,9 @@ def reduce_inventory(state: RPGSnapshotState, kind: str, data: dict[str, Any]) -
                 raise RPGValidationError("unexpected_split_id")
             item["actor_id"] = cmd.to_actor_id
         else:
-            if not cmd.new_item_id or cmd.new_item_id in inventory:
+            if not cmd.new_item_id or cmd.new_item_id.strip() != cmd.new_item_id or cmd.new_item_id in inventory:
                 raise RPGValidationError("fresh_split_id_required")
+            managed[cmd.new_item_id] = sheet["system"]
             item["quantity"] -= cmd.quantity
             inventory[cmd.new_item_id] = {
                 **item,
@@ -165,7 +180,7 @@ def reduce_inventory(state: RPGSnapshotState, kind: str, data: dict[str, Any]) -
         pool["current"] = min(pool["maximum"], pool["current"] + item["restore"])
         item["quantity"] -= 1
         state = replace(state, actors={**state.actors, cmd.actor_id: actor})
-    return replace(state, inventory=inventory)
+    return replace(state, inventory=inventory, managed_items=managed)
 
 
 def equipped_bonus(state: RPGSnapshotState, actor_id: str, attribute: str | None) -> int:
@@ -174,8 +189,8 @@ def equipped_bonus(state: RPGSnapshotState, actor_id: str, attribute: str | None
         return 0
     bonus: int = sum(
         row["bonus"]
-        for row in state.inventory.values()
-        if row.get("gear_system")
+        for key, row in state.inventory.items()
+        if key in state.managed_items
         and row.get("actor_id") == actor_id
         and row.get("slot")
         and row.get("attribute") == attribute

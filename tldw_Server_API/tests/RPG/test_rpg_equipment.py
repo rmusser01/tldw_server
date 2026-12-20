@@ -135,3 +135,44 @@ def test_legacy_ownership_requires_a_known_actor(actor):
     """A descriptive item may omit ownership, but it cannot point to a missing character."""
     with pytest.raises(RPGValidationError):
         reduce_events(party(), [item("item.upserted", owner=actor, name="Kit", quantity=1)])
+
+
+def test_metadata_cannot_grant_effects_or_claim_equipment_slots():
+    """A historical note could contain any property name, including new ones."""
+    from tldw_Server_API.app.core.RPG.equipment import equipped_bonus
+
+    legacy = item(
+        "item.upserted",
+        name="Kit",
+        gear_system="fate",
+        slot="hand",
+        quantity=1,
+        attribute="Sail",
+        bonus=9,
+        resource="fate_points",
+        restore=99,
+    )
+    old = reduce_events(party(), [legacy], replay=True)
+    assert equipped_bonus(old, "a", "Sail") == 0
+    with pytest.raises(RPGValidationError):
+        reduce_events(old, [item("consumed")])
+    normal = reduce_events(old, [acquire(key="j", attribute="Sail", bonus=1), item("equipped", "j", slot="hand")])
+    assert equipped_bonus(normal.for_continuation(), "a", "Sail") == 1
+    promoted = reduce_events(old, [equip])
+    assert promoted.managed_items == {"i": "fate"}
+    assert equipped_bonus(promoted, "a", "Sail") == 0
+
+
+def test_old_padded_identifier_cannot_redirect_item_or_recipient():
+    """Never normalize an existing ID into another stack or actor."""
+    kit = [item("item.upserted", key, name=key, quantity=1) for key in ("i", " i ")]
+    old = reduce_events(party(), kit, replay=True)
+    result = reduce_events(old, [item("equipped", " i ", slot="hand")])
+    assert result.inventory[" i "]["slot"] == "hand"
+    assert "slot" not in result.inventory["i"]
+    with pytest.raises(RPGValidationError):
+        reduce_events(old, [item("transferred", "i", quantity=1, to_actor_id=" b ")])
+    with pytest.raises(RPGValidationError):
+        reduce_events(old, [acquire(key=" new ")])
+    with pytest.raises(ValueError, match="item_id is required"):
+        reduce_events(old, [acquire(key=" ")])

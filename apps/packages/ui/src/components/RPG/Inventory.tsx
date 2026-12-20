@@ -30,15 +30,21 @@ export function Inventory({ session, state, readOnly }: Props) {
       : []
   })
   const actor = actors.find((a) => a.id === selection) ?? actors[0]
-  const items = entities(state.inventory).filter(
-    ({ item }) => item.actor_id === actor?.id && item.quantity !== 0
-  )
+  const managed = state.managed_items
+  const items = entities(state.inventory)
+    .filter(({ item }) => item.actor_id === actor?.id && item.quantity !== 0)
+    .map(({ id, name, item }) => {
+      // Historical item metadata is arbitrary. Only the separate registry grants effects.
+      const gear: World =
+        record(managed) && Object.hasOwn(managed, id) && managed[id] === system
+          ? item
+          : { quantity: item.quantity }
+      return { id, name, gear }
+    })
   const free = Object.entries(slots).filter(
     ([slot]) =>
       (slot !== "body" || ["dnd5e_srd", "pf2e"].includes(system)) &&
-      !items.some(
-        ({ item }) => item.gear_system === system && item.slot === slot
-      )
+      !items.some(({ gear }) => gear.slot === slot)
   )
   function send(event_type: string, payload: World) {
     const event_payload = { ...payload, actor_id: actor.id }
@@ -78,12 +84,12 @@ export function Inventory({ session, state, readOnly }: Props) {
             ])}
           >
             {!items.length && <p>No items yet.</p>}
-            {items.map(({ id, item, name }) => (
+            {items.map(({ id, gear, name }) => (
               <Item
                 key={id}
                 item_id={id}
                 name={name}
-                item={item}
+                gear={gear}
                 actor={actor}
                 actors={actors}
                 free={free}
@@ -103,7 +109,7 @@ export function Inventory({ session, state, readOnly }: Props) {
 function Item({
   item_id,
   name,
-  item,
+  gear,
   actor,
   actors,
   free,
@@ -112,19 +118,17 @@ function Item({
 }: {
   item_id: string
   name: string
-  item: World
+  gear: World
   actor: Holder
   actors: Holder[]
   free: [string, string][]
   send?: Send
   rollUnder: boolean
 }) {
-  // Historical inventory notes can describe effects without granting them.
-  const gear = item.gear_system ? item : {}
   const slot = label(gear.slot)
   const attribute = label(gear.attribute)
   const resource = label(gear.resource)
-  const count = Number(item.quantity ?? 1)
+  const count = Number(gear.quantity ?? 1)
   const pool = actor.resources[resource]
   const bonus = (rollUnder ? "−" : "+") + label(gear.bonus)
   const summary = [
