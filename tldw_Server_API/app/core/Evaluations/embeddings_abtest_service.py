@@ -30,8 +30,15 @@ from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
 )
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike, MediaDbReadLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
+    collection_hash as _compute_collection_hash,
+)
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
+    load_snapshot,
+    matches_evidence,
+)
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     ABTEST_JOBS_CLEANUP_TYPE,
     ABTEST_JOBS_DOMAIN,
@@ -172,6 +179,20 @@ def _model_allowed(model: str, allowed_models: list[str]) -> bool:
     return False
 
 
+def _validate_arm_dimensions(config: EmbeddingsABTestConfig) -> None:
+    """Apply the provider dimension policy before reuse or a paid embedding call."""
+    from tldw_Server_API.app.core.Embeddings.embedding_policy import validate_dimensions_request
+    from tldw_Server_API.app.core.Embeddings.request_types import EmbeddingPolicyError
+
+    for arm in config.arms:
+        if arm.dimensions is None:
+            continue
+        try:
+            validate_dimensions_request(arm.provider, arm.model, arm.dimensions)
+        except EmbeddingPolicyError as exc:
+            raise EmbeddingsABTestPolicyError(str(exc), policy_type="dimensions", status_code=400) from exc
+
+
 def validate_abtest_policy(config: EmbeddingsABTestConfig, *, user: object | None = None) -> None:
     try:
         from tldw_Server_API.app.core.Embeddings.request_policy import (
@@ -212,6 +233,7 @@ def validate_abtest_policy(config: EmbeddingsABTestConfig, *, user: object | Non
                     details={"model": arm.model, "allowed_models": allowed_models},
                 )
 
+    _validate_arm_dimensions(config)
     quotas = {
         "arms": (len(config.arms), "EVALS_ABTEST_MAX_ARMS"),
         "queries": (len(config.queries), "EVALS_ABTEST_MAX_QUERIES"),
@@ -228,22 +250,6 @@ def validate_abtest_policy(config: EmbeddingsABTestConfig, *, user: object | Non
                 status_code=429,
                 details={"quota": env_key, "count": count, "limit": limit},
             )
-
-
-def _compute_collection_hash(config: EmbeddingsABTestConfig, arm_index: int) -> str:
-    arm = config.arms[arm_index]
-    payload = {
-        "media_ids": sorted(config.media_ids),
-        "chunking": {
-            "method": config.chunking.method,
-            "size": config.chunking.size,
-            "overlap": config.chunking.overlap,
-            "language": config.chunking.language,
-        },
-        "arm": {"provider": arm.provider, "model": arm.model, "dimensions": arm.dimensions},
-    }
-    s = json.dumps(payload, sort_keys=True)
-    return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
 
 
 def _compute_pipeline_hash(config: EmbeddingsABTestConfig) -> str:
@@ -277,10 +283,22 @@ async def _embed_texts(
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
         create_embeddings_batch_async,
     )
-    vectors = await create_embeddings_batch_async(
-        texts=texts, provider=provider, model_id=model, metadata=metadata,
-        **({"dimensions": dimensions} if dimensions is not None else {}),
-    )
+    try:
+        batch = await create_embeddings_batch_async(
+            texts=texts,
+            provider=provider,
+            model_id=model,
+            metadata=metadata,
+            **({"dimensions": dimensions} if dimensions is not None else {}),
+        )
+    except HTTPException as exc:  # the arm build and the vector queries (TASK-13950.221)
+        _raise_if_embeddings_refusal(exc)
+        raise
+    from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
+
+    vectors = validated_embedding_vectors(batch, expected=len(texts))
+    if vectors is None:
+        raise EmbeddingsABTestRunError("Invalid embedding batch or inconsistent vector dimensions", retryable=False)
     out: list[list[float]] = []
     for v in vectors:
         arr = np.array(v, dtype=np.float32)
@@ -291,26 +309,25 @@ async def _embed_texts(
     return out
 
 
-@contextlib.contextmanager
-def _translate_embedding_refusals():
-    try:
-        yield
-    except HTTPException as exc:
-        _raise_if_embeddings_refusal(exc)
-        raise
-
-
-async def _embed_arm(arm: ABTestArm, user_id: str, texts: list[str]) -> list[list[float]]:
-    return await _embed_texts(
+async def _embed_arm(arm: ABTestArm, user_id: str, texts: list[str], *, width: int | None = None) -> list[list[float]]:
+    """Use the same requested shape for both calls and verify the observed corpus width."""
+    vectors = await _embed_texts(
         arm.provider, arm.model, texts, metadata={"user_id": str(user_id)},
         **({"dimensions": arm.dimensions} if arm.dimensions is not None else {}),
     )
+    observed = {len(vector) for vector in vectors}
+    if len(vectors) != len(texts) or len(observed) != 1 or 0 in observed or any(
+        expected is not None and expected not in observed for expected in (width, arm.dimensions)
+    ):
+        raise EmbeddingsABTestRunError(
+            "Embedding provider returned incompatible vector dimensions", retryable=False
+        )
+    return vectors
 
 
-async def _embed_arm_query(arm: ABTestArm, user_id: str, query: str) -> list[float]:
-    vectors = await _embed_arm(arm, user_id, [query])
-    if len(vectors) != 1 or not vectors[0]:
-        raise ValueError("Incomplete hybrid query embedding")
+async def _embed_arm_query(arm: ABTestArm, user_id: str, query: str, *, width: int | None) -> list[float]:
+    """Check hybrid queries against the observed corpus width, even for default dimensions."""
+    vectors = await _embed_arm(arm, user_id, [query], width=width)
     return vectors[0]
 
 
@@ -391,15 +408,17 @@ async def build_collections_vector_only(
     config: EmbeddingsABTestConfig,
     test_id: str,
     user_id: str,
-    media_db: MediaDbLike,
+    media_db: MediaDbReadLike,
     *,
     manager_factory: Any | None = None,
 ) -> list[dict[str, str]]:
     """Chunk, embed, and store vectors per arm into per-user collections.
 
-    Returns list of {arm_id, collection_name} for each arm.
+    Return each arm ID, physical collection name, snapshot key and observed width.
     """
     from tldw_Server_API.app.core.config import settings as app_settings
+    config = config.with_default_chunking()
+    _validate_arm_dimensions(config)
     embedding_config = _resolve_abtest_embedding_config(app_settings)
 
     manager = get_collection_manager(
@@ -438,29 +457,18 @@ async def build_collections_vector_only(
     test_row = db.get_abtest(test_id) or {}
     created_by = test_row.get("created_by")
 
-    # Load corpus content
-    corpus_texts: list[tuple[int, str]] = []  # (media_id, text)
-    for mid in config.media_ids:
-        item = media_db.get_media_by_id(int(mid))
-        if not item or not item.get("content"):
-            continue
-        text = item.get("content")
-        if isinstance(text, dict):
-            text = text.get("content", "")
-        corpus_texts.append((int(mid), str(text or "")))
-
-    # Test-mode fallback: if no media_ids provided, synthesize a tiny corpus
-    # from the queries themselves so reranking logic can be exercised.
-    try:
-        if not corpus_texts and env_flag_enabled("TESTING"):
-            # Use index-based synthetic media IDs to avoid collisions
-            corpus_texts = [(100000 + i, q.text) for i, q in enumerate(config.queries or [])]
-    except _ABTEST_NONCRITICAL_EXCEPTIONS:
-        pass
+    snapshot = load_snapshot(config, media_db, user_id)
+    corpus_texts = snapshot.texts
+    if not corpus_texts:
+        raise EmbeddingsABTestRunError("No usable sources in the A/B corpus", retryable=False)
 
     for i, arm in enumerate(config.arms):
         collection_name = f"user_{user_id}_abtest_{test_id}_arm_{i}"
-        collection_hash = _compute_collection_hash(config, i)
+        revision = _get_model_revision(arm.provider, arm.model)
+        collection_hash = _compute_collection_hash(config, i, corpus_hash=snapshot.digest, revision=revision)
+        evidence = dict(
+            revision, corpus_hash=snapshot.digest, collection_hash=collection_hash, requested_dimensions=arm.dimensions
+        )
         arm_logger = logger.bind(
             test_id=test_id,
             arm_index=i,
@@ -472,6 +480,8 @@ async def build_collections_vector_only(
         arm_id = None
         if config.reuse_existing:
             for candidate in _abtest_reuse_candidates(db, existing_arms.get(i), test_id, collection_hash, created_by):
+                if not matches_evidence(candidate, evidence):
+                    continue
                 arm_id = await asyncio.to_thread(
                     db.claim_reusable_abtest_arm, test_id=test_id, arm_index=i, candidate=candidate, owner=created_by,
                     collection_hash=collection_hash, pipeline_hash=pipeline_hash, dimensions=arm.dimensions,
@@ -481,7 +491,10 @@ async def build_collections_vector_only(
                     break
         if arm_id:
             arm_logger = arm_logger.bind(arm_id=arm_id)
-            results.append({"arm_id": arm_id, "collection_name": candidate["collection_name"]})
+            results.append({
+                "arm_id": arm_id, "collection_name": candidate["collection_name"],
+                "collection_hash": collection_hash, "embedding_dim": str(candidate["dimensions"]),
+            })
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
@@ -523,29 +536,31 @@ async def build_collections_vector_only(
                         "embedding_model": arm.model,
                         "embedding_provider": arm.provider,
                     }
-                    md.update(_get_model_revision(arm.provider, arm.model))
+                    md["corpus_hash"] = snapshot.digest
+                    md.update({key: value for key, value in revision.items() if value})
                     metadatas.append(md)
 
             # Embed and store
-            with _translate_embedding_refusals():
-                vectors = await _embed_arm(arm, user_id, all_texts) if all_texts else []
-            emb_dim = len(vectors[0]) if vectors else (arm.dimensions or 0)
-
-            publish = None
-            if vectors:
-                publish = functools.partial(
-                    manager.store_in_chroma, texts=all_texts, embeddings=vectors, ids=ids,
-                    metadatas=metadatas, collection_name=collection_name,
-                )
+            if not all_texts:
+                raise EmbeddingsABTestRunError("No indexable chunks in the A/B corpus", retryable=False)
+            vectors = await _embed_arm(arm, user_id, all_texts)
+            emb_dim = len(vectors[0])
+            publish = functools.partial(
+                manager.store_in_chroma, texts=all_texts, embeddings=vectors, ids=ids,
+                metadatas=metadatas, collection_name=collection_name,
+            )
             if not await asyncio.to_thread(
                 db.finish_abtest_arm_build, arm_id=arm_id, owner=created_by, collection_name=collection_name,
-                status="ready", dimensions=emb_dim or arm.dimensions, publish=publish,
+                status="ready", dimensions=emb_dim, publish=publish,
                 stats={"chunk_count": len(all_texts), "embedding_dim": emb_dim, "doc_count": len(corpus_texts)},
-                metadata=_get_model_revision(arm.provider, arm.model),
+                metadata=dict(evidence, embedding_dim=emb_dim),
             ):
                 raise EmbeddingsABTestRunError("A/B collection build was released before publication", retryable=False)
 
-            results.append({"arm_id": arm_id, "collection_name": collection_name})
+            results.append({
+                "arm_id": arm_id, "collection_name": collection_name,
+                "collection_hash": collection_hash, "embedding_dim": str(emb_dim),
+            })
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
@@ -563,7 +578,7 @@ async def build_collections_vector_only(
                     collection_name=collection_name,
                     status="failed",
                     dimensions=arm.dimensions,
-                    stats={"error": str(exc)},
+                    stats={"error": str(exc)}, metadata=evidence,
                 )
             with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
@@ -640,8 +655,7 @@ async def run_vector_search_and_score(
 
     manager = None
 
-    # Embed queries per arm
-    # Ensure DB has queries and align IDs
+    _validate_arm_dimensions(config)
     qrows = db.get_abtest_queries(test_id)
     if not qrows:
         # fallback to config-only
@@ -661,6 +675,8 @@ async def run_vector_search_and_score(
                 return []
         gt_lookup = {r.get('query_id'): _parse_ids(r.get('ground_truth_ids')) for r in qrows}
     prefix = abtest_result_prefix(execution_id or uuid.uuid4().hex)
+    if execution_id is not None:
+        await _bind_score_inputs(db, test_id, prefix, user_id, arm_collections)
     completed = {(row["arm_id"], row["query_id"]) for row in db.get_abtest_run_scores(test_id, prefix)}
     metric_level = config.metric_level or "media"
     include_media_ids = config.media_ids or None
@@ -672,6 +688,7 @@ async def run_vector_search_and_score(
         if not pending:
             continue
         arm = config.arms[i]
+        width = int(mapping["embedding_dim"]) if mapping.get("embedding_dim") else None
         vectors = []
         if search_mode == "vector":
             if manager is None:
@@ -680,10 +697,10 @@ async def run_vector_search_and_score(
                     user_id=str(user_id), embedding_config=_resolve_abtest_embedding_config(app_settings),
                     manager_factory=manager_factory,
                 )
-            with _translate_embedding_refusals():
-                vectors = await _embed_arm(arm, user_id, [texts[idx] for idx, _ in pending])
-            if len(vectors) != len(pending) or any(not len(vector) for vector in vectors):
-                raise EmbeddingsABTestRunError(f"Incomplete query embeddings for arm {arm_id}")
+            vectors = await _embed_arm(
+                config.arms[i], user_id, [texts[idx] for idx, _ in pending],
+                width=width,
+            )
         for position, (q_idx, qid) in enumerate(pending):
             start = time.time()
             ranked: list[str] = []
@@ -703,7 +720,7 @@ async def run_vector_search_and_score(
                         query=texts[q_idx],
                         search_mode='hybrid',
                         hybrid_alpha=resolve_hybrid_alpha(config.retrieval.hybrid_alpha),
-                        evaluation_query_embedder=functools.partial(_embed_arm_query, arm, user_id),
+                        evaluation_query_embedder=functools.partial(_embed_arm_query, arm, user_id, width=width),
                         media_db=media_db,
                         media_db_path=get_user_media_db_path(user_id) if media_db is None else None,
                         sources=["media_db"],
@@ -730,6 +747,8 @@ async def run_vector_search_and_score(
                         documents[0].append(str(doc["content"] or ""))
                         score = doc["score"]
                         distances[0].append(1.0 - float(score) if score is not None else 0.0)
+                except EmbeddingsABTestRunError:
+                    raise
                 except HTTPException as exc:  # the hybrid query's Media DB vector search (TASK-13950.221)
                     _raise_if_embeddings_refusal(exc)
                     raise
@@ -879,18 +898,28 @@ async def run_vector_search_and_score(
     return _summarize_run(db.get_abtest_run_scores(test_id, prefix))
 
 
+async def _bind_score_inputs(
+    db: EvaluationsDatabase, test_id: str, prefix: str, owner: str, arms: list[dict[str, str]]
+) -> None:
+    """Refuse to resume a partial score set with a different snapshot, revision or observed width."""
+    identity = json.dumps([
+        (arm["arm_id"], arm.get("collection_hash"), arm.get("embedding_dim")) for arm in arms
+    ])
+    if not await asyncio.to_thread(db.bind_abtest_score_inputs, test_id, prefix, identity, owner):
+        raise EmbeddingsABTestRunError("A/B snapshot changed during retry. Start a new run.", retryable=False)
+
+
 async def run_abtest_full(
     db: EvaluationsDatabase,
     config: EmbeddingsABTestConfig,
     test_id: str,
     user_id: str,
-    media_db: MediaDbLike,
+    media_db: MediaDbReadLike,
     *,
     execution_id: str | None = None,
 ) -> None:
     """Background job that builds collections and executes evaluation, updating DB progress."""
     run_start = time.monotonic()
-
     run_logger = logger.bind(test_id=test_id)
     run_logger.info("Embeddings A/B test run starting")
     try:

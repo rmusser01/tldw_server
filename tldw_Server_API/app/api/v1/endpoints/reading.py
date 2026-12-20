@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import io
 import json
 import os
 import re
@@ -18,20 +19,21 @@ try:
     import bleach  # type: ignore
 except ImportError:  # pragma: no cover - optional dependency fallback
     bleach = None
+import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+import tldw_Server_API.app.core.TTS.tts_service_v2 as _tts_service_v2
+import tldw_Server_API.app.services.outputs_service as _outputs_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     get_request_user,
     rbac_rate_limit,
     require_expected_user_if_present,
 )
-
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.items import bulk_update_items as bulk_update_items_handler
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
-from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.api.v1.schemas.items_schemas import ItemsBulkRequest, ItemsBulkResponse
 from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingArchiveCreateRequest,
@@ -52,6 +54,7 @@ from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingImportResponse,
     ReadingItem,
     ReadingItemDetail,
+    ReadingItemsListResponse,
     ReadingNoteLinkCreateRequest,
     ReadingNoteLinkResponse,
     ReadingNoteLinksListResponse,
@@ -59,34 +62,35 @@ from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingSavedSearchListResponse,
     ReadingSavedSearchResponse,
     ReadingSavedSearchUpdateRequest,
-    ReadingItemsListResponse,
     ReadingSaveRequest,
     ReadingSummarizeRequest,
     ReadingSummaryResponse,
     ReadingTTSRequest,
     ReadingUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
+from tldw_Server_API.app.core.Collections.reading_copy_custody import (
+    CopyUnavailable,
+    kept_archive_metadata,
+    select_existing_archive,
+)
+from tldw_Server_API.app.core.Collections.reading_copy_custody import describe as describe_copy
 from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     MAX_READING_IMPORT_BYTES,
     READING_IMPORT_DOMAIN,
     READING_IMPORT_JOB_TYPE,
     reading_import_queue,
 )
-from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
-from tldw_Server_API.app.core.Collections.reading_copy_custody import (
-    CopyUnavailable,
-    describe as describe_copy,
-    kept_archive_metadata,
-    select_existing_archive,
-)
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
     SavedSearchRow,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.feature_flags import (
     is_collections_reading_archive_controls_enabled,
     is_collections_reading_note_links_enabled,
@@ -97,9 +101,9 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_item_archived,
     record_reading_item_deleted,
     record_reading_item_saved,
+    record_reading_item_updated,
     record_reading_note_linked,
     record_reading_note_unlinked,
-    record_reading_item_updated,
 )
 from tldw_Server_API.app.core.TTS.tts_config import get_tts_config
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
@@ -116,10 +120,6 @@ from tldw_Server_API.app.services.outputs_service import (
     _sanitize_title_for_filename,
 )
 from tldw_Server_API.app.services.reading_digest_scheduler import get_reading_digest_scheduler
-import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
-import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
-import tldw_Server_API.app.core.TTS.tts_service_v2 as _tts_service_v2
-import tldw_Server_API.app.services.outputs_service as _outputs_service
 
 READING_ARCHIVE_MAX_BYTES = int(os.getenv("READING_ARCHIVE_MAX_BYTES", str(5 * 1024 * 1024)))
 READING_ARCHIVE_RETENTION_DAYS = int(os.getenv("READING_ARCHIVE_RETENTION_DAYS", "30") or "30")
@@ -862,7 +862,16 @@ async def import_reading_items(
     jm: JobManager = Depends(get_job_manager),
 ) -> ReadingImportJobResponse:
     try:
-        raw = await file.read()
+        # Uploads can return short chunks. Probe one extra byte before staging.
+        remaining = MAX_READING_IMPORT_BYTES + 1
+        with io.BytesIO() as buffer:
+            while remaining > 0:
+                chunk = await file.read(min(remaining, 64 * 1024))
+                if not chunk:
+                    break
+                buffer.write(chunk)
+                remaining -= len(chunk)
+            raw = buffer.getvalue()
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_import_read_failed")
         raise HTTPException(status_code=400, detail="reading_import_failed") from exc
