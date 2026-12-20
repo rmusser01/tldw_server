@@ -12,6 +12,7 @@ import pytest
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportJob, ImportStatus
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import core_jobs_worker
 from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
@@ -27,13 +28,33 @@ ANSWER = "The telescope is Selene."
 IMAGE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
 
 
+@pytest.fixture
+def worker_ledger(tmp_path, monkeypatch):
+    """Let startup and the observing client open the same isolated Jobs file independently."""
+    path = tmp_path / "jobs.db"
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(path))
+    monkeypatch.setenv("JOBS_ENFORCE_LEASE_ACK", "1")
+    manager = JobManager()
+    assert manager.backend == "sqlite" and manager.db_path == path
+    assert manager.should_enforce_leases()
+    return manager
+
+
 @pytest.fixture()
-def service(tmp_path, monkeypatch):
+def service(tmp_path, monkeypatch, worker_ledger):
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "hydration-files"))
-    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="101")
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+    path = DatabasePaths.get_chacha_db_path("101")
+    assert path.resolve().is_relative_to(tmp_path.resolve())
+    db = CharactersRAGDB(db_path=str(path), client_id="101")
+    assert db.backend_type.value == "sqlite"
     db.add_character_card({"name": "Rowan import assistant"})
     result = ChatbookService(user_id="101", user_id_int=101, db=db)
+    assert result._jobs_db_path == worker_ledger.db_path
+    assert result._jobs_adapter._jm.db_path == worker_ledger.db_path
+    assert result._jobs_adapter._jm is not worker_ledger
     result.temp_dir = tmp_path / "uploads"
     result.import_dir = tmp_path / "imports"
     result.temp_dir.mkdir()
@@ -348,14 +369,18 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
     assert outcomes[0][2]["result"]["hydrated_images"] == 1  # nosec B101 -- Truthful completion data.
 
 
-@pytest.mark.parametrize("legacy_env", ["CHATBOOKS_JOBS_BACKEND", "TLDW_JOBS_BACKEND"])
-async def test_worker_spec_consumes_chatbooks_job_with_legacy_backend(service, tmp_path, monkeypatch, legacy_env):
-    monkeypatch.delenv("CHATBOOKS_JOBS_BACKEND", raising=False)
-    monkeypatch.delenv("TLDW_JOBS_BACKEND", raising=False)
+@pytest.mark.parametrize(
+    ("legacy_env", "absent_env"),
+    [("CHATBOOKS_JOBS_BACKEND", "TLDW_JOBS_BACKEND"), ("TLDW_JOBS_BACKEND", "CHATBOOKS_JOBS_BACKEND")],
+)
+async def test_worker_spec_consumes_chatbooks_job_with_legacy_backend(
+    service, worker_ledger, tmp_path, monkeypatch, legacy_env, absent_env
+):
+    monkeypatch.delenv(absent_env, raising=False)
     monkeypatch.delenv("CHATBOOKS_CORE_WORKER_ENABLED", raising=False)
     monkeypatch.setenv(legacy_env, "redis")
     payload, message = _stage_hydration_case(service, tmp_path, monkeypatch)
-    manager = JobManager(tmp_path / "jobs.db", backend="sqlite", enforce_leases=True)
+    manager = worker_ledger
     job = manager.create_job(
         domain="chatbooks",
         queue="default",
@@ -363,9 +388,6 @@ async def test_worker_spec_consumes_chatbooks_job_with_legacy_backend(service, t
         payload=payload,
         owner_user_id="101",
     )
-    monkeypatch.setattr(core_jobs_worker, "JobManager", lambda: manager)
-    monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: service.db)
-    monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: service)
     context = WorkerLifecycleContext(
         app=SimpleNamespace(state=SimpleNamespace()),
         settings={},
@@ -388,6 +410,7 @@ async def test_worker_spec_consumes_chatbooks_job_with_legacy_backend(service, t
                 row = manager.get_job(job["id"])
     finally:
         await engine.stop_phase(session, spec.phase)
+    assert row["uuid"] == job["uuid"] and str(row["owner_user_id"]) == "101"
     assert row["status"] == "completed", row  # nosec B101 -- The real Jobs row reached its terminal outcome.
     assert row["result"]["hydrated_images"] == 1  # nosec B101 -- The real handler stored the image.
     assert service.db.get_message_images(message)[0]["image_data"] == IMAGE  # nosec B101 -- Check persisted content.
