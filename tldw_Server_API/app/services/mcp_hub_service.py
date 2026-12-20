@@ -44,6 +44,7 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     key_hint_for_api_key,
 )
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.services.mcp_credential_scope import includes_target
 from tldw_Server_API.app.services.mcp_hub_external_access_resolver import (
     McpHubExternalAccessResolver,
 )
@@ -3453,6 +3454,8 @@ class McpHubService:
             target_scope_id=target_row.get("owner_scope_id"),
             resource_name="managed secret ref",
         )
+        if not await includes_target(self.repo, ref, target_row):
+            raise BadRequestError("Managed secret ref is outside the binding target scope")
         return encode_managed_secret_credential_ref(int(ref["id"]))
 
     async def list_profile_credential_bindings(
@@ -3480,6 +3483,8 @@ class McpHubService:
         if not server_row:
             raise ResourceNotFoundError("mcp_external_server", identifier=external_server_id)
         self._validate_binding_scope(server_row=server_row, target_row=target_row)
+        if not await includes_target(self.repo, server_row, target_row):
+            raise BadRequestError("External server is outside the binding target scope")
         credential_ref = await self._resolve_binding_credential_ref(
             target_row=target_row,
             slot_name=slot_name,
@@ -3575,6 +3580,8 @@ class McpHubService:
         if not server_row:
             raise ResourceNotFoundError("mcp_external_server", identifier=external_server_id)
         self._validate_binding_scope(server_row=server_row, target_row=target_row)
+        if not await includes_target(self.repo, server_row, target_row):
+            raise BadRequestError("External server is outside the binding target scope")
         credential_ref = await self._resolve_binding_credential_ref(
             target_row=target_row,
             slot_name=slot_name,

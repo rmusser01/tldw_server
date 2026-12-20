@@ -166,7 +166,7 @@ class LocalEncryptedSecretBackend(SecretBackend):
         await self.ensure_tables()
         managed_repo = ManagedSecretRefsRepo(self.db_pool)
         ref = await managed_repo.get_ref(int(secret_ref_id))
-        if not ref:
+        if not ref or ref.get("backend_name") != self.backend_name:
             raise ValueError("Managed secret ref is not available")
 
         secret_row, repo = await self._fetch_underlying_secret_row(ref)
@@ -214,7 +214,7 @@ class LocalEncryptedSecretBackend(SecretBackend):
     ) -> dict[str, Any]:
         managed_repo = ManagedSecretRefsRepo(self.db_pool)
         ref = await managed_repo.get_ref(int(secret_ref_id))
-        if not ref:
+        if not ref or ref.get("backend_name") != self.backend_name:
             raise ValueError("Managed secret ref is not available")
         return await self.store_ref(
             owner_scope_type=str(ref["owner_scope_type"]),
@@ -230,7 +230,7 @@ class LocalEncryptedSecretBackend(SecretBackend):
     async def describe_status(self, secret_ref_id: int) -> dict[str, Any]:
         managed_repo = ManagedSecretRefsRepo(self.db_pool)
         ref = await managed_repo.get_ref(int(secret_ref_id), include_revoked=True)
-        if not ref:
+        if not ref or ref.get("backend_name") != self.backend_name:
             return {"state": "missing", "backend_name": self.backend_name}
         if ref.get("revoked_at"):
             return {"state": "revoked", "backend_name": self.backend_name, "id": int(ref["id"])}
@@ -255,7 +255,7 @@ class LocalEncryptedSecretBackend(SecretBackend):
     ) -> bool:
         managed_repo = ManagedSecretRefsRepo(self.db_pool)
         ref = await managed_repo.get_ref(int(secret_ref_id))
-        if not ref:
+        if not ref or ref.get("backend_name") != self.backend_name:
             return False
 
         provider = str(ref["provider_key"])
