@@ -1,0 +1,116 @@
+import { test, expect, type Page } from "@playwright/test"
+import { seedAuth, stubNotificationsApi } from "../utils/helpers"
+import { isLocalE2eServerUrl } from "../utils/e2e-auth"
+import { stubWatchlistsShell } from "./watchlists-shell"
+
+// Set RADAR_E2E_URL to the local tests.Watchlists.radar_rehearsal server.
+// Only unrelated shell calls and a pre-existing feed use browser fixtures.
+const api = process.env.RADAR_E2E_URL || ""
+const academic = "/api/v1/watchlists/academic"
+const paper = "Radar rehearsal paper"
+test.setTimeout(180_000)
+
+async function shell(page: Page) {
+  await seedAuth(page, { serverUrl: api || "http://127.0.0.1:18085", apiKey: "radar-user-1" })
+  await stubNotificationsApi(page)
+  await stubWatchlistsShell(page)
+  const watchlist = { id: 1, name: "Morning papers", status: "active", domain: "news", tags: [] }
+  const published = "2026-12-18T07:00:00Z"
+  const feed = {
+    id: 909, source_id: 100, run_id: 10, job_id: 11, url: "https://example.org/story", tags: ["news"],
+    title: "Existing feed item", summary: "Field notes", content: "Archived article", reviewed: false,
+    status: "ingested", queued_for_briefing: false, published_at: published, created_at: published
+  }
+  await page.route(/\/api\/v1\/watchlists(?:\/.*)?(?:\?.*)?$/, async route => {
+    const path = new URL(route.request().url()).pathname.slice("/api/v1/watchlists".length)
+    if (path.startsWith("/academic/")) return route.fallback()
+    if (path === "/items/smart-counts") return route.fulfill({ json: { all: 1, today: 0, unread: 1, reviewed: 0, queued: 0 } })
+    if (path === "/items/stories") return route.fulfill({ json: { stories: [] } })
+    if (path === "/items/909") return route.fulfill({ json: feed })
+    if (path === "/settings") return route.fulfill({ json: {} })
+    if (path === "/briefings/latest") return route.fulfill({ contentType: "application/json", body: "null" })
+    const items = path === "" ? [watchlist] : path === "/items" ? [feed] : []
+    await route.fulfill({ json: { items, total: items.length, page: 1, size: 100 } })
+  })
+}
+
+test("disabling Radar leaves pre-existing feeds readable", async ({ page }) => {
+  await shell(page)
+  const disabled = page.waitForResponse(response => response.url().includes(academic + "/monitors?"))
+  await page.goto("/watchlists?tab=items", { waitUntil: "domcontentloaded" })
+  expect((await disabled).status()).toBe(404)
+  await expect(page.getByTestId("watchlists-item-reader")).toContainText("Archived article", { timeout: 45_000 })
+  await expect(page.getByRole("heading", { name: "Academic updates" })).toHaveCount(0)
+})
+
+test("keyboard handoff preserves evidence and recovers a lost response once", async ({ page, request }) => {
+  test.skip(!api, "Requires the local Research Radar rehearsal API")
+  expect(isLocalE2eServerUrl(api)).toBe(true)
+  await shell(page)
+  const receipts: Array<{ status: string; source_id: string; match_id: string; observation_id: string }> = []
+  await page.route(/\/api\/v1\/(?:watchlists\/academic\/.*|workspaces\/$)/, async route => {
+    const url = new URL(route.request().url())
+    const response = await route.fetch({ url: new URL(url.pathname + url.search, api).href })
+    if (url.pathname === academic + "/handoff" && response.ok()) {
+      const { outcomes } = await response.json()
+      receipts.push(outcomes[0])
+      if (receipts.length === 1) return route.abort("internetdisconnected")
+    }
+    await route.fulfill({ response })
+  })
+
+  await page.goto("/watchlists?tab=items", { waitUntil: "domcontentloaded" })
+  const card = page.getByRole("button", { name: paper, exact: true })
+  await expect(card).toBeVisible({ timeout: 90_000 })
+  await card.press("Enter")
+  await page.getByText("Source abstract", { exact: true }).press("Enter")
+  await expect(page.locator("details mark").first()).toBeVisible()
+  await expect(page.locator("details[open]")).toContainText("Measured maize growth in 20 plots.")
+  const select = page.getByRole("checkbox", { name: "Select " + paper })
+  await select.press("Space")
+  await expect(select).toBeChecked()
+  await page.getByRole("button", { name: "Add to Research Workspace" }).press("Enter")
+  const dialog = page.getByRole("dialog", { name: "Add to Research Workspace" })
+  await expect(dialog).toBeVisible()
+  const workspace = dialog.getByRole("combobox", { name: "Destination workspace" })
+  await expect(workspace.getByRole("option", { name: "Rehearsal" })).toBeAttached()
+  await workspace.press("r")
+  await expect(workspace).toHaveValue("ws-1")
+  await page.keyboard.press("Tab")
+  const permission = dialog.getByRole("checkbox", { name: "Download eligible full text" })
+  await expect(permission).toBeFocused()
+  await expect(permission).not.toBeChecked()
+  const confirm = dialog.getByRole("button", { name: "Confirm import" })
+  await confirm.press("Enter")
+  await expect(dialog.getByRole("alert")).toContainText(/Could not reach the server/)
+  expect(receipts).toHaveLength(1)
+  await expect(workspace).toHaveValue("ws-1")
+  await confirm.press("Enter")
+  await expect(dialog.getByText("Existing · Ready")).toBeVisible()
+  await dialog.getByRole("button", { name: "View evidence for " + paper }).press("Enter")
+  await expect(dialog.getByText("Measured maize growth in 20 plots.")).toBeVisible()
+  await expect(dialog.getByRole("link", { name: "Open Research Workspace" }))
+    .toHaveAttribute("href", "/research-workspace?workspace=ws-1")
+  expect(receipts).toHaveLength(2)
+  expect(receipts[0].source_id).toBeTruthy()
+  expect(receipts[1]).toEqual(receipts[0])
+  await dialog.getByRole("button", { name: "Done" }).press("Enter")
+  await expect(select).toBeFocused()
+  await expect(select).not.toBeChecked()
+  if (process.env.RADAR_E2E_SINGLE !== "1") {
+    const response = await request.get(api + academic + "/matches/" + receipts[0].match_id, {
+      headers: { "X-API-KEY": "radar-user-2" }
+    })
+    expect(response.status()).toBe(404)
+    expect(await response.text()).not.toContain(paper)
+    const denied = await request.post(api + academic + "/handoff", {
+      headers: { "X-API-KEY": "radar-user-2" },
+      data: {
+        workspace_id: "ws-1", confirm_full_text: false,
+        selections: [{ match_id: receipts[0].match_id, observation_id: receipts[0].observation_id }]
+      }
+    })
+    expect(denied.status()).toBe(404)
+    expect(await denied.text()).not.toContain(receipts[0].source_id)
+  }
+})

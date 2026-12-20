@@ -283,3 +283,53 @@ class AcademicMatches(BaseModel):
 
     items: list[AcademicMatch]
     pagination: CursorPaginationMeta
+
+
+RadarDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class RadarSelection(RadarInput):
+    """Bind one member to the exact observation seen by the user."""
+
+    match_id: RadarDigest
+    observation_id: RadarDigest
+
+
+class RadarHandoff(RadarInput):
+    """Only explicit confirmation allows provider access for missing Media."""
+
+    workspace_id: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f]+$")
+    confirm_full_text: bool
+    selections: list[RadarSelection] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def unique_matches(self) -> Self:
+        """Avoid ambiguous retries of two versions of one member."""
+        if len({item.match_id for item in self.selections}) != len(self.selections):
+            raise ValueError("duplicate_selection")
+        return self
+
+
+class RadarHandoffOutcome(RadarSelection):
+    """A ready, pending or unresolved selection in request order."""
+
+    status: Literal["existing", "added", "processing", "metadata_only", "restricted", "failed"]
+    media_id: int | None = None
+    source_id: str | None = None
+    reason: str | None = None
+    observation_href: str | None = None
+
+
+class RadarHandoffResult(BaseModel):
+    """Results for one confirmed batch."""
+
+    outcomes: list[RadarHandoffOutcome]
+
+
+class RadarObservation(BaseModel):
+    """Exact historical evidence retained by the owner."""
+
+    work_id: RadarDigest
+    id: RadarDigest
+    discovered_at: str
+    record: dict[str, Any]

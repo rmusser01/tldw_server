@@ -7,15 +7,25 @@ import os
 from typing import Annotated, Any
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Path, Query, Request, Response
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
     User,
     check_rate_limit,
+    get_auth_principal,
     get_request_user,
     rbac_rate_limit,
     require_api_key_scope,
+    require_expected_user,
 )
+from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.content_org_deps import select_content_org
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_usage_event_logger
+from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     AcademicMatchDetail,
@@ -28,16 +38,24 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     PaperCard,
     PaperSummary,
     RadarBriefing,
+    RadarHandoff,
+    RadarHandoffResult,
+    RadarObservation,
     RadarPreview,
     RadarPreviewResult,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta, build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.research_radar_errors import radar_errors
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import WORKSPACES_WRITE_RATE_LIMIT
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_READ
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
 from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
 from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
+from tldw_Server_API.app.core.DB_Management.research_radar_handoff import HandoffStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.Watchlists import academic_cards, academic_monitor
+from tldw_Server_API.app.core.Watchlists import academic_cards, academic_handoff, academic_monitor
 from tldw_Server_API.app.services import research_radar_monitors
 
 
@@ -205,3 +223,75 @@ def latest_briefing(monitor_id: ResourceID, db: OwnerDB) -> dict[str, Any] | Non
     """Return the latest frozen selection and independent delivery status."""
     with radar_errors():
         return BriefingStore(db).latest(monitor_id)
+
+
+@router.get("/matches/{match_id}/observations/{observation_id}", response_model=RadarObservation, dependencies=_read)
+def get_observation(match_id: ResourceID, observation_id: ResourceID, db: OwnerDB) -> dict[str, Any]:
+    """Resolve the authorized evidence link even after the current card changes."""
+    with radar_errors():
+        return HandoffStore(db).observation(match_id, observation_id)
+
+
+_storage_limit = require_within_limit(LimitCategory.STORAGE_MB, 1)
+
+
+async def _check_download_storage(
+    payload: RadarHandoff,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_request_user),
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    x_tldw_org_id: int | None = Header(None, alias="X-TLDW-Org-Id"),
+    org_id: int | None = Query(None, description="Organization ID"),
+) -> None:
+    """Keep attachment-only recovery available after a completed download fills storage."""
+    if payload.confirm_full_text:
+        await guard_storage_quota(request, response, current_user)
+        await _storage_limit(response, principal, x_tldw_org_id, org_id)
+
+
+HANDOFF_QUOTAS = [
+    Depends(select_content_org),
+    Depends(_check_download_storage),
+    Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
+]
+
+
+@router.post(
+    "/handoff",
+    response_model=RadarHandoffResult,
+    dependencies=[
+        Depends(require_expected_user),
+        *_read,
+        _write,
+        Depends(RequirePermission(MEDIA_READ, MEDIA_CREATE)),
+        Depends(check_rate_limit),
+        Depends(rbac_rate_limit("media.create")),
+        Depends(WORKSPACES_WRITE_RATE_LIMIT),
+        *HANDOFF_QUOTAS,
+    ],
+)
+async def handoff(
+    payload: RadarHandoff,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: OwnerDB,
+    current_user: User = Depends(get_request_user),
+    media_db: Any = Depends(get_media_db_for_user),
+    chacha_db: Any = Depends(get_chacha_db_for_user),
+    usage_log: Any = Depends(get_usage_event_logger),
+    jm: Any = Depends(try_get_job_manager),
+) -> dict[str, Any]:
+    """Import selected papers and attach to an authorized private Research Workspace."""
+    with radar_errors():
+        return await academic_handoff.handoff(
+            db,
+            **payload.model_dump(),
+            current_user=current_user,
+            media_db=media_db,
+            chacha_db=chacha_db,
+            request=request,
+            background_tasks=background_tasks,
+            usage_log=usage_log,
+            jm=jm,
+        )

@@ -82,9 +82,10 @@ def ensure_radar_schema(backend: Any) -> None:
     """Apply additive, portable DDL to an existing content catalog."""
     from .research_radar_briefings import BRIEFING_SCHEMA
     from .research_radar_cards import CARD_SCHEMA
+    from .research_radar_handoff import HANDOFF_SCHEMA
 
     with backend.transaction() as conn:
-        for statement in (*_SCHEMA, *CARD_SCHEMA, *BRIEFING_SCHEMA):
+        for statement in (*_SCHEMA, *CARD_SCHEMA, *BRIEFING_SCHEMA, *HANDOFF_SCHEMA):
             backend.execute(statement, (), connection=conn)
 
 
@@ -271,6 +272,11 @@ class RadarStore(RadarCatalog):
                     AND l.observation_id=radar_observations.id)""",
                 """DELETE FROM radar_works WHERE owner_id=? AND NOT EXISTS
                     (SELECT 1 FROM radar_members m WHERE m.owner_id=radar_works.owner_id AND m.work_id=radar_works.id)""",
+                """DELETE FROM radar_imports WHERE owner_id=? AND NOT EXISTS
+                    (SELECT 1 FROM radar_works w WHERE w.owner_id=radar_imports.owner_id AND w.id=radar_imports.work_id)""",
+                """DELETE FROM radar_attachments WHERE owner_id=? AND NOT EXISTS
+                    (SELECT 1 FROM radar_links l WHERE l.owner_id=radar_attachments.owner_id
+                     AND l.match_id=radar_attachments.match_id AND l.observation_id=radar_attachments.observation_id)""",
                 """DELETE FROM radar_aliases WHERE owner_id=? AND NOT EXISTS
                     (SELECT 1 FROM radar_works w WHERE w.owner_id=radar_aliases.owner_id AND w.id=radar_aliases.work_id)""",
             ):
