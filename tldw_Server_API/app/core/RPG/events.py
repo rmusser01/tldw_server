@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.RPG.constants import (
     RPG_SOURCE_TYPES,
 )
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS
+from tldw_Server_API.app.core.RPG.equipment import EQUIPMENT
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.progression import PROGRESS_IDS
 
@@ -23,6 +24,7 @@ _REQUIRED_EVENT_IDS = {
     "atlas.marked": "atlas_id",
     "adventure.visibility": "section_id",
     "adventure.published": "source_id",
+    **dict.fromkeys(EQUIPMENT, "item_id"),
     **PROGRESS_IDS,
     **CALENDAR_IDS,
     **dict.fromkeys(ENCOUNTER_FIELDS, "encounter_id"),
@@ -97,6 +99,8 @@ def validate_event_envelope(event: Mapping[str, Any]) -> dict[str, Any]:
     if source_type not in RPG_SOURCE_TYPES:
         raise ValueError("source_type is invalid")
 
+    if event_type in EQUIPMENT and source_type != "user":
+        raise RPGValidationError("equipment_requires_owner")
     if event_type.startswith("adventure.") and source_type != "user":
         raise RPGValidationError("adventure_requires_owner")
     if event_type.startswith("atlas.") and source_type != "user":

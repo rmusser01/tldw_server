@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
 from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
 from tldw_Server_API.app.core.RPG.dice import DiceRoller
+from tldw_Server_API.app.core.RPG.equipment import equipped_bonus
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import (
     SUPPORTED_EVENT_TYPES,
@@ -336,16 +337,18 @@ class RPGService:
         def resolve(session: RPGSession) -> dict[str, Any]:
             actor = None
             rules = None
+            gear = 0
             if isinstance(command, CheckRequest):
                 current = self.get_snapshot(session.id, session.current_snapshot_version)
                 rules = current.snapshot.custom_rules
                 if command.actor_id:
                     actor = current.snapshot.actors.get(command.actor_id)
+                    gear = equipped_bonus(current.snapshot, command.actor_id, command.attribute)
             if rules:
-                result = custom_check(rules, actor, command.model_dump(exclude_none=True), roller or DiceRoller())
+                result = custom_check(rules, actor, intent, roller or DiceRoller(), gear=gear)
             else:
                 result = resolve_command(
-                    command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor,
+                    command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor, gear=gear,
                 )
             roll_id = str(uuid4())
             payload = {"roll_id": roll_id, "result": result}
@@ -811,7 +814,7 @@ class RPGService:
         return self.repo.rebuild_session_snapshot(
             owner_user_id=self.owner_user_id,
             session_id=session_id,
-            reduce_fn=reduce_events,
+            reduce_fn=lambda start, events: reduce_events(start, events, replay=True),
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
             source_type="user",

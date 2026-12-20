@@ -147,3 +147,19 @@ def test_misses_consume_ammo_and_movement_spends_a_turn():
     assert state.actors["hero"]["sheet"]["resources"]["hp"]["current"] == 2
     with pytest.raises(RPGValidationError, match="ammo"):
         gm.resolve_combat(sid, command(expected_last_event_sequence=6), "spent")
+
+
+@pytest.mark.parametrize("system", ["fate", "dnd5e_srd", "pf2e", "custom"])
+def test_attack_uses_equipped_sheet_bonus_once(system):
+    """Checks and tactical shots share equipment effects across adapters."""
+    gm, sid = game(system)
+    item = {"actor_id": "enemy", "item_id": "bow"}
+    gm.record_events(sid, [
+        {"event_type": "inventory.acquired",
+         "event_payload": {**item, "name": "Bow", "quantity": 1, "attribute": "dex", "bonus": 2}},
+        {"event_type": "inventory.equipped", "event_payload": {**item, "slot": "hand"}},
+    ], "user", 4, "bow")
+    roller = DiceRoller(injected_values=[17], injected_fate_values=[1] * 4)
+    gm.resolve_combat(sid, command(expected_last_event_sequence=6), "fire", roller=roller)
+    roll = gm.get_snapshot(sid).snapshot.rolls[-1]["result"]["roll"]
+    assert roll["modifier"] == (2 if system == "dnd5e_srd" else 3)

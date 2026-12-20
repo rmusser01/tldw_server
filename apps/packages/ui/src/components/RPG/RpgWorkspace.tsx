@@ -47,6 +47,7 @@ import {
 import { AdventureLibrary } from "./AdventureLibrary"
 import { WorldAtlas } from "./WorldAtlas"
 import { TacticalActions } from "./TacticalActions"
+import { Inventory } from "./Inventory"
 import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
@@ -581,6 +582,13 @@ function OwnerTable({
         )}
         {state && (
           <TacticalActions
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <Inventory
             session={session}
             state={state}
             readOnly={readOnly || stale}

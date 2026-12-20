@@ -64,7 +64,7 @@ def choose_rules(settings: dict[str, Any], selected: dict[str, Any] | None) -> d
 
 
 def custom_check(
-    rules: dict[str, Any], actor: dict[str, Any] | None, fields: dict[str, Any], roller: DiceRoller,
+    rules: dict[str, Any], actor: dict[str, Any] | None, fields: dict[str, Any], roller: DiceRoller, *, gear: int = 0,
 ) -> dict[str, Any]:
     """Resolve the pinned rule and return its identity with the original dice."""
     if "dc" not in fields or {"roll_expression", "ladder_target", "skill_bonus"}.intersection(fields):
@@ -76,7 +76,7 @@ def custom_check(
         if "sheet" not in actor:
             raise RPGValidationError("sheet_required")
         validate_actor_sheet("custom", actor, rules)
-        bonus = actor["sheet"]["attributes"][fields["attribute"]]
+        bonus = actor["sheet"]["attributes"][fields["attribute"]] + gear
     expression = rules["dice"] + (f"{bonus:+d}" if bonus else "")
     roll = roller.roll(expression)
     target = fields["dc"]

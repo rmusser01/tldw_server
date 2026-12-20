@@ -1384,3 +1384,27 @@ def test_owned_checkpoint_api_requires_exclusive_source():
     assert child != sid
     response = client.get(f"/api/v1/rpg/sessions/{child}/snapshot?version=0", headers=_headers())
     assert response.json()["diagnostics"]["branched_from"]["session_id"] == sid
+
+
+def test_equipment_modifier_applies_only_while_worn():
+    """The server computes the bonus once for the actual owner."""
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "worn")
+    base = f"/api/v1/rpg/sessions/{sid}"
+    sheet = {"system": "fate", "level": 1, "attributes": {"Sail": 3}, "abilities": [],
+             "resources": {"fate_points": {"current": 2, "maximum": 3}}}
+    item = {"actor_id": "a", "item_id": "compass"}
+    events = [
+        {"event_type": "actor.upserted", "event_payload": {"actor_id": "a", "sheet": sheet, "name": "Sol"}},
+        {"event_type": "inventory.acquired",
+         "event_payload": {**item, "name": "Compass", "quantity": 1, "attribute": "Sail", "bonus": 2}},
+        {"event_type": "inventory.equipped", "event_payload": {**item, "slot": "hand"}},
+    ]
+    for seq, batch, expected in [(0, events, 5), (4, [{"event_type": "inventory.unequipped", "event_payload": item}], 3)]:
+        saved = client.post(base + "/events", headers=_headers(**{"Idempotency-Key": f"gear-{seq}"}),
+                            json={"expected_last_event_sequence": seq, "events": batch})
+        assert saved.status_code == 200, saved.text
+        check = {"expected_last_event_sequence": seq + len(batch), "check_label": "Sail",
+                 "ladder_target": 2, "actor_id": "a", "attribute": "Sail"}
+        result = client.post(base + "/checks", headers=_headers(**{"Idempotency-Key": f"check-{seq}"}), json=check)
+        assert result.json()["result"]["roll"]["modifier"] == expected

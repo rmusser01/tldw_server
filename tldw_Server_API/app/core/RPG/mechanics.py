@@ -54,7 +54,7 @@ class RollResponse(BaseModel):
 
 def resolve_command(
     command: RollRequest | CheckRequest, adapter: RuleAdapter, roller: DiceRoller,
-    *, actor: dict[str, Any] | None = None,
+    *, actor: dict[str, Any] | None = None, gear: int = 0,
 ) -> dict[str, Any]:
     """Resolve an expression or dispatch a check after rejecting mismatched options."""
     if isinstance(command, RollRequest):
@@ -76,7 +76,9 @@ def resolve_command(
         raise RPGValidationError("sheet_actor_and_attribute_required")
     if {"modifier", "skill_bonus", "roll_expression"}.intersection(fields):
         raise RPGValidationError("sheet_check_override_forbidden")
-    bonus = attribute_modifier(adapter.adapter_key, actor, command.attribute)
+    bonus = attribute_modifier(adapter.adapter_key, actor, command.attribute) + gear
+    if adapter.adapter_key == RPG_ADAPTER_FATE:
+        bonus = min(bonus, 12)
     fields["skill_bonus" if adapter.adapter_key == RPG_ADAPTER_FATE else "modifier"] = bonus
     result = asdict(resolve_check(adapter, roller, fields))
     result["details"].update(actor_id=command.actor_id, attribute=command.attribute)

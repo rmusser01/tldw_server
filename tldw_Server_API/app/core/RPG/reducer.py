@@ -9,6 +9,7 @@ from tldw_Server_API.app.core.RPG.atlas import reduce_atlas
 from tldw_Server_API.app.core.RPG.calendar import CALENDAR_IDS, reduce_calendar
 from tldw_Server_API.app.core.RPG.combat import apply_action
 from tldw_Server_API.app.core.RPG.encounters import ENCOUNTER_FIELDS, reduce_encounter
+from tldw_Server_API.app.core.RPG.equipment import EQUIPMENT, check_legacy_item, reduce_inventory
 from tldw_Server_API.app.core.RPG.errors import RPGValidationError
 from tldw_Server_API.app.core.RPG.events import validate_event_envelope
 from tldw_Server_API.app.core.RPG.models import RPGSnapshotState
@@ -37,7 +38,8 @@ def _appended(
     return [*[deepcopy(item) for item in current], deepcopy(payload)]
 
 
-def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapshotState:
+def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any], *, replay: bool = False) -> RPGSnapshotState:
+    """Reduce one event. Only trusted historical rebuilds may replay free-form inventory edits."""
     normalized = validate_event_envelope(event)
     event_type = normalized["event_type"]
     payload = normalized["event_payload"]
@@ -85,7 +87,11 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
             snapshot,
             quests=_merged_mapping(snapshot.quests, payload["quest_id"], payload),
         )
+    if event_type in EQUIPMENT:
+        return reduce_inventory(snapshot, event_type, payload)
     if event_type == "inventory.item.upserted":
+        if not replay:
+            check_legacy_item(snapshot, payload)
         return replace(
             snapshot,
             inventory=_merged_mapping(snapshot.inventory, payload["item_id"], payload),
@@ -120,8 +126,11 @@ def reduce_event(snapshot: RPGSnapshotState, event: dict[str, Any]) -> RPGSnapsh
     raise ValueError(f"Unsupported RPG event type: {event_type}")
 
 
-def reduce_events(snapshot: RPGSnapshotState, events: list[dict[str, Any]]) -> RPGSnapshotState:
+def reduce_events(
+    snapshot: RPGSnapshotState, events: list[dict[str, Any]], *, replay: bool = False,
+) -> RPGSnapshotState:
+    """Apply an ordered batch to the prior immutable state."""
     current = snapshot
     for event in events:
-        current = reduce_event(current, event)
+        current = reduce_event(current, event, replay=replay)
     return current
