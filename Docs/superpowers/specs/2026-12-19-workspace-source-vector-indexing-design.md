@@ -1,18 +1,39 @@
 # Index a copied Research Workspace source for vector search
 
-TASK-12020.45 | Proposed for review | [Clone contract](2026-08-25-shared-workspace-clone-jobs-design.md)
+TASK-12020.45 | Proposed, revised 2026-12-20 | [Clone contract](2026-08-25-shared-workspace-clone-jobs-design.md) | [Implementation plan](../plans/2026-12-20-workspace-source-vector-indexing.md)
 
 ## Outcome and scope
 
-A recipient opens an independent copy, sees what is searchable, and explicitly chooses whether to send a source's text to their configured embedding provider. Text search and citations remain available during indexing and after failure. Neither cloning, opening, status polling nor retrying a clone starts indexing.
+A recipient opens an independent copy, sees what is searchable, and explicitly
+chooses whether to send a source's text to an embedding provider. Neither
+cloning, opening, polling, nor replaying a clone starts indexing. The
+original share and historical clone outcome, warnings and omissions do not
+change. Text search and citations remain available when their own readiness
+checks pass, even during indexing or after failure.
 
-The requester chose an explicit **Index for vector search** action and one durable Job per source using the existing media ingest worker without Redis. My proposed first release puts this in each owned source's existing details/actions, not on the shared original or in a new banner. No bulk command, new provider selector, second status feed or automatic retry of a terminal failure. A confirmed copy is an ordinary owned workspace: publication clears temporary markers. The command works on eligible owned media sources including copies, never on a share ID. No dependency on continued access to the original, its provider or its vectors.
+The requester selected **Index for vector search** and one durable Job per
+source on the existing ingest worker without Redis. Publication clears
+temporary clone markers. Treat copies like other active owned workspaces:
+resolve current membership without the original share or clone receipt.
+Never accept a share ID. Eligibility requires visible, non-trashed owned
+Media and a complete, stable ordered set of nonempty stored chunks. Do not
+re-chunk, silently truncate, or index only the unvectorized remainder.
+A source without usable chunks needs extraction or chunking first.
+No new banner, bulk command, provider picker or automatic terminal retry.
 
 ## Approaches and ADR check
 
-- **Selected:** use the media ingest worker's existing ability to run embeddings, with a distinct Jobs type. Local installations need no new service. This adds work to the ingest queue and requires careful admission and verification.
-- Calling the existing Media embeddings API would reuse dispatch but require Redis Streams even on otherwise local setups. Running inside clone would couple publication to provider availability and consent. A second worker adds operational complexity.
-- ADR required: yes, [proposed ADR-351](../../ADR/351-workspace-source-vector-indexing.md). Follow ADR-003. Do not repurpose the ADR-022 Redis pipeline, activate ADR-060 or use the legacy embeddings Jobs worker. Reuse generation ordering in Media (proposed ADR-123).
+- **Selected:** explicit command on the media ingest worker. This uses existing
+  Jobs deployments and the embedding runtime, at the cost of shared queue
+  capacity and a worker capability check.
+- The Media embeddings API uses Redis Streams for stage delivery, unavailable
+  on some self-hosted installations. Running inside clone couples publication
+  to provider consent and availability; API background work loses durability.
+  A dedicated service duplicates ingestion and operator setup.
+- ADR required: yes, [proposed ADR-351](../../ADR/351-workspace-source-vector-indexing.md).
+  Follow ADR-003, ADR-058 and ADR-094. Reuse the existing storage session and
+  Media generation journal (proposed ADR-095 and ADR-123). Do not replace
+  ADR-022, enable dormant ADR-060 or revive the legacy embeddings worker.
 
 ## Interaction
 
@@ -21,40 +42,340 @@ The requester chose an explicit **Index for vector search** action and one durab
     [Index for vector search]
 
     Index Harbor report?
-    Provider: <recipient provider>     Model: <model>
-    This sends this source's text to <provider> for embedding.
+    Provider: <provider>     Model: <model>     Destination: <safe label>
+    This sends this source's text to <provider>. Charges may apply.
     [Cancel]  [Index for vector search]
 
-Show whether a remote service may receive text; do not promise local processing from a provider name alone. No request on cancel. Disable repeat submission during admission. Show queued, processing, verifying and ready inline; show "Text search still works. Vector indexing failed." with Retry when appropriate. For connectivity loss, refresh authoritative state before retrying. Explain disabled configuration or unavailable text without offering an ineffective action. Use translated accessible names, keyboard focus return and polite status changes. Avoid per-poll announcements. Switches of user, server or workspace discard confirmations and late responses. Shared With Me describes vector readiness **at copy time**; live status belongs to the opened target.
+Use the same disclosure on Retry and Rebuild. Explain that indexing the Media
+item affects its other references in this account. Distinguish local from
+remote processing using resolved routing, not provider name. If routing
+cannot be established, do not offer submission. Never show raw endpoints,
+credentials or internal errors. Cancel before submission sends nothing.
+Disable double submission, restore focus, translate accessible names and
+announce meaningful transitions, not each poll. Discard dialogs, in-flight
+responses and cached offers on account, server or workspace switches.
+After a lost response refresh before retrying; replay the identical command
+rather than minting a new attempt. Shared With Me labels vector status
+**at copy time** and directs users to the copy for current status.
 
-Do not infer active indexing from missing vectors. In the [live copy check](../../Development/shared-workspace-clone-live-acceptance-2026-09-13.md), a source with no job showed 75% and "Processing 1 source" despite vector search being unconfigured. Test the API, source row and footer together: unavailable, idle and unknown states have no invented progress or indexing spinner. Only evidence of active work warrants processing counts and continued job polling.
+| Current vector state | Action and presentation |
+| --- | --- |
+| Not configured, unsupported or no usable chunks | Explain setup, storage, worker, compatibility or preparation needed. Never imply processing. |
+| Needs indexing | Index for vector search, subject to authority and capacity. |
+| Queued, processing, verifying | Report actual phase and measured progress if known. Keep text usable. A stale worker shows delayed work, not invented progress. |
+| Failed or cancelled | Show a safe reason, text availability if true and Retry only for a recoverable failure. |
+| Ready | Show verified coverage, last verification time and Check index. |
+| Proof uncertain or storage unavailable | Unknown, with a non-billable Check index when safe. No automatic regeneration. |
+| Confirmed missing or corrupt after success | Show Rebuild and require fresh confirmation. |
 
-## Admission and recovery
+### One projection, two independent questions
 
-Extend the canonical owned Workspace source status envelope with optional vector details: state, safe provider/model labels, opaque revision of the offered source and processing configuration, and permitted action. Never include endpoints, credentials or raw provider errors. An older server without the field does not offer the command.
+Extend both GET /api/v1/workspaces/{workspace_id}/sources/status and the
+preferred /context response (sources.items and sources.summary) with the
+same optional `vector_index` object per source and `vector_search` summary.
+Use a common serializer, not separate defaults in the context adapter.
+Include availability (not_configured, unsupported, needs_indexing, ready,
+unknown, repair_required), activity (idle, queued, processing, verifying,
+failed, cancelled, unknown), safe reason, verified_at, next permitted
+action, opaque offer_revision, safe route labels and applicable predecessor
+UUID/generation. Retain the existing sanitized job view for exact current
+work. Do not persist offers in local snapshots or expose raw payloads.
+Legacy clients keep their existing fields; new clients hide commands on
+older servers without the extension.
 
-POST /api/v1/workspaces/{workspace_id}/sources/{source_id}/vector-index accepts the displayed revision and, only for retry, the failed job UUID. Resolve current authenticated owner, active published workspace, exact source, visible target media and bounded text/chunk snapshot server-side. Require workspace write authority and the Media endpoint's embeddings.create permission, rate limit, configured provider support and admin policy. Do not trust a supplied owner, media ID, text, model or URL. Reject stale offers (409, refresh), unavailable processing (503), or inaccessible targets using existing Workspace errors. A queue outage must not return accepted. Return the canonical source/job view (202 for active admission, 200 for terminal replay).
+- Match owner, workspace, source, current media identity and revision.
+  Exclude reindex jobs from generic URL/title/media matching. Never attach
+  another workspace's job or authorization, even for the same Media item.
+  A shared verified publication can inform both owned references.
+- Keep extraction, FTS, citation and tool eligibility separate from activity.
+  `partially_queryable` alone is not processing. Only confirmed live work
+  contributes to processing totals, poll triggers, spinners and Studio
+  "still indexing" copy. Preserve real ingest and migration polling. Apply
+  the command response immediately, refresh context on admission, resume
+  and reconnect, and ignore pre-command responses. Missing Jobs evidence
+  means unknown, not proof of failure or authority to retry.
+- Show "Vector search for selected sources" and verified/selected counts
+  using retrieval's implicit-all or explicit selection. Empty selection
+  is not ready. Report missing/unsupported selected sources as blockers;
+  unselected items retain their own state but do not block the summary.
+  Only a nonempty, fully verified, compatible selection is ready. A mixed
+  selection with work outstanding stays needs_indexing; disabled or
+  unverifiable processing gets not_configured or unknown, respectively.
+  Selection changes recompute coverage without starting work.
+- Regression: the [live copy check](../../Development/shared-workspace-clone-live-acceptance-2026-09-13.md)
+  showed 75% and "Processing 1 source" with no job and no configured vector
+  search. Check the API, context, restore, footer, source row and Studio
+  together, including no idle polling and no loss of selection.
 
-Use media_ingest/default, job type workspace_source_reindex. Bind identity to owner, workspace, source, target media, content revision and effective configuration. Use a deterministic initial key and a deterministic successor key derived from the exact preceding failed or cancelled job UUID. Check predecessor ownership, identity and terminal state; duplicate commands replay that attempt, never advance another one. Reject unrelated or stale retry IDs. Use Jobs uniqueness and exact owner-scoped retrieval including archives, not an in-memory lock or a latest-500 scan. Preserve the accepted generation on duplicate admission. Do not widen the VN/Embeddings-only retry helper. No content, secrets or raw exceptions in Jobs. Generic job creation/replay must not bypass authorization or consent.
+## Command and consent contract
 
-## Worker and verification
+POST /api/v1/workspaces/{workspace_id}/sources/{source_id}/vector-index
+uses a closed discriminated body. Each variant includes `action` and the
+server-issued `offer_revision`. Reject extra fields including caller-provided
+identity, text, media ID, model, credentials or URL.
 
-Extend both dispatch checks of media_ingest_jobs_worker. Use persisted owner scope, supported provider overrides, lease renewal and cancellation. Revalidate active membership, exact content and approved configuration before the provider call and publication. Reject changed/deleted targets, invalid leases and unapproved provider fallback. Use bounded batches, the recipient's stored source chunks in canonical order and existing embedding runtime. Reuse Media's reserved generation and complete replacement API in the persistent recipient Chroma collection. No legacy fire-and-forget helper, new vector namespace, stub or implicit fallback. The ingest worker must share the API's storage and provider configuration. Document standalone and embedded setup; unsupported stores/configurations remain text-only.
+| action | Additional required fields | Server precondition |
+| --- | --- | --- |
+| initial | none | Eligible current snapshot without a current attempt or verified publication. |
+| retry | predecessor_uuid | Exact latest failed or cancelled attempt on this binding; cause resolved or retryable. |
+| rebuild | predecessor_uuid, generation | Exact successful publication with durable confirmed loss, still current. No transient-error rebuild. |
+| recheck | generation | Existing proof or recovery candidate. Strict bounded storage readback only; no provider, generation reservation or paid Job. |
 
-Read back the existing target collection in bounded pages under Media's publication guard. Require the current generation, exact expected positive set of chunk IDs, matching media, text and model metadata, and finite nonzero vectors of the configured dimension. Never infer success from a provider response, insertion count, empty success, stale media flag or a superseded generation. Verify already-published work before repeating a provider call after restart. Do not promise exactly-once external requests across a crash. On configuration change, stale publication or uncertain verification, withhold readiness. Never allow an older job to mark a newer generation failed or ready.
+Recheck is permitted with an unavailable provider when identity is still
+known. Unknown storage is not permission to provision it. Recheck never
+changes vectors; it may conditionally refresh or invalidate proof for the
+same generation only. Return 200 for a check or exact terminal replay,
+202 for active admission/replay, with the current source projection,
+command outcome and exact job reference where applicable. Return 422
+for malformed variants, 403 for missing permission, non-disclosing 404
+for inaccessible targets, 409 for stale offer, predecessor, incompatible
+space or competing work, 413 for input limits, 429 for quota/rate limits
+and 503 for unavailable dependencies. Include stable reason codes, not
+provider exceptions. Never report accepted when admission is uncertain.
 
-Project current state through Workspace status, preserving extraction, FTS and citation flags. Match job identities exactly; show bounded progress and sanitized failure reasons. Mark vector_search ready only for verified current sources; a mixed workspace remains needs_indexing while any in-scope source needs work. Use not_configured where meaningful. Keep the historical clone outcome and omissions unchanged. Do not add Chroma scans to normal status reads. Use durable proof bound to target revision/configuration and generation, not job retention alone. The implementation plan must specify the proof store and indexed attempt lookup, limits, and handling of stale verification before coding.
+Require the expected authenticated principal, active owned workspace write
+authority, exact source membership and visible target Media. Add
+`workspaces.sources.index` to the privilege catalog, seeded for admin and
+the default single-user principal only. Preserve custom permission lists;
+operators explicitly grant it to other roles, including existing recipients.
+Apply `require_permissions` independently of `rbac_rate_limit("embeddings.create")`,
+Workspace write limits and applicable quota controls. Sharing access alone
+does not grant indexing. Hide actions without authority. Recheck authority
+on every command and again in non-admin worker scope before provider
+batches and publication. A revoked grant, changed source or inaccessible
+configuration stops the attempt without new disclosure.
 
-## Decisions after independent review
+Offer revisions bind principal/server, workspace/source identity, stable
+media identity, ordered chunk IDs, positions and text revision, effective
+provider, model, dimensions, resolved destination identity, credential
+owner/scope, policy and configuration revisions, and current attempt or
+proof precondition. Use a server-verifiable opaque value, not a bearer
+grant. Never embed credentials in it. Re-resolve from authoritative
+settings; equal labels are not proof of equal routes. Resolve scoped
+credentials again at execution, never fall back to a server key or another
+model. Pin the approved route for the actual call. Reject redirects to an
+unapproved destination. If worker credentials cannot be resolved in that
+scope, disable submission. On drift return refresh-required; issue a new
+offer and require confirmation. No raw text, secrets or endpoint URLs in
+Jobs, metrics or logs.
 
-These are proposed implementation choices, not additional requester requirements:
+## Jobs, deployment and limits
 
-- **Visibility:** verify the new snapshot inside Media's generation replacement guard after writes and tail cleanup but before committing the published record or discarding the previous snapshot. Readers using that guard must not see unverified replacements. A failed check restores the prior generation using existing recovery; an interrupted restore blocks reads pending recovery. Never label the failed replacement ready. Scope the extra verifier to this path and test concurrent search.
-- **Repair:** a generation can lose its proof after a successful job. A confirmed readback mismatch on explicit recheck or recovery invalidates that proof. A transient storage error is unknown, not evidence of loss; offer recheck without billing. For confirmed loss, offer an explicit Rebuild using the same provider disclosure. Permit one successor of the current successful job only for that invalidated generation. Include predecessor UUID and generation in the deterministic repair key. Concurrent requests replay the same repair and an old request cannot supersede a newer valid publication. Never mutate historical job results. Check existing vectors first on recovery to avoid repeating a paid call.
-- **Scope:** follow Workspace retrieval selection, including implicit all. Show "Vector search for selected sources" with verified/selected counts. A nonempty selection is ready only if every selected source is verified; report unsupported or missing items as blockers separately, never as indexed. No selection is not ready. Unselected sources retain their individual indicators and do not prevent readiness for the selection. Recompute on selection changes without starting jobs. No change to existing text query capability gates.
+### Admission and replay
 
-## Acceptance
+Use `JobManager.admit_resource_job` with domain `media_ingest`, type
+`workspace_source_reindex` and one queue-independent `workspace-vector-index`
+resource per owner. Extend the closed registration and payload validation;
+do not pass a normal create-job idempotency key. Match full canonical
+settings, not just a digest. Include action, binding, approved revision
+and predecessor, excluding transient queue, timestamps, allocated generation
+and credentials. Equal active work reuses the Job. Different active work
+for that owner returns a safe busy conflict. Recheck is not a second writer.
 
-1. SQLite and native PostgreSQL: exercise duplicate admission, competing retries, archived receipts, owner and role isolation, stale revisions, disabled policy, worker restart/cancel and publication races. Verify no Redis or undocumented worker dependency.
-2. Exercise missing, partial, wrong-owner, wrong-model, zero and stale vectors, supersession, successful readback, mixed readiness, safe errors and preservation of text/citations. Test provider changes at confirmation and dispatch.
-3. Cover accessible controls and cache isolation in Vitest. Run live FastAPI, Jobs worker, persistent Chroma, local embeddings and WebUI via CDP. Clone a source with a distinctive passage, open the copy, confirm no automatic embedding, exercise failure and retry, reload, then retrieve the target passage with vector-only search scoped to recipient media IDs and lexical fallback disabled. Assert no original or sibling hits. Check generated API contracts, documentation, lint, Bandit and independent review.
+- Use a deterministic resource request key for each authorized command.
+  Separate exact replay from new admission: after current access checks,
+  an identical retained command returns its existing receipt, including
+  archived targets, without dispatch, provider checks or quota spend for
+  new work. Never let replay authorize changed content. Return current
+  readiness separately from the historical attempt. If a stale request
+  cannot be proven identical, return 409 and refresh.
+- The generic request receipt expires after 24 hours. In Jobs storage add
+  a current-attempt pointer keyed by owner/workspace/source with media
+  identity, binding revision, command fingerprint, Job UUID, queue, Jobs
+  authority/generation and reserved Media generation. Index by exact UUID;
+  read in bounded batches for status. Update atomically with new admission
+  under the resource head lock. Check predecessor and proof preconditions
+  again before dispatch. Keep the current target resolvable through archive
+  or retain a minimal terminal receipt on prune. Never infer initial
+  eligibility from a missing row or a list of the last 500 Jobs.
+- A retry or rebuild has one successor per exact predecessor and binding;
+  include generation for rebuild. Replays return that same successor, not
+  a retry of it. Bind initial offers to the preceding source epoch so a
+  changed source reverting to old content cannot revive old consent.
+  A changed binding needs a fresh initial confirmation. After receipt
+  expiry, return the identical current attempt when proven, otherwise
+  reject stale commands. Retain bounded current pointers until source
+  removal and terminal settlement, then expire with the replay window.
+- Reserve the owner-local Media generation before new Jobs admission.
+  Only the winning payload's reservation is used; unused sequence gaps
+  are harmless. Jobs resource generations order attempts, not unrelated
+  Media writers. Never compare the two counters. Persist the admitted
+  generation on redelivery. Generic creation, type aliases, replay,
+  failed-job retry, bulk requeue and quarantine release must not create
+  or reactivate terminal indexing attempts on either backend. Keep normal
+  cancellation, progress and live-lease recovery. Do not widen the
+  VN/Embeddings retry helper or change unrelated domains.
+
+### Worker availability
+
+Resolve the base ingest queue from an explicit worker override, then
+MEDIA_INGEST_JOBS_QUEUE, then MEDIA_INGEST_JOBS_DEFAULT_QUEUE, then default.
+The override must match the producer route. Derive a reserved logical
+queue `workspace-vector-v1-<base>` in the same Jobs DB. Validate length,
+allowlist and round trip without truncation; reject invalid names. The
+upgraded normal ingest worker runs this additional WorkerSDK consumer
+in the same process when enabled, never in the heavy pool. No additional
+operator service. Old queue-wide workers cannot take this new type on
+their existing queue. Reserve this route exclusively for compatible
+workers; prevent generic admission and reject dispatch on other queues.
+Pin the actual routed queue in the admitted Job.
+Look up replays across queues; never silently move accepted work when
+settings change. A new successor uses the current validated queue.
+
+Use the embedded media ingest worker or the standalone
+`python -m tldw_Server_API.app.services.media_ingest_jobs_worker`.
+Set WORKSPACE_VECTOR_INDEX_ENABLED on the API and worker only after the
+coordinated upgrade (default off). Both require the same Jobs DB, AuthNZ
+policy, owner storage, embedding
+runtime and compatible schema as the API. No Redis, legacy worker, stub,
+in-memory Chroma or implicit pgvector fallback. Register a short-lived
+capability in Jobs storage only after startup preflight. Record instance,
+queue, command version, nonsecret deployment/storage identity and database
+time. Refresh every 15 seconds, expire after 60 seconds and withdraw on
+drain. Do not confuse process registration or an individual job lease
+with readiness. Reject new work on paused queues, absent compatible
+consumers, mixed unsupported consumers, unavailable Jobs, unresolvable
+credentials or unsuitable storage; surface a setup reason. Upgrade or
+drain old processes that can access this storage before enabling writes.
+A positive heartbeat alone is not evidence of exclusive queue ownership.
+After admission, stale presence means delayed, not failed; retain the Job,
+allow cancellation and bounded refresh with backoff.
+
+### Proposed first-release budgets
+
+These are ceilings, not benchmark claims. Use the stricter runtime,
+provider and deployment limits; validate before charging and again at
+execution. Reject over-limit input as a whole; never publish a prefix.
+
+| Resource | Ceiling and behavior |
+| --- | --- |
+| Snapshot | 1,024 nonempty chunks, 4 MiB total UTF-8 chunk text, 32 KiB per chunk. Read one past each limit. |
+| Model | Known 1-4,096 dimensions. Reject unknown dimensions, incompatible collection dimension or incompatible active retrieval space before provider calls. |
+| Provider | At most 32 chunks and 128 KiB per batch, also respect model token limits. One in-flight batch per job. 60 seconds per call, 10 minutes total execution budget including recovery attempts. |
+| Storage | Read/write pages of at most 128 rows or the lower native limit. Bound staged vector values by the snapshot and dimension limits. Preflight existing snapshot/undo size before mutation. |
+| Concurrency | One active indexing job per owner, one batch per executing worker, existing deployment and provider quotas still apply. One recheck at a time per owner, no provider work. |
+| Recovery | No automatic retry of terminal work. At most one lease-expiry redelivery within the original execution budget. Reject unbounded provider retries; no new call after cancellation, deadline or ambiguous paid dispatch without fresh confirmation. |
+
+## Execution and verified publication
+
+1. Extend both worker dispatch guards. Enter the persisted non-admin owner
+   scope and provider context. Validate the exact resource attempt, UUID,
+   lease, cancellation, source membership, current snapshot, route, permissions
+   and budgets before the first and each subsequent batch. Reject old
+   aliases or unbound Jobs. Load all ordered stored chunks including
+   previously indexed chunks. Preflight compatibility using existing
+   metadata and model configuration, not a billable probe.
+2. Use the canonical batch runtime with scoped credentials and explicit
+   model, dimensions and destination. No automatic fallback in the
+   media-generation convenience helper. Keep provider calls outside storage
+   locks and native work off the event loop. Renew leases. Record a durable
+   dispatch marker before outbound work. If the worker dies after a possible
+   charge, first reconcile publication; absent a verified commit, require
+   explicit retry and warn that prior calls may have been charged. Do not
+   promise exactly-once billing.
+3. Revalidate authority, lease, membership, content and policy immediately
+   before entering publication. Fail on a newer successful generation or
+   delete fence. Under the owner storage session check the current target
+   and generation again. No cross-database transaction is assumed.
+   Under the Jobs head and exact live attempt lock, atomically transition
+   to publishing or lose to cancellation. If cancellation wins there is
+   no write. After this cutoff reject late cancellation (409; bulk skips
+   and reports protected rows). Do not infer the cutoff from progress.
+   Persist publishing across expiry: recovery reconciles only, never calls
+   a provider or reopens dispatch. Under the Media session a recovered
+   attempt must see a matching committed proof or undo pending writes and
+   fence that abandoned generation before recording failure. A delayed
+   writer must check this fence inside the session. If storage is
+   unavailable leave settlement pending and block successors until
+   reconciliation. No Jobs lock spans native or provider work. Invalidate
+   caches after commit even when Jobs settlement is interrupted.
+4. In a versioned migration of the owner-local Media journal, extend
+   `pending` with attempted canonical IDs (or the exact deterministic ID
+   range), collection identity and candidate generation. Before any write
+   save every prior row for the media plus every attempted ID's prior value.
+   Reject pre-existing ID collisions with another media identity. Validate
+   candidate IDs and metadata before writing. Hold the storage session
+   across all pages, obsolete-tail removal, verification and commit.
+5. Read back actual documents, metadata and vectors by exact IDs and by
+   target-media filter, in bounded pages. Require the exact positive ID
+   set, correct owner collection and media, matching canonical text,
+   chunk mapping, model/provider, dimensions and finite nonzero vectors.
+   No same-generation/count shortcut. Before committing, a failed check
+   or interrupted write removes every attempted ID even if its metadata
+   is wrong, then restores prior rows. Use the same idempotent recovery
+   after process death. Missing rollback authority or failed recovery
+   blocks reads until repaired; never clear pending on uncertainty.
+6. In the transaction advancing `published` and retiring undo data, write
+   `media_vector_proof` keyed by media ID: stable media identity, generation,
+   collection identity, ordered input revision, embedding-space fingerprint,
+   chunk count, publishing Job UUID and resource authority where applicable,
+   verification time and validity. Also retain the bounded committed outcome
+   needed to settle an interrupted attempt. Job history is not proof.
+   Check the durable commit before undoing an ambiguous transaction or
+   repeating any work. Project Media flags conditionally on the current
+   generation only. Never convert a committed publication into a failed copy.
+
+### Invalidation, recovery and search
+
+- All writers sharing the index must participate. Another replacement
+  either supplies equivalent proof or invalidates the old proof atomically.
+  Route explicit embedding deletion through a newer, verified empty
+  replacement with a tombstone, even when no vectors remain. Prevent
+  delayed jobs from resurrecting it. Include the vector compactor's
+  canonical collection cleanup; preserve existing-only lookup and legacy
+  cleanup. Do not provision a collection to delete absent data or advance
+  the same tombstone on every sweep. An intentional deletion is not
+  corruption; require a fresh initial offer bound to the tombstone.
+  Content edits, removal, collection reset, model/route drift and restore
+  invalidate old readiness by revision, identity or epoch mismatch.
+  Restore Jobs, owner data and journal together while quiescent; disable
+  writes on unverifiable rewind. No out-of-band mutation is assumed safe.
+- Normal status reads join current revision and configuration to proof,
+  publication head and attempt, without scanning Chroma. Missing legacy
+  proof is unverified, not success or automatic paid work. Certify on
+  strict recheck only with independent evidence for the same generation,
+  content, route and preprocessing revisions. Model/provider labels and
+  dimensions alone are insufficient. Without that evidence or a published
+  generation, require an explicitly confirmed initial index. A transient
+  error preserves prior evidence but reports unknown. Confirmed damage
+  invalidates the current proof and enables rebuild only with the named
+  successful predecessor. For legacy/foreign publications without a
+  workspace predecessor, require a new initial offer bound to the observed
+  invalidation. Never modify the old clone or Job outcome.
+- A selected set must have one compatible retrieval space (including
+  model, provider, dimensions and relevant routing/preprocessing revision).
+  Reject mixed spaces for vector search, even at equal dimension. Explain
+  which sources to deselect or align. Do not let unrelated unselected
+  sources change selection coverage. A nonempty collection with conflicting
+  dimensions is a setup blocker, never permission to delete that collection.
+- Resolve the exact allowed media set and snapshot its published generations,
+  validity and space under the search guard. Release before query embedding.
+  At the actual vector read, compare that snapshot under the same storage
+  session as search. If changed, discard results and retry once only if
+  the same approved route and query embedding remain valid; otherwise
+  return unavailable. Revalidate each search pass and scope caches by
+  owner, selected media, space and generations. Never hold a native lock
+  across an await. Text search remains independent; label fallback honestly.
+
+## Acceptance and release
+
+1. SQLite and native PostgreSQL (restricted roles): prove grants, isolation,
+   revocation, queue routing, duplicate admission, archiving, receipt expiry,
+   competing successors, generic retry exclusion and bounded worker recovery.
+2. Real persistent Chroma: inject failure and process death before and
+   after commit, wrong metadata, deletion, restore, zero vectors, dimension
+   changes and concurrent same-dimension model swaps. Verify rollback,
+   owner/sibling isolation, cache invalidation and no extra provider call.
+3. Vitest and API contracts: both status surfaces, old servers, selection,
+   stale responses, keyboard use, idle polling and mixed readiness. Check
+   generated OpenAPI, docs, lint, Bandit and independent review.
+4. Live FastAPI, standalone worker without Redis, persistent Chroma, local
+   embeddings and WebUI over Playwright CDP. Clone, open, cancel confirmation,
+   submit, induce failure, explicitly retry, reload and verify citations.
+   Assert zero provider submissions until confirmed. Require a scoped
+   vector-only hit using recipient media IDs, no sibling or original, and
+   no lexical fallback. Hide the target vectors in an isolated fixture:
+   the same vector query must miss while FTS still hits. Test independent
+   branches: restore the exact generation and recheck for free (no rebuild
+   offered), or confirm loss, explicitly rebuild and verify a new generation.
+   Record evidence without secrets or source text.

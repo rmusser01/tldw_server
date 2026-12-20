@@ -1,32 +1,113 @@
 # ADR-351: Explicit workspace source vector indexing
 
 **Status:** Proposed
-**Date:** 2026-12-19
+**Date:** 2026-12-19 (revised 2026-12-20)
 **Backfilled from:** not backfilled
 **Decision owner:** Workspace requester
 **Related task:** TASK-12020.45
-**Related spec/plan:** [Workspace source vector indexing](../superpowers/specs/2026-12-19-workspace-source-vector-indexing-design.md)
+**Related spec/plan:** [Design](../superpowers/specs/2026-12-19-workspace-source-vector-indexing-design.md) and [implementation plan](../superpowers/plans/2026-12-20-workspace-source-vector-indexing.md)
 
 ## Decision
 
-Run each explicitly requested owned source reindex as a durable media ingest Job using the existing ingest worker and Media generation publication, without requiring Redis.
+Run an explicitly confirmed owned-source indexing request as one durable
+`workspace_source_reindex` Job on the configured media ingest worker. Jobs
+owns admission and attempts. Media owns ordered, verified publication.
+Workspace presents both through its existing source status contract.
 
 ## Context
 
-A published clone is independent of its original. It can be text-searchable without vectors. Creating or opening it is not consent to send text to an embedding provider. The current workspace source ingest handler inspects readiness but does not generate vectors. Local installations need a path on the same Jobs infrastructure as ingestion.
+Publication turns a clone into ordinary recipient-owned content. Copying,
+opening, polling and text search are not permission to send that text to
+a provider. Missing vectors do not imply work in progress. A successful
+Job is neither a durable index nor evidence that it remains usable.
+The same owner can reference one Media item from multiple workspaces,
+and Jobs, Media and persistent Chroma need not share a transaction.
 
 ## Alternatives considered
 
 | Option | Why rejected |
 | --- | --- |
-| Dispatch the media embedding API for each source | ADR-022 uses Redis Streams for delivery, not present on all self-hosted installations. |
-| Embed inside the clone or an API background task | Couples a successful copy to optional provider work or loses progress on restart. |
-| Start a dedicated embedding service | Adds an operator dependency when the media ingest worker already supports provider calls. |
+| Dispatch the existing Media embeddings API | Its Redis Streams delivery is not available on every self-hosted installation. |
+| Embed while cloning or start an API background task | Couples copy success to provider access or loses durable recovery and explicit consent. |
+| Dedicated workspace worker, index or queue database | Duplicates established ingest, Jobs and retrieval infrastructure and adds an operator dependency. |
+| Infer readiness from Jobs success or scan Chroma on every read | History expires, vectors can disappear and status reads must be bounded and provider-free. |
+
+## Boundaries and invariants
+
+1. **Authority and consent.** Require authenticated ownership, an active
+   workspace and exact current source, plus the explicit
+   `workspaces.sources.index` grant (default admin and single-user principal;
+   grant deliberately to other roles). The `embeddings.create` rate limit
+   is not a grant. Bind confirmation to content, provider, model, dimensions,
+   destination, credential scope and policy revisions. Enforce both at
+   admission and execution. Never switch provider, endpoint or billing scope
+   silently. Reject unsupported dimensions, incompatible model spaces and
+   over-budget input before paid work.
+2. **Admission and deployment.** Use [ADR-003](003-jobs-vs-scheduler-default.md)
+   and [ADR-094](094-jobs-resource-admission-and-domain-publication.md).
+   One active indexing Job per owner initially; reuse equal commands,
+   conflict on different active work. Resolve the deployed ingest queue,
+   not a hardcoded default. Isolate acquisition on the reserved
+   `workspace-vector-v1-<base>` logical queue in the same upgraded worker
+   process. Heartbeats alone cannot exclude unregistered old consumers.
+   Require fresh worker capability and persistent storage evidence for
+   new work. Pin the admitted queue and both Jobs
+   authority and Media generation. Bound input, provider batches, concurrency
+   and deadlines as specified in the design. No Redis dependency.
+3. **Recovery.** Distinguish initial admission, explicit retry after failure
+   or cancellation, and explicit rebuild after confirmed loss of a successful
+   publication. A storage-only recheck cannot invoke a provider. Jobs records
+   the exact predecessor and immutable successor across queues. Generic
+   creation, bulk retry, reactivation or quarantine release must not bypass
+   that rule. Lease recovery of a live attempt is not user consent to start
+   a new terminal attempt. Under the Jobs resource lock cancellation and
+   entry into publication are mutually exclusive. Reject late single or
+   bulk cancellation. After that cutoff reconcile under the storage guard
+   against committed proof or fence the abandoned generation before failure.
+   Block successors during uncertain settlement. Do not promise exactly-once
+   external billing.
+4. **Publication.** Extend the existing [Media journal](123-media-embedding-publication.md)
+   under the [storage session](095-coordinated-chroma-sdk-storage-lifetimes.md).
+   Persist undo rows and the exact attempted IDs before mutation. Read back
+   and verify the entire candidate before making it visible. Atomically
+   record the successful generation and revision-bound proof and retire
+   rollback data. Restore by attempted ID even when metadata is corrupt.
+   Unresolved recovery blocks reads. Deletion is a newer empty generation;
+   deletion, replacement, content changes and resets invalidate stale proof.
+   Include explicit deletion and compactor cleanup. Domain replay cannot
+   rely on retained Jobs or same-count writes. Legacy readback without
+   independently established content, route and preprocessing provenance
+   cannot certify compatibility; require fresh explicit indexing.
+5. **Retrieval.** Only search with a compatible model space and current
+   selected-media generation snapshot. Revalidate under the actual search
+   guard after asynchronous query embedding. No network calls under that
+   guard. Reject mixed or changed spaces instead of ranking incomparable
+   vectors. Preserve text and citation access independently.
+6. **Projection.** Share one source projection between status and context,
+   including authorized actions and selected-source coverage. Readiness
+   is independent of job activity. Only genuine active work drives polling,
+   processing totals and spinners. Keep the clone receipt historical.
 
 ## Consequences
 
-ADR-003 governs user-visible work. This is a separate ingest command, not a replacement for the ADR-022 media embedding API or activation of the dormant ADR-060 workflow. The worker must revalidate owner, source revision, consented provider configuration and lease. It must use the existing generation-ordered publication boundary (see proposed ADR-123) and verify persisted vectors before claiming readiness. The clone result remains an immutable receipt. This path requires a media ingest worker and a supported persistent vector store but not a second queue service.
+The first release favors bounded per-owner work over throughput. It needs
+Jobs admission/worker capability changes, a versioned Media journal upgrade
+and coordinated rollout of readers and writers. Unsupported deployments
+remain text-only with actionable explanations. A user can check storage
+without authorizing a provider request. Previously published content is
+not removed by an unsuccessful replacement.
+
+This is a separate ingest command, not a change to the
+[ADR-022 Media API](022-embeddings-api-and-media-pipeline.md) or activation of
+[ADR-060](060-embeddings-durable-workflow-foundation.md). ADR-123 remains a
+proposal. This decision does not authorize historical receipt mutation,
+automatic reindexing, or new shared-original permissions.
 
 ## Follow-up
 
-Verify replay, retry, ownership, provider limits, worker deployment and vector-only recipient retrieval before enabling the action.
+Gate rollout on SQLite and native PostgreSQL parity, crash and race tests,
+cold deployment checks without Redis, real persistent Chroma and live CDP
+retrieval with a lexical negative control. Test restored proof without
+provider work separately from confirmed loss followed by a paid rebuild.
+See the design for command
+variants, limits, proof format, rollback rules and the review checklist.
