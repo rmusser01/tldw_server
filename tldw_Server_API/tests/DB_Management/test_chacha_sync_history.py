@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -346,6 +347,31 @@ os._exit(0)
         finally:
             db.close_connection()
 
+def test_existing_sqlite_uri_preserves_drive_for_windows_preflight(monkeypatch):
+    """Parse a Windows file URI without consulting the machine running the tests."""
+    from tldw_Server_API.app.core.DB_Management.backends import sqlite_backend
+
+    class WindowsPathProbe(PureWindowsPath):
+        @classmethod
+        def cwd(cls):
+            return cls("C:/unrelated")
+
+        def resolve(self):
+            return self
+
+        def expanduser(self):
+            return self
+
+    monkeypatch.setattr(sqlite_backend, "Path", WindowsPathProbe)
+    config = DatabaseConfig(
+        backend_type=BackendType.SQLITE,
+        sqlite_path="file:///D:/User%20Data/Notes%23%2520.db?mode=rw",
+    )
+    path = SQLiteBackend(config).database_file_path
+    assert path == PureWindowsPath("D:/User Data/Notes#%20.db")
+    assert path.is_absolute()
+
+
 @pytest.mark.parametrize("uri", [False, True], ids=["external-file", "external-uri"])
 def test_injected_backend_checks_its_actual_file_before_wal_configuration(tmp_path, uri):
     path = historical_sqlite_file(tmp_path, "dev", 91)
@@ -357,6 +383,7 @@ def test_injected_backend_checks_its_actual_file_before_wal_configuration(tmp_pa
     target = path.as_uri() + "?mode=rw" if uri else str(path)
     backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=target, sqlite_wal_mode=True))
     try:
+        assert backend.database_file_path == path.resolve()
         with pytest.raises(CharactersRAGDBError):
             CharactersRAGDB(":memory:" if uri else tmp_path / "another.sqlite", "300001", backend=backend)
         assert {f.name: f.read_bytes() for f in tmp_path.iterdir()} == original

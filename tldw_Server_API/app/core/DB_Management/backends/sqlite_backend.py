@@ -16,7 +16,7 @@ import weakref
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Optional, Union
 
 from loguru import logger as _loguru_logger
@@ -71,7 +71,11 @@ def _sqlite_file_path_from_uri(db_uri: str) -> Optional[Path]:
     path = _url.unquote(parsed.path or "")
     if not path or path in {":memory:", "/:memory:"}:
         return None
+    # In file:///C:/data.db the slash before the drive belongs to the URI.
+    # Keeping it makes WindowsPath treat the drive as a directory name.
     candidate = Path(path).expanduser()
+    if isinstance(candidate, PureWindowsPath) and re.match(r"^/[A-Za-z]:/", path):
+        candidate = Path(path[1:])
     try:
         if not candidate.is_absolute():
             return (Path.cwd() / candidate).resolve()
