@@ -5,6 +5,8 @@ from datetime import datetime
 from functools import lru_cache
 from urllib.parse import urlparse
 
+from tldw_Server_API.app.core.Web_Scraping.url_utils import url_path_extension
+
 
 class URLScorer:
     """Base scorer interface."""
@@ -72,22 +74,7 @@ class ContentTypeScorer(URLScorer):
     @staticmethod
     @lru_cache(maxsize=10000)
     def _ext(url: str) -> str:
-        try:
-            path = urlparse(url).path
-            if not path:
-                return ""
-            dot = path.rfind('.')
-            if dot == -1:
-                return ""
-            end = len(path)
-            for i in range(dot + 1, len(path)):
-                c = path[i]
-                if not c.isalnum():
-                    end = i
-                    break
-            return path[dot + 1:end].lower()
-        except Exception:
-            return ""
+        return url_path_extension(url)
 
     def score(self, url: str) -> float:
         ext = self._ext(url)

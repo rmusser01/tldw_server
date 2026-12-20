@@ -13,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.gateway_call import call_prompt_studio_llm
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.conversion import render_legacy_prompt_template
 
 ########################################################################################################################
 # Enums and Data Classes
@@ -240,12 +241,8 @@ INSTRUCTIONS:
             if not template:
                 raise ValueError(f"Template {template_name} not found")
 
-            # Fill template
-            system_prompt = template["system"]
-            user_prompt = template["user"]
-
-            for key, value in variables.items():
-                user_prompt = user_prompt.replace(f"{{{key}}}", value)
+            system_prompt = render_legacy_prompt_template(template["system"], variables, preserve_xml_tags=True)
+            user_prompt = render_legacy_prompt_template(template["user"], variables, preserve_xml_tags=True)
 
             record = self.db.create_prompt(
                 project_id=project_id,
@@ -518,24 +515,17 @@ Thought:"""
                 system = "You are a helpful AI assistant."
                 user = task_description or "{input}"
 
-        # Check for required variables in template
-        import re
-        required_vars = set(re.findall(r'\{(\w+)\}', user + system))
-        if required_vars and not variables:
-            raise ValueError(f"Missing required variables: {', '.join(required_vars)}")
-
-        # Apply variables
+        # Only authored brace variables were required by this generator. Never
+        # reinterpret braces that came from a supplied value as missing inputs.
+        required = set(re.findall(r"\{(\w+)\}", user + "\n" + system))
+        missing = required.difference(variables or {})
         if variables:
-            for key, value in variables.items():
-                user = user.replace(f"{{{key}}}", value)
-                system = system.replace(f"{{{key}}}", value)
-
-        # Check if any variables are still missing
-        remaining_vars = set(re.findall(r'\{(\w+)\}', user + system))
-        if remaining_vars and remaining_vars != {'input'}:  # Allow {input} as placeholder
-            missing = remaining_vars - (set(variables.keys()) if variables else set())
-            if missing and missing != {'input'}:
-                raise ValueError(f"Missing required variables: {', '.join(missing)}")
+            missing.discard("input")
+        if missing:
+            raise ValueError(f"Missing required variables: {', '.join(sorted(missing))}")
+        if variables:
+            user = render_legacy_prompt_template(user, variables, preserve_xml_tags=True)
+            system = render_legacy_prompt_template(system, variables, preserve_xml_tags=True)
 
         # Apply persona
         if persona:
@@ -589,13 +579,6 @@ Thought:"""
             user += "\n\nBe concise and to the point."
         elif strategy == GenerationStrategy.ANALYTICAL:
             user += "\n\nAnalyze systematically and provide data-driven insights."
-
-        # Handle template composition (for test_template_composition)
-        if effective_type == PromptType.CHAIN_OF_THOUGHT and few_shot_examples:
-            if self.enable_chain_of_thought:
-                user = f"{examples_str}\n\n{task_description}\n\nLet's think step by step:"
-            else:
-                user = f"{examples_str}\n\n{task_description}"
 
         # Add modules
         if modules:

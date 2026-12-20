@@ -199,6 +199,7 @@ STREAM_LOCALS: tuple[str, ...] = (
 class StreamCall:
     """The state of one streaming chat call: one slot per name, no defaults."""
 
+    stream_holdback: str
     stream_usage_done: asyncio.Future[None] | None
 
     PARAMS = STREAM_PARAMS

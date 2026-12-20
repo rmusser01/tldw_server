@@ -791,6 +791,13 @@ async def run_retrieval(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 rcfg.runtime.credential_runtime is not None and isinstance(e, up._RAG_PROVIDER_FAILURES)
             ):
                 raise
+            if rcfg.runtime.evaluation_query_embedder is not None:
+                from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
+                    EmbeddingsABTestRunError,
+                )
+
+                if isinstance(e, EmbeddingsABTestRunError):
+                    raise
             state.result.errors.append("document_retrieval_failed")
             up.logger.error("Document retrieval failed")
             # Sample payload exemplar on retrieval failure

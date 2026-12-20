@@ -29,6 +29,7 @@ from fastapi.exceptions import RequestValidationError
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
+from tldw_Server_API.app.core.AuthNZ.data_subject_request_schema import DataSubjectRequestSchema
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -61,7 +62,9 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
+from tldw_Server_API.app.core.AuthNZ.workspace_integration_schema import ensure_workspace_integration_schema
 from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
+from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_media_original_usage
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
@@ -985,6 +988,7 @@ class DatabasePool:
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
         self._repository_readiness = None
         self._initialized = False
+        self.data_subject_requests_schema = DataSubjectRequestSchema()
         self._lock = asyncio.Lock()
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1277,8 +1281,10 @@ class DatabasePool:
                         native_quota_schema_statements,
                     )
                     await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+                    await ensure_media_original_usage(conn, postgres=True)
                     for statement in native_quota_schema_statements(postgres=True):
                         await conn.execute(statement)
+                    await ensure_workspace_integration_schema(conn, postgres=True)
                     await ensure_postgres_profile_version_on_connection(conn)
                     await repair_postgres_profile_candidate_timestamps(conn)
                     await validate_postgres_profile_candidate_schema(conn)
@@ -1336,8 +1342,10 @@ class DatabasePool:
                 await _repair_provider_usage_triggers(conn)
                 await migrate_sqlite_ingestion_sources(conn)
                 await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+                await ensure_media_original_usage(conn, postgres=False)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
+                await ensure_workspace_integration_schema(conn, postgres=False)
                 await conn.commit()
 
             # Ensure AuthNZ migrations are up to date (handles legacy columns)
@@ -1928,6 +1936,7 @@ class DatabasePool:
             if self._sqlite_memory_anchor is not None:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None
+            self.data_subject_requests_schema = DataSubjectRequestSchema()
             self._initialized = False
             self._repository_readiness = None
         logger.info("Database pool closed")

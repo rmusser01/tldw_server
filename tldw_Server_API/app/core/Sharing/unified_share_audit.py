@@ -18,15 +18,20 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     _normalize_result,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.share_audit_identity import (
+    SHARE_EVENT_FILTER_SQL as _SHARE_EVENT_FILTER_SQL,
+)
+from tldw_Server_API.app.core.DB_Management.share_audit_identity import (
+    ensure_identity_index,
+    has_compatibility_id,
+    record_identity,
+    refresh_pending_ids,
+)
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
 from tldw_Server_API.app.core.exceptions import ValidationError
 
-_SHARE_EVENT_FILTER_SQL = (
-    "(event_type LIKE 'share.%'"
-    " OR event_type IN ('token.created','token.used','token.revoked','token.password_verified','token.password_failed'))"
-)
 _SHARE_AUDIT_STATE_TABLE = "share_audit_state"
 _SHARE_AUDIT_SEQUENCE_KEY = "compatibility_id_seq"
 _RESERVED_METADATA_KEYS = {
@@ -63,6 +68,11 @@ def _load_metadata(raw: Any) -> dict[str, Any]:
             return {}
         return dict(loaded) if isinstance(loaded, dict) else {}
     return {}
+
+
+def _compatibility_id(metadata: dict[str, Any]) -> int | None:
+    """Use the same legacy fallback for migration preflight and indexed checks."""
+    return _coerce_int(metadata.get("compatibility_id") or metadata.get("legacy_share_audit_id"))
 
 
 def _visible_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -145,6 +155,8 @@ class UnifiedShareAuditWriter:
         db = await self._open_db()
         try:
             await self._ensure_compatibility_state_db(db)
+            await ensure_identity_index(db)
+            await refresh_pending_ids(db, lambda raw: _compatibility_id(_load_metadata(raw)))
             await db.commit()
         finally:
             await db.close()
@@ -201,10 +213,7 @@ class UnifiedShareAuditWriter:
         max_id = 0
         for row in rows:
             metadata = _load_metadata(row["metadata"])
-            compatibility_id = _coerce_int(
-                metadata.get("compatibility_id")
-                or metadata.get("legacy_share_audit_id")
-            )
+            compatibility_id = _compatibility_id(metadata)
             if compatibility_id is not None:
                 compatibility_ids.add(compatibility_id)
                 max_id = max(max_id, compatibility_id)
@@ -282,8 +291,8 @@ class UnifiedShareAuditWriter:
         db: aiosqlite.Connection,
         compatibility_id: int,
     ) -> bool:
-        state = await self._load_identity_state_db(db)
-        return compatibility_id in state.compatibility_ids
+        await refresh_pending_ids(db, lambda raw: _compatibility_id(_load_metadata(raw)))
+        return await has_compatibility_id(db, compatibility_id)
 
     async def _load_previous_chain_hash_db(self, db: aiosqlite.Connection) -> str:
         async with db.execute(
@@ -465,7 +474,10 @@ class UnifiedShareAuditWriter:
                 [record],
                 previous_hash=previous_hash,
             )
-            await db.execute(self._service._event_insert_sql, record)
+            inserted = await db.execute(self._service._event_insert_sql, record)
+            if inserted.rowcount != 1:
+                raise RuntimeError("Sharing audit event was not inserted")
+            await record_identity(db, event.event_id, compatibility_id)
             await self._service._update_daily_stats(db, [event])
             await db.commit()
         finally:
