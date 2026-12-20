@@ -26,6 +26,7 @@ Track the 24 ordered enhancements from the LoneQuest product review. Implement 1
 User-approved sequence. Keep PR #5832 and its queue-managed branch untouched. ADR assessment for the first seven follows the gameplay contracts in Docs/ADR/345-rpg-session-continuation.md, Docs/ADR/346-rpg-roleplay-link.md and Docs/ADR/347-rpg-explicit-party-projection.md.
 All 24 tasks recorded before implementation. Design and staged checks in Docs/Design/RPG_Solo_Adventures.md. No new ADR needed. Retain existing event, continuation, chat and participant contracts.
 Tasks .1–.7 complete. .8–.24 remain in To Do. Final verification in .7. Full UI type check retains the parent diagnostics. No queued branch changes.
+Draft PR #5925 (https://github.com/rmusser01/tldw_server/pull/5925) stacks items 1–7 on codex/rpg-gameplay. TASK-16928.25–.28 cover the live PostgreSQL and RVN playthrough, publication and refresh fixes. See Docs/superpowers/evidence/TASK-16928.25/README.md. Items 8–24 remain open.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
