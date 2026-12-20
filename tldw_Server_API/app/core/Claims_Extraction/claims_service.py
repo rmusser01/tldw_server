@@ -37,8 +37,11 @@ from tldw_Server_API.app.core.claims_analytics_export_contract import (
     is_valid_persisted_claims_analytics_export_pagination,
 )
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
-from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
-from tldw_Server_API.app.core.Claims_Extraction import claims_analytics_exports, claims_jobs
+from tldw_Server_API.app.core.Claims_Extraction import (
+    claim_vector_reconciliation,
+    claims_analytics_exports,
+    claims_jobs,
+)
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     build_claims_alert_delivery_payload,
@@ -51,7 +54,6 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     normalize_claims_alert_channels as _normalize_channels,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
-from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation
 from tldw_Server_API.app.core.Claims_Extraction.claims_delivery_receipts import claim_destination
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     dispatch_claim_review_notifications,
@@ -74,13 +76,12 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_llm_config,
     resolve_claims_prompt_validation_config,
 )
-from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_cluster_members
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.media_db.claims_rebuild_selection import list_claims_rebuild_media_ids
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_cluster_members
 from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -93,8 +94,9 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Setup import setup_manager
+from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -3875,7 +3877,9 @@ def admit_claim_cluster_rebuild(
             except ValueError:
                 raise HTTPException(status_code=422, detail="Invalid clustering settings") from None
     try:
-        effective = ClusterRebuildSettings(1, cluster_method, min_size, threshold, 1)
+        effective = ClusterRebuildSettings(
+            1, cluster_method, min_size, threshold, ClusterRebuildSettings.current_algorithm(cluster_method)
+        )
         # Validate at the public service boundary, before backend admission.
         ResourceAdmissionRequest(
             ResourceScope("claims", owner, "cluster-rebuild"), canonical_cluster_settings(effective), request_key
@@ -4612,9 +4616,6 @@ async def _verify_claims_with_fva_for(
         budget = ClaimsJobBudget(max_cost_usd=float(max_budget_usd))
     job_context = ClaimsJobContext(user_id=owner_user_id)  # the claims_verify usage rows, by id
 
-    # The user_id picks the vector store (collection user_{id}_media_embeddings).
-    retriever = MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db)
-
     # Build data sources
     data_sources: list[DataSource] = []
     if sources:
@@ -4623,24 +4624,6 @@ async def _verify_claims_with_fva_for(
                 data_sources.append(DataSource(src))
     if not data_sources:
         data_sources = [DataSource.MEDIA_DB]
-
-    # Retrieve base documents
-    retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
-    base_documents = await retriever.retrieve(
-        query=query,
-        sources=data_sources,
-        config=retrieval_config,
-    )
-
-    # Create claims engine with a sync analyze function that matches ClaimsEngine call contract.
-    claims_engine = ClaimsEngine(analyze_fn=_fva_claims_analyze_call)
-
-    # Create FVA pipeline
-    pipeline = FVAPipeline(
-        claims_engine=claims_engine,
-        retriever=retriever,
-        config=fva_cfg,
-    )
 
     # Convert input claims to Claim objects
     claim_objects: list[Claim] = []
@@ -4665,15 +4648,36 @@ async def _verify_claims_with_fva_for(
             )
         )
 
-    # Process claims through FVA pipeline
-    batch_result = await pipeline.process_batch(
-        claims=claim_objects,
-        query=query,
-        documents=base_documents,
-        user_id=str(owner_user_id),
-        budget=budget,
-        job_context=job_context,
-    )
+    # The request owns the media DB. The retriever closes its own adapters
+    # on success, failure or cancellation after the last counterevidence query.
+    with MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db) as retriever:
+        # Retrieve base documents
+        retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
+        base_documents = await retriever.retrieve(
+            query=query,
+            sources=data_sources,
+            config=retrieval_config,
+        )
+
+        # Create claims engine with a sync analyze function that matches ClaimsEngine call contract.
+        claims_engine = ClaimsEngine(analyze_fn=_fva_claims_analyze_call)
+
+        # Create FVA pipeline
+        pipeline = FVAPipeline(
+            claims_engine=claims_engine,
+            retriever=retriever,
+            config=fva_cfg,
+        )
+
+        # Process claims through FVA pipeline
+        batch_result = await pipeline.process_batch(
+            claims=claim_objects,
+            query=query,
+            documents=base_documents,
+            user_id=str(owner_user_id),
+            budget=budget,
+            job_context=job_context,
+        )
 
     # Convert results to response format
     results: list[dict[str, Any]] = []

@@ -1362,11 +1362,19 @@ async def test_review_decision_signal_rejects_oversized_feedback():
     assert exc_info.value.reason == "feedback_too_large"
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
+
+    captured = MagicMock()
+    monkeypatch.setattr(orch_mod, "logger", captured)
+    return captured
+
+
 async def test_dispatch_run_sanitizes_create_session_failure(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
 
     db, task = await _build_dispatch_task(tmp_path)
-    fake_logger = MagicMock()
 
     async def fake_store():
         return _NoopSessionStore()
@@ -1375,7 +1383,7 @@ async def test_dispatch_run_sanitizes_create_session_failure(monkeypatch, tmp_pa
         return _CreateSessionFailingClient()
 
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -1413,7 +1421,6 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
         description="Dispatch me",
         agent_type="codex",
     )
-    fake_logger = MagicMock()
 
     async def fake_store():
         return _RegisterFailingSessionStore()
@@ -1422,7 +1429,7 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
         return _SuccessfulClient()
 
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -2070,7 +2077,6 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_mod
 
     db, task = await _build_dispatch_task(tmp_path)
-    fake_logger = MagicMock()
     client = _PromptFailingClient()
 
     async def fake_store():
@@ -2080,7 +2086,7 @@ async def test_dispatch_run_sanitizes_prompt_failure(monkeypatch, tmp_path):
         return client
 
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(orch_mod, "logger", fake_logger)
+    fake_logger = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,

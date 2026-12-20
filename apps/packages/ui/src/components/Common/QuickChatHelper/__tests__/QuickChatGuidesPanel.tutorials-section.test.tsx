@@ -165,7 +165,11 @@ describe("QuickChatGuidesPanel tutorials section", () => {
     const start = screen.getByRole("button", { name: "Start" })
     start.focus()
     fireEvent.click(start)
-    expect(startTutorialMock).toHaveBeenCalledWith("prompts-basics", expect.objectContaining({ target: expect.any(HTMLElement), isCurrent: expect.any(Function) }))
+    expect(startTutorialMock).toHaveBeenCalledExactlyOnceWith(
+      "prompts-basics",
+      expect.objectContaining({ target: start, isCurrent: expect.any(Function) }),
+      undefined
+    )
   })
 
   it("shows locked advanced tutorials until prerequisites are completed", () => {
