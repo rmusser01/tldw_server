@@ -76,6 +76,7 @@ it("uses only the selected NPC's explicit knowledge, one bounded request and no 
     api_provider: "custom",
     max_tokens: 80,
     stream: false,
+    isolated_prompt: true,
     save_to_db: false,
     tool_choice: "none"
   })

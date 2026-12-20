@@ -32,9 +32,9 @@ Narration uses one authenticated speech request per entry. The browser combines 
 
 Give a discovered NPC bounded goals, memories and a voice. Send only permitted facts and the owner's explicit direction to a selected model. Accept a bounded set of structured intentions, enforce actor scope and request limits, and require a separate GM review before any proposed change can affect history. Invalid replies and stale state must fail safely.
 
-Save an owner's `npc.configured` profile with one to three permitted actions (speak, act or wait), a goal, a speaking style, up to 700 characters of approved memory and 64–512 output tokens. Generation is a single non-streaming call. Only the selected name, explicit profile fields and direction enter this request. There is no tool call, linked history or automatic retry. The account's provider controls still apply.
+Save an owner's `npc.configured` profile with one to three permitted actions (speak, act or wait), a goal, a speaking style, up to 700 characters of approved memory and 64–512 output tokens. Generation is a single non-streaming call. Only the selected name, explicit profile fields and direction enter this request. The WebUI sets `isolated_prompt: true` on an unsaved chat completion. The server limits this mode to explicit text and one model, excluding character guidance, account skills and provider fallback. There is no tool call, linked history or automatic retry. The account's provider controls still apply.
 
-A reviewed draft is submitted alone as `npc.intent` and recorded as a model proposal even when auto-commit is enabled. Only the GM approval path applies the bounded statement or attempted action. The saved profile is outside the linked GM context. An approved intent is visible to the GM while the contact is disclosed. Accepting it gives the NPC no authority to update other actors, spend resources or roll dice.
+A reviewed draft is submitted alone as `npc.intent` and recorded as a model proposal even when auto-commit is enabled. Only the GM approval path applies the bounded statement or attempted action. The saved profile is outside the linked GM context. An approved intent survives profile edits and is visible to the GM while the contact is disclosed. Accepting it gives the NPC no authority to update other actors, spend resources or roll dice.
 
 ## 22. Model and usage controls
 

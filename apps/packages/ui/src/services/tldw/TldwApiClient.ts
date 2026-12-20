@@ -965,6 +965,7 @@ export interface ChatTurnIdentity {
 }
 
 export interface ChatCompletionRequest {
+  isolated_prompt?: boolean
   character_id?: string
   tldw_history_selection_v1?: import("@/types/history-selection").HistorySelectionV1
   tldw_history_branch?: boolean

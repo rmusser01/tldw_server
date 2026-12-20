@@ -57,6 +57,9 @@ def reduce_npc(state: RPGSnapshotState, kind: str, payload: dict[str, Any]) -> R
             if len(set(profile.actions)) != len(profile.actions):
                 raise RPGValidationError("duplicate_npc_action")
             updated = profile.model_dump()
+            prior = state.npc_profiles.get(key, {})
+            if "last_intent" in prior:
+                updated["last_intent"] = prior["last_intent"]
         else:
             intent = Intent.model_validate(payload)
             prior = state.npc_profiles.get(key, {})

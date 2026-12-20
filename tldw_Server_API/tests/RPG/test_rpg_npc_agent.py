@@ -68,7 +68,9 @@ async def test_explicit_review_even_with_auto_commit_and_continuation(game):
     assert "last_intent" not in gm.get_snapshot(sid).snapshot.npc_profiles["n"]
     for _ in range(2):
         gm.apply_proposal(sid, pending.id, 3, "ok")
+    gm.record_events(sid, [event("configured", dict(profile, voice="Loud"))], "user", 4, "edit")
     state = gm.get_snapshot(sid).snapshot
+    assert state.npc_profiles["n"]["voice"] == "Loud"
     assert state.npc_profiles["n"]["last_intent"] == {"action": "speak", "text": "Welcome"}
     assert state.for_continuation().npc_profiles == state.npc_profiles
     gm.rebuild_snapshot(sid, idempotency_key="verify")

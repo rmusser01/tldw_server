@@ -1243,6 +1243,19 @@ async def create_chat_completion(
     state = _call_state.ChatCompletionCall.from_call_locals(locals())
     state.media_analysis_id = request.path_params.get("media_analysis_id")
     state.analyzed_source_sha256 = None
+    if request_data.isolated_prompt:
+        allowed = {"isolated_prompt", "model", "api_provider", "messages", "save_to_db", "stream",
+                   "max_tokens", "tool_choice", "temperature"}
+        if (
+            request_data.model_fields_set - allowed
+            or str(request_data.model or "").strip().lower() in {"", "auto"}
+            or request_data.save_to_db is not False or request_data.stream
+            or request_data.tool_choice not in (None, "none")
+            or state.media_analysis_id is not None or scope_type == "workspace" or workspace_id is not None
+            or any(m.role not in {"user", "system"} or not isinstance(m.content, str)
+                   for m in request_data.messages)
+        ):
+            raise HTTPException(400, "Isolated prompts require standalone text, an explicit model and no saving.")
     if state.media_analysis_id is not None:
         if not 1 <= state.media_analysis_id <= 2**63 - 1:
             raise HTTPException(404, "Media item not found.")
@@ -1299,6 +1312,7 @@ async def create_chat_completion(
     state.strict_model_selection = _should_enforce_strict_model_selection()
     state.allow_provider_fallback_for_request = (
         _is_provider_fallback_enabled()
+        and not request_data.isolated_prompt
         and state.media_analysis_id is None
         and not (state.strict_model_selection and state.explicit_model_requested)
     )

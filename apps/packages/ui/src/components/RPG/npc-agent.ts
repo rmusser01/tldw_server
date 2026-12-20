@@ -57,6 +57,7 @@ export async function generateIntent(
     !settings.success ||
     settings.data.npc_id !== npcId ||
     !model ||
+    model.toLowerCase() === "auto" ||
     model.length > 200 ||
     provider.length > 120 ||
     !direction ||
@@ -73,6 +74,7 @@ export async function generateIntent(
       {
         model,
         api_provider: provider || undefined,
+        isolated_prompt: true,
         stream: false,
         save_to_db: false,
         max_tokens,
