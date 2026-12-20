@@ -99,6 +99,7 @@ async def run_lifespan_startup_sequence(
         shared_is_truthy=shared_is_truthy,
         startup_guard_exceptions=startup_guard_exceptions,
         import_exceptions=import_exceptions,
+        consolidation_lifespan=worker_runtime.consolidation_lifespan,
     )
     worker_runtime.apply_startup_worker_bootstrap_handles(
         startup_worker_bootstrap_handles,

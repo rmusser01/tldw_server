@@ -8,6 +8,8 @@ export interface NotesCollectionControlsProps {
   selectedMoodboardId: number | null
   selectedMoodboard: MoodboardSummary | null
   isMoodboardsFetching: boolean
+  moodboardListError: string | null
+  retryMoodboards: () => void
   /** The note open in the editor, or null when nothing saved is open. */
   openNoteId: string | number | null
   /** True when the open note already shows in this collection. */
@@ -36,6 +38,8 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
   selectedMoodboardId,
   selectedMoodboard,
   isMoodboardsFetching,
+  moodboardListError,
+  retryMoodboards,
   openNoteId,
   openNoteInCollection,
   availableKeywords = [],
@@ -48,8 +52,9 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
   removeNoteFromMoodboard,
   updateMoodboardRules
 }) => {
-  const { t } = useTranslation(['option'])
+  const { t } = useTranslation(['option', 'common'])
   const addReasonId = React.useId()
+  const showPicker = moodboards.length > 0 || (!isMoodboardsFetching && !moodboardListError)
   const [rulesOpen, setRulesOpen] = React.useState(false)
   const [savingRules, setSavingRules] = React.useState(false)
   const existingRule = (selectedMoodboard?.smart_rule ?? null) as {
@@ -118,33 +123,49 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
         </Typography.Text>
         {isMoodboardsFetching && <Spin size="small" />}
       </div>
-      <Select
-        className="w-full"
-        size="small"
-        aria-label={t('option:notesSearch.moodboardSelectAriaLabel', {
-          defaultValue: 'Collection'
-        })}
-        value={selectedMoodboardId == null ? undefined : selectedMoodboardId}
-        onChange={(value) => {
-          if (value == null) {
-            setSelectedMoodboardId(null)
+      {moodboardListError && (
+        <div className="rounded-md border border-error/30 bg-error/5 p-2 text-sm text-text" role="alert" data-testid="notes-collection-list-error">
+          <p>{moodboardListError}</p>
+          <Button
+            size="small"
+            className="mt-2"
+            loading={isMoodboardsFetching}
+            aria-label={t('option:notesSearch.retryCollections', { defaultValue: 'Retry loading collections' })}
+            onClick={retryMoodboards}
+          >
+            {t('common:retry', { defaultValue: 'Retry' })}
+          </Button>
+        </div>
+      )}
+      {showPicker && (
+        <Select
+          className="w-full"
+          size="small"
+          aria-label={t('option:notesSearch.moodboardSelectAriaLabel', {
+            defaultValue: 'Collection'
+          })}
+          value={selectedMoodboardId == null ? undefined : selectedMoodboardId}
+          onChange={(value) => {
+            if (value == null) {
+              setSelectedMoodboardId(null)
+              setPage(1)
+              return
+            }
+            const parsed = Number(value)
+            if (!Number.isFinite(parsed)) return
+            setSelectedMoodboardId(Math.floor(parsed))
             setPage(1)
-            return
-          }
-          const parsed = Number(value)
-          if (!Number.isFinite(parsed)) return
-          setSelectedMoodboardId(Math.floor(parsed))
-          setPage(1)
-        }}
-        placeholder={t('option:notesSearch.moodboardEmptyOption', {
-          defaultValue: 'No collections yet'
-        })}
-        options={moodboards.map((board) => ({
-          value: board.id,
-          label: board.name
-        }))}
-        data-testid="notes-moodboard-select"
-      />
+          }}
+          placeholder={t('option:notesSearch.moodboardEmptyOption', {
+            defaultValue: 'No collections yet'
+          })}
+          options={moodboards.map((board) => ({
+            value: board.id,
+            label: board.name
+          }))}
+          data-testid="notes-moodboard-select"
+        />
+      )}
       <div className="grid grid-cols-3 gap-2">
         <Button
           size="small"

@@ -35,6 +35,13 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-commit, pre-push]
+      - id: guard-python-suppressions-and-todos
+        name: Guard against unreasoned Python suppressions and unreferenced TODOs (TASK-16446)
+        entry: python3 Helper_Scripts/checks/guard_python_suppressions_and_todos.py --staged
+        language: system
+        files: ^(?:tldw_Server_API|Helper_Scripts)/.*\.py$
+        pass_filenames: false
+        stages: [pre-commit, pre-push]
       - id: python-syntax-check
         name: Python syntax check (py_compile)
         entry: python3 Helper_Scripts/checks/check_python_syntax.py

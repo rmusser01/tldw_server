@@ -1285,8 +1285,11 @@ async def lifespan(app: FastAPI):
         from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
             LifespanWorkerRuntimeState,
         )
+        from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
 
-        worker_runtime = LifespanWorkerRuntimeState()
+        consolidation_lifespan = ConsolidationLifespan()
+        on_startup_failure(consolidation_lifespan.close)
+        worker_runtime = LifespanWorkerRuntimeState(consolidation_lifespan=consolidation_lifespan)
         services = app_services()
         app.state.services = services
         # Fail fast if the assembled app contains duplicate method+path route registrations.
@@ -1324,36 +1327,50 @@ async def lifespan(app: FastAPI):
         from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot
         from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
-        await warm_openapi_schema(app)
+        if app.openapi_url:
+            await warm_openapi_schema(app)
         await refresh_provider_override_snapshot(services.db_pool)
+        app.state.personalization_consolidation_lifespan = consolidation_lifespan
+        consolidation_lifespan.activate()
 
     try:
         yield
     finally:
+        consolidation_lifespan.close()
         # Forced ASGI shutdown cancels this suspended lifespan. Owned workers
         # still need teardown before cancellation can leave the application.
         from tldw_Server_API.app.services.lifespan_shutdown_sequence import (
             run_lifespan_shutdown_sequence,
         )
-
-        await run_lifespan_shutdown_sequence(
-            app=app,
-            worker_runtime=worker_runtime,
-            readiness_state=READINESS_STATE,
-            db_pool=services.db_pool,
-            session_manager=services.session_manager,
-            heavy_startup_handles=heavy_startup_handles,
-            build_legacy_shutdown_context=_build_legacy_shutdown_context,
-            apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
-            quiesce_owned_job_pollers_for_shutdown=_quiesce_owned_job_pollers_for_shutdown,
-            run_coordinated_shutdown=_run_coordinated_shutdown,
-            startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
-            import_exceptions=_IMPORT_EXCEPTIONS,
-            in_pytest_runtime=_shared_is_explicit_pytest_runtime(),
-            test_db_instance_ref=test_db_instance_ref,
-            timed_shutdown_segment=_timed_shutdown_segment,
-            record_shutdown_timing_total=_record_shutdown_timing_total,
+        from tldw_Server_API.app.services.startup_auxiliary_services import (
+            drain_owned_personalization_consolidation,
         )
+
+        try:
+            await run_lifespan_shutdown_sequence(
+                app=app,
+                worker_runtime=worker_runtime,
+                readiness_state=READINESS_STATE,
+                db_pool=services.db_pool,
+                session_manager=services.session_manager,
+                heavy_startup_handles=heavy_startup_handles,
+                build_legacy_shutdown_context=_build_legacy_shutdown_context,
+                apply_shutdown_transition_gate=_apply_shutdown_transition_gate,
+                quiesce_owned_job_pollers_for_shutdown=_quiesce_owned_job_pollers_for_shutdown,
+                run_coordinated_shutdown=_run_coordinated_shutdown,
+                startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+                import_exceptions=_IMPORT_EXCEPTIONS,
+                in_pytest_runtime=_shared_is_explicit_pytest_runtime(),
+                test_db_instance_ref=test_db_instance_ref,
+                timed_shutdown_segment=_timed_shutdown_segment,
+                record_shutdown_timing_total=_record_shutdown_timing_total,
+            )
+        finally:
+            # Retain dev's final executor join guarantee for work dispatched via AnyIO.
+            try:
+                await drain_owned_personalization_consolidation(worker_runtime.worker_lifecycle_session)
+            finally:
+                await consolidation_lifespan.drain_manual()
 
 
 #
@@ -2034,7 +2051,7 @@ from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException
 
 
 def _run_startup_config_validation() -> None:
@@ -2275,7 +2292,7 @@ def _ensure_openapi_operation_tags_declared(openapi_schema: dict[str, Any]) -> N
 
 
 # Add global security schemes, servers, and branding to the generated OpenAPI schema
-def custom_openapi():
+def custom_openapi(app: FastAPI = app):
     # All schema normalization below is covered by FastAPI's OpenAPI schema cache.
     if app.openapi_schema:
         return app.openapi_schema

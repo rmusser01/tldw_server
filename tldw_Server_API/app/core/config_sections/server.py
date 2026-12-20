@@ -64,3 +64,17 @@ def load_server_config(
             False,
         ),
     )
+
+
+def stream_queue_maxsize() -> int:
+    value = resolve(("STREAM_QUEUE_MAXSIZE",), blank_env=True).value
+    return max(1, int(value)) if value is not None else 256
+
+
+def resource_governor_policy_store_env() -> str | None:
+    return resolve(("RG_POLICY_STORE",), blank_env=True).value
+
+
+def recovery_directory_env() -> str | None:
+    """Keep an explicitly empty directory distinct from an unconfigured fence."""
+    return resolve(("TLDW_RECOVERY_DIR",), blank_env=True).value

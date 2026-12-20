@@ -212,7 +212,7 @@ def reconcile_pdf_visual_documents(db: Any, media_id: int, candidates: dict[str,
             elif not row["deleted"]:
                 manual_count += 1
 
-        selected = {}
+        selected: dict[str, dict[str, Any]] = {}
         for metadata, fields in candidates.items():
             if len(selected) >= limit - manual_count:
                 break

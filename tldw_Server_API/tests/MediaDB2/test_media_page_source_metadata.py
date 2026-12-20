@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.media import listing
+from tldw_Server_API.app.api.v1.utils import media_collections
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db import api
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -167,7 +168,7 @@ def test_native_picker_pages_do_not_project_full_content(media_store, monkeypatc
         return cursor
 
     monkeypatch.setattr(db, "execute_query", record)
-    monkeypatch.setattr(listing, "_resolve_collection_media_ids", lambda *_args: [media_id])
+    monkeypatch.setattr(media_collections, "resolve_collection_media_ids", lambda *_args: [media_id])
     app = FastAPI()
     app.include_router(listing.router, prefix="/media")
     app.dependency_overrides[listing.get_media_db_for_user] = lambda: db

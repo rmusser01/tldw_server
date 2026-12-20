@@ -55,7 +55,20 @@ describe("hosted option route visibility", () => {
     expect(optionRouteVisibilitySource).not.toMatch(/ROUTE_METADATA/)
   })
 
-  it("does not expose internal, redirect, or deprecated routes in hosted mode", () => {
+  it("keeps hosted redirects limited to the existing Chat Workspace shortcut", () => {
+    const redirects = ROUTE_METADATA.filter(
+      (route) => route.surface === "redirect" && isHostedVisibleOptionPath(route.path)
+    )
+    expect(redirects).toMatchObject([{
+      path: "/chat-workspace",
+      canonicalPath: "/chat",
+      nav: "hidden",
+      commandPalette: "hide"
+    }])
+    expect(isHostedVisibleOptionPath("/chat")).toBe(true)
+  })
+
+  it("does not expose internal, legacy, or deprecated routes in hosted mode", () => {
     const invalidHostedRoutes = Array.from(HOSTED_VISIBLE_OPTION_PATHS).filter(
       (routePath) => {
         const metadata = getRouteMetadata(routePath)
@@ -65,7 +78,6 @@ describe("hosted option route visibility", () => {
           [
             "internal_qa_debug",
             "legacy_alias",
-            "redirect",
             "deprecated"
           ].includes(metadata.surface)
         )

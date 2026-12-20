@@ -72,6 +72,7 @@ GUARD_SCRIPTS = (
     "Helper_Scripts/checks/guard_no_nonempty_legacy_complete.py",
 )
 SYNTAX_GUARD = "Helper_Scripts/checks/check_python_syntax.py"
+SUPPRESSION_TODO_GUARD = "Helper_Scripts/checks/guard_python_suppressions_and_todos.py"
 CI_PYTEST_ENV_DEFAULTS = {
     "PYTHONPATH": ".",
     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
@@ -229,36 +230,18 @@ def _resolve_base(repo_root: Path, explicit: str | None) -> str | None:
 def _changed_python(repo_root: Path, base: str | None) -> list[str]:
     """Return changed Python files relative to ``repo_root``."""
     files: set[str] = set()
+    diff = ["git", "diff", "--name-only", "-z", "--diff-filter=ACMRTUXB"]
+    commands = [
+        diff,
+        [*diff, "--cached"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+    ]
     if base:
-        rc, out = _capture(
-            ["git", "diff", "--name-only", "--diff-filter=ACMRTUXB", f"{base}...HEAD"],
-            repo_root,
-        )
+        commands.append([*diff, f"{base}...HEAD"])
+    for command in commands:
+        rc, out = _capture(command, repo_root)
         if rc == 0:
-            files.update(
-                path
-                for path in (line.strip() for line in out.splitlines())
-                if path.endswith(".py")
-            )
-    # Always include working-tree + untracked changes so local edits count.
-    rc, out = _capture(
-        ["git", "diff", "--name-only", "--diff-filter=ACMRTUXB"], repo_root
-    )
-    if rc == 0:
-        files.update(
-            path
-            for path in (line.strip() for line in out.splitlines())
-            if path.endswith(".py")
-        )
-    rc, out = _capture(
-        ["git", "ls-files", "--others", "--exclude-standard"], repo_root
-    )
-    if rc == 0:
-        files.update(
-            path
-            for path in (line.strip() for line in out.splitlines())
-            if path.endswith(".py")
-        )
+            files.update(path for path in out.split("\0") if path.endswith(".py"))
     # Keep only files that still exist (skip deletions).
     return sorted(f for f in files if (repo_root / f).exists())
 
@@ -334,7 +317,29 @@ def phase_guards(ctx: Context, full: bool = False) -> PhaseResult:
     if (ctx.repo_root / SYNTAX_GUARD).exists():
         rc = _run(_py(SYNTAX_GUARD, *syntax_targets), ctx.repo_root)
         ok = ok and rc == 0
+    if (ctx.repo_root / SUPPRESSION_TODO_GUARD).exists():
+        guard_cmd = _py(SUPPRESSION_TODO_GUARD)
+        if ctx.base:
+            guard_cmd += ["--base", ctx.base]
+        rc = _run(guard_cmd, ctx.repo_root)
+        ok = ok and rc == 0
     return PhaseResult("repo guards", ok, time.time() - start)
+
+
+def phase_bandit(ctx: Context) -> PhaseResult:
+    """Run blocking Bandit security scan on changed non-test Python files (TASK-16446)."""
+    start = time.time()
+    targets = [
+        f
+        for f in ctx.changed_py
+        if not _is_test_file(f)
+        and (ctx.repo_root / f).is_file()
+        and (f.startswith("tldw_Server_API/app/") or f.startswith("Helper_Scripts/"))
+    ]
+    if not targets:
+        return PhaseResult("bandit (changed)", True, time.time() - start, skipped=True, note="no changed non-test .py files")
+    rc = _run(_py("-m", "bandit", "-q", *targets), ctx.repo_root)
+    return PhaseResult("bandit (changed)", rc == 0, time.time() - start)
 
 
 def _pytest_base_cmd(jobs: str) -> list[str]:
@@ -467,6 +472,8 @@ def main(argv: list[str]) -> int:
     elif args.mypy:
         results.append(phase_mypy(ctx))
     results.append(phase_guards(ctx, full=full))
+    if not lane:
+        results.append(phase_bandit(ctx))
     if not lane and not args.no_pytest and not args.no_static_lint:
         results.append(phase_static_lint_suite(ctx))
 
