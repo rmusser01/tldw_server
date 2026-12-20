@@ -115,7 +115,7 @@ These are pilot targets, not performance claims. Missing evidence links, cross-o
 
 - **RR-08 · Relevance and provider coverage.** Add explainable opt-in ranking with explicit relevance feedback, workspace similarity and novelty. Compare against chronological order on held-out judgments and preserve a chronological view. Add DOAJ only after demonstrating a journal coverage gap and testing provider limits. Expand other providers one at a time.
 - **RR-09 · Trends and citations.** Compare equal publication windows using counts, relative changes, corpus share, minimum sample size and coverage warnings. Link to contributing papers. Suppress unsupported trend claims during backfills or coverage changes. Offer bounded citation following with explicit consent.
-- **RR-10 · Living reviews.** Surface potential changes to a selected review with both passages, cited sources and proposed revisions. Depend on reviewed evidence capabilities from [TASK-16534](Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md). Require human approval. Exclude autonomous rewriting, publication, a separate graph store and claims of systematic-review completeness.
+- **RR-10 · Living reviews.** Surface potential changes to a selected review with both passages, cited sources and proposed revisions. Depend on reviewed evidence capabilities from TASK-16534 (evidence and briefs roadmap on the planning branch). Require human approval. Exclude autonomous rewriting, publication, a separate graph store and claims of systematic-review completeness.
 
 ## ADR check
 

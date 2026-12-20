@@ -10,7 +10,6 @@ from .identity import provider_source_rank
 from .models import ResearchSourceCatalogEntry
 from .router import DiscoveryProviderAdapter, DiscoveryProviderError
 
-
 SearchFunction = Callable[..., object]
 _ERROR_PAYLOAD_KEYS = frozenset({"detail", "error", "errors", "message"})
 _RECORD_SHAPED_KEYS = frozenset(
@@ -398,6 +397,10 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
         "provider": provider,
         "provider_ids": provider_ids,
     }
+    if provider == "openalex":
+        for key in ("abstract_status", "abstract_locator", "updated_at", "journal"):
+            if value := _text(record.get(key)):
+                normalized[key] = value
     rank = provider_source_rank(record)
     if rank is not None:
         normalized["source_rank"] = rank

@@ -1,6 +1,6 @@
 # Research Radar Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans or superpowers:subagent-driven-development task by task. Checkboxes track future work. No implementation has started.
+> **For agentic workers:** Use superpowers:executing-plans or superpowers:subagent-driven-development task by task. Checkboxes track future work. Phase 1 tracking is under TASK-16929.
 
 **Goal:** Deliver the daily search → evidence-linked card → authorized Workspace import journey in [Research Radar PRD](../../Product/Research_Radar_PRD.md), then evaluate personalization and trends.
 
@@ -68,6 +68,15 @@ Paths use **API** = `tldw_Server_API/app`, **T** = `tldw_Server_API/tests`, **UI
 **Status:** Not Started
 
 **Goal:** Prove that the supported providers can return traceable, bounded, resumable results before enabling a schedule.
+
+#### Phase 1 design review · TASK-16929
+
+On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separate V2 gateway explicitly skips OpenAlex and pins its import boundary. Keep the new internal page operation on the active router, enforce preflight, rate limits and timeouts there, and leave V2 and the interactive request contract intact. ADR required: no for this internal extension under [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md). Stage 2 still needs its persistence decision.
+
+- An [OpenAlex index](https://help.openalex.org/data/works/attributes/) supplies positions, not permission. Use a conservative primary-license allowlist, a bounded reconstruction and a visible metadata-only reason. Keep the provider version and locator with the observation.
+- Use [exact ORCID and ISSN filters](https://help.openalex.org/api/filtering/) and show matching provider identities for confirmation. Never accept an author name as an identifier. The later editor must surface zero or ambiguous matches. Category constraints apply only to arXiv.
+- Freeze inclusive UTC calendar days. [OpenAlex publication dates](https://help.openalex.org/api/paging/) and [arXiv submission dates](https://info.arxiv.org/help/api/user-manual.html) are different clocks. Use date order and signed, expiring local progress. Never accept a continuation URL. Neither provider guarantees an immutable snapshot. Use bounded slices and replay overlapping windows in Stage 2. Treat stalled, truncated or inconsistent pages as incomplete.
+- Preview must not persist a snapshot, enqueue analysis, resolve PDFs or send notifications. This stage implements the internal contract. Public monitor endpoints, durable keys, schedules, triage and UI remain later work.
 
 **1.1 · Recover OpenAlex evidence**
 
@@ -187,7 +196,7 @@ dispatch pending work from durable intents and reconcile unacknowledged work
 - [ ] **5.1 · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
 - [ ] **5.2 · RR-08.** Measure known journal misses. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
 - [ ] **5.3 · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
-- [ ] **5.4 · RR-10.** Recheck [the evidence and briefs roadmap](2026-12-17-research-workspace-evidence-and-interactive-briefs.md) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
+- [ ] **5.4 · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
 
 **Success criteria and tests:** Each follow-on has a comparison against the Stage 4 baseline, a named rollback switch and its own approved release decision. No follow-on blocks Stage 4.
 
