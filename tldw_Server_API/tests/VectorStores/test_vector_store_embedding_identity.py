@@ -214,4 +214,15 @@ def test_provider_qualified_tagged_model_resolved_once(api):
     client, _, _, calls, _ = api
     sid = client.post(ROOT, json={"dimensions": 2, "embedding_model": "ollama:embed:latest"}).json()["id"]
     assert client.post(f"{ROOT}/{sid}/query", json=QUERY).status_code == 200
+    assert client.post(
+        f"{ROOT}/create_from_media",
+        json={**MEDIA, "update_existing_store_id": sid, "embedding_model": "embed:latest"},
+    ).status_code == 200
+    assert calls == [("ollama", "embed:latest")] * 2
+
+
+def test_legacy_metadata_fallback_preserves_tagged_model_with_explicit_provider(api):
+    client, _, stats, calls, _ = api
+    stats["metadata"] = {"embedding_model": "embed:latest", "embedding_provider": "ollama"}
+    assert client.post(f"{ROOT}/legacy-tagged/query", json=QUERY).status_code == 200
     assert calls == [("ollama", "embed:latest")]

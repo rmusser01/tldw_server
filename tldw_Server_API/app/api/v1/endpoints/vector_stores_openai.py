@@ -199,12 +199,23 @@ def _concrete_space(model: str | None = None, provider: str | None = None) -> Em
     selected = model or cfg.get("default_model_id") or cfg.get("embedding_model") or "text-embedding-3-small"
     if not isinstance(selected, str) or not selected.strip() or "*" in selected:
         raise HTTPException(400, detail="A concrete embedding model is required")
-    prefix, _ = split_provider_model(selected.strip())
-    provider = provider or prefix or cfg.get("embedding_provider") or "openai"
-    if not isinstance(provider, str) or not provider.strip() or "*" in provider:
+    selected_clean = selected.strip()
+    if provider is not None:
+        if not isinstance(provider, str) or not provider.strip() or "*" in provider:
+            raise HTTPException(400, detail="A concrete embedding provider and model are required")
+        prov_clean = provider.strip().lower()
+        prefix_token = f"{prov_clean}:"
+        if selected_clean.lower().startswith(prefix_token):
+            selected_clean = selected_clean[len(prefix_token):].strip()
+            if not selected_clean or "*" in selected_clean:
+                raise HTTPException(400, detail="A concrete embedding model is required")
+        return EmbeddingSpace(prov_clean, selected_clean)
+    prefix, _ = split_provider_model(selected_clean)
+    resolved_provider = prefix or cfg.get("embedding_provider") or "openai"
+    if not isinstance(resolved_provider, str) or not resolved_provider.strip() or "*" in resolved_provider:
         raise HTTPException(400, detail="A concrete embedding provider and model are required")
-    resolved, provider = _resolve_model_and_provider(selected.strip(), provider)
-    return EmbeddingSpace(provider, resolved)
+    resolved, resolved_provider = _resolve_model_and_provider(selected_clean, resolved_provider)
+    return EmbeddingSpace(resolved_provider, resolved)
 
 
 def _check_space(space: EmbeddingSpace) -> None:
@@ -255,9 +266,11 @@ async def _text_space(
         if bound is None:
             raise HTTPException(503, detail="Vector store embedding identity unavailable")
     if requested:
-        prefix, _ = split_provider_model(requested)
-        if _concrete_space(requested, prefix or bound.provider) != bound:
-            raise HTTPException(409, detail="Requested embedding space differs from this store")
+        requested_clean = requested.strip()
+        if requested_clean != bound.model and requested_clean != f"{bound.provider}:{bound.model}":
+            prefix, _ = split_provider_model(requested_clean)
+            if _concrete_space(requested_clean, prefix or bound.provider) != bound:
+                raise HTTPException(409, detail="Requested embedding space differs from this store")
     _check_space(bound)
     return bound
 
