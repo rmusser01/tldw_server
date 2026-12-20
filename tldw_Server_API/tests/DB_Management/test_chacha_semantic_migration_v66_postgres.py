@@ -96,10 +96,15 @@ def _seed_complete_semantic_generation(db: CharactersRAGDB) -> tuple[str, str, s
     note_id = "11111111-1111-4111-8111-111111111111"
     dataset_id, generation_id, work_id = "dataset-a", "generation-a", "work-a"
     digest = "sha256:" + "a" * 64
-    db.note_store.add_note("Title", "Body", note_id=note_id)
     with db.backend.transaction() as conn:
         db.backend.execute("SELECT set_config('app.current_user_id', %s, true)", ("owner-a",), connection=conn)
         db.backend.execute("SELECT set_config('app.current_dataset_id', %s, true)", (dataset_id,), connection=conn)
+        # The modern note store consults a purge ledger that did not exist at v86.
+        db.backend.execute(
+            "INSERT INTO notes(id, title, content, client_id) VALUES (%s, %s, %s, %s)",
+            (note_id, "Title", "Body", "owner-a"),
+            connection=conn,
+        )
         db.backend.execute(
             """INSERT INTO note_semantic_index_configs(
                 owner_user_id,dataset_id,desired_state,active_generation_id,configuration_revision,
@@ -189,7 +194,7 @@ def test_postgres_initializer_honors_target_v86_without_dispatching_v87(
 
     monkeypatch.setattr(postgres_steps, "_migrate_from_v86_to_v87_postgres", _unexpected_v87)
 
-    db._initialize_schema_postgres()
+    schema_bootstrap._initialize_schema_postgres(db.ctx)
     assert db.is_current_calls
 
 
@@ -265,11 +270,19 @@ def test_postgres_v86_to_v87_upgrade_preserves_all_semantic_rows(
 
         db_after = CharactersRAGDB(":memory:", client_id="owner-a", backend=backend)
         with backend.transaction() as conn:
+            backend.execute("SELECT set_config('app.current_user_id', %s, true)", ("owner-a",), connection=conn)
             backend.execute(
                 "SELECT set_config('app.current_dataset_id', %s, true)",
                 (dataset_id,),
                 connection=conn,
             )
+            note = backend.execute(
+                "SELECT title, content FROM notes WHERE id=%s AND client_id=%s",
+                (note_id, "owner-a"),
+                connection=conn,
+            ).rows
+            if [dict(row) for row in note] != [{"title": "Title", "content": "Body"}]:
+                pytest.fail("The v86 semantic source note must survive the upgrade unchanged")
             preserved = {
                 table: int(
                     backend.execute(

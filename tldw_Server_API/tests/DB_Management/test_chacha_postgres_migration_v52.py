@@ -101,6 +101,7 @@ def test_postgres_initializer_routes_historical_v52_through_v53_script(
     db._local = SimpleNamespace()
     # Isolate routing from session-lock ownership, exercised with real PostgreSQL
     # in test_chacha_postgres_schema_lock.
+    monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 53)
     migration_transaction = _FakeTransaction(object())
     coordinator_calls: list[tuple[object, str]] = []
 

@@ -2911,6 +2911,27 @@ def _missing_current_schema_core_tables_sqlite(ctx, conn: sqlite3.Connection) ->
     return required - existing
 
 
+def _only_current_bootstrap_marker(ctx: Any, conn: sqlite3.Connection) -> bool:
+    """Recognize an interrupted bootstrap, never a damaged installed history."""
+    objects = conn.execute(
+        "SELECT type, name, sql FROM main.sqlite_schema LIMIT 3"
+    ).fetchall()
+    if len(objects) != 2:
+        return False
+    definitions = {(kind, name): sql for kind, name, sql in objects}
+    if ("index", "sqlite_autoindex_db_schema_version_1") not in definitions:
+        return False
+    table = definitions.get(("table", "db_schema_version"))
+    if not table or not re.fullmatch(
+        r"CREATE TABLE db_schema_version ?[(] ?schema_name TEXT PRIMARY KEY NOT NULL, "
+        r"version INTEGER NOT NULL ?[)]",
+        " ".join(table.split()),
+    ):
+        return False
+    markers = conn.execute("SELECT schema_name, version FROM main.db_schema_version LIMIT 2")
+    return [tuple(row) for row in markers] == [(ctx.schema_name, ctx.code_schema_version)]
+
+
 def _reset_empty_partial_current_schema_marker_sqlite(
     ctx,
     conn: sqlite3.Connection,

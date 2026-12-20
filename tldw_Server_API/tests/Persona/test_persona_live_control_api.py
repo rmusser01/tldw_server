@@ -16,6 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from tldw_Server_API.app.core.Persona import live_control as live_control_module
 from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import PersonaExemplarPromptAssembly
@@ -28,6 +29,7 @@ from tldw_Server_API.app.core.Persona.session_manager import SessionManager
 pytestmark = pytest.mark.unit
 
 fastapi_app = FastAPI()
+fastapi_app.add_middleware(ChaChaOperationMiddleware)
 fastapi_app.include_router(persona_ep.router, prefix="/api/v1/persona")
 
 

@@ -2,6 +2,8 @@
 #
 #
 # Imports
+from contextlib import closing
+
 import pytest
 import sqlite3
 import json
@@ -122,8 +124,9 @@ class TestDBInitialization:
         ).fetchone() is not None
         db.close_connection()
 
-    def test_current_version_marker_without_core_tables_rebuilds_empty_schema(self, db_path, client_id):
-        with sqlite3.connect(str(db_path)) as conn:
+    @staticmethod
+    def _seed_current_marker(db_path, extra=None):
+        with closing(sqlite3.connect(db_path)) as conn, conn:
             conn.execute(
                 "CREATE TABLE db_schema_version (schema_name TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL)"
             )
@@ -131,12 +134,15 @@ class TestDBInitialization:
                 "INSERT INTO db_schema_version (schema_name, version) VALUES (?, ?)",
                 (CharactersRAGDB._SCHEMA_NAME, CharactersRAGDB._CURRENT_SCHEMA_VERSION),
             )
-            conn.commit()
+            if extra is not None:
+                conn.execute(extra)
 
+    def test_current_version_marker_without_core_tables_rebuilds_empty_schema(self, db_path, client_id):
+        self._seed_current_marker(db_path)
         db = CharactersRAGDB(db_path, client_id)
         try:
             conn = db.get_connection()
-            for table_name in ("character_cards", "conversations", "messages", "notes"):
+            for table_name in ("character_cards", "conversations", "messages", "notes", "sync_outbox"):
                 assert conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                     (table_name,),
@@ -148,6 +154,31 @@ class TestDBInitialization:
             assert version == CharactersRAGDB._CURRENT_SCHEMA_VERSION
         finally:
             db.close_connection()
+
+    @pytest.mark.parametrize("extra", [
+        "CREATE TABLE retained_notes (id INTEGER PRIMARY KEY)",
+        "CREATE VIEW retained_view AS SELECT version FROM db_schema_version",
+        "CREATE TRIGGER retained_trigger AFTER DELETE ON db_schema_version BEGIN SELECT 1; END",
+        "INSERT INTO db_schema_version VALUES ('other_owner', 1)",
+        "ALTER TABLE db_schema_version ADD COLUMN retained_payload BLOB",
+    ])
+    def test_current_marker_with_other_state_is_never_reset(self, db_path, client_id, extra):
+        self._seed_current_marker(db_path, extra)
+        before = db_path.read_bytes()
+        with pytest.raises(CharactersRAGDBError, match="Missing SQLite Sync outbox"):
+            CharactersRAGDB(db_path, client_id)
+        if db_path.read_bytes() != before or db_path.with_name(db_path.name + "-wal").exists():
+            pytest.fail("A damaged installed history must remain byte-identical without a new WAL")
+
+    @pytest.mark.parametrize("target", [93, 101])
+    def test_legacy_target_rejects_incomplete_marker_before_wal(self, db_path, client_id, monkeypatch, target):
+        monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", target)
+        self._seed_current_marker(db_path)
+        before = db_path.read_bytes()
+        with pytest.raises(CharactersRAGDBError):
+            CharactersRAGDB(db_path, client_id)
+        if db_path.read_bytes() != before or db_path.with_name(db_path.name + "-wal").exists():
+            pytest.fail("Pinned histories must reject missing catalog state before enabling WAL")
 
     def test_in_memory_db(self, client_id):
 
@@ -194,10 +225,16 @@ class TestDBInitialization:
         conn.commit()
         db.close_connection()
 
-        # Match the wrapped message from CharactersRAGDBError
-        expected_message_part = "Database initialization failed: Schema initialization/migration for 'rag_char_chat_schema' failed: Database schema 'rag_char_chat_schema' version .* is newer than supported by code"
-        with pytest.raises(CharactersRAGDBError, match=expected_message_part):
+        current = CharactersRAGDB._CURRENT_SCHEMA_VERSION
+        before = db_path.read_bytes()
+        with pytest.raises(CharactersRAGDBError) as error:
             CharactersRAGDB(db_path, client_id)
+        expected = (
+            f"Database initialization failed: ChaCha database version {current + 1} "
+            f"is newer than supported ({current})."
+        )
+        if str(error.value) != expected or db_path.read_bytes() != before:
+            pytest.fail(f"Expected read-only rejection of newer schema, got {error.value}")
 
 
 class TestCharacterCards:

@@ -310,13 +310,20 @@ def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
 
 def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
     """Inspect an existing file before its normal connection may switch it to WAL."""
-    from tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema import _get_db_version
+    from tldw_Server_API.app.core.DB_Management.chacha.sqlite_schema import (
+        _get_db_version,
+        _only_current_bootstrap_marker,
+    )
 
     def inspect(uri: str) -> None:
         with closing(sqlite3.connect(uri, uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("BEGIN")
             version = _get_db_version(ctx, conn)
+            if version == target_version and version >= 102 and _only_current_bootstrap_marker(ctx, conn):
+                # Treat only the empty bootstrap as fresh. Maintenance rechecks
+                # the entire catalog under the writer lock before resetting it.
+                version = 0
             if version > target_version:
                 raise SchemaError(f"ChaCha database version {version} is newer than supported ({target_version}).")
             if version >= 87:

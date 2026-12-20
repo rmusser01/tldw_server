@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
 from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
@@ -85,6 +86,7 @@ def create_fixture(root: Path) -> FastAPI:
 
     user = User(id=1, username="tester", email="t@example.com", is_active=True, roles=["user"])
     app = FastAPI(openapi_url=None, lifespan=lifespan)
+    app.add_middleware(ChaChaOperationMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=r"(http://(localhost|127\.0\.0\.1):\d+|chrome-extension://[a-z]+)",

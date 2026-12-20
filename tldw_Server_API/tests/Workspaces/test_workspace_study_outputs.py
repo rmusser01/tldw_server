@@ -18,6 +18,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 ROOT = "/api/v1/workspaces/ws-1/study-outputs"
@@ -143,6 +144,7 @@ async def _allow_rate_limit() -> None:
 @pytest.fixture
 def client(db: CharactersRAGDB) -> Iterator[TestClient]:
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspace_study_outputs.router, prefix="/api/v1/workspaces")
     app.include_router(flashcards.router, prefix="/api/v1")
     app.include_router(quizzes.router, prefix="/api/v1")

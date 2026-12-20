@@ -61,6 +61,7 @@ def test_postgres_initializer_routes_schema_v60_through_v61(
     db._backend_refresh_suspended = False
     db._local = SimpleNamespace()
     # Keep version routing separate from the real PostgreSQL session-lock tests.
+    monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 61)
     migration_transaction = _FakeTransaction(object())
     coordinator_calls: list[tuple[object, str]] = []
     schema_version_reads: list[tuple[object, bool]] = []
@@ -999,6 +1000,7 @@ def test_postgres_v60_to_v61_constraints_forced_rls_and_head_rerun(
                     "native_creation_operation_id": None,
                     "native_bundle_json": None,
                     "create_request_fingerprint": None,
+                    "scope_epoch": 0,
                     "pinned_at": None,
                 },
             ]

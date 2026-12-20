@@ -128,6 +128,12 @@ def sqlite_schema_maintenance(ctx: Any, path: Path | None) -> Iterator[bool]:
         if _sqlite_repairs_current(ctx, path):
             yield False
             return
+        if path.is_file() and sqlite_schema._only_current_bootstrap_marker(ctx, ctx.get_connection()):
+            with ctx.transaction() as conn:
+                if not sqlite_schema._only_current_bootstrap_marker(ctx, conn):
+                    raise SchemaError("SQLite bootstrap marker changed during recovery.")
+                missing = sqlite_schema._missing_current_schema_core_tables_sqlite(ctx, conn)
+                sqlite_schema._reset_empty_partial_current_schema_marker_sqlite(ctx, conn, missing)
         _sqlite_maintenance.paths = (*held, path)
         try:
             yield True

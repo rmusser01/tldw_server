@@ -36,13 +36,43 @@ def _alive(pid):
             kernel.CloseHandle(handle)
     if sys.platform.startswith("linux"):
         stat = Path(f"/proc/{pid}/stat")
-        if stat.exists() and stat.read_text().split(")", 1)[1].split()[0] == "Z":
+        try:
+            state = stat.read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            # The task may have exited. Confirm with signal zero below.
+            state = None
+        if state == "Z":
             return False
     try:
         os.kill(pid, 0)
         return True
     except ProcessLookupError:
         return False
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("failure", [FileNotFoundError, ProcessLookupError])
+def test_linux_liveness_rechecks_pid_when_proc_stat_disappears(monkeypatch, running, failure):
+    """A process can exit between observing its proc entry and reading it."""
+    from types import SimpleNamespace
+
+    def vanished():
+        raise failure
+
+    probes = []
+
+    def probe(pid, signal):
+        probes.append((pid, signal))
+        if not running:
+            raise ProcessLookupError
+
+    harness = sys.modules[__name__]
+    monkeypatch.setattr(harness, "os", SimpleNamespace(name="posix", kill=probe))
+    monkeypatch.setattr(harness, "sys", SimpleNamespace(platform="linux"))
+    stat = SimpleNamespace(exists=lambda: True, read_text=vanished)
+    monkeypatch.setattr(harness, "Path", lambda path: stat)
+    if _alive(123) is not running or probes != [(123, 0)]:
+        pytest.fail("An unreadable vanished proc entry must be confirmed by one signal-zero probe")
 
 
 def _assert_dead(pid_file):

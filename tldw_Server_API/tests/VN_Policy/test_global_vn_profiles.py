@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import (
     LOCAL_DEFAULT_POLICY_DEFINITION,
@@ -53,6 +54,7 @@ async def pool(pool_settings):
 async def api_client(tmp_path, pool):
     per_user = CharactersRAGDB(str(tmp_path / "chacha.db"), client_id="vn-profile-test")
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(vn_policy.router)
     app.include_router(vn_scripts.router)
     user = User(id=42, username="profile-reader", role="user")

@@ -105,7 +105,8 @@ def test_migration_v31_to_v32_backfills_assistant_identity_for_legacy_rows(
     db_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with monkeypatch.context() as patch:
-        patch.setattr(CharactersRAGDB, "_initialize_schema_sqlite", _initialize_genuine_v31)
+        patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 31)
+        patch.setattr(CharactersRAGDB, "_initialize_schema", _initialize_genuine_v31)
         seed = CharactersRAGDB(db_path, "assistant-identity-test-client")
     conv_id = "conv-migration-1"
     try:
