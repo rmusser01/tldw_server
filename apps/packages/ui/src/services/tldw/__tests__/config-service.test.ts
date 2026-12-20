@@ -21,6 +21,8 @@ vi.mock("@/utils/safe-storage", () => ({
   }
 }))
 
+import * as browserNetworking from "../browser-networking"
+import { clearRuntimeAuthOverride, setRuntimeSingleUserApiKeyOverride } from "../runtime-auth-override"
 import { TldwApiClient, tldwClient } from "../TldwApiClient"
 import { TldwConfigService, tldwConfigService, type TldwConfig } from "../config-service"
 
@@ -35,6 +37,27 @@ beforeEach(() => {
 })
 
 describe("TldwConfigService", () => {
+  it.each([
+    [null, "http://127.0.0.1:8000"],
+    ["https://quickstart.example.test", "https://quickstart.example.test"]
+  ] as const)("keeps runtime-only discovery credential-free with quickstart %s", async (quickstart, serverUrl) => {
+    const service = new TldwConfigService()
+    const target = vi.spyOn(browserNetworking, "getQuickstartWebUiServerUrl").mockReturnValue(quickstart)
+    setRuntimeSingleUserApiKeyOverride("runtime-only-test-credential")
+    try {
+      const expected = { serverUrl, authMode: "single-user" }
+      await expect(service.ensureConfigForRequest(false, null)).resolves.toStrictEqual(expected)
+      await expect(service.ensureConfigForRequest(true, null)).resolves.toStrictEqual({
+        ...expected,
+        apiKey: "runtime-only-test-credential"
+      })
+      expect(service.current).toBeNull()
+    } finally {
+      clearRuntimeAuthOverride()
+      target.mockRestore()
+    }
+  })
+
   it("gives each ad-hoc client its own config state and the exported client the shared one", () => {
     expect(new TldwApiClient().configService).not.toBe(new TldwApiClient().configService)
     expect(tldwClient.configService).toBe(tldwConfigService)

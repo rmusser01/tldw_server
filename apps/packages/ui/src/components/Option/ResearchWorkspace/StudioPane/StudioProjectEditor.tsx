@@ -191,7 +191,7 @@ export default function StudioProjectEditor({
       footer={footer}
     >
       {!project && !error && <p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}
-      {preview ? (
+      {preview && version !== null ? (
         <div className="max-h-[66dvh] min-w-0 space-y-3 overflow-y-auto break-words p-1">
           <SavedVersionPicker versions={versions} value={version} disabled={disabled} onSelect={selectVersion} />
           <p className="text-sm text-text-muted">

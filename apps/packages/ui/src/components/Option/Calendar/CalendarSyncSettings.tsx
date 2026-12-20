@@ -106,7 +106,7 @@ const CalendarSyncWorkspace: React.FC<CalendarSyncSettingsProps> = ({
   const [discoveredByAccount, setDiscoveredByAccount] = useState<
     Record<number, DiscoveredCalendar[]>
   >({})
-  const [bindingDrafts, setBindingDrafts] = useState<Record<string, BindingDraft>>({})
+  const [bindingDrafts, setBindingDrafts] = useState<Partial<Record<string, BindingDraft>>>({})
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.accounts,

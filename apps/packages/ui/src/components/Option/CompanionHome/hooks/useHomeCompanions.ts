@@ -86,7 +86,8 @@ export function useHomeCompanions({
       if (cancelled) return
 
       if (catalogRes.status === "fulfilled" && Array.isArray(catalogRes.value)) {
-        const mapped: CatalogPersonaSummary[] = catalogRes.value
+        const entries: unknown[] = catalogRes.value
+        const mapped: CatalogPersonaSummary[] = entries
           .filter(
             (entry: unknown): entry is Record<string, unknown> =>
               Boolean(entry) && typeof entry === "object"

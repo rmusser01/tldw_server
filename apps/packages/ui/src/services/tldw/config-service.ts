@@ -144,7 +144,7 @@ export class TldwConfigService {
     const hostedMode = isHostedTldwDeployment()
     const nextBaseUrl = hostedMode
       ? String(config?.serverUrl || "").replace(/\/$/, "")
-      : (isActiveCookieSessionConfig(config, quickstartWebUiServerUrl)
+      : (quickstartWebUiServerUrl && isActiveCookieSessionConfig(config, quickstartWebUiServerUrl)
           ? quickstartWebUiServerUrl
           : config?.serverUrl || DEFAULT_SERVER_URL
         ).replace(/\/$/, "")
@@ -222,13 +222,25 @@ export class TldwConfigService {
     requireAuth: boolean,
     resolvedConfig?: TldwConfig | null
   ): Promise<TldwConfig> {
-    const cfg = (resolvedConfig === undefined ? await this.entry.getConfig() : resolvedConfig) || null
-    const hostedMode = isHostedTldwDeployment()
-    const runtimeApiKey = !hostedMode
-      ? getRuntimeSingleUserApiKeyOverride()
-      : null
-    const cookieSession = isActiveCookieSessionConfig(cfg)
-    if ((!cfg || !cfg.serverUrl) && !hostedMode && !runtimeApiKey) {
+    const resolved = resolvedConfig === undefined ? await this.entry.getConfig() : resolvedConfig
+    if (isHostedTldwDeployment()) {
+      return {
+        serverUrl: String(resolved?.serverUrl || ""),
+        apiKey: resolved?.apiKey,
+        accessToken: resolved?.accessToken,
+        refreshToken: resolved?.refreshToken,
+        orgId: resolved?.orgId,
+        authMode: resolved?.authMode || "multi-user",
+        authSource: resolved?.authSource
+      }
+    }
+
+    const runtimeApiKey = getRuntimeSingleUserApiKeyOverride()
+    // Runtime-only discovery needs the same target as authenticated calls, without the key.
+    const cfg: TldwConfig | null = resolved ?? (runtimeApiKey
+      ? { serverUrl: getQuickstartWebUiServerUrl() || DEFAULT_SERVER_URL, authMode: "single-user" }
+      : null)
+    if (!cfg || (!cfg.serverUrl && !runtimeApiKey)) {
       const location = getCurrentBrowserSurface() === "extension"
         ? "Settings → tldw server in the extension"
         : "Settings → tldw server"
@@ -238,31 +250,15 @@ export class TldwConfigService {
       throw new Error(msg)
     }
 
-    if (hostedMode) {
-      return {
-        serverUrl: String(cfg?.serverUrl || ""),
-        apiKey: cfg?.apiKey,
-        accessToken: cfg?.accessToken,
-        refreshToken: cfg?.refreshToken,
-        orgId: cfg?.orgId,
-        authMode: cfg?.authMode || "multi-user",
-        authSource: cfg?.authSource
-      }
-    }
-
-    if (!requireAuth) {
-      return cfg
-    }
-
-    if (cookieSession) {
+    if (!requireAuth || isActiveCookieSessionConfig(cfg)) {
       return cfg
     }
 
     if (runtimeApiKey) {
       return {
-        ...(cfg || {}),
+        ...cfg,
         serverUrl: String(
-          cfg?.serverUrl || getQuickstartWebUiServerUrl() || DEFAULT_SERVER_URL
+          cfg.serverUrl || getQuickstartWebUiServerUrl() || DEFAULT_SERVER_URL
         ),
         authMode: "single-user",
         apiKey: runtimeApiKey
@@ -734,7 +730,7 @@ export class TldwConfigService {
     )
     this.config = null
     await this.entry.initialize().catch(() => null)
-    const current = this.config
+    const current = this.current
     return Boolean(
       stored &&
       current &&

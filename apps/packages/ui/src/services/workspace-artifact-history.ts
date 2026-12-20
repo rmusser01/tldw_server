@@ -131,7 +131,7 @@ function matchesDraft(item: StudioSnapshot, artifact: GeneratedArtifact) {
     item.content_type === artifact.contentType &&
     (item.summary || undefined) === artifact.summary &&
     (item.preview_text || undefined) === artifact.previewText &&
-    ["questions", "flashcards", "sourceMediaIds", "mermaid", "table"].every((key) =>
+    (["questions", "flashcards", "sourceMediaIds", "mermaid", "table"] as const).every((key) =>
       sameWorkspaceArtifactPayload(item.data[key], artifact.data?.[key]),
     )
   );
@@ -144,7 +144,7 @@ export async function loadWorkspaceArtifactHistory(
   signal?: AbortSignal,
 ): Promise<StudioHistory> {
   const { workspaceArtifactId: id, workspaceArtifactVersion: version, type } = artifact;
-  if (!workspaceId || workspaceId !== workspaceId.trim() || !canViewStudioHistory(artifact))
+  if (!workspaceId || workspaceId !== workspaceId.trim() || !id || !version || !canViewStudioHistory(artifact))
     throw new Error("Open a saved Studio draft to view its history.");
   const path =
     `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/artifacts/${encodeURIComponent(id)}/studio-history` as const;

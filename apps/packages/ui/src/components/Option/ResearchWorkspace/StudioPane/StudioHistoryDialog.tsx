@@ -216,7 +216,7 @@ function SnapshotPreview({ item }: { item: StudioSnapshot }) {
       {data.questions?.map(({ question, answer, explanation, options }, index) => (
         <div className="space-y-1 border-t border-border pt-2" key={index}>
           <p className="font-semibold">{question}</p>
-          {options?.length > 0 && (
+          {options && options.length > 0 && (
             <ul className="list-disc ps-5">
               {options.map((choice, i) => (
                 <li key={i}>{choice}</li>

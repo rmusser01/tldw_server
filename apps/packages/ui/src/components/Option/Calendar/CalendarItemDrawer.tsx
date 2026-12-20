@@ -382,7 +382,7 @@ export const CalendarItemDrawer: React.FC<CalendarItemDrawerProps> = ({
           </div>
           {projectionUrl ? (
             <Button href={projectionUrl}>
-              {item.link.label || "Open source"}
+              {item.link?.label || "Open source"}
             </Button>
           ) : null}
         </div>
@@ -564,7 +564,7 @@ export const CalendarItemDrawer: React.FC<CalendarItemDrawerProps> = ({
                   </div>
                 )
               })}
-              {!links.length && item.link?.url && safeExternalUrl(item.link.url) ? (
+              {!links.length && item?.link?.url && safeExternalUrl(item.link.url) ? (
                 <Button href={safeExternalUrl(item.link.url) ?? undefined}>{item.link.label || "Open link"}</Button>
               ) : null}
               <div className="flex flex-col gap-2">

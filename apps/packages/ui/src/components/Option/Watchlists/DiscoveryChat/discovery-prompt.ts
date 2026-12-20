@@ -80,7 +80,7 @@ export const resolveDiscoveryToolset = (
       (
         identity
       ): identity is Omit<ResolvedMcpTool, "disabled" | "colliding"> =>
-        Boolean(identity) &&
+        identity != null &&
         identity.canExecute &&
         !EXCLUDED_DISCOVERY_TOOLS.has(identity.rawName) &&
         !EXCLUDED_NORMALIZED_TOOLS.has(identity.chatName)
