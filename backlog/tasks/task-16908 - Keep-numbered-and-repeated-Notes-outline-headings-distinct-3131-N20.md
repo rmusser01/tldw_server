@@ -1,5 +1,5 @@
 ---
-id: TASK-16906
+id: TASK-16908
 title: Keep numbered and repeated Notes outline headings distinct (#3131 N20)
 status: Done
 labels:
@@ -24,6 +24,8 @@ A generated duplicate suffix can collide with a literal numbered heading, making
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Share document-local heading ID allocation between the existing outline and rich-text converter without changing the saved note or public APIs.
 Before the fix the third heading selected the second, both identified by section-2. From apps/packages/ui, node_modules/.bin/vitest run --testTimeout=60000 --maxWorkers=1 NotesManagerPage.stage40.advanced-editing-navigation notes-manager-utils.wysiwyg-dom passed all 74 tests. Playwright Chromium on /notes with fixture data verified all five rich heading targets and matching IDs plus unchanged Markdown on return. Shared UI lint, strict tsc and ratchet, full frontend typecheck, extension compile, backlog ID verification and four backlog format tests passed. No Python edits for Bandit. No API or documentation changes.
+PR #5913 shares its original task ID with the earlier Notes row link PR #5911. Renumbered this task only to preserve both records.
+PR #5913 review. A heading such as ## *** has no outline label, but the rich editor includes it. Reproduced an ID mismatch and then an actual click on the preceding heading. Reserve every rendered heading ID and keep its document index when hiding the empty label. No saved data or API changes. All 86 navigation and editing checks passed. Together with #5912, 77 checks passed. An isolated Chromium page using the actual Markdown helpers and jump callback verified 11 selections. ESLint passed and TypeScript reported no diagnostics in the seven relevant files.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

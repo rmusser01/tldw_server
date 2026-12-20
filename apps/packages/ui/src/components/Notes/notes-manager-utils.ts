@@ -1346,6 +1346,7 @@ export type NoteTemplateDefinition = {
   content: string
 }
 export type NotesTocEntry = {
+  headingIndex: number
   id: string
   level: number
   text: string
@@ -1580,20 +1581,25 @@ export const extractMarkdownHeadings = (markdown: string): NotesTocEntry[] => {
   const entries: NotesTocEntry[] = []
   const lines = String(markdown || '').split('\n')
   const headingId = createHeadingIdAllocator()
+  let headingIndex = 0
   let offset = 0
   for (const line of lines) {
-    const match = line.match(/^(#{1,6})\s+(.+?)\s*$/)
+    const match = line.trimEnd().match(/^(#{1,6})\s+(.+?)\s*$/)
     if (match) {
       const level = Math.min(6, Math.max(1, match[1].length))
       const text = stripInlineMarkdownForToc(match[2])
+      // The rich editor reserves an ID even when the outline omits the empty label.
+      const id = headingId(match[2])
       if (text.length > 0) {
         entries.push({
-          id: headingId(match[2]),
+          id,
+          headingIndex,
           level,
           text,
           offset
         })
       }
+      headingIndex += 1
     }
     offset += line.length + 1
   }

@@ -137,7 +137,6 @@ import {
   continueEditableChecklist,
   syncEditableCheckboxes,
   revealTextareaOffset,
-  extractMarkdownHeadings,
   LARGE_NOTES_PAGINATION_THRESHOLD,
   TRASH_LOOKUP_PAGE_SIZE,
   TRASH_LOOKUP_MAX_PAGES,
@@ -2831,8 +2830,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         if (ed.editorInputMode === 'wysiwyg') {
           const richEditor = ed.richEditorRef.current
           if (!richEditor) return
-          const headingIndex = extractMarkdownHeadings(ed.content).findIndex((heading) => heading.id === entry.id)
-          const headingMatch = richEditor.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')[headingIndex]
+          const headingMatch = richEditor.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')[entry.headingIndex]
           if (headingMatch) {
             richEditor.focus({ preventScroll: true })
             richEditor.scrollTop += headingMatch.getBoundingClientRect().top - richEditor.getBoundingClientRect().top - richEditor.clientHeight / 2

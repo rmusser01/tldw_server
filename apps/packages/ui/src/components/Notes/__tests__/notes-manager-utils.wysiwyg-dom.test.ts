@@ -6,6 +6,7 @@ import {
   makeEditableChecklist,
   removeEditableTaskControls,
   continueEditableChecklist,
+  extractMarkdownHeadings,
   markdownToWysiwygHtml,
   NOTE_TEMPLATES,
   replaceEditableHtml,
@@ -23,6 +24,16 @@ const mountEditor = (html: string): HTMLDivElement => {
   document.body.appendChild(editor)
   return editor
 }
+
+it("keeps outline targets aligned when an earlier heading has no plain label", () => {
+  const source = "## ***\n##    \n## Section\n## Section 2\n## Section"
+  const outline = extractMarkdownHeadings(source)
+  const editor = mountEditor(markdownToWysiwygHtml(source))
+  const headings = Array.from(editor.querySelectorAll("h2"))
+  expect(outline.map(entry => entry.text)).toEqual(["Section", "Section 2", "Section"])
+  expect(headings).toHaveLength(4)
+  expect(outline.map(entry => entry.id)).toEqual(headings.slice(1).map(node => node.dataset.mdSlug))
+})
 
 const placeCaret = (node: Node, offset: number) => {
   const range = document.createRange()
