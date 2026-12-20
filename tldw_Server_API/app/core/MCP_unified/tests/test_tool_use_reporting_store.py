@@ -14,6 +14,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mcp_unified.tool_use_reporting.models import (
+    FilePolicyDecisionMetadata,
     ToolUseEvent,
     ToolUseEventQuery,
     ToolUseReportQuery,
@@ -408,8 +409,9 @@ async def test_tied_pages_and_exact_exports_after_appends(
         runtime_surface="protocol",
         requested_tool_name="read",
         status="success",
-        correlation_id="café\n雪",
+        file_policy_decisions=(FilePolicyDecisionMetadata(normalized_path="café\n雪"),),
     )
+    assert template.file_policy_decisions[0].normalized_path == "café\n雪"
     events = {key: template.model_copy(update={"event_id": key}) for key in "abcdef"}
     try:
         for key in "ecaf":
@@ -424,11 +426,18 @@ async def test_tied_pages_and_exact_exports_after_appends(
         assert rows == expected
         object.__setattr__(rows[0], "correlation_id", "edited")
         assert await store.query_events(query) == expected
-        assert await store.export_events(query, format="json") == json.dumps(
+        json_export = await store.export_events(query, format="json")
+        jsonl_export = await store.export_events(query, format="jsonl")
+        assert json_export == json.dumps(
             [row.model_dump(mode="json") for row in expected],
             separators=(",", ":"),
         )
-        assert await store.export_events(query, format="jsonl") == "\n".join(row.model_dump_json() for row in expected)
+        assert jsonl_export == "\n".join(row.model_dump_json() for row in expected)
+        assert not jsonl_export.endswith("\n")
+        jsonl_lines = jsonl_export.split("\n")
+        assert len(jsonl_lines) == len(expected)
+        assert [json.loads(line) for line in jsonl_lines] == json.loads(json_export)
+        assert json.loads(json_export)[0]["file_policy_decisions"][0]["normalized_path"] == "café\n雪"
         empty = ToolUseEventQuery(cursor=encode_event_cursor(events["a"]))
         assert await store.export_events(empty, format="jsonl") == ""
         assert await store.export_events(empty, format="json") == "[]"
