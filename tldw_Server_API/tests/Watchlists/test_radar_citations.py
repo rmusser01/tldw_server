@@ -322,3 +322,15 @@ def test_delayed_confirmation_cannot_recreate_purged_watch(client, follow):
     assert client.post(follow.path, json=approval).status_code == 422
     assert len(follow.store.list_monitors()) == 1
     assert confirm(client, follow)["id"] != watch["id"]
+
+
+async def test_conflicting_citer_is_reviewable_without_another_alert(client, follow):
+    """A changed OpenAlex ID for an existing DOI is ambiguous, not another discovery."""
+    row = confirm(client, follow)
+    follow.data = [work(4)]
+    await radar.check_now(follow.db, row["job_id"], "baseline")
+    follow.now += timedelta(days=1)
+    follow.data = [work(5, "10.1234/work4")]
+    result = await radar.check_now(follow.db, row["job_id"], "conflict")
+    (conflict,) = follow.store.matches(watchlist_id=None, run_id=result["run_id"])
+    assert conflict["review"] and not conflict["eligible"] and result["new_count"] == 0

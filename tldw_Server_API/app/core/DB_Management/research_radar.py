@@ -381,6 +381,9 @@ class RadarStore(RadarCatalog):
     def _observe(self, conn: Any, row: dict[str, Any], run_id: int, record: dict[str, Any], baseline: bool) -> int:
         """Retain version evidence and per-monitor provenance independently of membership."""
         work = self._work(conn, record["aliases"], record["title"])
+        # Conflicting identifiers create review-only works with no registered aliases.
+        # Preserve the citation evidence without issuing a second alert for a known DOI.
+        eligible = not baseline and (not row["spec"].get("citation") or bool(self.work_aliases(work, conn)))
         oid = _digest([work, record])
         now = _now()
         self._sql(
@@ -400,7 +403,7 @@ class RadarStore(RadarCatalog):
             row["watchlist_id"],
             work,
             now,
-            int(not baseline),
+            int(eligible),
         ).rowcount
         self._sql(
             conn,
@@ -416,11 +419,11 @@ class RadarStore(RadarCatalog):
             row["id"],
             run_id,
             match,
-            int(bool(added) and not baseline),
+            int(bool(added) and eligible),
         )
         if row["spec"]["analysis_enabled"] and record.get("abstract"):
             self._sql(conn, "INSERT INTO radar_intents VALUES (?,?,?,?) ON CONFLICT DO NOTHING", match, oid, now)
-        return int(bool(added) and not baseline)
+        return int(bool(added) and eligible)
 
     def matches(
         self, *, watchlist_id: int | None, run_id: int | None, limit: int = 50, offset: int = 0

@@ -285,6 +285,15 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **A10 local verification · TASK-16938.** The citation tests cover confirmed creation, a multi-page silent baseline after reopening the database, overlap, alias cycles, changing evidence, partial responses, rate limits and replay. A request reservation survives an interrupted worker and a purge invalidates old confirmations. The [runbook](../../Runbooks/research_radar.md#citation-watches) covers operator checks. All 93 Radar UI tests passed. All five Chromium scenarios passed in each account mode with the rehearsal principals, a simulated OpenAlex response and an inert schedule attachment. Real provider traffic, production authentication and timed dispatch remain pilot checks.
 
+**5D · RR-08 · Relevance in Updates** · TASK-16939 · In progress
+
+**ADR check.** ADR required: yes. Proposed [ADR-347](../../ADR/347-research-radar-ranking.md) defines durable feedback scope, erasure, local computation and the precision gate. Reuse ADRs 343–345 for membership, frozen results and private Workspace access.
+
+1. [x] Review Phase 5C. Reproduce the duplicate alert on contradictory citation identifiers and keep the candidate visible only for review.
+2. [ ] Save explicit relevant or irrelevant judgments by owner and Watchlist member. Verify revision, clear, reset, cross-owner denial, shared works and purge.
+3. [ ] Compare precision at ten on the newest 20 judged papers using 5–30 older training judgments of both classes. Score up to 50 recent unjudged titles and optionally 10 private Workspace source titles. Test novelty, ties, cold start, regression, outages and revocation.
+4. [ ] Offer a separate opt-in relevance view in Updates, show the reasons and evaluation, and preserve date pagination and frozen selections. Test UI, API and rollback. Keep the pilot gate closed until real measurements are available.
+
 **Subsequent work · RR-08 through RR-10**
 
 Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.

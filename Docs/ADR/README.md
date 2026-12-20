@@ -220,6 +220,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-344](344-research-radar-daily-selection.md) | Proposed | Freeze one owner-scoped daily selection with versioned paper evidence. |
 | [ADR-345](345-research-radar-workspace-handoff.md) | Proposed | Recover confirmed Media imports and private Workspace attachments separately. |
 | [ADR-346](346-research-radar-citation-watches.md) | Proposed | Pin one-hop incoming citations to authorized evidence and reuse counted Radar windows. |
+| [ADR-347](347-research-radar-ranking.md) | Proposed | Keep explicit judgments local to a Watchlist and gate optional relevance order on held-out precision. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
