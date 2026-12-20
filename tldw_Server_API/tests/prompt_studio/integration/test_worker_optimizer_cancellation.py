@@ -30,17 +30,12 @@ def _seed_run(db: Any, strategy: str) -> tuple[int, int]:
     return row["id"], prompt_id
 
 
-@pytest.mark.parametrize("transition", ["running", "completed", "completed_legacy", "failed"])
+@pytest.mark.parametrize("transition", ["running", "failed"])
 async def test_cancel_wins_just_before_worker_transition(
     prompt_studio_dual_backend_db, monkeypatch: pytest.MonkeyPatch, transition: str
 ) -> None:
     _, db = prompt_studio_dual_backend_db
     run_id, _ = _seed_run(db, "bootstrap")
-    if transition == "completed_legacy":
-        # Some adapters return the transition tuple through the original entry point.
-        monkeypatch.setattr(db, "complete_optimization", db.complete_optimization_with_transition)
-        monkeypatch.setattr(db, "complete_optimization_with_transition", None)
-        transition = "completed"
     set_status = db.set_optimization_status
     calls = []
 
@@ -48,10 +43,6 @@ async def test_cancel_wins_just_before_worker_transition(
         if status == transition:
             set_status(optimization_id, "cancelled", error_message="user stopped", mark_completed=True)
         return set_status(optimization_id, status, **kwargs)
-
-    async def before_completion(_result):
-        if transition == "completed":
-            set_status(run_id, "cancelled", error_message="user stopped", mark_completed=True)
 
     async def evaluate(_self, **kwargs):
         calls.append(kwargs["test_case_id"])
@@ -61,15 +52,44 @@ async def test_cancel_wins_just_before_worker_transition(
 
     monkeypatch.setattr(db, "set_optimization_status", race)
     monkeypatch.setattr(StudioRunner, "run_single_test", evaluate)
-    result = await JobProcessor(db).process_optimization_job({}, run_id, before_completion=before_completion)
+    result = await JobProcessor(db).process_optimization_job({}, run_id)
     row = db.get_optimization(run_id)
     assert row["status"] == result["status"] == "cancelled"
     assert row["error_message"] == "user stopped"
     if transition == "running":
         assert not calls
         assert row["started_at"] is None
-    elif transition == "completed":
-        assert row["final_metrics"]["score"] == 0.75
+    else:
+        assert calls
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_cancel_wins_after_evaluation_before_completion(
+    prompt_studio_dual_backend_db, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    _, db = prompt_studio_dual_backend_db
+    run_id, _ = _seed_run(db, "bootstrap")
+    if legacy:
+        # Some adapters return the transition tuple through the original entry point.
+        monkeypatch.setattr(db, "complete_optimization", db.complete_optimization_with_transition)
+        monkeypatch.setattr(db, "complete_optimization_with_transition", None)
+
+    checkpoints = []
+
+    async def before_completion(_result):
+        checkpoints.append(db.get_optimization(run_id)["status"])
+        db.set_optimization_status(run_id, "cancelled", error_message="user stopped", mark_completed=True)
+
+    async def evaluate(_self, **kwargs):
+        return {"success": True, "scores": {"aggregate_score": 0.75}}
+
+    monkeypatch.setattr(StudioRunner, "run_single_test", evaluate)
+    result = await JobProcessor(db).process_optimization_job({}, run_id, before_completion=before_completion)
+    row = db.get_optimization(run_id)
+    assert checkpoints == ["running"]
+    assert row["status"] == result["status"] == "cancelled"
+    assert row["error_message"] == "user stopped"
+    assert row["final_metrics"]["score"] == 0.75
 
 
 @pytest.mark.parametrize(

@@ -25,6 +25,7 @@ SOURCE = "user_1_media_embeddings"
 
 @pytest.fixture
 def library(monkeypatch, tmp_path):
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
     monkeypatch.setitem(routes.settings, "USER_DB_BASE_DIR", str(tmp_path))
@@ -328,7 +329,8 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     expected = rows(manager, SOURCE)
     paused, deleting, resume = Event(), Event(), Event()
     get = Collection.get
-    config = media_embeddings._media_embeddings._user_embedding_config
+    open_manager = ChromaDBManager.__init__
+    vectors_ready = Event()
 
     def pause_second_page(self, *args, **kwargs):
         if self.name == SOURCE and kwargs.get("offset") == 2 and not paused.is_set():
@@ -336,31 +338,27 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
             assert resume.wait(10)  # nosec B101
         return get(self, *args, **kwargs)
 
-    def deletion_config():
-        deleting.set()
-        return config()
-
-    publish_off_loop = media_embeddings._media_embeddings._publish_off_loop
-
-    async def publishing(operation, **kwargs):
-        deleting.set()
-        await publish_off_loop(operation, **kwargs)
+    def observe_writer(self, user_id, *args, **kwargs):
+        # Deletion and regeneration both open the owner's real manager in a
+        # worker thread. Regeneration must reach publication, not just admission.
+        if str(user_id) == "1" and (operation == "delete" or vectors_ready.is_set()):
+            deleting.set()
+        open_manager(self, user_id, *args, **kwargs)
 
     async def fake_vectors(*, texts, **kwargs):
-        return [[0.5, 0.25] for _ in texts]
+        vectors = [[0.5, 0.25] for _ in texts]
+        vectors_ready.set()
+        return vectors
 
     monkeypatch.setattr(Collection, "get", pause_second_page)
-    if operation == "delete":
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
-    else:
-        # Reprocessing preserves the old rows until the real generation writer publishes.
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_publish_off_loop", publishing)
+    if operation == "regenerate":
         monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
         try:
             assert paused.wait(5)  # nosec B101
             (batch,) = routes._vector_store_batches_db.list_batches("1", status="processing")
+            monkeypatch.setattr(ChromaDBManager, "__init__", observe_writer)
             if operation == "delete":
                 removal = pool.submit(client.delete, f"/api/v1/media/{mid}/embeddings")
             else:

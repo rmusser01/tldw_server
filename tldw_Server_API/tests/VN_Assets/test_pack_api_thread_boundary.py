@@ -30,10 +30,12 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def owner_db(tmp_path: Path) -> Iterator[CharactersRAGDB]:
+def owner_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CharactersRAGDB]:
     """Keep an independent connection open to verify persisted changes after each request."""
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     db = CharactersRAGDB(str(tmp_path / "vn.db"), client_id="vn-pack-api")
     try:
+        assert db.backend_type.value == "sqlite"
         yield db
     finally:
         db.close_connection()
@@ -67,10 +69,10 @@ async def test_pack_request_releases_sqlite_and_allows_concurrent_asgi_requests(
     status: int,
 ) -> None:
     """A slow pack read/write must neither block the loop nor leak its worker connection."""
-    monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("VN_PACK_IMPORT_PREVIEW_STAGING_ROOT", str(tmp_path))
     monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda user_id: tmp_path))
-    jobs = JobManager(db_path=tmp_path / "jobs.db")
+    jobs = JobManager(backend="sqlite", db_path=tmp_path / "jobs.db")
+    assert jobs.db_path == tmp_path / "jobs.db"
     service = VNAssetPackService(owner_db, owner_user_id=42, jobs_manager=jobs)
     character = owner_db.add_character_card({"name": "Mira"})
     pack = service.create_pack(VNAssetPackCreate(title="Archive", primary_character_id=character))
@@ -315,9 +317,9 @@ async def test_cancelled_preview_waiting_for_worker_removes_unclaimed_archive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Do not strand staged upload bytes when cancelled before queue admission."""
-    monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("VN_PACK_IMPORT_PREVIEW_STAGING_ROOT", str(tmp_path))
-    jobs = JobManager(db_path=tmp_path / "jobs.db")
+    jobs = JobManager(backend="sqlite", db_path=tmp_path / "jobs.db")
+    assert jobs.db_path == tmp_path / "jobs.db"
     service = VNAssetPackService(owner_db, owner_user_id=42, jobs_manager=jobs)
     limiter = current_default_thread_limiter()
     previous = limiter.total_tokens

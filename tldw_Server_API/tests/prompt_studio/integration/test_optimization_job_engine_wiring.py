@@ -241,6 +241,8 @@ def _fake_request(path: str) -> Request:
 async def _create_optimization_via_endpoint(
     db,
     payload: dict,
+    *,
+    user_context: dict | None = None,
 ) -> tuple[int, str, dict]:
     response = await ps_opt_endpoints.create_optimization(
         optimization_data=OptimizationCreate.model_validate(payload),
@@ -248,7 +250,7 @@ async def _create_optimization_via_endpoint(
         _=True,
         db=db,
         security_config={},
-        user_context={"user_id": "7", "is_admin": True, "permissions": ["all"]},
+        user_context=user_context if user_context is not None else {"user_id": "7", "is_admin": True, "permissions": ["all"]},
         idempotency_key=None,
     )
     body = response.model_dump()
@@ -1046,21 +1048,16 @@ async def test_worker_path_respects_cancelled_optimization_for_queued_and_runnin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("actor", "as_admin"), [("7", False), ("7", True), ("99", True)])
 async def test_jobs_failure_write_losing_to_prompt_cancellation_cancels_exact_job(
-    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary
+    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary, actor, as_admin
 ):
     _, db = prompt_studio_dual_backend_db
     project, prompt, case = _seed_prompt_and_case(db)
 
-    async def allow_access(*args, **kwargs):
-        return None
-
     async def failed_provider(*args, **kwargs):
         raise ValueError("test provider failed")
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.require_project_write_access", allow_access
-    )
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
     monkeypatch.setattr(TestRunner, "run_single_test", failed_provider)
     opt_id, job_id, _ = await _create_optimization_via_endpoint(
@@ -1072,9 +1069,11 @@ async def test_jobs_failure_write_losing_to_prompt_cancellation_cancels_exact_jo
             "test_case_ids": [case["id"]],
             "name": "Cancel before failure",
         },
+        user_context={"user_id": actor, "is_admin": as_admin, "permissions": ["all"] if as_admin else []},
     )
     manager = jobs_worker._jobs_manager()
     queued = _get_job_by_id(job_id)
+    assert str(queued["owner_user_id"]) == str(project["user_id"]) == "7"
     acquired = manager.acquire_next_job(
         domain="prompt_studio", queue=queued["queue"], lease_seconds=60, worker_id="last-write-cancel"
     )
