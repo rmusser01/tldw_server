@@ -2821,8 +2821,19 @@ def _migrate_from_v109_to_v110_postgres(ctx, conn: Any) -> None:
         """,
         connection=conn,
     )
+    ctx.backend.execute(
+        """
+        CREATE TABLE IF NOT EXISTS message_metadata(
+          message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          tool_calls_json TEXT,
+          extra_json TEXT,
+          last_modified TIMESTAMP NOT NULL DEFAULT NOW()
+        )
+        """,
+        connection=conn,
+    )
     ctx.backend.execute(SYNC_MESSAGE_METADATA_INDEX, connection=conn)
-    ctx.backend.execute('CREATE INDEX idx_messages_sync_id ON messages (id COLLATE "C")', connection=conn)
+    ctx.backend.execute('CREATE INDEX IF NOT EXISTS idx_messages_sync_id ON messages (id COLLATE "C")', connection=conn)
     postgres_schema._set_schema_version_postgres(ctx, conn, 110)
 
 

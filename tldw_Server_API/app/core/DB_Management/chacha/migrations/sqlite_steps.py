@@ -2728,6 +2728,16 @@ SYNC_MESSAGE_METADATA_INDEX = """CREATE INDEX IF NOT EXISTS idx_message_metadata
 
 def _migrate_from_v103_to_v104_sqlite(ctx, conn: sqlite3.Connection) -> None:
     """Index legacy and future Sync identities without rewriting metadata."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS message_metadata(
+          message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          tool_calls_json TEXT,
+          extra_json TEXT,
+          last_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
     conn.execute(SYNC_MESSAGE_METADATA_INDEX)
     conn.execute("UPDATE db_schema_version SET version=104 WHERE schema_name=? AND version=103", (ctx.schema_name,))
 
