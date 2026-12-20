@@ -1,0 +1,43 @@
+---
+id: TASK-16906
+title: Keep numbered and repeated Notes outline headings distinct (#3131 N20)
+status: Done
+labels:
+- frontend
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A generated duplicate suffix can collide with a literal numbered heading, making rich-text outline jumps select the wrong section.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Allocate unique heading IDs in document order in both the outline and rich editor while retaining existing non-colliding IDs.
+- [x] #2 Cover literal suffixes before and after repeated headings and verify selection lands on the intended heading.
+- [x] #3 Exercise the jump in Chromium.
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+ADR required: no. Share document-local heading ID allocation between the existing outline and rich-text converter without changing the saved note or public APIs.
+Before the fix the third heading selected the second, both identified by section-2. From apps/packages/ui, node_modules/.bin/vitest run --testTimeout=60000 --maxWorkers=1 NotesManagerPage.stage40.advanced-editing-navigation notes-manager-utils.wysiwyg-dom passed all 74 tests. Playwright Chromium on /notes with fixture data verified all five rich heading targets and matching IDs plus unchanged Markdown on return. Shared UI lint, strict tsc and ratchet, full frontend typecheck, extension compile, backlog ID verification and four backlog format tests passed. No Python edits for Bandit. No API or documentation changes.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The outline and rich editor reserve each generated heading ID in document order. Repeated headings skip suffixes already taken by numbered titles so jumps select the intended section.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
+<!-- DOD:END -->

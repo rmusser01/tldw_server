@@ -1562,10 +1562,24 @@ export const slugifyHeading = (value: string): string => {
   return normalized || 'section'
 }
 
+const createHeadingIdAllocator = () => {
+  // Reserve generated IDs too: "Section 2" and the second "Section" both want section-2.
+  const nextSuffix = new Map<string, number>()
+  return (text: string) => {
+    const base = slugifyHeading(text)
+    let id = base
+    let suffix = nextSuffix.get(base) ?? 2
+    while (nextSuffix.has(id)) id = `${base}-${suffix++}`
+    nextSuffix.set(base, suffix)
+    nextSuffix.set(id, 2)
+    return id
+  }
+}
+
 export const extractMarkdownHeadings = (markdown: string): NotesTocEntry[] => {
   const entries: NotesTocEntry[] = []
   const lines = String(markdown || '').split('\n')
-  const slugCounts = new Map<string, number>()
+  const headingId = createHeadingIdAllocator()
   let offset = 0
   for (const line of lines) {
     const match = line.match(/^(#{1,6})\s+(.+?)\s*$/)
@@ -1573,11 +1587,8 @@ export const extractMarkdownHeadings = (markdown: string): NotesTocEntry[] => {
       const level = Math.min(6, Math.max(1, match[1].length))
       const text = stripInlineMarkdownForToc(match[2])
       if (text.length > 0) {
-        const baseSlug = slugifyHeading(text)
-        const seen = slugCounts.get(baseSlug) || 0
-        slugCounts.set(baseSlug, seen + 1)
         entries.push({
-          id: seen > 0 ? `${baseSlug}-${seen + 1}` : baseSlug,
+          id: headingId(match[2]),
           level,
           text,
           offset
@@ -1642,7 +1653,7 @@ export const EMPTY_WYSIWYG_HTML = '<p><br/></p>'
 
 export const markdownToWysiwygHtml = (markdown: string): string => {
   const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n')
-  const slugCounts = new Map<string, number>()
+  const headingId = createHeadingIdAllocator()
   const out: string[] = []
   const lists: Array<{ indent: number; tag: 'ul' | 'ol'; ordinal: number }> = []
   const closeList = () => {
@@ -1658,11 +1669,7 @@ export const markdownToWysiwygHtml = (markdown: string): string => {
     if (headingMatch) {
       closeList()
       const level = Math.min(6, Math.max(1, headingMatch[1].length))
-      const text = stripInlineMarkdownForToc(headingMatch[2])
-      const baseSlug = slugifyHeading(text || headingMatch[2])
-      const seen = slugCounts.get(baseSlug) || 0
-      slugCounts.set(baseSlug, seen + 1)
-      const slug = seen > 0 ? `${baseSlug}-${seen + 1}` : baseSlug
+      const slug = headingId(headingMatch[2])
       out.push(
         `<h${level} data-md-slug="${escapeHtml(slug)}">${markdownInlineToHtml(headingMatch[2])}</h${level}>`
       )

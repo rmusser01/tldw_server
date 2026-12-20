@@ -214,6 +214,28 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     }
   )
 
+  it("jumps to each repeated rich heading even when numbered headings use its suffix", async () => {
+    renderPage()
+    const source = "## Section\n\n## Section 2\n\n## Section\n\n## Section 3\n\n## Section"
+    fireEvent.change(
+      screen.getByPlaceholderText("Write your note here... (Markdown supported)"),
+      { target: { value: source } }
+    )
+    fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
+    const editor = await screen.findByTestId("notes-wysiwyg-editor")
+    const headings = editor.querySelectorAll("h2")
+    const outline = within(screen.getByTestId("notes-toc-panel"))
+    const buttons = outline.getAllByRole("button", { name: /^Section/ })
+    expect(buttons).toHaveLength(5)
+    for (const index of [2, 1, 3, 4, 0]) {
+      fireEvent.click(buttons[index])
+      await waitFor(() => expect(window.getSelection()?.anchorNode).toBe(headings[index]))
+    }
+    const ids = ["section", "section-2", "section-3", "section-3-2", "section-4"]
+    expect(Array.from(headings, (heading) => heading.dataset.mdSlug)).toEqual(ids)
+    ids.forEach((id, index) => expect(buttons[index]).toHaveAttribute("data-testid", `notes-toc-item-${id}`))
+  })
+
   it("targets the renamed duplicate rich heading after an actual input record", async () => {
     renderPage()
     fireEvent.change(
