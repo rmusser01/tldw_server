@@ -213,35 +213,38 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
   const failureFix = knownFailureFix(runInvestigation?.primary_failure)
   const unsafeReason = { definition: "the workflow or its inputs need a change first.", policy: "a policy refused this step.", credential: "the model provider's API key needs fixing first." }[runInvestigation?.primary_failure?.category ?? ""] ?? "the server says repeating this step isn't safe."
   // When Approve, Reject or Retry settles and focus has fallen to the page (the clicked button was removed, or
-  // disabled while pending): it moves to the panel heading, or back to the button if the button is still there.
+  // disabled while pending) or is still where it was when the action started (a closing confirm dialog keeps it
+  // until its animation ends): it moves to the panel heading, or back to the button if the button is still there.
   // Focus the user has moved elsewhere is left alone.
   const heading = useRef<HTMLHeadingElement>(null)
-  const settledButton = useRef<HTMLElement | null>(null)
+  const settled = useRef<{ button: HTMLElement; startFocus: Element | null } | null>(null)
   const [settledCount, setSettledCount] = useState(0)
   const pending = api?.pending === true
   useEffect(() => {
-    const button = settledButton.current
-    if (!button || pending) return
-    settledButton.current = null
-    if (document.activeElement === document.body) (button.isConnected ? button : heading.current)?.focus()
+    if (!settled.current || pending) return
+    const { button, startFocus } = settled.current
+    settled.current = null
+    const active = document.activeElement
+    if (active === document.body || active === startFocus) (button.isConnected ? button : heading.current)?.focus()
   }, [settledCount, pending])
-  const keepFocus = (button: HTMLElement, action: Promise<unknown> | undefined) => {
-    void action?.finally(() => { settledButton.current = button; setSettledCount((count) => count + 1) })
+  const keepFocus = (button: HTMLElement, start: () => Promise<unknown> | undefined) => {
+    const startFocus = document.activeElement
+    void start()?.finally(() => { settled.current = { button, startFocus }; setSettledCount((count) => count + 1) })
   }
 
   const handleRetry = async (button: HTMLElement) => {
     if (recommendation === "conditional" && !(await confirmDanger({ title: "Retry the failed step?", content: "This step may already have had side effects, such as a message sent or a file written. Check them before retrying.", okText: "Retry" }))) return
-    keepFocus(button, api?.retry())
+    keepFocus(button, () => api?.retry())
   }
 
   const handleApprove = (event: React.MouseEvent<HTMLElement>) => {
     if (!pendingApproval) return
-    keepFocus(event.currentTarget, api?.review("approve"))
+    keepFocus(event.currentTarget, () => api?.review("approve"))
   }
 
   const handleReject = (event: React.MouseEvent<HTMLElement>) => {
     if (!pendingApproval) return
-    keepFocus(event.currentTarget, api?.review("reject"))
+    keepFocus(event.currentTarget, () => api?.review("reject"))
   }
 
   const isRunning = status === "running" || status === "queued"

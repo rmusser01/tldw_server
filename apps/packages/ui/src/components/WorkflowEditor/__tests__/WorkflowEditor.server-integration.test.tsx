@@ -356,6 +356,27 @@ describe("workflow editor server integration", () => {
       expect(screen.queryByText(/Hello Bob/)).not.toBeInTheDocument()
     })
 
+    it("the approval card reviews the step that feeds it after a rejected attempt is retried", async () => {
+      await startApproval([
+        { step_id: "greet", status: "succeeded", outputs: { message: "Hello Ada" }, started_at: "2026-12-19T10:00:00Z" },
+        { step_id: "review", status: "failed", error: "Rejected by the reviewer", started_at: "2026-12-19T10:00:01Z" },
+        { step_id: "review", status: "waiting_human", outputs: { __status__: "waiting_human" }, started_at: "2026-12-19T10:00:09Z" }
+      ], () => savedVersion({}))
+      expect(await screen.findByRole("heading", { name: 'Output of "Log"' }, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.getByText(/Hello Ada/)).toBeInTheDocument()
+    })
+
+    it("the approval card reviews the run inputs when the approval is the saved version's first step", async () => {
+      const firstStep = savedVersion({})
+      firstStep.definition.steps.reverse()
+      await startApproval([
+        { step_id: "review", status: "failed", error: "Rejected by the reviewer", started_at: "2026-12-19T10:00:01Z" },
+        { step_id: "review", status: "waiting_human", outputs: { __status__: "waiting_human" }, started_at: "2026-12-19T10:00:09Z" }
+      ], () => firstStep)
+      expect(await screen.findByRole("heading", { name: "Run inputs" }, { timeout: 5000 })).toBeInTheDocument()
+      expect(screen.getByText(/"text": "hello"/)).toBeInTheDocument()
+    })
+
     it.each(["Approve", "Reject"])("focus moves to the panel heading after %s removes the card", async (action) => {
       let reviewed = false
       await startApproval(bothSteps, () => savedVersion({}), ({ path, method }) => {
@@ -639,6 +660,32 @@ describe("workflow editor server integration", () => {
       await screen.findAllByText("Retry the failed step?")
       fireEvent.click(screen.getAllByRole("button", { name: "Retry" }).at(-1) as HTMLElement)
       await waitFor(() => expect(posts()).toHaveLength(1))
+    })
+
+    it("focus moves to the panel heading when a confirmed Retry settles while the dialog still holds focus", async () => {
+      seedFailed()
+      let release: () => void = () => {}
+      let retried = false
+      serve({ category: "runtime", retry_recommendation: "conditional" }, ({ path, method }) => {
+        if (method === "POST") return new Promise((resolve) => { release = () => { retried = true; resolve({ ok: true, result: "applied" }) } })
+        if (retried && path.endsWith("/actual-failed")) return { ...failedRun, status: "running", error: null, ended_at: null }
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      act(() => retry.focus())
+      fireEvent.click(retry)
+      await screen.findAllByText("Retry the failed step?")
+      const ok = screen.getAllByRole("button", { name: "Retry" }).at(-1) as HTMLElement
+      act(() => ok.focus())
+      fireEvent.click(ok)
+      await waitFor(() => expect(posts()).toHaveLength(1))
+      // The dialog's close animation is still running, so its button keeps focus while the retry settles.
+      expect(document.activeElement).toBe(ok)
+      await act(async () => release())
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Retry failed step" })).not.toBeInTheDocument())
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Execution" })))
     })
 
     it("offers no Retry for an unsafe failure and says why", async () => {

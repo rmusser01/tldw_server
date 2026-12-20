@@ -247,11 +247,13 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     const waitingIndex = (run.status === "waiting_human" || run.status === "waiting_approval") ? steps.map((step) => step.status).lastIndexOf(run.status) : -1
     const waiting = waitingIndex >= 0 ? steps[waitingIndex] : undefined
     // The editor opens only linear definitions, so the saved step before the waiting one feeds it; its latest attempt is reviewed.
+    // Nothing feeds the saved first step, so the run inputs are reviewed. Without the saved version, the waiting step in it,
+    // or a run entry for the feeding step, the entry before the waiting one is reviewed.
     const savedSteps = definition?.definition.steps ?? []
     const savedIndex = waiting ? savedSteps.findIndex((step) => step.id === waiting.step_id) : -1
     const feedingId = savedIndex > 0 ? savedSteps[savedIndex - 1].id : undefined
     const fed = steps.filter((step) => step.step_id === feedingId).reduce<WorkflowRunStepSummary | undefined>((latest, step) => latest && (timestamp(latest.started_at) ?? -Infinity) > (timestamp(step.started_at) ?? -Infinity) ? latest : step, undefined)
-    const reviewed = fed ?? (waitingIndex > 0 ? steps[waitingIndex - 1] : undefined)
+    const reviewed = savedIndex === 0 ? undefined : fed ?? (waitingIndex > 0 ? steps[waitingIndex - 1] : undefined)
     const approval = (() => {
       if (!waiting) return null
       const instructions = definition?.definition.steps.find((step) => step.id === waiting.step_id)?.config?.instructions
