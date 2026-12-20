@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -142,6 +142,11 @@ const renderPage = () => {
   )
 }
 
+const selectEditorMode = (name: "Preview" | "Split") => {
+  const modes = within(screen.getByRole("group", { name: "Editor mode" }))
+  fireEvent.click(modes.getByRole("button", { name }))
+}
+
 describe("NotesManagerPage stage 2 editor modes", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -176,17 +181,23 @@ describe("NotesManagerPage stage 2 editor modes", () => {
 
       return {}
     })
+
+    renderPage()
   })
 
-  it.each(["Edit", "Split"])("opens Markdown help without editing the note in %s mode", async mode => {
-    renderPage()
-    const editor = () => screen.getByRole("textbox", { name: "Note content" })
+  it.each(["Edit", "Split"] as const)("opens Markdown help without editing the note in %s mode", async mode => {
+    const editor = () => screen.getByLabelText("Note content", { selector: "textarea" })
     const hint = "Markdown + LaTeX supported"
-    expect(screen.queryByRole("button", { name: /Markdown \+ LaTeX supported/ })).toBeNull()
+    const helpName = /Markdown \+ LaTeX supported/
+    expect(screen.queryByLabelText(helpName, { selector: "button" })).toBeNull()
     fireEvent.change(editor(), { target: { value: "Keep this draft" } })
-    if (mode === "Split") fireEvent.click(screen.getByRole("button", { name: mode }))
+    if (mode === "Split") selectEditorMode(mode)
+    expect(editor()).toHaveRole("textbox")
     expect(editor()).toHaveAccessibleDescription(hint)
-    const trigger = screen.getByRole("button", { name: /Markdown \+ LaTeX supported/ })
+    const trigger = screen.getByLabelText(helpName, { selector: "button" })
+    expect(trigger).toHaveRole("button")
+    expect(trigger).toHaveAccessibleName(helpName)
+    expect(trigger).toBeVisible()
     fireEvent.click(trigger)
     const panel = await screen.findByRole("dialog", { name: "Markdown and LaTeX examples" })
     expect(trigger).toHaveAttribute("aria-expanded", "true")
@@ -203,8 +214,6 @@ describe("NotesManagerPage stage 2 editor modes", () => {
   }, 10000)
 
   it("switches between Edit, Split, and Preview modes", async () => {
-    renderPage()
-
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder)
 
@@ -212,13 +221,13 @@ describe("NotesManagerPage stage 2 editor modes", () => {
 
     expect(screen.getByText("Markdown + LaTeX supported")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    selectEditorMode("Preview")
 
     expect(screen.queryByPlaceholderText(textareaPlaceholder)).not.toBeInTheDocument()
     expect(screen.getByText("Preview (Markdown + LaTeX)")).toBeInTheDocument()
     expect(await screen.findByTestId("markdown-preview-content")).toHaveTextContent("## Heading")
 
-    fireEvent.click(screen.getByRole("button", { name: "Split" }))
+    selectEditorMode("Split")
 
     expect(screen.getByPlaceholderText(textareaPlaceholder)).toBeInTheDocument()
     expect(screen.getByText("Preview (Markdown + LaTeX)")).toBeInTheDocument()
@@ -226,8 +235,6 @@ describe("NotesManagerPage stage 2 editor modes", () => {
   }, 10000)
 
   it("auto-resizes editor textarea with bounded height", async () => {
-    renderPage()
-
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder) as HTMLTextAreaElement
 
@@ -242,7 +249,7 @@ describe("NotesManagerPage stage 2 editor modes", () => {
       expect(textarea.style.height).toBe("360px")
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Split" }))
+    selectEditorMode("Split")
 
     const splitTextarea = screen.getByPlaceholderText(textareaPlaceholder) as HTMLTextAreaElement
     Object.defineProperty(splitTextarea, "scrollHeight", {
@@ -260,8 +267,6 @@ describe("NotesManagerPage stage 2 editor modes", () => {
   })
 
   it("ignores editor-mode shortcuts while typing in the search input", async () => {
-    renderPage()
-
     const textareaPlaceholder = "Write your note here... (Markdown supported)"
     const textarea = screen.getByPlaceholderText(textareaPlaceholder)
     fireEvent.change(textarea, { target: { value: "## Heading\n\ncontent" } })
