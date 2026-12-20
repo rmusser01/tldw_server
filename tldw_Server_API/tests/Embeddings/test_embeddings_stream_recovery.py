@@ -4,6 +4,7 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -13,7 +14,8 @@ from redis.asyncio import Redis as AsyncRedis
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Embeddings.jobs_adapter import EmbeddingsJobsAdapter
 from tldw_Server_API.app.core.Embeddings.services import redis_worker
-from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
+from tldw_Server_API.app.core.Infrastructure import redis_factory
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 pytestmark = pytest.mark.integration
 
@@ -51,31 +53,59 @@ def test_guarded_dispatch_retry_concurrency_and_force(redis_client, stage, redis
         assert redis.xlen(stream) == 2
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-@pytest.mark.parametrize("lose_completion_reply", [False, True])
-def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, tmp_path, backend, request,
-                                                   lose_completion_reply):
-    if backend == "sqlite":
-        db = tmp_path / "jobs.db"
-        ensure_jobs_tables(db)
-        monkeypatch.setenv("JOBS_DB_PATH", str(db))
-        monkeypatch.delenv("JOBS_DB_URL", raising=False)
+@pytest.fixture
+def stream_jobs(request, monkeypatch, tmp_path, redis_client):
+    """Give dispatch, workers and independent readers the same isolated Jobs and Redis stores."""
+    backend = getattr(request, "param", "sqlite")
+    if backend == "postgres":
+        monkeypatch.setenv("JOBS_DB_URL", request.getfixturevalue("pg_temp_db")["dsn"])
     else:
-        from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
-        dsn = request.getfixturevalue("pg_temp_db")["dsn"]
-        ensure_jobs_tables_pg(dsn)
-        monkeypatch.setenv("JOBS_DB_URL", dsn)
+        monkeypatch.delenv("JOBS_DB_URL", raising=False)
+        monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setitem(redis_factory.settings, "EMBEDDINGS_REDIS_URL", redis_client.url)
+    manager = JobManager()
+    assert manager.backend == backend
+    return manager
+
+
+@pytest.fixture
+def stream_media(stream_jobs, tmp_path, monkeypatch):
+    """Seed an actual user media row, read independently after the worker releases it."""
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+    path = redis_worker.jobs_worker.get_user_media_db_path("43")
+    assert Path(path).resolve().is_relative_to(tmp_path.resolve())
+    with managed_media_database(client_id="stream-seed", db_path=path) as db:
+        media_id, _, _ = db.add_media_with_keywords(
+            title="Recovery", url="urn:embedding:recover", media_type="audio", content="Recovery fixture"
+        )
+
+    def snapshot():
+        with managed_media_database(client_id="stream-observer", db_path=path, initialize=False) as observer:
+            with observer.transaction() as connection:
+                return dict(observer._fetchone_with_connection(
+                    connection, "SELECT version, vector_processing, chunking_status FROM Media WHERE id = ?", (media_id,)
+                ))
+
+    return media_id, snapshot
+
+
+@pytest.mark.parametrize("stream_jobs", ["sqlite", "postgres"], indirect=True)
+@pytest.mark.parametrize("lose_completion_reply", [False, True])
+def test_failed_stage_dispatch_can_resume_same_root(
+    redis_client, monkeypatch, stream_jobs, stream_media, lose_completion_reply
+):
     monkeypatch.setenv("JOBS_REQUIRE_COMPLETION_TOKEN", "1")
     stream = redis_pipeline.stream_name("chunking")
     with Redis.from_url(redis_client.url, decode_responses=True) as redis:
-        monkeypatch.setattr(redis_pipeline, "create_sync_redis_client", lambda **kwargs: redis)
         adapter = EmbeddingsJobsAdapter()
         args = {"media_id": 73, "user_id": "43", "embedding_model": "fixture"}
         redis.set(stream, "wrong-type")
         with pytest.raises(Exception, match="WRONGTYPE|enqueue"):
             adapter.create_job(**args)
-        failed, = adapter._jm.list_jobs(domain="embeddings", owner_user_id="43")
+        failed, = stream_jobs.list_jobs(domain="embeddings", owner_user_id="43")
         assert failed["status"] == "failed"
         redis.delete(stream)
         retry = adapter.create_job(**args)
@@ -91,7 +121,10 @@ def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, t
 
         # A fresh root is delivered, abandoned, retried once, and completed by
         # a replacement worker. Both Jobs stores must expose its real result.
-        args["media_id"] = 74
+        media_id, snapshot = stream_media
+        before = snapshot()
+        assert before["vector_processing"] != 1
+        args["media_id"] = media_id
         active = adapter.create_job(**args)
         committed = []
         if lose_completion_reply:
@@ -118,7 +151,6 @@ def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, t
                 raise redis_worker.jobs_worker.EmbeddingsJobError("fixture retry", retryable=True, backoff_seconds=0)
             return {"total_chunks": 0, "chunks_processed": 0}, True
         monkeypatch.setattr(redis_worker.jobs_worker, "_handle_chunking_job", chunk)
-        monkeypatch.setattr(redis_worker.jobs_worker, "_mark_media_embeddings_complete", lambda **kwargs: None)
         async def processing():
             stop = asyncio.Event()
             worker = asyncio.create_task(redis_worker._worker_loop("chunking", "replacement", stop))
@@ -129,11 +161,14 @@ def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, t
             finally:
                 stop.set()
                 await worker
-        with _worker_settings(monkeypatch, redis_client):
+        with _worker_settings(monkeypatch, redis_client, synthetic_root=False):
             redis_client.run(processing())
-        row = adapter._jm.get_job_by_uuid(active["uuid"])
+        row = stream_jobs.get_job_by_uuid(active["uuid"])
         assert row["status"] == "completed"
         assert row["progress_percent"] == 100
+        assert snapshot() == {
+            "version": before["version"] + 1, "vector_processing": 1, "chunking_status": "completed",
+        }
         if lose_completion_reply:
             first, = committed
             assert (first["status"], first["progress_percent"], first["completion_token"]) == (
@@ -145,15 +180,9 @@ def test_failed_stage_dispatch_can_resume_same_root(redis_client, monkeypatch, t
 
 @pytest.mark.parametrize("had_entry", [False, True])
 @pytest.mark.parametrize("failed_root", [False, True])
-def test_preupgrade_marker_recovers_without_duplicate(redis_client, monkeypatch, tmp_path, had_entry, failed_root):
-    db = tmp_path / "jobs.db"
-    ensure_jobs_tables(db)
-    monkeypatch.setenv("JOBS_DB_PATH", str(db))
-    monkeypatch.delenv("JOBS_DB_URL", raising=False)
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+def test_preupgrade_marker_recovers_without_duplicate(redis_client, stream_jobs, had_entry, failed_root):
     stream = redis_pipeline.stream_name("chunking")
     with Redis.from_url(redis_client.url, decode_responses=True) as redis:
-        monkeypatch.setattr(redis_pipeline, "create_sync_redis_client", lambda **kwargs: redis)
         adapter = EmbeddingsJobsAdapter()
         args = {"media_id": 75, "user_id": "43", "embedding_model": "fixture"}
         row = adapter.create_job(**args)
@@ -164,10 +193,11 @@ def test_preupgrade_marker_recovers_without_duplicate(redis_client, monkeypatch,
         marker = f"embeddings:root:{row['uuid']}:enqueued"
         redis.set(marker, "1", ex=300)
         if failed_root:
-            assert adapter._jm.fail_job(row["id"], error="Failed to enqueue embeddings job to Redis",
+            assert stream_jobs.fail_job(row["id"], error="Failed to enqueue embeddings job to Redis",
                                         retryable=False, enforce=False)
         assert adapter.create_job(**args)["status"] == "queued"
         assert adapter.create_job(**args)["uuid"] == row["uuid"]
+        assert stream_jobs.get_job_by_uuid(row["uuid"])["status"] == "queued"
         assert redis.xlen(stream) == 104
         assert redis.get(marker) != "1"
 
@@ -226,16 +256,15 @@ def test_unavailable_dlq_keeps_source_pending_after_stage_failure(redis_client, 
 
 
 @contextmanager
-def _worker_settings(monkeypatch, redis_client):
+def _worker_settings(monkeypatch, redis_client, *, synthetic_root=True):
     with monkeypatch.context() as settings:
         settings.setenv("EMBEDDINGS_REDIS_RECLAIM_IDLE_MS", "120")
         settings.setenv("EMBEDDINGS_REDIS_POLL_INTERVAL_MS", "15")
         settings.setenv("EMBEDDINGS_REDIS_BATCH_SIZE", "1")
-        async def factory(**kwargs):
-            return AsyncRedis.from_url(redis_client.url, decode_responses=True)
-        settings.setattr(redis_worker, "create_async_redis_client", factory)
-        settings.setattr(redis_worker.jobs_worker, "_update_root_progress", lambda *args, **kwargs: None)
-        settings.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *args: ("fixture", "fixture"))
+        settings.setitem(redis_factory.settings, "EMBEDDINGS_REDIS_URL", redis_client.url)
+        if synthetic_root:
+            settings.setattr(redis_worker.jobs_worker, "_update_root_progress", lambda *args, **kwargs: None)
+            settings.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda *args: ("fixture", "fixture"))
         yield settings
 
 
@@ -245,54 +274,93 @@ async def _until(check):
             await asyncio.sleep(0.01)
 
 
-@pytest.mark.parametrize("custom", [False, True])
-def test_reclaimed_structured_failure_survives_dlq_outage(redis_client, monkeypatch, admin_user, custom):
+@pytest.fixture(params=["default", "custom"])
+def content_queues(request, monkeypatch):
+    """Check the worker and admin route against explicit default and custom wire names."""
+    if request.param == "custom":
+        monkeypatch.setenv("EMBEDDINGS_REDIS_STREAM_CONTENT", "fixture:contents")
+        monkeypatch.setenv("EMBEDDINGS_REDIS_DLQ_PREFIX", "fixture:errors")
+        expected = ("fixture:contents", "fixture:errors:content")
+    else:
+        monkeypatch.delenv("EMBEDDINGS_REDIS_STREAM_CONTENT", raising=False)
+        monkeypatch.delenv("EMBEDDINGS_REDIS_DLQ_PREFIX", raising=False)
+        expected = ("embeddings:content", "embeddings:content:dlq")
+    queues = redis_pipeline.load_queues()
+    assert (queues.streams["content"], queues.dlq_stream("content")) == expected
+    return queues
+
+
+def test_reclaimed_structured_failure_survives_dlq_outage(
+    redis_client, monkeypatch, admin_user, content_queues, stream_jobs
+):
     from fastapi.testclient import TestClient
 
     from tldw_Server_API.app.main import app
-    if custom:
-        monkeypatch.setenv("EMBEDDINGS_REDIS_STREAM_CONTENT", "fixture:contents")
-        monkeypatch.setenv("EMBEDDINGS_REDIS_DLQ_PREFIX", "fixture:errors")
-    queues = redis_pipeline.load_queues()
-    stream, group = queues.streams["content"], queues.groups["content"]
-    dlq = queues.dlq_stream("content")
+
+    stream, group = content_queues.streams["content"], content_queues.groups["content"]
+    dlq = content_queues.dlq_stream("content")
     calls, terminals = [], []
     metadata = {"topics": ["one", "two"]}
+    payload = {"user_id": "43", "item_id": "1", "metadata": metadata, "collection_name": "items",
+               "document_id": "1", "embedding_model": "text-embedding-3-small", "embedding_provider": "openai"}
+    root = stream_jobs.create_job(domain="embeddings", queue="low", job_type="embeddings_pipeline",
+                                  payload=payload, max_retries=0, owner_user_id="43")
+    update_root = redis_worker.jobs_worker._update_root_job
+
+    def observe_terminal(*args, **kwargs):
+        applied = update_root(*args, **kwargs)
+        terminals.append(kwargs["status"])
+        return applied
+
     async def stage(job, payload, **kwargs):
         calls.append(payload["metadata"])
         raise redis_worker.jobs_worker.EmbeddingsJobError("fixture failure")
 
     monkeypatch.setattr(redis_worker.jobs_worker, "_handle_content_job", stage)
-    monkeypatch.setattr(redis_worker.jobs_worker, "_update_root_job", lambda *args, **kw: terminals.append(kw["status"]))
+    monkeypatch.setattr(redis_worker.jobs_worker, "_update_root_job", observe_terminal)
     async def run():
         redis = redis_client.client
         await redis_worker._ensure_group(redis, stream=stream, group=group)
         await redis.set(dlq, "temporarily unavailable")
-        await redis.xadd(stream, {"root_job_uuid": "root", "user_id": "43", "item_id": "1",
-                                  "metadata": json.dumps(metadata), "collection_name": "items", "document_id": "1"})
+        source_id = await redis.xadd(
+            stream, redis_pipeline.encode_stream_payload({**payload, "root_job_uuid": root["uuid"]})
+        )
         await redis.xreadgroup(group, "abandoned-worker", {stream: ">"})
-        stop = asyncio.Event()
-        task = asyncio.create_task(redis_worker._worker_loop("content", "replacement", stop))
-        try:
-            async def attempted():
-                return bool(calls)
-            await _until(attempted)
-            assert (await redis.xpending(stream, group))["pending"] == 1
-            await redis.delete(dlq)
-            async def recovered():
-                return await redis.xlen(dlq) == 1 and (await redis.xpending(stream, group))["pending"] == 0
-            await _until(recovered)
-        finally:
-            stop.set()
-            await asyncio.wait_for(task, 2)
+
+        async def consume_until(worker_id, condition):
+            stop = asyncio.Event()
+            task = asyncio.create_task(redis_worker._worker_loop("content", worker_id, stop))
+            try:
+                await _until(condition)
+            finally:
+                stop.set()
+                await asyncio.wait_for(task, 2)
+
+        async def attempted():
+            return bool(calls)
+
+        async def recovered():
+            return await redis.xlen(dlq) == 1 and (await redis.xpending(stream, group))["pending"] == 0
+
+        # Let publication fail before restoring the DLQ. A second worker must resume the saved decision.
+        await consume_until("replacement", attempted)
+        (pending,) = await redis.xpending_range(stream, group, "-", "+", 2)
+        assert pending["message_id"] == source_id
+        assert await redis.get(dlq) == "temporarily unavailable"
+        failed = stream_jobs.get_job_by_uuid(root["uuid"])
+        assert (failed["status"], failed["error_code"]) == ("failed", "embeddings_stage_failed")
+        await redis.delete(dlq)
+        await consume_until("resumed", recovered)
         _, record = (await redis.xrange(dlq))[0]
         assert json.loads(record["metadata"]) == metadata
         assert record["error"] == "fixture failure"
         assert calls == [metadata]
         assert terminals == ["failed"]
+        assert stream_jobs.get_job_by_uuid(root["uuid"])["completion_token"] == failed["completion_token"]
+        assert failed["completion_token"] and failed["completion_token"] == record["embedding_failure_token"]
         return (await redis.xrange(dlq))[0][0]
 
-    with _worker_settings(monkeypatch, redis_client):
+    with _worker_settings(monkeypatch, redis_client, synthetic_root=False):
         entry_id = redis_client.run(run())
     with TestClient(app) as http:
         http.cookies.set("csrf_token", "x")
@@ -301,6 +369,7 @@ def test_reclaimed_structured_failure_survives_dlq_outage(redis_client, monkeypa
         assert response.status_code == 200, response.text
     with Redis.from_url(redis_client.url, decode_responses=True) as redis:
         _, recovered = redis.xrevrange(stream, count=1)[0]
+        assert recovered["root_job_uuid"] == root["uuid"]
         assert redis_worker._normalize_payload(recovered)["metadata"] == metadata
         assert "error" not in recovered
         assert redis.xlen(dlq) == 0
@@ -472,28 +541,19 @@ def test_replayed_media_failure_preserves_version_and_sync_entry(backend_name, r
             backend.get_pool().close_all()
 
 
-@pytest.mark.parametrize(("backend_name", "legacy"), [("sqlite", False), ("postgres", False),
-                                                    ("sqlite", True), ("postgres", True)])
+@pytest.mark.parametrize(
+    ("stream_jobs", "legacy"), [("sqlite", False), ("postgres", False), ("sqlite", True), ("postgres", True)],
+    indirect=["stream_jobs"],
+)
 def test_admin_recovers_a_real_failed_kanban_stage_and_its_root(
-    redis_client, admin_user, backend_name, legacy, request, tmp_path, monkeypatch,
+    redis_client, admin_user, stream_jobs, legacy, monkeypatch,
 ):
     from fastapi.testclient import TestClient
 
-    from tldw_Server_API.app.core.Jobs.manager import JobManager
     from tldw_Server_API.app.main import app
 
-    if backend_name == "postgres":
-        from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
-        dsn = request.getfixturevalue("pg_temp_db")["dsn"]
-        ensure_jobs_tables_pg(dsn)
-        monkeypatch.setenv("JOBS_DB_URL", dsn)
-        manager = JobManager(backend="postgres", db_url=dsn)
-    else:
-        db = tmp_path / "jobs.db"
-        ensure_jobs_tables(db)
-        monkeypatch.setenv("JOBS_DB_PATH", str(db))
-        monkeypatch.delenv("JOBS_DB_URL", raising=False)
-        manager = JobManager(db_path=db)
+    manager = stream_jobs
+    backend_name = manager.backend
     monkeypatch.setenv("JOBS_REQUIRE_COMPLETION_TOKEN", "1")
     payload = {"content": "fixture card", "collection_name": "kanban_user_43", "document_id": "card_12",
                "request_source": "kanban", "card_id": 12, "user_id": "43", "current_stage": "content",
@@ -530,7 +590,6 @@ def test_admin_recovers_a_real_failed_kanban_stage_and_its_root(
                 raise redis_worker.jobs_worker.EmbeddingsJobError("retry the restored stage", retryable=True, backoff_seconds=0)
         return False
     monkeypatch.setattr(redis_worker.jobs_worker, "_kanban_card_indexable", indexable)
-    monkeypatch.setattr(redis_worker.jobs_worker, "_embedding_config_for_user", lambda: {"USER_DB_BASE_DIR": str(tmp_path)})
     monkeypatch.setattr(redis_worker.jobs_worker, "_mark_media_embeddings_error_safely",
                         lambda **kwargs: pytest.fail("retired failure changed media after readmission"))
     async def work(wanted, expected_count):
@@ -545,8 +604,7 @@ def test_admin_recovers_a_real_failed_kanban_stage_and_its_root(
         finally:
             stop.set()
             await worker
-    with _worker_settings(monkeypatch, redis_client) as settings:
-        settings.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda model, provider: (model, provider))
+    with _worker_settings(monkeypatch, redis_client, synthetic_root=False) as settings:
         if legacy:
             from tldw_Server_API.app.core.Embeddings import dlq_requeue
 
