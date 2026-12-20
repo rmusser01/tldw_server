@@ -138,13 +138,48 @@ async def test_strict_cancellation_retires_the_actual_owned_socket(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_strict_deadline_cancels_client_setup_before_dispatch(monkeypatch):
+    async with upstream(hold=True) as (url, received, _, payloads):
+        bind_endpoint(monkeypatch, url)
+        request = request_for(url)
+        request["call_policy"] = replace(request["call_policy"], maximum_timeout_seconds=0.15)
+        create_client = local_adapters._hc_create_async_client
+        clients = []
+
+        @asynccontextmanager
+        async def stalled_client(*, timeout):
+            async with create_client(timeout=timeout) as client:
+                clients.append(client)
+                await asyncio.Event().wait()
+                yield client
+
+        monkeypatch.setattr(local_adapters, "_hc_create_async_client", stalled_client)
+        with pytest.raises(ChatProviderError):
+            await asyncio.wait_for(LlamaCppAdapter().achat(request), 2)
+        if len(clients) != 1 or not clients[0].is_closed or received.is_set() or payloads:
+            pytest.fail("The setup deadline must close one client without dispatching inference")
+
+
+@pytest.mark.asyncio
 async def test_strict_deadline_retires_socket_without_a_retry(monkeypatch):
     async with upstream(hold=True) as (url, received, closed, payloads):
         bind_endpoint(monkeypatch, url)
         request = request_for(url)
         request["call_policy"] = replace(request["call_policy"], maximum_timeout_seconds=0.15)
+        # Isolate socket retirement from synchronous client setup, which
+        # can consume the entire budget before the server receives a POST.
+        client = local_adapters._hc_create_async_client(timeout=request["call_policy"].maximum_timeout_seconds)
+        timeouts = []
+
+        def prepared_client(*, timeout):
+            timeouts.append(timeout)
+            return client
+
+        monkeypatch.setattr(local_adapters, "_hc_create_async_client", prepared_client)
         with pytest.raises(ChatProviderError):
             await asyncio.wait_for(LlamaCppAdapter().achat(request), 2)
+        if timeouts != [0.15] or not client.is_closed:
+            pytest.fail("Expected one closed client with the strict 150 ms deadline")
         try:
             await asyncio.wait_for(closed.wait(), 2)
         except TimeoutError as exc:
