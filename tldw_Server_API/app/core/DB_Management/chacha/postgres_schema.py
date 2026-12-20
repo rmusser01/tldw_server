@@ -38,7 +38,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import scheduler_settings_to_json
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
     NotesMoodboardStudioContractError,
     notes_moodboard_note_object_hash,
@@ -50,10 +50,10 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
     placement_object_id,
     studio_result_hash,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     canonical_json_bytes as canonical_moodboard_studio_json_bytes,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     legacy_source_diagnostic as moodboard_studio_legacy_source_diagnostic,
 )
 
@@ -61,7 +61,7 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
 def _quoted_postgres_identifier(value: str) -> str:
     """Quote a simple PostgreSQL identifier obtained from catalog metadata."""
     if not _SAFE_IDENTIFIER_RE.fullmatch(value):
-        raise SchemaError(f"Unsafe PostgreSQL schema identifier: {value!r}.")  # noqa: TRY003
+        raise SchemaError(f"Unsafe PostgreSQL schema identifier: {value!r}.")
     return f'"{value}"'
 
 
@@ -632,12 +632,12 @@ def _postgres_v61_board_update(
 ) -> tuple[Any, ...]:
     owner = str(row.get("client_id") or "").strip()
     if not owner:
-        raise SchemaError("Notes moodboard v61 migration could not prove board ownership.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard v61 migration could not prove board ownership.")
     sync_id = str(row.get("sync_id") or "").strip()
     if not sync_id:
         raise SchemaError(
             "Notes moodboard v61 migration portable identity was not allocated."
-        )  # noqa: TRY003
+        )
     canvas = {"layout_mode": "masonry", "metadata": {}}
     raw_rule = row.get("smart_rule_json")
     rule, diagnostic_code, diagnostic_hash = ctx.db.legacy_moodboard_rule_v61(
@@ -1300,7 +1300,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         bool(progress_state[0][key])
         for key in ("public_select", "public_insert", "public_update", "public_delete")
     ):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")
 
     progress_acl = ctx.backend.execute(
         """
@@ -1326,7 +1326,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
     if len(progress_acl) != 1 or not bool(progress_acl[0]["acl_matches"]):
         raise SchemaError(
             "Notes moodboard/Studio v61 PostgreSQL progress ACL drifted."
-        )  # noqa: TRY003
+        )
 
     progress_columns = ctx.backend.execute(
         """
@@ -1365,7 +1365,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         for row in progress_columns
     )
     if actual_progress_columns != expected_progress_columns:
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")
 
     progress_constraints = ctx.backend.execute(
         """
@@ -1412,7 +1412,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         not bool(row["constraint_validated"])
         for row in progress_constraint_map.values()
     ):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")
     for name, expression in expected_progress_checks.items():
         row = progress_constraint_map[name]
         if (
@@ -1420,7 +1420,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
             or ctx.normalize_postgres_catalog_expression(row["check_expression"])
             != ctx.normalize_postgres_catalog_expression(expression)
         ):
-            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")
     progress_primary = progress_constraint_map[
         "chacha_schema_migration_progress_pkey"
     ]
@@ -1429,7 +1429,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         or _catalog_names(progress_primary["local_columns"])
         != ("migration_id", "phase")
     ):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL progress catalog drifted.")
 
     relations = schema_sql._NOTES_MOODBOARD_STUDIO_V61_RELATIONS
     states = ctx.backend.execute(
@@ -1445,14 +1445,14 @@ def _verify_notes_moodboard_studio_schema_postgres(
         connection=conn,
     ).rows
     if {str(row["table_name"]) for row in states} != set(relations):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL relation catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL relation catalog drifted.")
     if any(
         not bool(row["owner_matches_schema"])
         or not bool(row["relrowsecurity"])
         or not bool(row["relforcerowsecurity"])
         for row in states
     ):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL ownership or RLS drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL ownership or RLS drifted.")
 
     expected_columns = {
         "note_task_scope_authority": (
@@ -1507,7 +1507,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         actual[table].append(column)
         metadata[(table, column)] = row
     if any(tuple(actual[table]) != expected_columns[table] for table in relations):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL column catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL column catalog drifted.")
     expected_metadata = {
         "note_task_scope_authority": (
             ("owner_user_id", "text", True, ""),
@@ -1597,7 +1597,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         if actual_table_metadata != expected_table_metadata:
             raise SchemaError(
                 "Notes moodboard/Studio v61 PostgreSQL column metadata drifted."
-            )  # noqa: TRY003
+            )
 
     constraint_rows = ctx.backend.execute(
         """
@@ -1779,9 +1779,8 @@ def _verify_notes_moodboard_studio_schema_postgres(
         return "note_studio_documents"
 
     def _constraint_definition(row: Mapping[str, Any]) -> str:
-        return ctx.normalize_postgres_catalog_expression(
-            row["constraint_definition"]
-        )
+        definition: str = ctx.normalize_postgres_catalog_expression(row["constraint_definition"])
+        return definition
 
     def _column_definition(columns: tuple[str, ...]) -> str:
         return ",".join(columns)
@@ -1797,7 +1796,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
     if set(constraints) != expected_constraint_keys or any(
         not bool(row["constraint_validated"]) for row in constraints.values()
     ):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")
     for name, expression in expected_checks.items():
         row = constraints[(_expected_check_table(name), name)]
         if (
@@ -1807,7 +1806,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
             or _constraint_definition(row)
             != "check" + ctx.normalize_postgres_catalog_expression(expression)
         ):
-            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")
     for name, (table, columns) in (expected_unique | expected_primary).items():
         row = constraints[(table, name)]
         expected_type = "u" if name in expected_unique else "p"
@@ -1821,7 +1820,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
             or _catalog_names(row["local_columns"]) != columns
             or _constraint_definition(row) != expected_definition
         ):
-            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")
     for name, expected in expected_foreign.items():
         table, columns, parent, parent_columns, delete_action, update_action = expected
         row = constraints[(table, name)]
@@ -1845,7 +1844,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
             or str(row["update_action"]) != update_action
             or _constraint_definition(row) != expected_definition
         ):
-            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL constraint catalog drifted.")
 
     index_rows = ctx.backend.execute(
         "SELECT i.relname AS index_name,x.indisvalid,x.indisready,"
@@ -1885,7 +1884,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         != expected_index_definitions[name]
         for name in expected_index_definitions
     ):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL index catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL index catalog drifted.")
 
     policies = ctx.backend.execute(
         "SELECT tablename,policyname,permissive,roles::text,cmd,qual,with_check "
@@ -1894,7 +1893,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         (list(relations),), connection=conn,
     ).rows
     if len(policies) != len(relations):
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL policy catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL policy catalog drifted.")
     expected_policy_expressions = {
         "note_task_scope_authority": (
             "note_task_scope_authority.owner_user_id = "
@@ -1946,7 +1945,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
             or actual_qual != expected_expression
             or actual_with_check != expected_expression
         ):
-            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL policy catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard/Studio v61 PostgreSQL policy catalog drifted.")
 
     relationship_failures = ctx.backend.execute(
         "SELECT 1 FROM moodboard_notes p LEFT JOIN moodboards b "
@@ -1962,7 +1961,7 @@ def _verify_notes_moodboard_studio_schema_postgres(
         connection=conn,
     ).rows
     if relationship_failures or studio_failures:
-        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL relationship catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 PostgreSQL relationship catalog drifted.")
 
     return bool(progress_state[0]["has_owner_authority"])
 
@@ -2078,7 +2077,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
             *(("runtime_owner_matches",) if runtime else ("is_schema_owner", "is_current_schema_owner")),
         )
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry ownership or RLS catalog drifted."
         )
 
@@ -2120,7 +2119,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
         for row in column_rows
     )
     if actual_columns != expected_columns:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry column catalog drifted."
         )
 
@@ -2214,11 +2213,11 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
     ).rows
     constraints = {str(row.get("constraint_name")): row for row in constraint_rows}
     if set(constraints) != set(constraint_names):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry constraint catalog drifted."
         )
     if any(not bool(row.get("constraint_validated")) for row in constraints.values()):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry constraint catalog drifted."
         )
 
@@ -2235,7 +2234,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
         definition = "".join(str(row.get("constraint_def") or "").lower().split())
         definition = definition.replace("::pg_catalog.text", "").replace("::text", "")
         if str(row.get("constraint_type")) != "c" or definition != expected_definition:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 "Notes attachment v59 PostgreSQL registry check catalog drifted."
             )
     primary = constraints["note_attachments_pkey"]
@@ -2246,7 +2245,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
         != ("client_id", "dataset_id", "attachment_id")
         or "primary key (client_id, dataset_id, attachment_id)" not in primary_definition
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry primary key catalog drifted."
         )
     foreign_key = constraints["note_attachments_note_id_fkey"]
@@ -2264,7 +2263,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
         or str(foreign_key.get("update_action")) != "r"
         or "foreign key (note_id)" not in foreign_definition
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry foreign key catalog drifted."
         )
 
@@ -2317,7 +2316,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
     ).rows
     indexes = {str(row.get("index_name")): row for row in index_rows}
     if set(indexes) != set(expected_indexes):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry index catalog drifted."
         )
     for name, (unique, columns, partial) in expected_indexes.items():
@@ -2331,7 +2330,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
             or (partial and predicate != "(deleted=false)")
             or (not partial and row.get("predicate") is not None)
         ):
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 "Notes attachment v59 PostgreSQL registry index catalog drifted."
             )
 
@@ -2347,7 +2346,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
         connection=conn,
     ).rows
     if len(policy_rows) != 1:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry RLS policy catalog drifted."
         )
     policy = policy_rows[0]
@@ -2374,7 +2373,7 @@ def _verify_note_attachment_schema_postgres(ctx, conn: Any, *, runtime: bool = F
         or using_expression != expected_policy_expression
         or check_expression != expected_policy_expression
     ):
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Notes attachment v59 PostgreSQL registry RLS policy catalog drifted."
         )
 
@@ -2415,7 +2414,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
         connection=conn,
     ).rows
     if {str(row.get("table_name")) for row in table_rows} != set(authority_relations):
-        raise SchemaError("Notes task v60 PostgreSQL relation catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL relation catalog drifted.")
     v61_authority_owner = (
         _get_schema_version_postgres(ctx, conn) >= 63
         or ctx.backend.table_exists(
@@ -2434,7 +2433,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
         or not bool(row.get("rls_forced"))
         for row in table_rows
     ):
-        raise SchemaError("Notes task v60 PostgreSQL ownership or RLS catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL ownership or RLS catalog drifted.")
 
     expected_columns = _note_task_v60_postgres_columns()
     if v61_authority_owner:
@@ -2481,7 +2480,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
         tuple(actual_columns[table]) != expected_columns[table]
         for table in schema_sql._NOTE_TASK_V60_RELATIONS
     ):
-        raise SchemaError("Notes task v60 PostgreSQL column catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL column catalog drifted.")
 
     constraint_rows = backend.execute(
         """
@@ -2631,7 +2630,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
     if set(constraints) != expected_constraint_names or any(
         not bool(row.get("constraint_validated")) for row in constraints.values()
     ):
-        raise SchemaError("Notes task v60 PostgreSQL constraint catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL constraint catalog drifted.")
     for name, expression in expected_checks.items():
         row = constraints[name]
         if (
@@ -2639,7 +2638,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
             or ctx.normalize_postgres_catalog_expression(row.get("check_expression"))
             != ctx.normalize_postgres_catalog_expression(expression)
         ):
-            raise SchemaError("Notes task v60 PostgreSQL check catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 PostgreSQL check catalog drifted.")
     for name, (table, columns) in expected_primary.items():
         row = constraints[name]
         if (
@@ -2647,7 +2646,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
             or str(row.get("table_name")) != table
             or _catalog_names(row.get("local_columns")) != columns
         ):
-            raise SchemaError("Notes task v60 PostgreSQL primary-key catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 PostgreSQL primary-key catalog drifted.")
     for name, expected in expected_foreign.items():
         table, local_columns, referenced_table, referenced_columns, delete_action, update_action = expected
         row = constraints[name]
@@ -2662,13 +2661,13 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
             or str(row.get("delete_action")) != delete_action
             or str(row.get("update_action")) != update_action
         ):
-            raise SchemaError("Notes task v60 PostgreSQL foreign-key catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 PostgreSQL foreign-key catalog drifted.")
 
     expected_indexes: dict[str, tuple[str, bool, tuple[str, ...]]] = {}
     for statement in _note_task_v60_postgres_indexes():
         match = re.fullmatch(r"CREATE (UNIQUE )?INDEX (\w+) ON (\w+)\(([^)]+)\)", statement)
         if match is None:
-            raise SchemaError("Notes task v60 PostgreSQL index definition is not fixed.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 PostgreSQL index definition is not fixed.")
         expected_indexes[match.group(2)] = (
             match.group(3), bool(match.group(1)),
             tuple(column.strip() for column in match.group(4).split(",")),
@@ -2730,7 +2729,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
             )
         )
     if set(indexes) != set(expected_indexes):
-        raise SchemaError("Notes task v60 PostgreSQL index catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL index catalog drifted.")
     for name, (table, unique, columns) in expected_indexes.items():
         row = indexes[name]
         actual_keys = tuple(row.get("keys") or ())
@@ -2756,7 +2755,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
             or row.get("predicate") is not None
             or not keys_match
         ):
-            raise SchemaError("Notes task v60 PostgreSQL index catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 PostgreSQL index catalog drifted.")
 
     policy_rows = backend.execute(
         """
@@ -2775,10 +2774,10 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
         **_note_task_v60_policy_predicates(),
     }
     if len(policy_rows) != len(expected_policies):
-        raise SchemaError("Notes task v60 PostgreSQL RLS policy catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL RLS policy catalog drifted.")
     policies = {str(row.get("table_name")): row for row in policy_rows}
     if set(policies) != set(expected_policies):
-        raise SchemaError("Notes task v60 PostgreSQL RLS policy catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 PostgreSQL RLS policy catalog drifted.")
     for table, expression in expected_policies.items():
         row = policies[table]
         table_prefix = f"{table}."
@@ -2799,7 +2798,7 @@ def _verify_note_task_schema_postgres(ctx, conn: Any, *, runtime: bool = False) 
             or normalized_using != normalized_expected
             or normalized_check != normalized_expected
         ):
-            raise SchemaError("Notes task v60 PostgreSQL RLS policy catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 PostgreSQL RLS policy catalog drifted.")
 
 
 def _verify_note_task_v59_authority_catalog(
@@ -2825,13 +2824,13 @@ def _verify_note_task_v59_authority_catalog(
             for table in schema_sql._NOTE_TASK_V60_TABLES[:-1]
         )
     ):
-        raise SchemaError("Notes task v59 PostgreSQL source authority catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v59 PostgreSQL source authority catalog drifted.")
 
     expected_expression = chacha_context.ChaChaContext.normalize_postgres_catalog_expression(
         "client_id = current_setting('app.current_user_id', true)"
     )
     if len(policy_rows) != 1:
-        raise SchemaError("Notes task v59 PostgreSQL source authority catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v59 PostgreSQL source authority catalog drifted.")
     policy = policy_rows[0]
     if (
         str(policy.get("table_name")) != "notes"
@@ -2844,7 +2843,7 @@ def _verify_note_task_v59_authority_catalog(
         or chacha_context.ChaChaContext.normalize_postgres_catalog_expression(policy.get("check_expression"))
         != expected_expression
     ):
-        raise SchemaError("Notes task v59 PostgreSQL source authority catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v59 PostgreSQL source authority catalog drifted.")
     return ("notes",)
 
 
@@ -2864,7 +2863,7 @@ def _validate_note_task_source_postgres(ctx, conn: Any) -> dict[str, Any]:
         note_id = str(row.get("note_id") or "")
         owner = notes.get(note_id, "")
         if not owner:
-            raise SchemaError("Notes task v60 migration could not prove a task owner.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove a task owner.")
         task_scopes[str(row.get("id"))] = (owner, note_id)
 
     projections = [
@@ -2874,7 +2873,7 @@ def _validate_note_task_source_postgres(ctx, conn: Any) -> dict[str, Any]:
     for row in projections:
         scope = task_scopes.get(str(row.get("task_id")))
         if scope is None or scope[1] != str(row.get("note_id") or ""):
-            raise SchemaError("Notes task v60 migration could not prove projection parents.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove projection parents.")
 
     source_events = [
         ctx.note_task_v60_json_safe(dict(row))
@@ -2888,7 +2887,7 @@ def _validate_note_task_source_postgres(ctx, conn: Any) -> dict[str, Any]:
         note_owner = notes.get(note_id, "")
         owner = task_scope[0] if task_scope else note_owner
         if not owner or note_owner != owner or (task_scope is not None and task_scope[1] != note_id):
-            raise SchemaError("Notes task v60 migration could not prove event parents.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove event parents.")
         normalized_row = {**row, "note_id": note_id}
         source_hash = ctx.note_task_v60_hash(
             {"source": ctx.note_task_v60_json_safe(row), "version": 1}
@@ -2907,7 +2906,7 @@ def _validate_note_task_source_postgres(ctx, conn: Any) -> dict[str, Any]:
         if read_state_owner is None or read_state_owner != str(
             row.get("user_id") or ""
         ):
-            raise SchemaError("Notes task v60 migration could not prove read-state ownership.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove read-state ownership.")
 
     reconciliation = [
         ctx.note_task_v60_json_safe(dict(row))
@@ -2917,7 +2916,7 @@ def _validate_note_task_source_postgres(ctx, conn: Any) -> dict[str, Any]:
     ]
     for row in reconciliation:
         if not notes.get(str(row.get("note_id") or ""), ""):
-            raise SchemaError("Notes task v60 migration could not prove reconciliation ownership.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove reconciliation ownership.")
     return {
         "notes": notes, "tasks": tasks, "task_scopes": task_scopes,
         "projections": projections, "events": events, "read_states": read_states,
@@ -3422,7 +3421,7 @@ def _ensure_note_graph_suggestion_schema_postgres(ctx, conn: Any) -> None:
     """Verify the schema-version-owned Notes graph suggestion relations."""
     if _get_schema_version_postgres(ctx, conn) < 64:
         return
-    required_tables = (
+    required_tables: tuple[str, ...] = (
         "note_graph_suggestion_operation_receipts",
         "note_graph_suggestion_runs",
         "note_graph_suggestion_rejection_sets",
@@ -3440,7 +3439,7 @@ def _ensure_note_semantic_schema_postgres(ctx, conn: Any) -> None:
     """Verify the forced-RLS Notes semantic-index relations."""
     if _get_schema_version_postgres(ctx, conn) < 86:
         return
-    required_tables = (
+    required_tables: tuple[str, ...] = (
         "note_semantic_index_configs",
         "note_semantic_generations",
         "note_semantic_note_state",
@@ -3539,7 +3538,7 @@ def _ensure_workspace_source_saved_view_schema_postgres(ctx, conn: Any) -> None:
         for statement in build_workspace_source_saved_view_rls_sql():
             ctx.backend.execute(statement, connection=conn)
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL workspace source saved-view schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL workspace source saved-view schema: {exc}") from exc
 
 
 def _ensure_source_review_schema_postgres(ctx, conn: Any) -> None:
@@ -3737,7 +3736,7 @@ def _ensure_source_review_schema_postgres(ctx, conn: Any) -> None:
         for statement in build_source_review_rls_sql():
             ctx.backend.execute(statement, connection=conn)
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL source review schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL source review schema: {exc}") from exc
 
 
 def _ensure_chat_macros_schema_postgres(ctx, conn: Any) -> None:
@@ -3746,7 +3745,7 @@ def _ensure_chat_macros_schema_postgres(ctx, conn: Any) -> None:
         for statement in _convert_sqlite_schema_to_postgres_statements(ctx, schema_sql._CHAT_MACROS_SCHEMA_SQL):
             ctx.backend.execute(statement, connection=conn)
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL chat macro schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL chat macro schema: {exc}") from exc
 
 
 def _ensure_workspace_subresource_schema_postgres(ctx, conn: Any) -> None:
@@ -4171,7 +4170,7 @@ def _ensure_prompt_presets_schema_postgres(ctx, conn: Any) -> None:
                 """
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL prompt_presets schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL prompt_presets schema: {exc}") from exc
 
 
 def _ensure_flashcard_template_schema_postgres(ctx, conn) -> None:
@@ -4211,7 +4210,7 @@ def _ensure_flashcard_template_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except BackendDatabaseError as exc:
-        raise SchemaError(f"Failed ensuring flashcard_templates table: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard_templates table: {exc}") from exc
 
     try:
         ctx.backend.execute(
@@ -4317,7 +4316,7 @@ def _ensure_flashcard_template_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL flashcard template sync triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL flashcard template sync triggers: {exc}") from exc
 
 
 def _ensure_flashcard_asset_schema_postgres(ctx, conn) -> None:
@@ -4366,7 +4365,7 @@ def _ensure_flashcard_asset_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL flashcard asset schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL flashcard asset schema: {exc}") from exc
 
     try:
         result = ctx.backend.execute(
@@ -4399,7 +4398,7 @@ def _ensure_flashcard_asset_schema_postgres(ctx, conn) -> None:
                 connection=conn,
             )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed backfilling PostgreSQL flashcard search shadow columns: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed backfilling PostgreSQL flashcard search shadow columns: {exc}") from exc
 
 
 def _ensure_flashcard_scheduler_schema_postgres(ctx, conn) -> None:
@@ -4562,7 +4561,7 @@ def _ensure_flashcard_scheduler_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL flashcard scheduler schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL flashcard scheduler schema: {exc}") from exc
 
 
 def _ensure_flashcard_deck_sharing_schema_postgres(ctx, conn: Any) -> None:
@@ -4597,7 +4596,7 @@ def _ensure_flashcard_deck_sharing_schema_postgres(ctx, conn: Any) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL flashcard deck sharing schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL flashcard deck sharing schema: {exc}") from exc
 
 
 def _ensure_study_assistant_schema_postgres(ctx, conn) -> None:
@@ -4670,7 +4669,7 @@ def _ensure_study_assistant_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL study assistant schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL study assistant schema: {exc}") from exc
 
 
 def _dedupe_suggestion_generation_links_postgres(ctx, conn) -> None:
@@ -4826,7 +4825,7 @@ def _ensure_study_pack_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL study pack schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL study pack schema: {exc}") from exc
 
     _ensure_study_pack_sync_triggers_postgres(ctx, conn)
 
@@ -4840,7 +4839,7 @@ def _ensure_study_pack_sync_triggers_postgres(ctx, conn: Any) -> None:
         elif "entity_uuid" in sync_columns:
             sync_entity_column = "entity_uuid"
         else:
-            raise SchemaError("Study pack sync log has no supported entity identifier column")  # noqa: TRY003
+            raise SchemaError("Study pack sync log has no supported entity identifier column")
 
         ctx.backend.execute(
             f"""
@@ -5308,7 +5307,7 @@ def _ensure_study_pack_sync_triggers_postgres(ctx, conn: Any) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL study pack sync triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL study pack sync triggers: {exc}") from exc
 
 
 def _ensure_manuscript_phase2_sync_triggers_postgres(ctx, conn) -> None:
@@ -6179,7 +6178,7 @@ def _ensure_manuscript_phase2_sync_triggers_postgres(ctx, conn) -> None:
                 connection=conn,
             )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL manuscript phase-2 sync triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL manuscript phase-2 sync triggers: {exc}") from exc
 
 
 def _ensure_quiz_remediation_conversion_schema_postgres(ctx, conn) -> None:
@@ -6226,7 +6225,7 @@ def _ensure_quiz_remediation_conversion_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
     except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
-        raise SchemaError(f"Failed ensuring PostgreSQL remediation conversion schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring PostgreSQL remediation conversion schema: {exc}") from exc
 
 
 def _ensure_postgres_fts(ctx, conn) -> None:

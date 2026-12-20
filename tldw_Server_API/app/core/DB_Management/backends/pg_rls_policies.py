@@ -62,6 +62,7 @@ COLLECTIONS_OWNER_TABLES = (
     "audio_studio_ready_export_attempts",
     "reading_bookmark_devices", "reading_bookmark_items", "reading_bookmark_receipts",
     "reading_content_devices", "reading_content_items", "reading_content_receipts",
+    "watchlist_output_versions",
 )
 
 
@@ -904,6 +905,47 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     return stmts
 
 
+def _workspace_child_owners() -> dict[str, str]:
+    """Bind each workspace child row to the owner of its parent workspace."""
+    return {
+        "workspace_sources": """
+            EXISTS (
+              SELECT 1 FROM workspaces AS workspace
+              WHERE workspace.id = workspace_sources.workspace_id
+                AND workspace.client_id = current_setting('app.current_user_id', true)
+            )
+        """.strip(),
+        "workspace_notes": """
+            EXISTS (
+              SELECT 1 FROM workspaces AS workspace
+              WHERE workspace.id = workspace_notes.workspace_id
+                AND workspace.client_id = current_setting('app.current_user_id', true)
+            )
+        """.strip(),
+        "workspace_artifacts": """
+            EXISTS (
+              SELECT 1 FROM workspaces AS workspace
+              WHERE workspace.id = workspace_artifacts.workspace_id
+                AND workspace.client_id = current_setting('app.current_user_id', true)
+            )
+        """.strip(),
+        "workspace_artifact_versions": """
+            EXISTS (
+              SELECT 1 FROM workspaces AS workspace
+              WHERE workspace.id = workspace_artifact_versions.workspace_id
+                AND workspace.client_id = current_setting('app.current_user_id', true)
+            )
+        """.strip(),
+        "workspace_artifact_export_receipts": """
+            EXISTS (
+              SELECT 1 FROM workspaces AS workspace
+              WHERE workspace.id = workspace_artifact_export_receipts.workspace_id
+                AND workspace.client_id = current_setting('app.current_user_id', true)
+            )
+        """.strip(),
+    }
+
+
 def build_chacha_rls_sql() -> list[str]:
     """RLS for ChaChaNotes (notes, character_cards) using client_id scoping."""
     stmts: list[str] = []
@@ -1138,43 +1180,7 @@ def build_chacha_rls_sql() -> list[str]:
     """.strip()
     add_tenant_policy("workspaces", workspace_owner)
 
-    workspace_child_owners = {
-        "workspace_sources": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_sources.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_notes": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_notes.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_artifacts": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_artifacts.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_artifact_versions": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_artifact_versions.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-        "workspace_artifact_export_receipts": """
-            EXISTS (
-              SELECT 1 FROM workspaces AS workspace
-              WHERE workspace.id = workspace_artifact_export_receipts.workspace_id
-                AND workspace.client_id = current_setting('app.current_user_id', true)
-            )
-        """.strip(),
-    }
+    workspace_child_owners = _workspace_child_owners()
     for table, predicate in workspace_child_owners.items():
         add_tenant_policy(
             table,

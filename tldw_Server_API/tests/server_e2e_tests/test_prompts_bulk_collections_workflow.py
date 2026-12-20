@@ -67,7 +67,7 @@ def test_prompts_import_bulk_collections_workflow(page, server_url):
         headers=headers,
         params={
             "search_query": f"bulk-{suffix}",
-            "search_fields": ["keywords"],
+            "search_fields": "keywords",
             "results_per_page": "20",
         },
     )

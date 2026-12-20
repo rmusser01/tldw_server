@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
+from typing import Any
 
 _FLOAT_FIELDS = frozenset({"request_timeout_seconds", "startup_timeout_seconds"})
 _INT_FIELDS = frozenset(
@@ -55,7 +56,8 @@ class LspRuntimeConfig:
         """Build a config from a mapping, ignoring unknown keys."""
 
         field_names = {field.name for field in fields(cls)}
-        values = {key: value for key, value in settings.items() if key in field_names}
+        # Values remain untrusted until __post_init__ validates each numeric field.
+        values: dict[str, Any] = {key: value for key, value in settings.items() if key in field_names}
         return cls(**values)
 
 

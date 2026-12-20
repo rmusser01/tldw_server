@@ -275,9 +275,9 @@ class TestCheckNowBatchedFetch:
             calls["batch"] += 1
             return orig_batch(source_ids)
 
-        db.get_source = _counting_get_source  # type: ignore[method-assign]
+        db.get_source = _counting_get_source
         if orig_batch is not None:
-            db.get_sources_by_ids = _counting_batch  # type: ignore[method-assign]
+            db.get_sources_by_ids = _counting_batch
 
         request_ids = [*active_ids, *inactive_ids, MISSING_SOURCE_ID]
         response = asyncio.run(
