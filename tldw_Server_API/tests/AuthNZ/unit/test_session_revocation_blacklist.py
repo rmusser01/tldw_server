@@ -6,6 +6,7 @@ import pytest
 
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.tests.helpers.session_redis import FakeRedis
 
 
 class _FakeTransaction:
@@ -123,13 +124,6 @@ async def test_revoke_session_ignores_malformed_post_commit_cache_entry(monkeypa
         "refresh_expires_at": now + timedelta(days=2),
     }
 
-    class _MalformedRedis:
-        async def scan_iter(self, _pattern: str):
-            yield "session:malformed"
-
-        async def get(self, _key: str) -> str:
-            return "{not-json"
-
     manager = SessionManager(
         settings=Settings(
             AUTH_MODE="multi_user",
@@ -138,7 +132,9 @@ async def test_revoke_session_ignores_malformed_post_commit_cache_entry(monkeypa
     )
     manager._initialized = True
     manager._external_db_pool = True
-    manager.redis_client = _MalformedRedis()
+    manager.redis_client = FakeRedis()
+    await manager._cache_session("malformed", 456, 123, session_record["expires_at"])
+    manager.redis_client.kv["session:malformed"] = "{not-json"
     fake_pool = _FakePool(_FakeConn(session_record))
 
     async def _fake_ensure_db_pool():
@@ -157,20 +153,13 @@ async def test_revoke_session_ignores_malformed_post_commit_cache_entry(monkeypa
         reason="unit-test",
     )
 
+    assert "session:malformed" not in manager.redis_client.kv
     assert revoked is True
     assert len([call for call in stub_blacklist.calls if call[0] == "revoke"]) == 2
 
 
 @pytest.mark.asyncio
 async def test_tenant_mismatch_does_not_invalidate_session_cache(monkeypatch):
-    cache_scans: list[str] = []
-
-    class _Redis:
-        async def scan_iter(self, pattern: str):
-            cache_scans.append(pattern)
-            if False:
-                yield ""
-
     class _MissingRepo:
         def __init__(self, _db_pool) -> None:
             return None
@@ -185,7 +174,7 @@ async def test_tenant_mismatch_does_not_invalidate_session_cache(monkeypatch):
         )
     )
     manager._initialized = True
-    manager.redis_client = _Redis()
+    manager.redis_client = FakeRedis()
 
     async def _fake_ensure_db_pool():
         return object()
@@ -203,7 +192,7 @@ async def test_tenant_mismatch_does_not_invalidate_session_cache(monkeypatch):
     )
 
     assert revoked is False
-    assert cache_scans == []
+    assert manager.redis_client.calls == []
 
 
 @pytest.mark.asyncio
@@ -370,7 +359,7 @@ async def test_revoke_all_preserves_post_commit_blacklist_cancellation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["single", "all"])
-@pytest.mark.parametrize("cache_stage", ["scan", "get", "delete"])
+@pytest.mark.parametrize("cache_stage", ["read_index", "detach_index", "delete"])
 async def test_post_commit_cache_invalidation_preserves_cancellation_identity(
     monkeypatch: pytest.MonkeyPatch,
     operation: str,
@@ -400,19 +389,15 @@ async def test_post_commit_cache_invalidation_preserves_cancellation_identity(
         async def revoke_all_sessions_for_user(self, **_kwargs) -> int:
             return 1
 
-    class _CancellingRedis:
-        async def scan_iter(self, _pattern: str):
-            if cache_stage == "scan":
+    class _CancellingRedis(FakeRedis):
+        async def zrange(self, key, start, stop):
+            if cache_stage == "read_index":
                 raise cancellation
-            yield "session:123"
+            return ["123"]
 
-        async def get(self, _key: str) -> str:
-            if cache_stage == "get":
-                raise cancellation
-            return '{"session_id": 123, "user_id": 456}'
-
-        async def delete(self, _key: str) -> None:
-            if cache_stage == "delete":
+        async def delete(self, *keys):
+            stage = "delete" if keys[0].startswith("session:") else "detach_index"
+            if cache_stage == stage:
                 raise cancellation
 
     async def _fake_ensure_db_pool():

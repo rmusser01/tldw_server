@@ -1701,7 +1701,10 @@ async def test_signed_preview_prepares_pin_through_assembled_middleware(
 
     monkeypatch.setattr(auth_pool, "fetchone", fetch_user)
     monkeypatch.setattr(users_repo, "get_db_pool", local_pool)
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", AuthnzOrgsTeamsRepo(auth_pool).list_memberships_for_user)
+    monkeypatch.setattr(
+        user_handling, "list_active_scope_memberships_for_user",
+        AuthnzOrgsTeamsRepo(auth_pool).list_active_scope_memberships_for_user,
+    )
     monkeypatch.setattr(user_handling, "get_session_manager", local_session_manager)
     monkeypatch.setattr(user_handling, "_enrich_user_with_rbac", lambda *_args, **_kwargs: (["user"], [], False))
     monkeypatch.setattr(jwt_service, "get_jwt_service", lambda: jwt)

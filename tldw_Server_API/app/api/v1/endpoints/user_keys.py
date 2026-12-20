@@ -18,6 +18,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
+import tldw_Server_API.app.core.http_client as _http_client
+import tldw_Server_API.app.core.Metrics as _Metrics
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+import tldw_Server_API.app.core.Provider_Credentials.byok_testing as _byok_testing
+import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.schemas.user_keys import (
     OpenAICredentialSourceSwitchRequest,
@@ -54,8 +61,10 @@ from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
-    openai_credential_mutation_lock,
     openai_oauth_refresh_state_generation,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    openai_credential_mutation_lock as openai_credential_mutation_lock,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_testing import (
     provider_validation_public_error,
@@ -73,13 +82,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     dumps_envelope,
     key_hint_for_api_key,
 )
-import tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps as _Audit_DB_Deps
-import tldw_Server_API.app.core.Metrics as _Metrics
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.Provider_Credentials.byok_testing as _byok_testing
-import tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets as _user_provider_secrets
-import tldw_Server_API.app.core.http_client as _http_client
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -897,22 +899,6 @@ async def _openai_oauth_token_exchange(
         await _close_http_response(response)
 
 
-async def _touch_user_last_used_if_match(
-    repo: AuthnzUserProviderSecretsRepo,
-    *,
-    user_id: int,
-    provider: str,
-    api_key: str,
-) -> None:
-    row = await repo.fetch_secret_for_user(user_id, provider)
-    payload = _extract_payload_from_row(row)
-    if not payload:
-        return
-    if _payload_runtime_api_key(payload) != api_key:
-        return
-    await repo.touch_last_used(user_id, provider, datetime.now(timezone.utc))
-
-
 def _user_row_openai_auth_source(user_row: dict[str, Any] | None) -> str | None:
     payload = _extract_payload_from_row(user_row)
     if not payload:
@@ -1366,11 +1352,9 @@ async def test_user_provider_key(
                 )
             )
 
-    await _touch_user_last_used_if_match(
-        repo,
-        user_id=user_id,
-        provider=provider_norm,
-        api_key=api_key,
+    await repo.touch_last_used(
+        user_id, str(row.get("provider") or provider_norm),
+        datetime.now(timezone.utc), row["encrypted_blob"],
     )
 
     return ProviderKeyTestResponse(
@@ -1454,13 +1438,8 @@ async def authorize_openai_oauth(
         )
 
     state_repo = await _get_oauth_state_repo()
-    await state_repo.enforce_outstanding_cap(
-        user_id=user_id,
-        provider=_OPENAI_PROVIDER,
-        max_outstanding=_openai_oauth_max_outstanding_states(settings),
-        now=now,
-    )
     await state_repo.create_state(
+        max_outstanding=_openai_oauth_max_outstanding_states(settings),
         state=state,
         user_id=user_id,
         provider=_OPENAI_PROVIDER,

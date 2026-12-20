@@ -17,6 +17,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 from types import SimpleNamespace
@@ -135,6 +136,7 @@ from tldw_Server_API.app.core.Character_Chat.character_conversation_factory impo
 
 # Rate limiting
 from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import (
+    CharacterRateLimiter,
     get_character_rate_limiter,
 )
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
@@ -281,6 +283,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provi
 from tldw_Server_API.app.core.LLM_Calls.routing import (
     InMemoryRoutingDecisionStore,
     RouterRequest,
+    RoutingDecision,
     RoutingPolicy,
     RoutingUsageContext,
     extract_router_choice,
@@ -1227,7 +1230,7 @@ async def _resolve_auto_character_chat_routing_decision(
     sticky_store: InMemoryRoutingDecisionStore,
     current_user: User | None,
     credential_runtime: ProviderCredentialRuntime,
-) -> tuple[Any | None, dict[str, Any]]:
+) -> tuple[RoutingDecision | None, dict[str, Any]]:
     """Resolve `model='auto'` into a canonical provider/model pair for character chat."""
     provider_overrides = get_llm_provider_overrides_snapshot()
     provider_listing = apply_llm_provider_overrides_to_listing(
@@ -1503,11 +1506,11 @@ def _visual_identity_metadata_extra(visual_identity: Any | None) -> dict[str, An
         ("visual_expression_key", "expression_key"),
         ("visual_fallback_reason", "fallback_reason"),
     ):
-        value = _optional_text_metadata(
+        text_value = _optional_text_metadata(
             _read_visual_identity_value(visual_identity, output_key, source_key)
         )
-        if value is not None:
-            metadata[output_key] = value
+        if text_value is not None:
+            metadata[output_key] = text_value
 
     return metadata
 
@@ -3851,7 +3854,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
+            messages = db.message_store.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -4893,9 +4896,10 @@ async def create_chat_session(
                 seed_first_message=seed_first_message,
                 greeting_strategy=greeting_strategy,
                 greeting_alternate_index=alternate_index,
-                **({"assistant_startup": AssistantStartup(
-                    source="fork" if validated_parent_id else "explicit",
-                )} if scope.scope_type == "workspace" else {}),
+                assistant_startup=(
+                    AssistantStartup(source="fork" if validated_parent_id else "explicit")
+                    if scope.scope_type == "workspace" else None
+                ),
                 create_request_fingerprint=create_fingerprint,
             )
             if seed_first_message:
@@ -4924,12 +4928,13 @@ async def create_chat_session(
             )
         else:
             # Add to database
-            created_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
-            if not created_id:
+            new_id = db.add_conversation(conv_data, create_request_fingerprint=create_fingerprint)
+            if not new_id:
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Failed to create chat session"
                 )
+            created_id = new_id
 
         # Retrieve created conversation
         created_conv = db.get_conversation_by_id(created_id)
@@ -6975,6 +6980,948 @@ async def _complete_roleplay_resume(
             await await_owned_worker(runtime.close())
 
 
+@dataclass(frozen=True)
+class _CharacterCompletionPrompt:
+    """Owned conversation, messages, sampling settings and diagnostics for one turn."""
+
+    rate_limiter: CharacterRateLimiter
+    conversation: dict[str, Any]
+    settings_row: dict[str, Any] | None
+    active_character_id: int | None
+    char_label: str
+    turn_context: dict[str, Any]
+    will_persist: bool
+    resolved_temperature: float | None
+    resolved_top_p: float | None
+    resolved_repetition_penalty: float | None
+    resolved_stop: str | list[str] | None
+    formatted: list[dict[str, Any]]
+    pre_world_book_formatted_for_guardrails: list[dict[str, Any]]
+    turn_lorebook_diagnostics: list[dict[str, Any]] | None
+    turn_lorebook_cost_diagnostics: dict[str, Any] | None
+    turn_lorebook_text_for_guardrails: str | None
+
+
+async def _prepare_character_completion_prompt(
+    chat_id: str, body: CharacterChatCompletionV2Request, db: CharactersRAGDB, current_user: User,
+) -> _CharacterCompletionPrompt:
+    """Verify ownership and build the effective prompt before routing or provider access."""
+    # Validate and ownership
+    conversation = db.get_conversation_by_id(chat_id)
+    _verify_chat_ownership(conversation, current_user.id, chat_id)
+
+    if require_current_persona(db, owner_id=str(current_user.id), conversation=conversation) is not None:
+        raise HTTPException(status_code=409, detail={"code": "persona_session_generation_unsupported"})
+
+    # Prepare rate limiter
+    rate_limiter = get_character_rate_limiter()
+
+    # Gather character and context
+    user_name = conversation.get("user_name", "User")
+    include_ctx = bool(body.include_character_context)
+    limit = body.limit
+    offset = body.offset
+    stream_requested = bool(body.stream)
+    save_to_db = body.save_to_db
+    settings_row = _get_completion_settings_row(
+        db,
+        chat_id,
+        owner_user_id=str(current_user.id),
+    )
+    history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
+    history_messages = [m for m in history_messages if not m.get("deleted")]
+    turn_context = _resolve_chat_turn_context(
+        db=db,
+        conversation=conversation,
+        settings_row=settings_row,
+        history_messages=history_messages,
+        directed_character_id=body.directed_character_id,
+    )
+    if (
+        body.directed_character_id is not None
+        and not turn_context.get("directed_character_applied")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="directed_character_id must reference a selected participant in this chat",
+        )
+    character = turn_context.get("active_character") or {}
+    active_character_id = turn_context.get("active_character_id")
+    active_character_name = turn_context.get("active_character_name")
+    char_label = active_character_name or "Assistant"
+    participant_aliases = turn_context.get("participant_aliases") or set()
+    primary_character_name = turn_context.get("primary_character_name")
+    completion_settings = _extract_settings(settings_row)
+    character_generation_settings = _resolve_effective_generation_settings(completion_settings, character)
+    resolved_temperature = (
+        body.temperature
+        if body.temperature is not None
+        else character_generation_settings.get("temperature")
+    )
+    resolved_top_p = (
+        body.top_p
+        if body.top_p is not None
+        else character_generation_settings.get("top_p")
+    )
+    resolved_repetition_penalty = (
+        body.repetition_penalty
+        if body.repetition_penalty is not None
+        else character_generation_settings.get("repetition_penalty")
+    )
+    # Creation snapshots include 1.0 even for adapters without this optional
+    # sampler. Neutral repetition must not turn a valid completion into 400.
+    if resolved_repetition_penalty == 1.0:
+        resolved_repetition_penalty = None
+    resolved_stop = (
+        body.stop
+        if body.stop is not None
+        else character_generation_settings.get("stop")
+    )
+    if save_to_db is None:
+        # Default from Chat API settings when not specified explicitly.
+        try:
+            from tldw_Server_API.app.api.v1.endpoints.chat import DEFAULT_SAVE_TO_DB as CHAT_DEFAULT_SAVE
+            save_to_db = CHAT_DEFAULT_SAVE
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+            save_to_db = False
+    will_persist = bool(save_to_db) and not stream_requested
+    if will_persist:
+        conversation_scope = _resolve_chat_scope(
+            conversation.get("scope_type"),
+            conversation.get("workspace_id"),
+        )
+        if _active_chat_sync_service(current_user, conversation_scope) is not None:
+            raise _chat_completion_persist_sync_unsupported_error()
+
+    messages, attachment_urls = await run_in_threadpool(
+        _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, for_completions=True,
+    )
+    messages = [m for m in messages if not m.get("deleted")]
+    paginated = messages
+    summary_content = ""
+    paginated, summary_content = _apply_auto_summary_to_prompt_messages(
+        db=db,
+        chat_id=chat_id,
+        settings_row=settings_row,
+        prompt_messages=paginated,
+        offset=offset,
+        primary_character_name=primary_character_name or "",
+        participant_aliases=participant_aliases,
+        char_name=char_label,
+        user_name=user_name,
+    )
+
+    completion_preset = _resolve_effective_prompt_preset(
+        completion_settings,
+        character,
+        request_preset=body.prompt_preset,
+        db=db,
+    )
+
+    formatted: list[dict[str, Any]] = []
+    if include_ctx and character and offset == 0:
+        sys_text = _build_system_prompt_for_preset(
+            db=db,
+            character=character,
+            char_name=char_label,
+            user_name=user_name,
+            preset_id=completion_preset,
+        )
+        sys_text = append_character_emote_prompt_instruction(sys_text, character)
+        if sys_text.strip():
+            formatted.append({"role": "system", "content": sys_text.strip()})
+    if summary_content:
+        formatted.append(
+            {
+                "role": "system",
+                "content": f"Conversation summary:\n{summary_content}",
+            }
+        )
+
+    for msg in paginated:
+        formatted.append({
+            "role": _map_sender_to_role_with_participants(
+                msg.get('sender'),
+                primary_character_name,
+                participant_aliases,
+            ),
+            "content": format_message_content(
+                _safe_replace_placeholders(msg.get('content'), char_label, user_name),
+                attachment_urls.get(msg["id"], []),
+                msg.get("image_details"),
+            )
+        })
+
+    # Optional appended user message
+    if body.append_user_message:
+        formatted.append({"role": "user", "content": body.append_user_message})
+
+    formatted = _inject_character_scoped_greeting_from_settings(
+        formatted,
+        settings_row=settings_row,
+        turn_context=turn_context,
+        history_messages=history_messages,
+        user_name=user_name,
+    )
+    formatted = _inject_author_note_from_settings(
+        formatted,
+        settings_row=settings_row,
+        character=character,
+        char_name=char_label,
+        user_name=user_name,
+    )
+    formatted = _inject_character_memory_from_db(
+        formatted,
+        db=db,
+        user_id=str(current_user.id),
+        character_id=str(turn_context.get("active_character_id") or conversation.get("character_id", "")),
+        char_name=char_label,
+        user_name=user_name,
+    )
+    formatted, steering_conflict = _inject_message_steering_instruction(
+        formatted,
+        continue_as_user=body.continue_as_user,
+        impersonate_user=body.impersonate_user,
+        force_narrate=body.force_narrate,
+        prompt_overrides=body.message_steering_prompts,
+    )
+    if steering_conflict:
+        logger.debug(
+            "Steering conflict resolved for chat {} in /complete-v2: impersonate_user overrides continue_as_user",
+            chat_id,
+        )
+
+    # Inject world book context and capture diagnostics for this turn.
+    pre_world_book_formatted_for_guardrails = [dict(message) for message in formatted]
+    turn_lorebook_diagnostics: Optional[list[dict[str, Any]]] = None
+    turn_lorebook_cost_diagnostics: Optional[dict[str, Any]] = None
+    turn_lorebook_text_for_guardrails: Optional[str] = None
+    try:
+        world_book_context = build_world_book_prompt_context(
+            formatted,
+            db=db,
+            character_id=(
+                active_character_id
+                or conversation.get("character_id")
+            ),
+        )
+        formatted = apply_world_book_prompt_context(formatted, world_book_context)
+        turn_lorebook_text_for_guardrails = world_book_context.text or None
+        turn_lorebook_diagnostics = (
+            list(world_book_context.legacy_diagnostics)
+            if world_book_context.legacy_diagnostics
+            else None
+        )
+        turn_lorebook_cost_diagnostics = (
+            dict(world_book_context.diagnostics)
+            if world_book_context.text
+            else None
+        )
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+        pass  # world book injection is best-effort
+    return _CharacterCompletionPrompt(
+        rate_limiter=rate_limiter,
+        conversation=conversation,
+        settings_row=settings_row,
+        active_character_id=active_character_id,
+        char_label=char_label,
+        turn_context=turn_context,
+        will_persist=will_persist,
+        resolved_temperature=resolved_temperature,
+        resolved_top_p=resolved_top_p,
+        resolved_repetition_penalty=resolved_repetition_penalty,
+        resolved_stop=resolved_stop,
+        formatted=formatted,
+        pre_world_book_formatted_for_guardrails=pre_world_book_formatted_for_guardrails,
+        turn_lorebook_diagnostics=turn_lorebook_diagnostics,
+        turn_lorebook_cost_diagnostics=turn_lorebook_cost_diagnostics,
+        turn_lorebook_text_for_guardrails=turn_lorebook_text_for_guardrails,
+    )
+
+
+async def _require_character_auto_route(
+    chat_id: str,
+    body: CharacterChatCompletionV2Request,
+    raw_provider: str | None,
+    formatted: list[dict[str, Any]],
+    routing_decision_store: InMemoryRoutingDecisionStore,
+    current_user: User,
+    credential_runtime: ProviderCredentialRuntime,
+) -> RoutingDecision:
+    """Resolve automatic routing and map quota refusal or missing candidates."""
+    routing_decision, routing_debug = await _resolve_auto_character_chat_routing_decision(
+        chat_id=chat_id,
+        body=body,
+        raw_provider=raw_provider,
+        formatted_messages=formatted,
+        sticky_store=routing_decision_store,
+        current_user=current_user,
+        credential_runtime=credential_runtime,
+    )
+    if routing_decision is None:
+        candidate_count = int((routing_debug or {}).get("candidate_count") or 0)
+        if candidate_count > 0:
+            await enforce_llm_quota_if_the_router_was_refused(current_user.id, routing_debug)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "error_code": "auto_routing_failed",
+                    "message": (
+                        "Auto-routing failed and the current routing policy did not allow "
+                        "deterministic fallback."
+                    ),
+                    "routing": routing_debug or {},
+                },
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error_code": "auto_routing_no_candidates",
+                "message": "No eligible models matched the current auto-routing constraints.",
+                "routing": routing_debug,
+            },
+        )
+    return routing_decision
+
+
+async def _check_character_completion_limits(
+    chat_id: str, body: CharacterChatCompletionV2Request, db: CharactersRAGDB,
+    prompt: _CharacterCompletionPrompt, current_user: User, provider: str, model: str,
+    *, validate_model: bool,
+) -> None:
+    """Check reply quota, model availability and the persisted or transient message cap."""
+    settings_row = prompt.settings_row
+    will_persist = prompt.will_persist
+    rate_limiter = prompt.rate_limiter
+    await _enforce_character_reply_quota(current_user.id, provider, settings_row, will_persist)
+
+    if validate_model:
+        availability = _chat_service.is_model_known_for_provider(provider, model)
+        if availability is False:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error_code": "model_not_available",
+                    "message": (
+                        f"Model '{model}' is not available for provider '{provider}'. "
+                        "Select one of the server-advertised models for this provider."
+                    ),
+                    "provider": provider,
+                    "model": model,
+                },
+            )
+
+    # If we will persist, ensure message cap won't be exceeded.
+    # Otherwise enforce a soft cap for non-persisted completions.
+    try:
+        current_count = db.count_messages_for_conversation(chat_id)
+        if will_persist:
+            will_add = 1 if body.append_user_message else 0
+            will_add += 1  # assistant reply
+            await rate_limiter.check_message_limit(chat_id, current_count + will_add)
+        else:
+            await rate_limiter.check_soft_message_limit(chat_id, current_count)
+    except HTTPException:
+        raise
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+        logger.debug("Non-fatal: message cap pre-check skipped")
+
+
+def _check_character_prompt_cost(
+    prompt: _CharacterCompletionPrompt, body: CharacterChatCompletionV2Request, provider: str, model: str,
+) -> dict[str, Any] | None:
+    """Evaluate the effective prompt and preserve fail-closed behavior for enabled guardrails."""
+    pre_world_book_formatted_for_guardrails = prompt.pre_world_book_formatted_for_guardrails
+    turn_lorebook_text_for_guardrails = prompt.turn_lorebook_text_for_guardrails
+    formatted = prompt.formatted
+    turn_prompt_guardrail_diagnostics: Optional[dict[str, Any]] = None
+    prompt_guardrails_enabled = False
+    try:
+        prompt_guardrail_config = _prompt_cost_guardrails.load_prompt_cost_guardrail_config()
+        prompt_guardrails_enabled = prompt_guardrail_config.enabled
+        if prompt_guardrail_config.enabled:
+            prompt_guardrail_envelope = build_prompt_cost_envelope(
+                (
+                    pre_world_book_formatted_for_guardrails
+                    if turn_lorebook_text_for_guardrails
+                    else formatted
+                ),
+                world_book_text=turn_lorebook_text_for_guardrails,
+            )
+            prompt_guardrail_decision = _prompt_cost_guardrails.evaluate_prompt_cost_guardrails(
+                prompt_guardrail_envelope,
+                request_options={"max_tokens": body.max_tokens, "streaming": bool(body.stream)},
+                config=prompt_guardrail_config,
+            )
+            if prompt_guardrail_decision.action != "allow":
+                turn_prompt_guardrail_diagnostics = prompt_guardrail_decision.to_response_metadata()
+                log_metadata = {
+                    "provider": provider,
+                    "model": model,
+                    "streaming": bool(body.stream),
+                    "decision": turn_prompt_guardrail_diagnostics,
+                }
+                if prompt_guardrail_decision.action == "block":
+                    logger.warning(
+                        "Character chat prompt cost guardrail blocked request: {}",
+                        log_metadata,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail={
+                            "type": "prompt_cost_guardrail_block",
+                            "message": "Prompt cost guardrail blocked request before provider dispatch.",
+                            "prompt_guardrails": turn_prompt_guardrail_diagnostics,
+                        },
+                    )
+                logger.warning(
+                    "Character chat prompt cost guardrail warnings: {}",
+                    log_metadata,
+                )
+    except HTTPException:
+        raise
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug(
+            "Character chat prompt cost guardrail evaluation failed due to {}",
+            type(exc).__name__,
+        )
+        if prompt_guardrails_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail={
+                    "type": "prompt_cost_guardrail_error",
+                    "message": "Prompt cost guardrail evaluation failed before provider dispatch.",
+                },
+            ) from exc
+    return turn_prompt_guardrail_diagnostics
+
+
+def _coerce_sse_line(chunk: Any) -> tuple[Optional[str], bool]:
+    """Return one safe SSE line and whether it is a terminal error.
+
+    Prefer provider iterator output (already normalized). If chunk is not a
+    string, attempt normalization. Provider-declared errors are rewritten
+    to the bounded public envelope before they cross the route boundary.
+    """
+    try:
+        if chunk is None:
+            return None, False
+        if isinstance(chunk, (bytes, bytearray)):
+            text = chunk.decode("utf-8", errors="replace")
+        elif isinstance(chunk, str):
+            text = chunk
+        else:
+            # As a fallback, stringify and normalize
+            text = str(chunk)
+        if not text:
+            return None, False
+
+        stripped = text.strip()
+        lines = [line.strip() for line in stripped.splitlines() if line.strip()]
+        normalized_error = normalize_provider_stream_error(text)
+        if normalized_error is not None or stripped.lower().startswith("error:"):
+            payload = provider_stream_error_payload(
+                normalized_error or "provider_unavailable"
+            )
+            return sse_data(payload), True
+        if any(
+            line.lower().startswith("event:")
+            and line.partition(":")[2].strip().lower() == "error"
+            for line in lines
+        ):
+            payload = provider_stream_error_payload("provider_unavailable")
+            return sse_data(payload), True
+
+        for line in lines:
+            if not line.lower().startswith("data:"):
+                continue
+            payload_text = line.partition(":")[2].strip()
+            if not payload_text or is_done_line(line):
+                continue
+            if payload_text.lower().startswith("error:"):
+                payload = provider_stream_error_payload("provider_unavailable")
+                return sse_data(payload), True
+            try:
+                decoded = json.loads(payload_text)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(decoded, dict):
+                continue
+            if decoded.get("error") is None and str(
+                decoded.get("type") or decoded.get("event") or ""
+            ).strip().lower() != "error":
+                continue
+            payload = provider_stream_error_payload(decoded)
+            return sse_data(payload), True
+
+        # If line looks like SSE control or data, keep as-is; otherwise normalize
+        lower = stripped.lower()
+        if lower.startswith("data:") or lower.startswith("event:") or lower.startswith("id:") or lower.startswith("retry:") or lower.startswith(":"):
+            return ensure_sse_line(stripped), False
+        normalized = normalize_provider_line(text)
+        return normalized, False
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+        return None, False
+
+
+def _classify_cancelled_character_chunk_success(
+    chunk: Any,
+) -> bool | None:
+    """Return success, terminal failure, or neutral for one late chunk."""
+    line, terminal_error = _coerce_sse_line(chunk)
+    if terminal_error:
+        return False
+    if line and _character_stream_line_has_semantic_output(line):
+        return True
+    return None
+
+
+def _extract_text(resp: Any) -> str:
+    if resp is None:
+        return ""
+    if isinstance(resp, str):
+        return resp
+    if isinstance(resp, (bytes, bytearray)):
+        return resp.decode("utf-8", errors="replace")
+    if isinstance(resp, dict):
+        # OpenAI-style
+        try:
+            return resp.get("choices", [{}])[0].get("message", {}).get("content", "") or resp.get("text", "")
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+            return resp.get("text", "")
+    try:
+        return str(resp)
+    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+        return ""
+
+
+def _chunk_text(text: str, size: int = 2000) -> list[str]:
+    if not text:
+        return []
+    return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+def _stream_text_as_sse(text: str, model: str, sse_headers: dict[str, str]) -> StreamingResponse:
+    async def _stream_text():
+        try:
+            created_ts = int(time.time())
+            stream_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+            model_id = model or "local-test"
+
+            head = {
+                "id": stream_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": model_id,
+                "choices": [
+                    {"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}
+                ],
+            }
+            yield sse_data(head)
+
+            for chunk in _chunk_text(text):
+                data = {
+                    "id": stream_id,
+                    "object": "chat.completion.chunk",
+                    "created": created_ts,
+                    "model": model_id,
+                    "choices": [
+                        {"index": 0, "delta": {"content": chunk}, "finish_reason": None}
+                    ],
+                }
+                yield sse_data(data)
+
+            tail = {
+                "id": stream_id,
+                "object": "chat.completion.chunk",
+                "created": created_ts,
+                "model": model_id,
+                "choices": [
+                    {"index": 0, "delta": {}, "finish_reason": "stop"}
+                ],
+            }
+            yield sse_data(tail)
+            yield sse_done()
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
+            logger.debug(
+                "Character buffered stream failure error_type={}",
+                type(e).__name__,
+            )
+            yield sse_data({'error': 'An internal error has occurred.'})
+            yield sse_done()
+
+    return StreamingResponse(_stream_text(), media_type="text/event-stream", headers=sse_headers)
+
+
+
+def _character_provider_stream_response(
+    llm_resp: Any,
+    streams_unified: bool,
+    stream_cleanup: Callable[..., Awaitable[None]],
+    stream_resource_holder: dict[str, Any],
+    stream_success_state: dict[str, bool],
+    credential_runtime_cleanup_claimed: threading.Event,
+    sse_headers: dict[str, str],
+) -> StreamingResponse:
+    """Build the lazy provider stream with shared success tracking and cleanup on abandonment."""
+    async def _cleanup_abandoned_stream() -> None:
+        await stream_cleanup(after_release=True)
+
+    if streams_unified:
+        stream = SSEStream(
+            labels={"component": "chat", "endpoint": "character_chat_stream"}
+        )
+        with contextlib.suppress(_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS):
+            logger.debug(
+                "Unified SSE enabled: interval={} mode={}",
+                stream.heartbeat_interval_s,
+                stream.heartbeat_mode,
+            )
+
+        chunk_count = 0
+        total_bytes = 0
+
+        async def _emit_stream_limit_error(message: str) -> None:
+            payload = {"error": message}
+            await stream.send_raw_sse_line(f"data: {json.dumps(payload)}")
+            await stream.done()
+
+        async def _handle_chunk(chunk: Any) -> bool:
+            nonlocal chunk_count, total_bytes
+            chunk_count += 1
+            if chunk_count > _constants.MAX_STREAMING_CHUNKS:
+                stream_success_state["successful"] = False
+                logger.warning(
+                    "Streaming chunk limit exceeded ({})",
+                    _constants.MAX_STREAMING_CHUNKS,
+                )
+                await _emit_stream_limit_error("Streaming limit exceeded.")
+                return False
+
+            line, terminal_error = _coerce_sse_line(chunk)
+            if not line:
+                return True
+
+            total_bytes += len(line.encode("utf-8"))
+            if total_bytes > _constants.MAX_STREAMING_BYTES:
+                stream_success_state["successful"] = False
+                logger.warning(
+                    "Streaming byte limit exceeded ({})",
+                    _constants.MAX_STREAMING_BYTES,
+                )
+                await _emit_stream_limit_error("Streaming size limit exceeded.")
+                return False
+
+            if terminal_error:
+                stream_success_state["successful"] = False
+                await stream.send_raw_sse_line(line)
+                await stream.done()
+                return False
+
+            if is_done_line(line):
+                await stream.done()
+                return False
+
+            if is_empty_choices_usage_chunk(line):
+                # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
+                return True
+
+            if _character_stream_line_has_semantic_output(line):
+                stream_success_state["successful"] = True
+
+            await stream.send_raw_sse_line(line)
+            return True
+
+        async def _produce_async() -> None:
+            try:
+                async for chunk in _iterate_character_provider_stream(
+                    llm_resp,
+                    resource_holder=stream_resource_holder,
+                    success_state=stream_success_state,
+                    on_abandoned=_cleanup_abandoned_stream,
+                    cleanup_claimed=credential_runtime_cleanup_claimed,
+                    classify_cancelled_chunk_success=(
+                        _classify_cancelled_character_chunk_success
+                    ),
+                ):
+                    if not await _handle_chunk(chunk):
+                        return
+                await stream.done()
+            except asyncio.CancelledError:
+                raise
+            except ChatAPIError as exc:
+                stream_success_state["successful"] = False
+                logger.debug(
+                    "Character stream provider failure error_type={}",
+                    type(exc).__name__,
+                )
+                payload = provider_stream_error_payload(exc)
+                await stream.send_json(payload)
+                await stream.done()
+            except Exception as exc:  # noqa: BLE001 - lazy adapter failures are terminal frames
+                stream_success_state["successful"] = False
+                logger.debug(
+                    "Character stream failure error_type={}",
+                    type(exc).__name__,
+                )
+                await stream.error("internal_error", "An internal error has occurred.")
+
+        async def _generator():
+            producer = asyncio.create_task(_produce_async())
+            try:
+                async for line in stream.iter_sse():
+                    yield line
+                if not producer.done():
+                    await producer
+                if not getattr(stream, "_done_enqueued", False):
+                    yield sse_done()
+            finally:
+                if not producer.done():
+                    producer.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await producer
+                await stream_cleanup()
+
+        response = StreamingResponse(
+            _generator(),
+            media_type="text/event-stream",
+            headers=sse_headers,
+            background=BackgroundTask(stream_cleanup),
+        )
+        return response
+
+    async def _sse_provider():
+        done_sent = False
+        chunk_count = 0
+        total_bytes = 0
+        try:
+            async for chunk in _iterate_character_provider_stream(
+                llm_resp,
+                resource_holder=stream_resource_holder,
+                success_state=stream_success_state,
+                on_abandoned=_cleanup_abandoned_stream,
+                cleanup_claimed=credential_runtime_cleanup_claimed,
+                classify_cancelled_chunk_success=(
+                    _classify_cancelled_character_chunk_success
+                ),
+            ):
+                chunk_count += 1
+                if chunk_count > _constants.MAX_STREAMING_CHUNKS:
+                    stream_success_state["successful"] = False
+                    logger.warning(
+                        "Streaming chunk limit exceeded ({})",
+                        _constants.MAX_STREAMING_CHUNKS,
+                    )
+                    yield sse_data({'error': 'Streaming limit exceeded.'})
+                    break
+
+                line, terminal_error = _coerce_sse_line(chunk)
+                if not line:
+                    continue
+
+                total_bytes += len(line.encode("utf-8"))
+                if total_bytes > _constants.MAX_STREAMING_BYTES:
+                    stream_success_state["successful"] = False
+                    logger.warning(
+                        "Streaming byte limit exceeded ({})",
+                        _constants.MAX_STREAMING_BYTES,
+                    )
+                    yield sse_data({'error': 'Streaming size limit exceeded.'})
+                    break
+
+                if terminal_error:
+                    stream_success_state["successful"] = False
+                    yield ensure_sse_line(line)
+                    break
+
+                if is_done_line(line):
+                    done_sent = True
+                    yield sse_done()
+                    break
+                if is_empty_choices_usage_chunk(line):
+                    # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
+                    continue
+                if _character_stream_line_has_semantic_output(line):
+                    stream_success_state["successful"] = True
+                yield ensure_sse_line(line)
+        except asyncio.CancelledError:
+            raise
+        except ChatAPIError as exc:
+            stream_success_state["successful"] = False
+            logger.debug(
+                "Character stream provider failure error_type={}",
+                type(exc).__name__,
+            )
+            yield sse_data(provider_stream_error_payload(exc))
+        except Exception as exc:  # noqa: BLE001 - lazy adapter failures are terminal frames
+            stream_success_state["successful"] = False
+            logger.debug(
+                "Character stream failure error_type={}",
+                type(exc).__name__,
+            )
+            yield sse_data({'error': 'An internal error has occurred.'})
+        finally:
+            await stream_cleanup()
+        if not done_sent:
+            yield sse_done()
+
+    response = StreamingResponse(
+        _sse_provider(),
+        media_type="text/event-stream",
+        headers=sse_headers,
+        background=BackgroundTask(stream_cleanup),
+    )
+    return response
+
+
+def _finish_character_completion(
+    chat_id: str, body: CharacterChatCompletionV2Request, db: CharactersRAGDB, current_user: User,
+    background_tasks: BackgroundTasks | None, prompt: _CharacterCompletionPrompt, provider: str, model: str,
+    assistant_text: str, assistant_tool_calls: list[Any], turn_prompt_guardrail_diagnostics: dict[str, Any] | None,
+) -> CharacterChatCompletionV2Response:
+    """Validate the answer, persist the requested messages and return the effective speaker."""
+    appended_user_id: Optional[str] = None
+    active_character_id = prompt.active_character_id
+    char_label = prompt.char_label
+    turn_context = prompt.turn_context
+    settings_row = prompt.settings_row
+    conversation = prompt.conversation
+    will_persist = prompt.will_persist
+    turn_lorebook_diagnostics = prompt.turn_lorebook_diagnostics
+    turn_lorebook_cost_diagnostics = prompt.turn_lorebook_cost_diagnostics
+    if not assistant_text:
+        assistant_text = ""
+
+    resolved_mood_label = (
+        body.mood_label.strip()
+        if isinstance(body.mood_label, str) and body.mood_label.strip()
+        else None
+    )
+    resolved_mood_confidence = (
+        float(body.mood_confidence) if body.mood_confidence is not None else None
+    )
+    resolved_mood_topic = (
+        body.mood_topic.strip()
+        if isinstance(body.mood_topic, str) and body.mood_topic.strip()
+        else None
+    )
+    resolved_emotes = resolve_character_emote_completion(
+        assistant_text,
+        fallback_mood_label=resolved_mood_label,
+        fallback_mood_confidence=resolved_mood_confidence,
+        fallback_mood_topic=resolved_mood_topic,
+    )
+    assistant_text = resolved_emotes.clean_text
+    validated_tool_calls = _validate_character_answer(assistant_text, assistant_tool_calls)
+    resolved_mood_label = resolved_emotes.mood_label
+    resolved_mood_confidence = resolved_emotes.mood_confidence
+    resolved_mood_topic = resolved_emotes.mood_topic
+
+    saved = False
+    assistant_msg_id: Optional[str] = None
+    if will_persist:
+        visual_identity_metadata = _safe_resolve_character_visual_identity(
+            db=db,
+            current_user=current_user,
+            actor_id=active_character_id,
+            mood_label=resolved_mood_label,
+        )
+        # Persist appended user message first, if any
+        if body.append_user_message:
+            appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                db=db,
+                conversation_id=chat_id,
+                character_name=char_label,
+                message_content=body.append_user_message,
+                is_user_message=True,
+                sender_override="user",
+                owner_user_id=current_user.id,
+            )
+            if not appended_user_id:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to persist appended user message"
+                )
+
+        # Persist assistant response (tool_calls stored in metadata only)
+        assistant_content_for_storage = assistant_text if assistant_text else " "
+        assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+            db=db,
+            conversation_id=chat_id,
+            character_name=char_label,
+            message_content=assistant_content_for_storage,
+            is_user_message=False,
+            parent_message_id=appended_user_id,
+            owner_user_id=current_user.id,
+        )
+        if not assistant_msg_id:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to persist assistant message"
+            )
+        metadata_extra: dict[str, Any] = {
+            "speaker_character_id": active_character_id,
+            "speaker_character_name": char_label,
+            "turn_taking_mode": turn_context.get("turn_taking_mode", "single"),
+        }
+        if resolved_mood_label:
+            metadata_extra["mood_label"] = resolved_mood_label
+        if resolved_mood_confidence is not None:
+            metadata_extra["mood_confidence"] = resolved_mood_confidence
+        if resolved_mood_topic:
+            metadata_extra["mood_topic"] = resolved_mood_topic
+        if resolved_emotes.emote_events:
+            metadata_extra["emote_events"] = [
+                event.model_dump() for event in resolved_emotes.emote_events
+            ]
+        if turn_lorebook_diagnostics:
+            metadata_extra["lorebook_diagnostics"] = turn_lorebook_diagnostics
+        if turn_lorebook_cost_diagnostics:
+            metadata_extra["lorebook_cost_diagnostics"] = turn_lorebook_cost_diagnostics
+        if turn_prompt_guardrail_diagnostics:
+            metadata_extra["prompt_guardrails"] = turn_prompt_guardrail_diagnostics
+        if visual_identity_metadata:
+            metadata_extra.update(visual_identity_metadata)
+        try:
+            db.add_message_metadata(
+                assistant_msg_id,
+                tool_calls=validated_tool_calls,
+                extra=metadata_extra,
+            )
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug(f"Non-fatal: failed to persist assistant metadata: {exc}")
+        saved = True
+
+        # --- Character memory extraction trigger (opt-in) ---
+        _maybe_trigger_character_memory_extraction(
+            background_tasks=background_tasks,
+            db=db,
+            chat_id=chat_id,
+            settings_row=settings_row,
+            conversation=conversation,
+            character_id=str(active_character_id or conversation.get("character_id", "")),
+            char_name=char_label,
+            user_id=str(current_user.id),
+        )
+
+    return CharacterChatCompletionV2Response(
+        chat_id=chat_id,
+        character_id=active_character_id or conversation['character_id'],
+        provider=provider,
+        model=model,
+        saved=saved,
+        user_message_id=appended_user_id,
+        assistant_message_id=assistant_msg_id,
+        assistant_content=assistant_text,
+        speaker_character_id=active_character_id,
+        speaker_character_name=char_label,
+        mood_label=resolved_mood_label,
+        mood_confidence=resolved_mood_confidence,
+        mood_topic=resolved_mood_topic,
+        lorebook_diagnostics=turn_lorebook_diagnostics,
+    )
+
+
 @router.post(
     "/{chat_id}/complete-v2",
     response_model=CharacterChatCompletionV2Response,
@@ -7035,220 +7982,8 @@ async def character_chat_completion(
                 http_response,
             )
 
-        # Validate and ownership
-        conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
-
-        if require_current_persona(db, owner_id=str(current_user.id), conversation=conversation) is not None:
-            raise HTTPException(status_code=409, detail={"code": "persona_session_generation_unsupported"})
-
-        # Prepare rate limiter
-        rate_limiter = get_character_rate_limiter()
-
-        # Gather character and context
-        user_name = conversation.get("user_name", "User")
-        include_ctx = bool(body.include_character_context)
-        limit = body.limit
-        offset = body.offset
-        stream_requested = bool(body.stream)
-        save_to_db = body.save_to_db
-        settings_row = _get_completion_settings_row(
-            db,
-            chat_id,
-            owner_user_id=str(current_user.id),
-        )
-        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-        history_messages = [m for m in history_messages if not m.get("deleted")]
-        turn_context = _resolve_chat_turn_context(
-            db=db,
-            conversation=conversation,
-            settings_row=settings_row,
-            history_messages=history_messages,
-            directed_character_id=body.directed_character_id,
-        )
-        if (
-            body.directed_character_id is not None
-            and not turn_context.get("directed_character_applied")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="directed_character_id must reference a selected participant in this chat",
-            )
-        character = turn_context.get("active_character") or {}
-        active_character_id = turn_context.get("active_character_id")
-        active_character_name = turn_context.get("active_character_name")
-        char_label = active_character_name or "Assistant"
-        participant_aliases = turn_context.get("participant_aliases") or set()
-        primary_character_name = turn_context.get("primary_character_name")
-        completion_settings = _extract_settings(settings_row)
-        character_generation_settings = _resolve_effective_generation_settings(completion_settings, character)
-        resolved_temperature = (
-            body.temperature
-            if body.temperature is not None
-            else character_generation_settings.get("temperature")
-        )
-        resolved_top_p = (
-            body.top_p
-            if body.top_p is not None
-            else character_generation_settings.get("top_p")
-        )
-        resolved_repetition_penalty = (
-            body.repetition_penalty
-            if body.repetition_penalty is not None
-            else character_generation_settings.get("repetition_penalty")
-        )
-        # Creation snapshots include 1.0 even for adapters without this optional
-        # sampler. Neutral repetition must not turn a valid completion into 400.
-        if resolved_repetition_penalty == 1.0:
-            resolved_repetition_penalty = None
-        resolved_stop = (
-            body.stop
-            if body.stop is not None
-            else character_generation_settings.get("stop")
-        )
-        if save_to_db is None:
-            # Default from Chat API settings when not specified explicitly.
-            try:
-                from tldw_Server_API.app.api.v1.endpoints.chat import DEFAULT_SAVE_TO_DB as CHAT_DEFAULT_SAVE
-                save_to_db = CHAT_DEFAULT_SAVE
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                save_to_db = False
-        will_persist = bool(save_to_db) and not stream_requested
-        if will_persist:
-            conversation_scope = _resolve_chat_scope(
-                conversation.get("scope_type"),
-                conversation.get("workspace_id"),
-            )
-            if _active_chat_sync_service(current_user, conversation_scope) is not None:
-                raise _chat_completion_persist_sync_unsupported_error()
-
-        messages, attachment_urls = await run_in_threadpool(
-            _chat_message_images.read_messages_with_images, db, chat_id, limit=limit, offset=offset, for_completions=True,
-        )
-        messages = [m for m in messages if not m.get("deleted")]
-        paginated = messages
-        summary_content = ""
-        paginated, summary_content = _apply_auto_summary_to_prompt_messages(
-            db=db,
-            chat_id=chat_id,
-            settings_row=settings_row,
-            prompt_messages=paginated,
-            offset=offset,
-            primary_character_name=primary_character_name or "",
-            participant_aliases=participant_aliases,
-            char_name=char_label,
-            user_name=user_name,
-        )
-
-        completion_preset = _resolve_effective_prompt_preset(
-            completion_settings,
-            character,
-            request_preset=body.prompt_preset,
-            db=db,
-        )
-
-        formatted: list[dict[str, Any]] = []
-        if include_ctx and character and offset == 0:
-            sys_text = _build_system_prompt_for_preset(
-                db=db,
-                character=character,
-                char_name=char_label,
-                user_name=user_name,
-                preset_id=completion_preset,
-            )
-            sys_text = append_character_emote_prompt_instruction(sys_text, character)
-            if sys_text.strip():
-                formatted.append({"role": "system", "content": sys_text.strip()})
-        if summary_content:
-            formatted.append(
-                {
-                    "role": "system",
-                    "content": f"Conversation summary:\n{summary_content}",
-                }
-            )
-
-        for msg in paginated:
-            formatted.append({
-                "role": _map_sender_to_role_with_participants(
-                    msg.get('sender'),
-                    primary_character_name,
-                    participant_aliases,
-                ),
-                "content": format_message_content(
-                    _safe_replace_placeholders(msg.get('content'), char_label, user_name),
-                    attachment_urls.get(msg["id"], []),
-                    msg.get("image_details"),
-                )
-            })
-
-        # Optional appended user message
-        appended_user_id: Optional[str] = None
-        if body.append_user_message:
-            formatted.append({"role": "user", "content": body.append_user_message})
-
-        formatted = _inject_character_scoped_greeting_from_settings(
-            formatted,
-            settings_row=settings_row,
-            turn_context=turn_context,
-            history_messages=history_messages,
-            user_name=user_name,
-        )
-        formatted = _inject_author_note_from_settings(
-            formatted,
-            settings_row=settings_row,
-            character=character,
-            char_name=char_label,
-            user_name=user_name,
-        )
-        formatted = _inject_character_memory_from_db(
-            formatted,
-            db=db,
-            user_id=str(current_user.id),
-            character_id=str(turn_context.get("active_character_id") or conversation.get("character_id", "")),
-            char_name=char_label,
-            user_name=user_name,
-        )
-        formatted, steering_conflict = _inject_message_steering_instruction(
-            formatted,
-            continue_as_user=body.continue_as_user,
-            impersonate_user=body.impersonate_user,
-            force_narrate=body.force_narrate,
-            prompt_overrides=body.message_steering_prompts,
-        )
-        if steering_conflict:
-            logger.debug(
-                "Steering conflict resolved for chat {} in /complete-v2: impersonate_user overrides continue_as_user",
-                chat_id,
-            )
-
-        # Inject world book context and capture diagnostics for this turn.
-        pre_world_book_formatted_for_guardrails = [dict(message) for message in formatted]
-        turn_lorebook_diagnostics: Optional[list[dict[str, Any]]] = None
-        turn_lorebook_cost_diagnostics: Optional[dict[str, Any]] = None
-        turn_lorebook_text_for_guardrails: Optional[str] = None
-        try:
-            world_book_context = build_world_book_prompt_context(
-                formatted,
-                db=db,
-                character_id=(
-                    active_character_id
-                    or conversation.get("character_id")
-                ),
-            )
-            formatted = apply_world_book_prompt_context(formatted, world_book_context)
-            turn_lorebook_text_for_guardrails = world_book_context.text or None
-            turn_lorebook_diagnostics = (
-                list(world_book_context.legacy_diagnostics)
-                if world_book_context.legacy_diagnostics
-                else None
-            )
-            turn_lorebook_cost_diagnostics = (
-                dict(world_book_context.diagnostics)
-                if world_book_context.text
-                else None
-            )
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-            pass  # world book injection is best-effort
+        prompt = await _prepare_character_completion_prompt(chat_id, body, db, current_user)
+        formatted = prompt.formatted
 
         # Determine provider/model with shared normalization and safe defaults.
         default_provider = _get_default_provider().strip()
@@ -7281,38 +8016,9 @@ async def character_chat_completion(
                 )
             except ByokResolutionError as exc:
                 raise_detached_error(_character_credential_http_exception(exc))
-            routing_decision, routing_debug = await _resolve_auto_character_chat_routing_decision(
-                chat_id=chat_id,
-                body=body,
-            raw_provider=raw_provider,
-            formatted_messages=formatted,
-                sticky_store=routing_decision_store,
-                current_user=current_user,
-                credential_runtime=credential_runtime,
+            routing_decision = await _require_character_auto_route(
+                chat_id, body, raw_provider, formatted, routing_decision_store, current_user, credential_runtime,
             )
-            if routing_decision is None:
-                candidate_count = int((routing_debug or {}).get("candidate_count") or 0)
-                if candidate_count > 0:
-                    await enforce_llm_quota_if_the_router_was_refused(current_user.id, routing_debug)
-                    raise HTTPException(
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        detail={
-                            "error_code": "auto_routing_failed",
-                            "message": (
-                                "Auto-routing failed and the current routing policy did not allow "
-                                "deterministic fallback."
-                            ),
-                            "routing": routing_debug or {},
-                        },
-                    )
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "error_code": "auto_routing_no_candidates",
-                        "message": "No eligible models matched the current auto-routing constraints.",
-                        "routing": routing_debug,
-                    },
-                )
         try:
             resolution_req = _ProviderModelResolutionRequest(raw_provider, raw_model)
             (
@@ -7339,38 +8045,10 @@ async def character_chat_completion(
                     "message": "Failed to resolve provider and model for character chat completion.",
                 },
             ) from exc
-        await _enforce_character_reply_quota(current_user.id, provider, settings_row, will_persist)
-
-        if strict_model_selection and explicit_model_requested:
-            availability = _chat_service.is_model_known_for_provider(provider, model)
-            if availability is False:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "error_code": "model_not_available",
-                        "message": (
-                            f"Model '{model}' is not available for provider '{provider}'. "
-                            "Select one of the server-advertised models for this provider."
-                        ),
-                        "provider": provider,
-                        "model": model,
-                    },
-                )
-
-        # If we will persist, ensure message cap won't be exceeded.
-        # Otherwise enforce a soft cap for non-persisted completions.
-        try:
-            current_count = db.count_messages_for_conversation(chat_id)
-            if will_persist:
-                will_add = 1 if body.append_user_message else 0
-                will_add += 1  # assistant reply
-                await rate_limiter.check_message_limit(chat_id, current_count + will_add)
-            else:
-                await rate_limiter.check_soft_message_limit(chat_id, current_count)
-        except HTTPException:
-            raise
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-            logger.debug("Non-fatal: message cap pre-check skipped")
+        await _check_character_completion_limits(
+            chat_id, body, db, prompt, current_user, provider, model,
+            validate_model=strict_model_selection and explicit_model_requested,
+        )
 
         # Attempt provider call; allow offline simulation for local-llm in test/dev.
         # Offline simulation toggle (supports new flags for clarity, backward compatible with ALLOW_LOCAL_LLM_CALLS)
@@ -7379,65 +8057,7 @@ async def character_chat_completion(
         legacy_allow_local = _common.parse_boolean(os.getenv("ALLOW_LOCAL_LLM_CALLS"))
         offline_sim = provider == "local-llm" and not (enable_local_llm or disable_offline_sim or legacy_allow_local)
         streams_unified = str(os.getenv("STREAMS_UNIFIED", "0")).strip().lower() in {"1", "true", "on", "yes"}
-        turn_prompt_guardrail_diagnostics: Optional[dict[str, Any]] = None
-        prompt_guardrails_enabled = False
-        try:
-            prompt_guardrail_config = _prompt_cost_guardrails.load_prompt_cost_guardrail_config()
-            prompt_guardrails_enabled = prompt_guardrail_config.enabled
-            if prompt_guardrail_config.enabled:
-                prompt_guardrail_envelope = build_prompt_cost_envelope(
-                    (
-                        pre_world_book_formatted_for_guardrails
-                        if turn_lorebook_text_for_guardrails
-                        else formatted
-                    ),
-                    world_book_text=turn_lorebook_text_for_guardrails,
-                )
-                prompt_guardrail_decision = _prompt_cost_guardrails.evaluate_prompt_cost_guardrails(
-                    prompt_guardrail_envelope,
-                    request_options={"max_tokens": body.max_tokens, "streaming": bool(body.stream)},
-                    config=prompt_guardrail_config,
-                )
-                if prompt_guardrail_decision.action != "allow":
-                    turn_prompt_guardrail_diagnostics = prompt_guardrail_decision.to_response_metadata()
-                    log_metadata = {
-                        "provider": provider,
-                        "model": model,
-                        "streaming": bool(body.stream),
-                        "decision": turn_prompt_guardrail_diagnostics,
-                    }
-                    if prompt_guardrail_decision.action == "block":
-                        logger.warning(
-                            "Character chat prompt cost guardrail blocked request: {}",
-                            log_metadata,
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                            detail={
-                                "type": "prompt_cost_guardrail_block",
-                                "message": "Prompt cost guardrail blocked request before provider dispatch.",
-                                "prompt_guardrails": turn_prompt_guardrail_diagnostics,
-                            },
-                        )
-                    logger.warning(
-                        "Character chat prompt cost guardrail warnings: {}",
-                        log_metadata,
-                    )
-        except HTTPException:
-            raise
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(
-                "Character chat prompt cost guardrail evaluation failed due to {}",
-                type(exc).__name__,
-            )
-            if prompt_guardrails_enabled:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail={
-                        "type": "prompt_cost_guardrail_error",
-                        "message": "Prompt cost guardrail evaluation failed before provider dispatch.",
-                    },
-                ) from exc
+        turn_prompt_guardrail_diagnostics = _check_character_prompt_cost(prompt, body, provider, model)
         llm_resp = None
         provider_credentials: Any = None
         stream_resource_holder: dict[str, Any] = {}
@@ -7473,17 +8093,17 @@ async def character_chat_completion(
                     )
 
                 # Enforce per-minute completion rate only for real provider calls.
-                await rate_limiter.check_chat_completion_rate(current_user.id)
+                await prompt.rate_limiter.check_chat_completion_rate(current_user.id)
                 llm_resp = await _execute_character_provider_call(
                     partial(
                         _chat_service.perform_chat_api_call,
                         api_endpoint=provider, llm_surface="character.completion",
                         messages_payload=formatted,
                         api_key=provider_credentials.api_key,
-                        temp=resolved_temperature,
-                        top_p=resolved_top_p,
-                        repetition_penalty=resolved_repetition_penalty,
-                        stop=resolved_stop,
+                        temp=prompt.resolved_temperature,
+                        top_p=prompt.resolved_top_p,
+                        repetition_penalty=prompt.resolved_repetition_penalty,
+                        stop=prompt.resolved_stop,
                         model=model,
                         max_tokens=body.max_tokens,
                         tools=body.tools,
@@ -7515,162 +8135,8 @@ async def character_chat_completion(
             except ByokResolutionError as exc:
                 raise_detached_error(_character_credential_http_exception(exc))
 
-        # Helper: Convert a provider chunk into a single SSE-formatted line
-        def _coerce_sse_line(chunk: Any) -> tuple[Optional[str], bool]:
-            """Return one safe SSE line and whether it is a terminal error.
-
-            Prefer provider iterator output (already normalized). If chunk is not a
-            string, attempt normalization. Provider-declared errors are rewritten
-            to the bounded public envelope before they cross the route boundary.
-            """
-            try:
-                if chunk is None:
-                    return None, False
-                if isinstance(chunk, (bytes, bytearray)):
-                    text = chunk.decode("utf-8", errors="replace")
-                elif isinstance(chunk, str):
-                    text = chunk
-                else:
-                    # As a fallback, stringify and normalize
-                    text = str(chunk)
-                if not text:
-                    return None, False
-
-                stripped = text.strip()
-                lines = [line.strip() for line in stripped.splitlines() if line.strip()]
-                normalized_error = normalize_provider_stream_error(text)
-                if normalized_error is not None or stripped.lower().startswith("error:"):
-                    payload = provider_stream_error_payload(
-                        normalized_error or "provider_unavailable"
-                    )
-                    return sse_data(payload), True
-                if any(
-                    line.lower().startswith("event:")
-                    and line.partition(":")[2].strip().lower() == "error"
-                    for line in lines
-                ):
-                    payload = provider_stream_error_payload("provider_unavailable")
-                    return sse_data(payload), True
-
-                for line in lines:
-                    if not line.lower().startswith("data:"):
-                        continue
-                    payload_text = line.partition(":")[2].strip()
-                    if not payload_text or is_done_line(line):
-                        continue
-                    if payload_text.lower().startswith("error:"):
-                        payload = provider_stream_error_payload("provider_unavailable")
-                        return sse_data(payload), True
-                    try:
-                        decoded = json.loads(payload_text)
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        continue
-                    if not isinstance(decoded, dict):
-                        continue
-                    if decoded.get("error") is None and str(
-                        decoded.get("type") or decoded.get("event") or ""
-                    ).strip().lower() != "error":
-                        continue
-                    payload = provider_stream_error_payload(decoded)
-                    return sse_data(payload), True
-
-                # If line looks like SSE control or data, keep as-is; otherwise normalize
-                lower = stripped.lower()
-                if lower.startswith("data:") or lower.startswith("event:") or lower.startswith("id:") or lower.startswith("retry:") or lower.startswith(":"):
-                    return ensure_sse_line(stripped), False
-                normalized = normalize_provider_line(text)
-                return normalized, False
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                return None, False
-
-        def _classify_cancelled_character_chunk_success(
-            chunk: Any,
-        ) -> bool | None:
-            """Return success, terminal failure, or neutral for one late chunk."""
-            line, terminal_error = _coerce_sse_line(chunk)
-            if terminal_error:
-                return False
-            if line and _character_stream_line_has_semantic_output(line):
-                return True
-            return None
-
-        # Extract assistant content from LLM response
-        def _extract_text(resp: Any) -> str:
-            if resp is None:
-                return ""
-            if isinstance(resp, str):
-                return resp
-            if isinstance(resp, (bytes, bytearray)):
-                return resp.decode("utf-8", errors="replace")
-            if isinstance(resp, dict):
-                # OpenAI-style
-                try:
-                    return resp.get("choices", [{}])[0].get("message", {}).get("content", "") or resp.get("text", "")
-                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                    return resp.get("text", "")
-            try:
-                return str(resp)
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-                return ""
-
-        def _chunk_text(text: str, size: int = 2000) -> list[str]:
-            if not text:
-                return []
-            return [text[i : i + size] for i in range(0, len(text), size)]
-
         # Intermediaries must deliver SSE frames without compression buffering.
         sse_headers = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
-
-        def _stream_text_as_sse(text: str) -> StreamingResponse:
-            async def _stream_text():
-                try:
-                    created_ts = int(time.time())
-                    stream_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
-                    model_id = model or "local-test"
-
-                    head = {
-                        "id": stream_id,
-                        "object": "chat.completion.chunk",
-                        "created": created_ts,
-                        "model": model_id,
-                        "choices": [
-                            {"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}
-                        ],
-                    }
-                    yield sse_data(head)
-
-                    for chunk in _chunk_text(text):
-                        data = {
-                            "id": stream_id,
-                            "object": "chat.completion.chunk",
-                            "created": created_ts,
-                            "model": model_id,
-                            "choices": [
-                                {"index": 0, "delta": {"content": chunk}, "finish_reason": None}
-                            ],
-                        }
-                        yield sse_data(data)
-
-                    tail = {
-                        "id": stream_id,
-                        "object": "chat.completion.chunk",
-                        "created": created_ts,
-                        "model": model_id,
-                        "choices": [
-                            {"index": 0, "delta": {}, "finish_reason": "stop"}
-                        ],
-                    }
-                    yield sse_data(tail)
-                    yield sse_done()
-                except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(
-                        "Character buffered stream failure error_type={}",
-                        type(e).__name__,
-                    )
-                    yield sse_data({'error': 'An internal error has occurred.'})
-                    yield sse_done()
-
-            return StreamingResponse(_stream_text(), media_type="text/event-stream", headers=sse_headers)
 
         # Initialize assistant_text to avoid potential UnboundLocalError in edge cases
         assistant_text = ""
@@ -7686,7 +8152,7 @@ async def character_chat_completion(
             assistant_tool_calls = []
             # Streaming stub for offline-sim: emit SSE with plain text chunks and [DONE]
             if bool(body.stream):
-                return _stream_text_as_sse(assistant_text or "OK")
+                return _stream_text_as_sse(assistant_text or "OK", model, sse_headers)
         else:
             # For streaming, assistant text is not finalized here; skip extraction.
             assistant_tool_calls = []
@@ -7709,7 +8175,7 @@ async def character_chat_completion(
                 assistant_text_fallback = _extract_text(llm_resp).strip()
                 if _character_response_has_nonempty_content(llm_resp):
                     await credential_runtime.mark_used(provider_credentials)
-                return _stream_text_as_sse(assistant_text_fallback)
+                return _stream_text_as_sse(assistant_text_fallback, model, sse_headers)
 
             if stream_cleanup is None:
                 raise HTTPException(
@@ -7717,346 +8183,16 @@ async def character_chat_completion(
                     detail="Character stream setup failed",
                 )
 
-            async def _cleanup_abandoned_stream() -> None:
-                await stream_cleanup(after_release=True)
-
-            if streams_unified:
-                stream = SSEStream(
-                    labels={"component": "chat", "endpoint": "character_chat_stream"}
-                )
-                with contextlib.suppress(_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS):
-                    logger.debug(
-                        "Unified SSE enabled: interval={} mode={}",
-                        stream.heartbeat_interval_s,
-                        stream.heartbeat_mode,
-                    )
-
-                chunk_count = 0
-                total_bytes = 0
-
-                async def _emit_stream_limit_error(message: str) -> None:
-                    payload = {"error": message}
-                    await stream.send_raw_sse_line(f"data: {json.dumps(payload)}")
-                    await stream.done()
-
-                async def _handle_chunk(chunk: Any) -> bool:
-                    nonlocal chunk_count, total_bytes
-                    chunk_count += 1
-                    if chunk_count > _constants.MAX_STREAMING_CHUNKS:
-                        stream_success_state["successful"] = False
-                        logger.warning(
-                            "Streaming chunk limit exceeded ({})",
-                            _constants.MAX_STREAMING_CHUNKS,
-                        )
-                        await _emit_stream_limit_error("Streaming limit exceeded.")
-                        return False
-
-                    line, terminal_error = _coerce_sse_line(chunk)
-                    if not line:
-                        return True
-
-                    total_bytes += len(line.encode("utf-8"))
-                    if total_bytes > _constants.MAX_STREAMING_BYTES:
-                        stream_success_state["successful"] = False
-                        logger.warning(
-                            "Streaming byte limit exceeded ({})",
-                            _constants.MAX_STREAMING_BYTES,
-                        )
-                        await _emit_stream_limit_error("Streaming size limit exceeded.")
-                        return False
-
-                    if terminal_error:
-                        stream_success_state["successful"] = False
-                        await stream.send_raw_sse_line(line)
-                        await stream.done()
-                        return False
-
-                    if is_done_line(line):
-                        await stream.done()
-                        return False
-
-                    if is_empty_choices_usage_chunk(line):
-                        # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
-                        return True
-
-                    if _character_stream_line_has_semantic_output(line):
-                        stream_success_state["successful"] = True
-
-                    await stream.send_raw_sse_line(line)
-                    return True
-
-                async def _produce_async() -> None:
-                    try:
-                        async for chunk in _iterate_character_provider_stream(
-                            llm_resp,
-                            resource_holder=stream_resource_holder,
-                            success_state=stream_success_state,
-                            on_abandoned=_cleanup_abandoned_stream,
-                            cleanup_claimed=credential_runtime_cleanup_claimed,
-                            classify_cancelled_chunk_success=(
-                                _classify_cancelled_character_chunk_success
-                            ),
-                        ):
-                            if not await _handle_chunk(chunk):
-                                return
-                        await stream.done()
-                    except asyncio.CancelledError:
-                        raise
-                    except ChatAPIError as exc:
-                        stream_success_state["successful"] = False
-                        logger.debug(
-                            "Character stream provider failure error_type={}",
-                            type(exc).__name__,
-                        )
-                        payload = provider_stream_error_payload(exc)
-                        await stream.send_json(payload)
-                        await stream.done()
-                    except Exception as exc:  # noqa: BLE001 - lazy adapter failures are terminal frames
-                        stream_success_state["successful"] = False
-                        logger.debug(
-                            "Character stream failure error_type={}",
-                            type(exc).__name__,
-                        )
-                        await stream.error("internal_error", "An internal error has occurred.")
-
-                async def _generator():
-                    producer = asyncio.create_task(_produce_async())
-                    try:
-                        async for line in stream.iter_sse():
-                            yield line
-                        if not producer.done():
-                            await producer
-                        if not getattr(stream, "_done_enqueued", False):
-                            yield sse_done()
-                    finally:
-                        if not producer.done():
-                            producer.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await producer
-                        await stream_cleanup()
-
-                response = StreamingResponse(
-                    _generator(),
-                    media_type="text/event-stream",
-                    headers=sse_headers,
-                    background=BackgroundTask(stream_cleanup),
-                )
-                credential_runtime_owned_by_stream = True
-                return response
-
-            async def _sse_provider():
-                done_sent = False
-                chunk_count = 0
-                total_bytes = 0
-                try:
-                    async for chunk in _iterate_character_provider_stream(
-                        llm_resp,
-                        resource_holder=stream_resource_holder,
-                        success_state=stream_success_state,
-                        on_abandoned=_cleanup_abandoned_stream,
-                        cleanup_claimed=credential_runtime_cleanup_claimed,
-                        classify_cancelled_chunk_success=(
-                            _classify_cancelled_character_chunk_success
-                        ),
-                    ):
-                        chunk_count += 1
-                        if chunk_count > _constants.MAX_STREAMING_CHUNKS:
-                            stream_success_state["successful"] = False
-                            logger.warning(
-                                "Streaming chunk limit exceeded ({})",
-                                _constants.MAX_STREAMING_CHUNKS,
-                            )
-                            yield sse_data({'error': 'Streaming limit exceeded.'})
-                            break
-
-                        line, terminal_error = _coerce_sse_line(chunk)
-                        if not line:
-                            continue
-
-                        total_bytes += len(line.encode("utf-8"))
-                        if total_bytes > _constants.MAX_STREAMING_BYTES:
-                            stream_success_state["successful"] = False
-                            logger.warning(
-                                "Streaming byte limit exceeded ({})",
-                                _constants.MAX_STREAMING_BYTES,
-                            )
-                            yield sse_data({'error': 'Streaming size limit exceeded.'})
-                            break
-
-                        if terminal_error:
-                            stream_success_state["successful"] = False
-                            yield ensure_sse_line(line)
-                            break
-
-                        if is_done_line(line):
-                            done_sent = True
-                            yield sse_done()
-                            break
-                        if is_empty_choices_usage_chunk(line):
-                            # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
-                            continue
-                        if _character_stream_line_has_semantic_output(line):
-                            stream_success_state["successful"] = True
-                        yield ensure_sse_line(line)
-                except asyncio.CancelledError:
-                    raise
-                except ChatAPIError as exc:
-                    stream_success_state["successful"] = False
-                    logger.debug(
-                        "Character stream provider failure error_type={}",
-                        type(exc).__name__,
-                    )
-                    yield sse_data(provider_stream_error_payload(exc))
-                except Exception as exc:  # noqa: BLE001 - lazy adapter failures are terminal frames
-                    stream_success_state["successful"] = False
-                    logger.debug(
-                        "Character stream failure error_type={}",
-                        type(exc).__name__,
-                    )
-                    yield sse_data({'error': 'An internal error has occurred.'})
-                finally:
-                    await stream_cleanup()
-                if not done_sent:
-                    yield sse_done()
-
-            response = StreamingResponse(
-                _sse_provider(),
-                media_type="text/event-stream",
-                headers=sse_headers,
-                background=BackgroundTask(stream_cleanup),
+            response = _character_provider_stream_response(
+                llm_resp, streams_unified, stream_cleanup, stream_resource_holder, stream_success_state,
+                credential_runtime_cleanup_claimed, sse_headers,
             )
             credential_runtime_owned_by_stream = True
             return response
-        if not assistant_text:
-            assistant_text = ""
 
-        resolved_mood_label = (
-            body.mood_label.strip()
-            if isinstance(body.mood_label, str) and body.mood_label.strip()
-            else None
-        )
-        resolved_mood_confidence = (
-            float(body.mood_confidence) if body.mood_confidence is not None else None
-        )
-        resolved_mood_topic = (
-            body.mood_topic.strip()
-            if isinstance(body.mood_topic, str) and body.mood_topic.strip()
-            else None
-        )
-        resolved_emotes = resolve_character_emote_completion(
-            assistant_text,
-            fallback_mood_label=resolved_mood_label,
-            fallback_mood_confidence=resolved_mood_confidence,
-            fallback_mood_topic=resolved_mood_topic,
-        )
-        assistant_text = resolved_emotes.clean_text
-        validated_tool_calls = _validate_character_answer(assistant_text, assistant_tool_calls)
-        resolved_mood_label = resolved_emotes.mood_label
-        resolved_mood_confidence = resolved_emotes.mood_confidence
-        resolved_mood_topic = resolved_emotes.mood_topic
-
-        saved = False
-        assistant_msg_id: Optional[str] = None
-        if will_persist:
-            visual_identity_metadata = _safe_resolve_character_visual_identity(
-                db=db,
-                current_user=current_user,
-                actor_id=active_character_id,
-                mood_label=resolved_mood_label,
-            )
-            # Persist appended user message first, if any
-            if body.append_user_message:
-                appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                    db=db,
-                    conversation_id=chat_id,
-                    character_name=char_label,
-                    message_content=body.append_user_message,
-                    is_user_message=True,
-                    sender_override="user",
-                    owner_user_id=current_user.id,
-                )
-                if not appended_user_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail="Failed to persist appended user message"
-                    )
-
-            # Persist assistant response (tool_calls stored in metadata only)
-            assistant_content_for_storage = assistant_text if assistant_text else " "
-            assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                db=db,
-                conversation_id=chat_id,
-                character_name=char_label,
-                message_content=assistant_content_for_storage,
-                is_user_message=False,
-                parent_message_id=appended_user_id,
-                owner_user_id=current_user.id,
-            )
-            if not assistant_msg_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to persist assistant message"
-                )
-            metadata_extra: dict[str, Any] = {
-                "speaker_character_id": active_character_id,
-                "speaker_character_name": char_label,
-                "turn_taking_mode": turn_context.get("turn_taking_mode", "single"),
-            }
-            if resolved_mood_label:
-                metadata_extra["mood_label"] = resolved_mood_label
-            if resolved_mood_confidence is not None:
-                metadata_extra["mood_confidence"] = resolved_mood_confidence
-            if resolved_mood_topic:
-                metadata_extra["mood_topic"] = resolved_mood_topic
-            if resolved_emotes.emote_events:
-                metadata_extra["emote_events"] = [
-                    event.model_dump() for event in resolved_emotes.emote_events
-                ]
-            if turn_lorebook_diagnostics:
-                metadata_extra["lorebook_diagnostics"] = turn_lorebook_diagnostics
-            if turn_lorebook_cost_diagnostics:
-                metadata_extra["lorebook_cost_diagnostics"] = turn_lorebook_cost_diagnostics
-            if turn_prompt_guardrail_diagnostics:
-                metadata_extra["prompt_guardrails"] = turn_prompt_guardrail_diagnostics
-            if visual_identity_metadata:
-                metadata_extra.update(visual_identity_metadata)
-            try:
-                db.add_message_metadata(
-                    assistant_msg_id,
-                    tool_calls=validated_tool_calls,
-                    extra=metadata_extra,
-                )
-            except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Non-fatal: failed to persist assistant metadata: {exc}")
-            saved = True
-
-            # --- Character memory extraction trigger (opt-in) ---
-            _maybe_trigger_character_memory_extraction(
-                background_tasks=background_tasks,
-                db=db,
-                chat_id=chat_id,
-                settings_row=settings_row,
-                conversation=conversation,
-                character_id=str(active_character_id or conversation.get("character_id", "")),
-                char_name=char_label,
-                user_id=str(current_user.id),
-            )
-
-        return CharacterChatCompletionV2Response(
-            chat_id=chat_id,
-            character_id=active_character_id or conversation['character_id'],
-            provider=provider,
-            model=model,
-            saved=saved,
-            user_message_id=appended_user_id,
-            assistant_message_id=assistant_msg_id,
-            assistant_content=assistant_text,
-            speaker_character_id=active_character_id,
-            speaker_character_name=char_label,
-            mood_label=resolved_mood_label,
-            mood_confidence=resolved_mood_confidence,
-            mood_topic=resolved_mood_topic,
-            lorebook_diagnostics=turn_lorebook_diagnostics,
+        return _finish_character_completion(
+            chat_id, body, db, current_user, background_tasks, prompt, provider, model,
+            assistant_text, assistant_tool_calls, turn_prompt_guardrail_diagnostics,
         )
 
     except asyncio.CancelledError:
@@ -8520,8 +8656,7 @@ def _update_chat_settings_sync(
                 lock_for_update=True,
                 owner_client_id=str(current_user.id),
             )
-            conversation = resume_state.get("conversation")
-            _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+            conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id, scope)
             existing_settings = resume_state.get("settings") or {}
             merged_settings = _merge_conversation_settings(
                 existing_settings,
@@ -9649,8 +9784,7 @@ async def select_greeting(
                     lock_for_update=True,
                     owner_client_id=str(current_user.id),
                 )
-                conversation = resume_state.get("conversation")
-                _verify_chat_ownership(conversation, current_user.id, chat_id)
+                conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id)
                 character_id = conversation.get("character_id")
                 if character_id is None:
                     raise InputError("Conversation has no primary character.")
