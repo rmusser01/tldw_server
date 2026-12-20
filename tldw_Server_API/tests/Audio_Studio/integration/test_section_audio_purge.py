@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 import sys
 from contextlib import closing
@@ -162,23 +163,26 @@ async def test_purge_refuses_live_projects_and_foreign_owners(client):
     assert (await quota.native_usage(1))["bytes"] == len(_wav())  # nosec B101
 
 
-async def _run_operator_command(*args):
+async def _run_operator_command(*args, env=None):
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "Helper_Scripts.purge_audio_studio_section_audio", *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
     )
     stdout, stderr = await asyncio.wait_for(process.communicate(), 30)
     return process.returncode, stdout, stderr
 
 
-async def test_operator_preview_of_missing_catalog_does_not_create_storage(tmp_path, monkeypatch):
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'auth' / 'users.db'}")
-    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
-    monkeypatch.setenv("CIRCUIT_BREAKER_REGISTRY_MODE", "persistent")
-    monkeypatch.setenv("CIRCUIT_BREAKER_REGISTRY_DB_PATH", str(tmp_path / "runtime" / "circuit.db"))
-
-    code, _, _ = await _run_operator_command("--user-id", "1", "--project-id", "missing")
+async def test_operator_preview_of_missing_catalog_does_not_create_storage(tmp_path):
+    env = {
+        **os.environ,
+        "USER_DB_BASE_DIR": str(tmp_path / "owners"),
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'auth' / 'users.db'}",
+        "TLDW_CONTENT_DB_BACKEND": "sqlite",
+        "CIRCUIT_BREAKER_REGISTRY_MODE": "persistent",
+        "CIRCUIT_BREAKER_REGISTRY_DB_PATH": str(tmp_path / "runtime" / "circuit.db"),
+    }
+    code, _, stderr = await _run_operator_command("--user-id", "1", "--project-id", "missing", env=env)
+    assert b"No project with that ID belongs to the selected owner." in stderr
     assert code == 1  # nosec B101
     assert list(tmp_path.iterdir()) == []  # nosec B101
 

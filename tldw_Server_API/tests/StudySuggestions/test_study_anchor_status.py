@@ -20,15 +20,17 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
-def stores(request, tmp_path):
+def stores(request, tmp_path, monkeypatch):
     backend = None
     if request.param == "postgres":
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         jobs = JobManager(backend="postgres", db_url=request.getfixturevalue("pg_temp_db")["dsn"])
     else:
+        monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
         jobs = JobManager(backend="sqlite", db_path=tmp_path / "jobs.db")
     db = CharactersRAGDB(str(tmp_path / "study.db"), client_id="1", backend=backend)
     try:
+        assert db.backend_type.value == ("postgresql" if request.param == "postgres" else "sqlite")
         yield db, jobs
     finally:
         db.close_connection()
@@ -205,12 +207,11 @@ def test_legacy_encryption_key_recovery_and_normal_payload_replacement(stores, m
     import base64
     import os
 
-    from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob
+    from tldw_Server_API.app.core.Security.crypto import encrypt_json_blob_with_key
 
     db, jobs = stores
     key = base64.b64encode(os.urandom(32)).decode()
-    monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", key)
-    envelope = encrypt_json_blob({"anchor_type": "quiz_attempt", "anchor_id": 101})
+    envelope = encrypt_json_blob_with_key({"anchor_type": "quiz_attempt", "anchor_id": 101}, key)
     assert envelope
     for job_id, value in ((1001, envelope), (1002, {"_encrypted": envelope})):
         write_job(
@@ -219,7 +220,7 @@ def test_legacy_encryption_key_recovery_and_normal_payload_replacement(stores, m
             "VALUES(?,?,'default',?,'1','queued',?)",
             (job_id, DOMAIN, REFRESH, json.dumps(value)),
         )
-    monkeypatch.delenv("WORKFLOWS_ARTIFACT_ENC_KEY")
+    monkeypatch.delenv("WORKFLOWS_ARTIFACT_ENC_KEY", raising=False)
     monkeypatch.delenv("JOBS_CRYPTO_SECONDARY_KEY", raising=False)
     assert status(db, jobs)["status"] == "none"
     unavailable = raw_job(jobs, 1001)[0]
@@ -230,11 +231,28 @@ def test_legacy_encryption_key_recovery_and_normal_payload_replacement(stores, m
     assert jobs.replace_job_payload(1002, payload={"anchor_type": "quiz_attempt", "anchor_id": 202})
     assert status(db, jobs)["job_id"] == 1001
     assert status(db, jobs, 202)["job_id"] == 1002
+
+
+def test_encrypted_job_preserves_producer_group_and_anchor(stores, monkeypatch):
+    import base64
+    import os
+
+    db, jobs = stores
+    key = base64.b64encode(os.urandom(32)).decode()
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", key)
+    monkeypatch.setenv("JOBS_CRYPTO_SECONDARY_KEY", key)
     monkeypatch.setenv("JOBS_ENCRYPT_STUDY_SUGGESTIONS", "1")
     new = enqueue(jobs, 303, batch_group="producer-owned")
-    key, group, *_ = raw_job(jobs, new["id"])
-    assert key.startswith("anchor:") and group == "producer-owned"
+    anchor, group, *_ = raw_job(jobs, new["id"])
+    assert anchor.startswith("anchor:") and group == "producer-owned"
+    query = "SELECT payload FROM jobs WHERE id=" + ("%s" if jobs.backend == "postgres" else "?")
+    with closing(jobs._connect()) as conn, closing(conn.cursor()) as cur:
+        cur.execute(query, (new["id"],))
+        stored = cur.fetchone()[0]
+    envelope = json.loads(stored) if isinstance(stored, str) else stored
+    assert set(envelope) == {"_encrypted"}
+    assert envelope["_encrypted"]["_enc"] == "aesgcm:v1"
+    assert jobs.get_job(new["id"], owner_user_id="1")["payload"]["anchor_id"] == 303
     assert status(db, jobs, 303)["job_id"] == new["id"]
 
 

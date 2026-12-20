@@ -52,33 +52,54 @@ async def test_postgres_usage_update_is_conditional(test_db_pool, monkeypatch):
         assert unchanged["updated_at"] == stored["updated_at"]
 
 
-async def test_false_positive_bootstrap_is_not_cached(test_db_pool, monkeypatch):
-    # The compatibility bootstrap can return True after individual statements fail.
-    from contextlib import asynccontextmanager
-    from unittest.mock import AsyncMock
-
-    from asyncpg import UndefinedTableError
+async def test_false_positive_bootstrap_is_not_cached(pg_temp_db, monkeypatch):
+    """A nominal bootstrap success cannot cache readiness on an empty database."""
     from fastapi import HTTPException
 
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
     from tldw_Server_API.app.services import admin_byok_service as admin
 
-    real_transaction = test_db_pool.transaction
+    config = settings.Settings(
+        AUTH_MODE="multi_user",
+        DATABASE_URL=pg_temp_db["dsn"],
+        JWT_SECRET_KEY="test-secret-key-for-testing-only",
+    )
+    reader = DatabasePool(config)
+    writer = DatabasePool(config)
+    attempts = []
 
-    @asynccontextmanager
-    async def missing_relation():
-        async with real_transaction() as conn:
-            wrapper = AsyncMock(wraps=conn)
-            wrapper.fetchval = conn.fetchval
-            wrapper.fetch = AsyncMock(side_effect=UndefinedTableError("org_provider_secrets"))
-            yield wrapper
+    async def get_reader():
+        return reader
 
-    monkeypatch.setattr(admin, "get_db_pool", AsyncMock(return_value=test_db_pool))
-    with monkeypatch.context() as patch:
-        patch.setattr(test_db_pool, "transaction", missing_relation)
-        patch.setattr(pg_migrations_extra, "ensure_org_provider_secrets_pg", AsyncMock(return_value=True))
-        with pytest.raises(HTTPException) as error:
-            await admin.get_shared_byok_repo()
-        assert error.value.detail == "BYOK infrastructure is not available"
-    repo = await admin.get_shared_byok_repo()
-    assert await repo.list_secrets() == []
+    async def report_success(pool):
+        # Compatibility provisioning can report success after failed statements.
+        attempts.append(pool)
+        return True
+
+    monkeypatch.setattr(admin, "get_db_pool", get_reader)
+    try:
+        # Open the empty test database without running the schema migrations.
+        await reader.initialize(read_only=True)
+        assert reader.pool is not None
+        relation = "SELECT to_regclass('public.org_provider_secrets') IS NOT NULL"
+        assert await reader.fetchval(relation) is False
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_migrations_extra, "ensure_org_provider_secrets_pg", report_success)
+            with pytest.raises(HTTPException) as error:
+                await admin.get_shared_byok_repo()
+            assert error.value.status_code == 500
+            assert error.value.detail == "BYOK infrastructure is not available"
+            assert attempts == [reader]
+
+        await writer.initialize()
+        assert await pg_migrations_extra.ensure_org_provider_secrets_pg(writer)
+        assert await reader.fetchval(relation) is True
+        with monkeypatch.context() as patch:
+            patch.setattr(pg_migrations_extra, "ensure_org_provider_secrets_pg", report_success)
+            repo = await admin.get_shared_byok_repo()
+            assert await repo.list_secrets() == []
+            assert attempts == [reader, reader]
+    finally:
+        await writer.close()
+        await reader.close()

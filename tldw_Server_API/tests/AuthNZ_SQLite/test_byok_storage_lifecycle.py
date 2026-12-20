@@ -69,15 +69,16 @@ async def test_usage_stamp_tracks_validated_envelope(tmp_path, monkeypatch, rout
     monkeypatch.setattr(pool, "execute", intercept)
     for module in (byok_testing, shared_keys_scoped, admin):
         monkeypatch.setattr(module, "test_provider_credentials", validate)
-    decrypt = crypto.decrypt_byok_payload
+    # Observe the actual decrypt shared by both service and endpoint imports.
+    decrypt = crypto.decrypt_json_blob_with_key
     decrypted = []
 
-    def count_decrypt(envelope):
-        decrypted.append(True)
-        return decrypt(envelope)
+    def observe_decrypt(envelope, key):
+        payload = decrypt(envelope, key)
+        decrypted.append(payload["credential_fields"]["base_url"])
+        return payload
 
-    monkeypatch.setattr(admin, "decrypt_byok_payload", count_decrypt)
-    monkeypatch.setattr(crypto, "decrypt_byok_payload", count_decrypt)
+    monkeypatch.setattr(crypto, "decrypt_json_blob_with_key", observe_decrypt)
     sql = observe_sql(monkeypatch)
     if route == "admin":
         result = await admin.test_shared_key(principal, SharedProviderKeyTestRequest(**target, provider="openai"))
@@ -97,7 +98,8 @@ async def test_usage_stamp_tracks_validated_envelope(tmp_path, monkeypatch, rout
         row = await repo.fetch_secret(scope, owner, "openai")
     assert (row["last_used_at"] is not None) == (rotate == "unchanged")
     assert str(row["updated_at"]).startswith("2023-01-01" if rotate == "unchanged" else "2023-01-02")
-    assert len(updates) == len(decrypted) == 1
+    assert len(updates) == 1
+    assert decrypted == ["https://v1.example.test"]
 
 
 async def test_sqlite_warm_requests(tmp_path, monkeypatch):
