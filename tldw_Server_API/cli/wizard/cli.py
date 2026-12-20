@@ -604,7 +604,9 @@ def init(
                 raise typer.Exit(2) from exc
             auth_mode = updates["AUTH_MODE"]
         else:
-            auth_mode = existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or ("single_user" if default or yes else "")
+            auth_mode = (
+                existing_env.get("AUTH_MODE") or os.getenv("AUTH_MODE") or ("single_user" if default or yes else "")
+            )
             uses_structured_postgres = auth_mode == "multi_user" and _structured_postgres(existing_env)
         initializer_action: dict[str, Any] | None = None
         validation_action: dict[str, Any] | None = None
@@ -1628,7 +1630,9 @@ def doctor(
                     actions.append({"validate_database_url": {"present": False, "valid": False, "reason": "missing"}})
                 else:
                     valid, reason = _validate_database_url(db_url)
-                    actions.append({"validate_database_url": {"present": True, "valid": valid, "reason": reason or None}})
+                    actions.append(
+                        {"validate_database_url": {"present": True, "valid": valid, "reason": reason or None}}
+                    )
                     if valid and "DATABASE_URL" not in existing_env and not _structured_postgres(existing_env):
                         updates["DATABASE_URL"] = db_url
 
