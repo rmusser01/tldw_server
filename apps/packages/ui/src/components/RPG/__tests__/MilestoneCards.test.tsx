@@ -307,3 +307,23 @@ it("rejects artwork if the server moves on while the provider is working", async
   expect(api.createImageArtifact).toHaveBeenCalledOnce()
   expect(screen.queryByRole("img")).toBeNull()
 })
+
+it.each(["Castle", "Castle\n  at\t dawn"])(
+  "previews the final normalized prompt for %s",
+  async (text) => {
+    render(
+      <MilestoneCards
+        state={{ adventure: { "2-0": { ...scene, text } } }}
+        session={session}
+      />
+    )
+    click("Milestone cards")
+    await chooseBackend()
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>("Image prompt").value
+    ).toEqual(
+      "Paint a storybook illustration of this adventure moment with natural lighting, a clear composition and no lettering. " +
+        (text === "Castle" ? "Castle" : "Castle at dawn")
+    )
+  }
+)

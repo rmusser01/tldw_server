@@ -163,8 +163,10 @@ function Illustration({ session, source }: Card) {
   const [error, setError] = useState("")
   const request = useRef<AbortController>()
   const prompt =
-    "Paint a storybook illustration of this adventure moment, without lettering.\n\n" +
-    source.text
+    // Match the file adapter's spacing and give explicit composition guidance
+    // so auto-refinement leaves the approved text unchanged even for a single word.
+    "Paint a storybook illustration of this adventure moment with natural lighting, a clear composition and no lettering. " +
+    source.text.replace(/\p{White_Space}+/gu, " ").trim()
 
   useEffect(() => {
     const controller = new AbortController()
