@@ -284,6 +284,8 @@ Returns profile-level and per-domain status for background sync:
 - selected restore completeness;
 - attachment blob completeness counters for `attachment.ref`.
 
+The `lease` field is `null` when no lease exists or its `expires_at` is at or before the response's `server_time`.
+
 ## Device Acknowledgments
 
 ### `POST /api/v1/sync/device-acknowledgments`

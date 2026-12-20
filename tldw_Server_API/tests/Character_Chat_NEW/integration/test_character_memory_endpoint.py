@@ -505,9 +505,9 @@ def test_failed_memory_batch_keeps_caller_transaction_usable(memory_store, monke
 def test_recent_memory_messages_require_the_snapshot_owner(extraction_chat, character_db):
     chat_id, _ = extraction_chat
     _seed_recent_messages(character_db, chat_id, 3)
-    rows = character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="1")
+    rows = character_db.message_store.get_recent_memory_messages(chat_id, 2, conversation_client_id="1")
     assert [row["content"] for row in rows] == ["Message 02", "Message 03"]
-    assert character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="different-owner") == []
+    assert character_db.message_store.get_recent_memory_messages(chat_id, 2, conversation_client_id="different-owner") == []
 
 
 @pytest.mark.parametrize(

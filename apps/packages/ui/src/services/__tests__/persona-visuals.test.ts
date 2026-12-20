@@ -10,7 +10,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
+import { isServicePromptRequestPath } from "../tldw/service-prompt-scope-error"
 import {
+  listPersonaVisualPacks,
+  getPersonaVisualPack,
   copyPersonaVisualStarterPack,
   forkPersonaVisualPackRevision,
   getPersonaVisualRendererCapabilities,
@@ -23,6 +26,25 @@ import { reviewPersonaVideoPack } from "../persona-video-conversions"
 describe("persona visuals service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it("pins pack list and detail to the verified owner and limits scoped access to visual reads", async () => {
+    const scope = { userId: 42, config: { serverUrl: "https://one.test", authMode: "multi-user" as const } }
+    mocks.fetchWithAuth.mockResolvedValue({ ok: true, json: async () => ({}) })
+    await listPersonaVisualPacks("owl", scope)
+    await getPersonaVisualPack("owl", "pack", undefined, scope)
+    const path = "/api/v1/persona/profiles/owl/visual-packs"
+    for (const url of [path, path + "/pack", path + "/pack/assets/a/content"]) {
+      expect(isServicePromptRequestPath(url, "GET")).toBe(true)
+      expect(isServicePromptRequestPath(url, "POST")).toBe(false)
+      expect(isServicePromptRequestPath(url, "DELETE")).toBe(false)
+      if (!url.endsWith("/content")) expect(mocks.fetchWithAuth).toHaveBeenCalledWith(
+        url, expect.objectContaining({ requestScope: scope, method: "GET" })
+      )
+    }
+    for (const suffix of ["/pack/activate", "/pack/assets", "/pack/assets/a/content/extra", "/a%2Fb"]) {
+      expect(isServicePromptRequestPath(path + suffix, "GET")).toBe(false)
+    }
   })
 
   it("loads renderer capabilities through the persona visual-renderers endpoint", async () => {

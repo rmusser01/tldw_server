@@ -163,6 +163,9 @@ class _StubSessionStore:
     def __init__(self) -> None:
         self.record = _StubSessionRecord()
 
+    async def get_session_metadata(self, session_id: str):
+        return await self.get_session(session_id)
+
     async def get_session(self, session_id: str):
         if session_id != self.record.session_id:
             return None
