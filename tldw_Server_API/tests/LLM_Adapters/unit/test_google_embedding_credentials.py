@@ -19,13 +19,14 @@ from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter impo
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("inputs", "resolved", "method"),
+    ("inputs", "resolved", "method", "extra_payload", "expected_calls"),
     [
-        ("one", False, "embedContent"),
-        (["one", "two"], False, "embedContent"),
-        (["one", "two"], True, "batchEmbedContents"),
+        ("one", False, "embedContent", {}, 1),
+        (["one", "two"], False, "batchEmbedContents", {}, 1),
+        (["one", "two"], False, "embedContent", {"max_batch_size": 1}, 2),
+        (["one", "two"], True, "batchEmbedContents", {}, 1),
     ],
-    ids=["scalar", "list", "batch"],
+    ids=["scalar", "list", "single_only_list", "batch"],
 )
 @pytest.mark.parametrize("status", [200, 403])
 def test_native_google_auth_stays_in_headers(
@@ -34,6 +35,8 @@ def test_native_google_auth_stays_in_headers(
     inputs: str | list[str],
     resolved: bool,
     method: str,
+    extra_payload: dict[str, Any],
+    expected_calls: int,
     status: int,
 ) -> None:
     """Even an upstream error that echoes the key must remain private."""
@@ -50,7 +53,7 @@ def test_native_google_auth_stays_in_headers(
             return httpx.Response(
                 status, request=request, text=sentinel, extensions={"reason_phrase": sentinel.encode()}
             )
-        if resolved:
+        if method == "batchEmbedContents":
             return httpx.Response(status, request=request, json={"embeddings": [{"values": [0.1]}, {"values": [0.2]}]})
         return httpx.Response(status, request=request, json={"embedding": {"values": [0.1]}})
 
@@ -60,6 +63,7 @@ def test_native_google_auth_stays_in_headers(
         "input": inputs,
         "api_key": sentinel,
         "credentials_resolved": resolved,
+        **extra_payload,
     }
     if resolved:
         from tldw_Server_API.app.core.Provider_Credentials.byok_config import (
@@ -82,12 +86,16 @@ def test_native_google_auth_stays_in_headers(
                 assert caught.value.__context__ is None
             else:
                 rows = GoogleEmbeddingsAdapter().embed(payload)["data"]
-                expected = [[0.1], [0.2]] if resolved else [[0.1]] * (1 if isinstance(inputs, str) else 2)
+                expected = (
+                    [[0.1], [0.2]]
+                    if method == "batchEmbedContents"
+                    else [[0.1]] * (1 if isinstance(inputs, str) else 2)
+                )
                 assert rows == [{"index": i, "embedding": vector} for i, vector in enumerate(expected)]
     finally:
         logger.remove(sink)
 
-    assert len(sent) == (2 if status == 200 and isinstance(inputs, list) and not resolved else 1)
+    assert len(sent) == (expected_calls if status == 200 else 1)
     for request in sent:
         assert request.url.path.endswith(f":{method}")
         assert not request.url.query
