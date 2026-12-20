@@ -6,6 +6,7 @@ import asyncio
 import base64
 import html
 import json
+import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,31 +19,28 @@ from fastapi import FastAPI
 from tldw_Server_API.app.api.v1.endpoints import admin
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_webhooks
 from tldw_Server_API.app.core.Admin_Webhooks import audit, control_plane
+from tldw_Server_API.app.core.Admin_Webhooks.config import AdminWebhookSettings
+from tldw_Server_API.app.core.Admin_Webhooks.crypto import load_webhook_key_ring
 from tldw_Server_API.app.core.Admin_Webhooks.executor import DeliveryAttemptExecutor
 from tldw_Server_API.app.core.Admin_Webhooks.reconciler import JobsDeliveryQueue
 from tldw_Server_API.app.core.AuthNZ import database, email_service
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.admin_webhooks_repository import AdminWebhookRepository
-from tldw_Server_API.app.core.Security.egress import URLPolicyResult
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Utils import egress
 from tldw_Server_API.app.services import admin_system_ops_service
-from tldw_Server_API.tests.Admin_Webhooks.test_control_plane import (
-    ReadyDeliveryCapability,
-    _available_keys,
-    allow_test_webhook_targets,  # noqa: F401 - fixture for the controlled target
-)
+from tldw_Server_API.tests.Admin_Webhooks.test_control_plane import ReadyDeliveryCapability
 from tldw_Server_API.tests.Admin_Webhooks.test_controlled_receiver_e2e import (
     TARGET_URL,
     ControlledHTTPSReceiver,
     ReceiverClock,
     _process_worker_attempt,
-    _settings,
 )
-from tldw_Server_API.tests.Admin_Webhooks.test_event_expansion import KEY_ID, key_ring, mark_migration_ready
+from tldw_Server_API.tests.Admin_Webhooks.test_event_expansion import KEY_ID, mark_migration_ready
 from tldw_Server_API.tests.Admin_Webhooks.test_recovery_backend_matrix import (
     MutableClock,
     TokenSource,
     _auth_repository,
-    _jobs_manager,
     _reconciler,
     _worker_handler,
 )
@@ -134,34 +132,43 @@ async def test_email_outcomes_remain_responsive_and_replay_once(mounted_admin, m
         ]
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
-@pytest.mark.integration
-async def test_registered_incident_reaches_signed_receiver_and_public_history(
-    backend, tmp_path, test_db_pool, mounted_admin, monkeypatch
-):
-    ring = key_ring()
-    keys = _available_keys(ring)
+@pytest.fixture
+def incident_receiver(monkeypatch):
+    """Configure the registry, incident producer and worker from the same test environment."""
     monkeypatch.setenv("TLDW_ADMIN_WEBHOOKS_MODE", "on")
     monkeypatch.setenv("TLDW_ADMIN_WEBHOOK_KEYS_JSON", json.dumps({KEY_ID: base64.b64encode(b"k" * 32).decode()}))
     monkeypatch.setenv("TLDW_ADMIN_WEBHOOK_PRIMARY_KEY_ID", KEY_ID)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Admin_Webhooks.domain.evaluate_platform_webhook_url_policy",
-        lambda _url: URLPolicyResult(True, resolved_ips=("93.184.216.34",)),
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Admin_Webhooks.executor.evaluate_platform_webhook_url_policy",
-        lambda _url: URLPolicyResult(True, resolved_ips=("93.184.216.34",)),
-    )
+    monkeypatch.setenv("WORKFLOWS_WEBHOOK_ALLOWLIST", "receiver.example.test")
+    lookups = []
+
+    def resolve(host, **kwargs):
+        assert host == "receiver.example.test"
+        lookups.append(host)
+        return ("93.184.216.34",)
+
+    monkeypatch.setattr(egress, "resolve_host_ips", resolve)
+    return lookups
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.integration
+async def test_registered_incident_reaches_signed_receiver_and_public_history(
+    backend, tmp_path, test_db_pool, mounted_admin, monkeypatch, incident_receiver
+):
     async with _auth_repository(backend, tmp_path=tmp_path, test_db_pool=test_db_pool) as repository:
         await mark_migration_ready(repository)
         monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=repository._pool))
-        plane = control_plane.AdminWebhookControlPlane(
-            repository=repository,
-            settings=_settings(),
-            key_ring_result=keys,
-            delivery_capability=ReadyDeliveryCapability(),
-        )
-        monkeypatch.setattr(control_plane, "get_admin_webhook_control_plane", AsyncMock(return_value=plane))
+
+        async def new_control_plane():
+            # Each request reads committed state from a fresh repository over the test pool.
+            return control_plane.AdminWebhookControlPlane(
+                repository=AdminWebhookRepository(await database.get_db_pool()),
+                settings=AdminWebhookSettings.from_environment(os.environ),
+                key_ring_result=load_webhook_key_ring(),
+                delivery_capability=ReadyDeliveryCapability(),
+            )
+
+        monkeypatch.setattr(control_plane, "get_admin_webhook_control_plane", new_control_plane)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=mounted_admin), base_url="http://test/api/v1/admin/"
         ) as client:
@@ -171,6 +178,7 @@ async def test_registered_incident_reaches_signed_receiver_and_public_history(
                 json={"url": TARGET_URL, "event_types": ["incident.notify"]},
             )
             assert registered.status_code == 201, registered.text
+            assert incident_receiver == ["receiver.example.test"]
             secret = registered.json()["signing_secret"]
             registration = registered.json()["registration"]
             assert registration["active"] is False
@@ -195,7 +203,9 @@ async def test_registered_incident_reaches_signed_receiver_and_public_history(
             event_id = accepted.json()["event_id"]
             assert replay.json()["event_id"] == event_id
             clock = MutableClock(datetime.now(timezone.utc))
-            manager = _jobs_manager("sqlite", tmp_path=tmp_path, jobs_pg_dsn="")
+            ledger = tmp_path / "incident-jobs.db"
+            manager = JobManager(ledger, backend="sqlite")
+            assert manager.backend == "sqlite" and manager.db_path == ledger
             queue = JobsDeliveryQueue(manager)
             reconciler = _reconciler(repository, queue, clock, TokenSource("incident-route"))
             assert await reconciler.reconcile_enqueue_once() == 1
@@ -210,10 +220,15 @@ async def test_registered_incident_reaches_signed_receiver_and_public_history(
             assert job is not None
             receiver = ControlledHTTPSReceiver(secret, 204)
             executor = DeliveryAttemptExecutor(egress=receiver, clock=ReceiverClock(clock))
+            incident_receiver.clear()
+            ring = load_webhook_key_ring().require_ring()
             handler = _worker_handler(repository, ring, clock, executor, "incident-route")
             await _process_worker_attempt(manager=manager, handler=handler, acquired=job)
             assert await reconciler.reconcile_enqueue_once() == 0
+            # The worker validates the decrypted URL, then the executor checks it again before sending.
+            assert incident_receiver == ["receiver.example.test"] * 2
             (capture,) = receiver.captures
+            assert (capture.scheme, capture.method) == ("https", "POST")
             assert capture.signature_valid
             assert capture.headers["x-tldw-webhook-event-id"] == event_id
             assert json.loads(capture.body)["type"] == "incident.notify"
