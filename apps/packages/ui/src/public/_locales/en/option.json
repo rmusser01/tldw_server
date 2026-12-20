@@ -6890,6 +6890,39 @@
   "notesSearch_controlsMoreBelow": {
     "message": "More filters below"
   },
+  "notesSearch_markdownHelp_title": {
+    "message": "Markdown and LaTeX examples"
+  },
+  "notesSearch_markdownHelp_heading": {
+    "message": "Headings"
+  },
+  "notesSearch_markdownHelp_bullet": {
+    "message": "Bullet"
+  },
+  "notesSearch_markdownHelp_numbered": {
+    "message": "Numbered list"
+  },
+  "notesSearch_markdownHelp_item": {
+    "message": "Item"
+  },
+  "notesSearch_markdownHelp_checklist": {
+    "message": "Checklist"
+  },
+  "notesSearch_markdownHelp_task": {
+    "message": "Task"
+  },
+  "notesSearch_markdownHelp_noteLink": {
+    "message": "Note link"
+  },
+  "notesSearch_markdownHelp_noteTitle": {
+    "message": "Note title"
+  },
+  "notesSearch_markdownHelp_code": {
+    "message": "Inline code"
+  },
+  "notesSearch_markdownHelp_math": {
+    "message": "Inline math"
+  },
   "notesSearch_editorDraftHint": {
     "message": "Start typing to create a note. Ctrl/Cmd+S saves it to your server. Type [[ to link another note."
   },
