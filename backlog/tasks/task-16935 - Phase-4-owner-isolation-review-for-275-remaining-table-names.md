@@ -25,6 +25,7 @@ Review TASK-16933 residual stores with emphasis on credentials, shared media and
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Apply existing owner boundaries including Docs/ADR/047-per-user-audio-preset-ownership.md. Related TASK-13950.87 for credential storage. Plan IMPLEMENTATION_PLAN_phase4_owner_isolation.md.
 Docs/Operations/phase4_table_review.csv reconciles 275 names. Restricted PostgreSQL role, queue and media suite passed 43 tests including owner collision tests on memory, SQLite and PostgreSQL. Sandbox migration tests rerun with pg_temp_db fixture. No deployed data touched.
+Connector endpoint now supplies the account owner through insert. Token update checks ownership at write time. All 51 selected endpoint, ownership, token and SQLite checks plus 8 isolated PostgreSQL connector cases passed. Bandit and Ruff delta clean.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
