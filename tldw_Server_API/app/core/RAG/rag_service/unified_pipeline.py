@@ -28,7 +28,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from numbers import Real
-from types import SimpleNamespace  # noqa: F401  # no longer read here; kept so rag_split verify sees the same top-level imports as its base
+from types import SimpleNamespace  # noqa: F401 -- rag_split verifies the original top-level imports
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, TypedDict, cast, overload
 
 from loguru import logger
@@ -64,7 +64,7 @@ from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
 
-from .generation_executor import execute_generation_phase  # noqa: F401  # read as up.execute_generation_phase
+from .generation_executor import execute_generation_phase  # noqa: F401 -- pipeline/generation.py calls up.execute_generation_phase
 from .hyde import _embed_texts_via_runtime
 from .retrieval_executor import execute_retrieval_phase  # noqa: F401 - patched here; pipeline/retrieval.py reads up.execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan
@@ -2597,7 +2597,7 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
         if not state.standard_evidence_coordinated:
             state.result = coordinate_standard_result_evidence(
                 state.result,
-                state.resolved_request,
+                state.prepared_request(),
                 retrieval_plan=state.retrieval_plan,
             )
 

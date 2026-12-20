@@ -81,10 +81,11 @@ def invalidate_rag_caches(
         if owner is not None:
             clear_owner_caches(str(owner))
         # Legacy aliases are not trusted to name another pipeline partition.
+        unscoped = current_user is None and owner_user_id is None
         for namespace in sorted(cache_namespaces):
-            if current_user is None or partition_owner(namespace) is None:
+            if unscoped or partition_owner(namespace) is None:
                 clear_shared_caches(namespace=namespace)
-        if current_user is None and not cache_namespaces:
+        if unscoped and not cache_namespaces:
             clear_shared_caches(namespace=None)
     except (ImportError, *_RAG_CACHE_NONCRITICAL_EXCEPTIONS) as exc:
         logger.debug("RAG cache invalidation skipped: {}", exc)

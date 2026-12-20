@@ -61,6 +61,48 @@ def test_invalidate_uses_canonical_owner_even_without_legacy_aliases(monkeypatch
     assert cleared == []
 
 
+@pytest.mark.parametrize("aliases", [None, [], ["  "]])
+def test_background_owner_without_aliases_never_clears_all(
+    monkeypatch: pytest.MonkeyPatch, aliases: list[str] | None
+) -> None:
+    """Missing legacy aliases must not expand the scope of a worker request."""
+    from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
+
+    owners: list[str] = []
+    cleared: list[str | None] = []
+    monkeypatch.setattr(semantic_cache, "clear_owner_caches", owners.append)
+    monkeypatch.setattr(semantic_cache, "clear_shared_caches", lambda namespace: cleared.append(namespace))
+    invalidate_rag_caches(None, owner_user_id=42, namespaces=aliases)
+    assert owners == ["42"]
+    assert cleared == []
+
+
+def test_worker_alias_cannot_address_another_partition(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A legacy alias is not proof of ownership of a complete pipeline namespace."""
+    from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
+    from tldw_Server_API.app.core.RAG.rag_service.cache_identity import cache_identity_digest
+
+    other = cache_identity_digest({"kind": "user", "id": "43"})
+    partition = f"owner:{other}|workspace:{'a' * 20}|retrieval:{'b' * 20}"
+    owners: list[str] = []
+    cleared: list[str | None] = []
+    monkeypatch.setattr(semantic_cache, "clear_owner_caches", owners.append)
+    monkeypatch.setattr(semantic_cache, "clear_shared_caches", lambda namespace: cleared.append(namespace))
+    invalidate_rag_caches(None, owner_user_id=42, namespaces=["42", partition])
+    assert owners == ["42"]
+    assert cleared == ["42"]
+
+
+def test_unscoped_clear_still_reaches_global_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The unscoped maintenance call still clears the registry."""
+    from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
+
+    cleared: list[str | None] = []
+    monkeypatch.setattr(semantic_cache, "clear_shared_caches", lambda namespace: cleared.append(namespace))
+    invalidate_rag_caches(None)
+    assert cleared == [None]
+
+
 def test_invalidate_uses_explicit_owner_user_id_with_multiple_namespaces(monkeypatch):
     from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
 
