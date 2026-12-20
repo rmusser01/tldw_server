@@ -3,10 +3,10 @@
 import asyncio
 import threading
 from typing import Any
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import tiktoken
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core import http_client
@@ -89,6 +89,25 @@ async def test_sync_adapter_waits_for_unrelated_coroutine_without_stalling_runti
     assert await task == [[3.0, 4.0]]  # nosec B101
 
 
+@pytest.fixture
+def async_dispatch(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    """Exercise the async adapters and real loop-scoped sessions with sync HTTP disabled."""
+    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
+    monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "0")
+    monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "0")
+    monkeypatch.setattr(http_client, "fetch", lambda **kwargs: pytest.fail("unexpected synchronous provider call"))
+    # Count each byte once with a local vocabulary. No tokenizer downloads or fixed usage stub.
+    encoding = tiktoken.Encoding(
+        name="test-bytes", pat_str=r"(?s).", mergeable_ranks={bytes([i]): i for i in range(256)}, special_tokens={}
+    )
+    monkeypatch.setattr(request_policy, "get_tokenizer", lambda model: encoding)
+    assert client.portal is not None
+    try:
+        yield client
+    finally:
+        client.portal.call(provider_runtime.connection_manager.close_all)
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "provider,model", [("google", "text-embedding-004"), ("huggingface", "sentence-transformers/all-MiniLM-L6-v2")]
@@ -96,31 +115,31 @@ async def test_sync_adapter_waits_for_unrelated_coroutine_without_stalling_runti
 @pytest.mark.parametrize("texts", ["one", ["one", "two"]])
 def test_disabled_sync_flags_do_not_route_or_double_charge_async_endpoint(
     monkeypatch: pytest.MonkeyPatch,
-    client: TestClient,
+    async_dispatch: TestClient,
     provider: str,
     model: str,
     texts: str | list[str],
 ) -> None:
     credentials = FakeCredentials(api_key="fixture", source="user")
-    monkeypatch.setattr(request_execution, "_resolve_embeddings_byok", AsyncMock(return_value=credentials))
-    monkeypatch.setattr(request_policy, "count_tokens", lambda text, model: 1)
-    monkeypatch.setattr(provider_runtime.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(provider_runtime.connection_manager, "get_session", AsyncMock(return_value=None))
-    monkeypatch.setenv("LLM_EMBEDDINGS_ADAPTERS_ENABLED", "1")
-    monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "0")
-    monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "0")
-    monkeypatch.setattr(http_client, "fetch", lambda **kwargs: pytest.fail("unexpected synchronous provider call"))
+
+    async def resolve(requested: str, *_: Any, **kwargs: Any) -> FakeCredentials:
+        assert requested == provider
+        return credentials
+
+    monkeypatch.setattr(request_execution, "_resolve_embeddings_byok", resolve)
     expected = texts if isinstance(texts, list) else [texts]
     calls = []
 
     async def send(**kwargs: Any) -> httpx.Response:
+        assert kwargs["method"] == "POST"
+        assert isinstance(kwargs["client"], httpx.AsyncClient) and not kwargs["client"].is_closed
         calls.append(kwargs["json"])
         rows = [[3.0, 4.0] for _ in expected]
         payload = {"embeddings": [{"values": row} for row in rows]} if provider == "google" else rows
         return httpx.Response(200, json=payload)
 
     monkeypatch.setattr(http_client, "afetch", send)
-    response = client.post(
+    response = async_dispatch.post(
         "/api/v1/embeddings", headers={"x-provider": provider}, json={"input": texts, "model": model}
     )
     assert response.status_code == 200, response.text  # nosec B101
@@ -132,53 +151,85 @@ def test_disabled_sync_flags_do_not_route_or_double_charge_async_endpoint(
     )
     assert sent == expected  # nosec B101
     body = response.json()
-    assert body["usage"] == {"prompt_tokens": len(expected), "total_tokens": len(expected)}  # nosec B101
+    tokens = sum(len(text.encode()) for text in expected)
+    assert body["usage"] == {"prompt_tokens": tokens, "total_tokens": tokens}  # nosec B101
     assert [row["index"] for row in body["data"]] == list(range(len(expected)))  # nosec B101
     for row in body["data"]:
         assert row["embedding"] == pytest.approx([0.6, 0.8])  # nosec B101
     credentials.touch_last_used.assert_awaited_once()
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("has_key", [False, True], ids=["credentials-missing", "fallback-enabled"])
-def test_google_credential_failure_is_terminal_and_unavailability_uses_configured_provider(
-    monkeypatch: pytest.MonkeyPatch,
-    client: TestClient,
-    has_key: bool,
-) -> None:
-    primary = FakeCredentials(api_key="fixture" if has_key else None, source="user")
-    alternate = FakeCredentials(api_key="fixture", source="user")
+@pytest.fixture
+def fallback_policy(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
+    """Configure a cross-provider rule and independently control the explicit-header opt-in."""
     model = "text-embedding-004"
     fallback = "sentence-transformers/all-MiniLM-L6-v2"
-    settings = {
-        "EMBEDDINGS_FALLBACK_CHAIN": {"google": ["google", "huggingface"]},
-        "EMBEDDINGS_FALLBACK_MODEL_MAP": {f"google:{model}": {"huggingface": fallback}},
-    }
+    monkeypatch.setitem(
+        request_policy._config.settings, "EMBEDDINGS_FALLBACK_CHAIN", {"google": ["google", "huggingface"]}
+    )
+    monkeypatch.setitem(
+        request_policy._config.settings, "EMBEDDINGS_FALLBACK_MODEL_MAP", {f"google:{model}": {"huggingface": fallback}}
+    )
+    monkeypatch.setenv("EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER", "true" if request.param else "false")
+    return model, request.param
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "has_key,fallback_policy",
+    [(False, True), (True, True), (True, False)],
+    indirect=["fallback_policy"],
+    ids=["credentials-missing", "fallback-enabled", "explicit-provider-only"],
+)
+def test_google_credential_failure_is_terminal_and_unavailability_uses_configured_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    async_dispatch: TestClient,
+    has_key: bool,
+    fallback_policy: tuple[str, bool],
+) -> None:
+    primary = FakeCredentials(api_key="fixture" if has_key else None, source="user")
+    alternate = FakeCredentials(api_key="alternate", source="user")
+    model, allow_fallback = fallback_policy
 
     async def resolve(provider: str, *_: Any, **kwargs: Any) -> FakeCredentials:
         return primary if provider == "google" else alternate
 
-    monkeypatch.setattr(request_policy, "_embedding_policy_setting", settings.get)
     monkeypatch.setattr(request_execution, "_resolve_embeddings_byok", resolve)
-    monkeypatch.setattr(request_policy, "count_tokens", lambda text, model: 1)
-    monkeypatch.setattr(provider_runtime.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(provider_runtime.connection_manager, "get_session", AsyncMock(return_value=None))
-    monkeypatch.setenv("EMBEDDINGS_ALLOW_FALLBACK_WITH_HEADER", "true")
-    transport = AsyncMock(side_effect=[httpx.Response(503, json={}), httpx.Response(200, json=[[3.0, 4.0]])])
+    calls = []
+
+    async def transport(**kwargs: Any) -> httpx.Response:
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return httpx.Response(503, json={})
+        return httpx.Response(200, json=[[3.0, 4.0]])
+
     monkeypatch.setattr(http_client, "afetch", transport)
-    response = client.post(
+    response = async_dispatch.post(
         "/api/v1/embeddings", headers={"x-provider": "google"}, json={"model": model, "input": "request"}
     )
     if not has_key:
         assert response.status_code == 503, response.text  # nosec B101
         assert response.json()["detail"]["error_code"] == "missing_provider_credentials"  # nosec B101
-        transport.assert_not_awaited()
+        assert not calls
+        alternate.touch_last_used.assert_not_awaited()
+    elif not allow_fallback:
+        assert response.status_code == 503, response.text
+        assert "X-Embeddings-Fallback-From" not in response.headers
+        (first,) = calls
+        assert httpx.Headers(first["headers"])["x-goog-api-key"] == primary.api_key
         alternate.touch_last_used.assert_not_awaited()
     else:
         assert response.status_code == 200, response.text  # nosec B101
         assert response.headers["X-Embeddings-Fallback-From"] == "google"  # nosec B101
         assert response.headers["X-Embeddings-Provider"] == "huggingface"  # nosec B101
-        assert response.json()["usage"] == {"prompt_tokens": 1, "total_tokens": 1}  # nosec B101
-        assert transport.await_count == 2  # nosec B101
+        assert response.json()["usage"] == {"prompt_tokens": 7, "total_tokens": 7}  # nosec B101
+        first, second = calls
+        google_headers = httpx.Headers(first["headers"])
+        hf_headers = httpx.Headers(second["headers"])
+        assert google_headers["x-goog-api-key"] == primary.api_key
+        assert "Authorization" not in google_headers
+        assert hf_headers["Authorization"] == f"Bearer {alternate.api_key}"
+        assert "x-goog-api-key" not in hf_headers
+        assert first["client"] is not second["client"]  # nosec B101
         alternate.touch_last_used.assert_awaited_once()
     primary.touch_last_used.assert_not_awaited()
