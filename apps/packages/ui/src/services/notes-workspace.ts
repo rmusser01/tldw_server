@@ -2,7 +2,7 @@ import { bgRequest, type BgRequestInit } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { appendPathQuery, toAllowedPath } from "@/services/tldw/path-utils"
 import { isDefinitiveWriteRejection } from "@/services/tldw/api-error"
-import { toNoteVersion } from "@/components/Notes/notes-manager-utils"
+import { toNoteVersion } from "@/utils/note-version"
 
 export type NoteDetailSummary = {
   id?: string | number
@@ -124,11 +124,12 @@ export const searchNotesByTitle = async (
 }
 
 // Same test the editor uses for a stale expected-version (useNotesEditorState isVersionConflictError).
-const isVersionConflict = (error: any): boolean => {
+const isVersionConflict = (error: unknown): boolean => {
   if (!isDefinitiveWriteRejection(error)) return false
-  const lower = String(error?.message || "").toLowerCase()
+  const e = error as { message?: unknown; status?: unknown; response?: { status?: unknown } }
+  const lower = String(e?.message || "").toLowerCase()
   return (
-    (error?.status ?? error?.response?.status) === 409 ||
+    (e?.status ?? e?.response?.status) === 409 ||
     lower.includes("expected-version") ||
     lower.includes("expected_version") ||
     lower.includes("version mismatch")
