@@ -192,7 +192,7 @@ def get_openalex_by_doi(doi: str) -> tuple[dict | None, str | None]:
 def fetch_monitoring_works(text: str, filters: list[str], page: int, size: int) -> tuple[list[dict[str, Any]], int]:
     """Fetch one counted page for the discovery router, preserving HTTP failures."""
     params: dict[str, Any] = {
-        "search": text,
+        **({"search": text} if text else {}),
         "filter": ",".join(filters),
         "sort": "publication_date:desc",
         "page": page,

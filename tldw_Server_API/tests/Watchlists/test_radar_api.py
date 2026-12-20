@@ -87,7 +87,7 @@ async def test_all_academic_routes_have_watchlists_policy(client):
     routes = list(iter_served_routes(client.app.routes))
     resolver = PolicyResolver((await default_policy_loader().load_once()).route_map, routes)
     academic = [(r.path, method) for r in routes if r.path.startswith(API) for method in r.methods]
-    assert len(academic) == 17
+    assert len(academic) == 19
     assert all(resolver.resolve(path, method) == "watchlists.default" for path, method in academic)
 
 

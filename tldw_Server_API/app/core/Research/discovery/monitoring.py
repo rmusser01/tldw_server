@@ -43,6 +43,7 @@ class MonitoringQuery(BaseModel):
     start: date
     end: date
     page_size: int = Field(default=50, strict=True, ge=1, le=100)
+    cites: str | None = Field(default=None, pattern=r"^W[0-9]{1,20}$")
     orcid: str | None = None
     issn: str | None = None
     category: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9-]{0,24}(\.[A-Za-z]{2})?$")
@@ -102,6 +103,8 @@ class MonitoringQuery(BaseModel):
             raise ValueError("missing_topic")
         if not 0 <= (self.end - self.start).days < 31:
             raise ValueError("invalid_monitoring_window")
+        if self.cites and (self.provider != "openalex" or self.orcid or self.issn or self.category):
+            raise ValueError("invalid_citation_query")
         for name in ("orcid", "issn", "category"):
             if getattr(self, name) is not None and name not in self.capabilities.filters:
                 raise ValueError(f"{self.provider}_unsupported_filter")
@@ -215,7 +218,9 @@ class DiscoveryMonitor:
         # Authenticate purpose with the owner and query so an expired preview can
         # never be resumed under the worker's unlimited lifetime.
         purpose = "radar-worker-v1" if durable else "radar-v2"
-        scope = [purpose, owner, query.model_dump_json(), pinned]
+        # Preserve the serialized binding of topic continuations issued before citation watches.
+        serialized = query.model_dump_json(exclude={"cites"} if query.cites is None else set())
+        scope = [purpose, owner, serialized, pinned]
         binding = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
         pos = (
             self._resume(continuation, binding, durable=durable)

@@ -7,6 +7,8 @@ export const isRadarProvider = (name: string): name is RadarProvider =>
 
 export function radarStatus(status: string, t: TFunction) {
   switch (status) {
+    case "seed_unavailable": return t("watchlists:radarCitation.missing", "Original paper unavailable. Restore access before checking for citations.")
+    case "disabled": return t("watchlists:radarCitation.disabled", "Checks disabled by the server")
     case "complete": return t("watchlists:radar.complete", "Complete")
     case "more": return t("watchlists:radar.more", "More results available")
     case "catching_up": return t("watchlists:radar.catchingUp", "Catching up")

@@ -36,6 +36,11 @@ def enabled() -> bool:
     return True
 
 
+def citations_enabled() -> bool:
+    """Require separate operator approval for recurring citation requests."""
+    return enabled() and os.getenv("RESEARCH_RADAR_CITATIONS_ENABLED", "").lower() in {"1", "true", "yes", "on"}
+
+
 def _reader() -> DiscoveryMonitor:
     from ..Research.discovery.service import ResearchDiscoveryService
 
@@ -188,8 +193,17 @@ async def _collect(
     store: RadarStore, row: dict[str, Any], run_id: int, provider: str, reader: DiscoveryMonitor, budget: int, day: date
 ) -> dict[str, Any]:
     spec = row["spec"]
+    citation = spec.get("citation")
+    if citation:
+        if not citations_enabled():
+            return {"status": "disabled", "count": 0, "new_count": 0}
+        try:
+            await asyncio.to_thread(store.require_citation, spec)
+        except KeyError:
+            return {"status": "seed_unavailable", "count": 0, "new_count": 0}
     checkpoint = await asyncio.to_thread(store.committed, run_id, provider)
-    if checkpoint.get("status") in {"complete", "catching_up"}:
+    # A citation checkpoint includes the request reservation, even if the worker died before commit.
+    if checkpoint.get("status") in {"complete", "catching_up"} or (citation and checkpoint):
         return checkpoint
     version, prior = await asyncio.to_thread(store.progress, row, provider)
     if prior.get("retry_at") and datetime.fromisoformat(prior["retry_at"]) > now():
@@ -216,7 +230,7 @@ async def _collect(
         version += 1
         return added
 
-    if state != prior:
+    if state != prior and not citation:
         await commit([], True)
     query = _query(spec, provider, date.fromisoformat(state["start"]), date.fromisoformat(state["end"]), state["size"])
     info: dict[str, Any] = {
@@ -226,10 +240,14 @@ async def _collect(
         "new_count": checkpoint.get("new_count", 0),
         "count": checkpoint.get("count", 0),
     }
-    for _ in range(12):
+    if citation:
+        # Atomically fence dispatch and reserve the only request. On an uncertain outcome
+        # a different occurrence retries this window with the original continuation.
+        await commit([], state != prior, {**info, "status": "incomplete"})
+    for _ in range(1 if citation else 12):
         if info["count"] + query.page_size > budget:
             break
-        if not enabled():
+        if not enabled() or (citation and not citations_enabled()):
             raise RuntimeError("radar_disabled")
         try:
             page = await reader.page(
@@ -245,6 +263,8 @@ async def _collect(
             state["continuation"] = None
             await commit([], True)
             return {**info, "status": "expired"}
+        if citation and not citations_enabled():
+            raise RuntimeError("radar_disabled")
         if page.status not in ("more", "complete"):
             if page.status in ("stalled", "incomplete"):
                 state["continuation"] = None

@@ -75,6 +75,7 @@ class RadarSettings(BaseModel):
     provider: str
     model: str
     cards_per_day: int
+    citations_enabled: bool = False
     exploration_enabled: bool = False
     inspection_enabled: bool = True
     external_passages_enabled: bool = False
@@ -416,3 +417,53 @@ class RadarPassageResult(RadarSelection):
     paper_id: str | None = None
     truncated: bool = False
     items: list[RadarPassage] = Field(max_length=4)
+
+
+class CitationPreviewRequest(RadarInput):
+    """Allow only timing and budget choices for the retained seed."""
+
+    schedule: RadarSchedule
+    initial_days: int = Field(default=7, ge=1, le=31)
+    works_per_run: int = Field(default=20, ge=1, le=50)
+
+
+class CitationConfirmRequest(CitationPreviewRequest):
+    """Require a separate affirmative action and the exact preview."""
+
+    preview_token: IdentityToken
+    confirm: bool
+
+    @field_validator("confirm")
+    @classmethod
+    def affirmative(cls, value: bool) -> bool:
+        """Reject a declined or non-boolean confirmation."""
+        if not value:
+            raise ValueError("confirmation_required")
+        return value
+
+
+class CitationSample(BaseModel):
+    """Show only identifying bibliographic fields in the preview."""
+
+    title: str
+    record_id: str
+    published_at: str | None
+
+
+class CitationPreviewResult(RadarSelection):
+    """Report the one-hop contract even when sampling was incomplete."""
+
+    watchlist_id: PositiveID
+    provider: Literal["openalex"]
+    seed_id: str
+    direction: Literal["citers"]
+    depth: Literal[1]
+    requests_per_run: Literal[1]
+    works_per_run: int
+    initial_days: int
+    schedule: RadarSchedule
+    next_run_at: str
+    status: str
+    truncated: bool
+    results: list[CitationSample]
+    preview_token: IdentityToken | None

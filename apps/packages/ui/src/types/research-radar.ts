@@ -3,6 +3,7 @@ export type RadarProvider = "openalex" | "arxiv"
 export interface RadarQuery {
   text: string
   providers: RadarProvider[]
+  cites?: string
   orcid?: string
   issn?: string
   category?: string
@@ -15,6 +16,7 @@ export interface RadarTarget {
 
 export interface RadarSettings extends RadarTarget {
   cards_per_day: number
+  citations_enabled?: boolean
   exploration_enabled?: boolean
   inspection_enabled?: boolean
   external_passages_enabled?: boolean
@@ -27,6 +29,7 @@ export interface RadarSearch {
 }
 
 export interface RadarSpec extends RadarSearch {
+  citation?: RadarSelection & { openalex_id: string; direction: "citers"; depth: 1 }
   watchlist_id: number
   confirmed_ids: string[]
   analysis_enabled: boolean

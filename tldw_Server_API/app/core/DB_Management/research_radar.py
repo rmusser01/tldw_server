@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ def _now() -> str:
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS radar_owners (owner_id TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS radar_citation_epochs (owner_id TEXT PRIMARY KEY, epoch TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS radar_monitors (
         owner_id TEXT NOT NULL, id TEXT NOT NULL, job_id BIGINT NOT NULL, watchlist_id BIGINT NOT NULL,
         revision INTEGER NOT NULL, epoch INTEGER NOT NULL, status TEXT NOT NULL, generation TEXT,
@@ -148,6 +150,11 @@ class RadarStore(RadarCatalog):
         hour, minute = map(int, spec["schedule"]["local_time"].split(":"))
         return {"schedule_expr": f"{minute} {hour} * * *", "schedule_timezone": spec["schedule"]["timezone"]}
 
+    def citation_epoch(self, conn: Any = None) -> str:
+        """Read the owner's latest purge fence without retaining any deleted paper identifiers."""
+        row = self._sql(conn, "SELECT epoch FROM radar_citation_epochs WHERE owner_id=?").first
+        return row["epoch"] if row else ""
+
     def confirmed(self, spec: dict[str, Any], key: str) -> dict[str, Any] | None:
         """Return an already verified confirmation even if its proof has since expired."""
         old = self._sql(None, "SELECT * FROM radar_monitors WHERE owner_id=? AND confirmation=?", _digest(key)).first
@@ -155,7 +162,9 @@ class RadarStore(RadarCatalog):
             raise RuntimeError("confirmation_conflict")
         return self._public(old) if old else None
 
-    def create(self, spec: dict[str, Any], key: str) -> dict[str, Any]:
+    def create(
+        self, spec: dict[str, Any], key: str | list[str], *, citation_epoch: str | None = None
+    ) -> dict[str, Any]:
         """Reserve a single job and confirmation before attaching a schedule."""
         with self._write() as conn:
             old = self._sql(
@@ -165,6 +174,10 @@ class RadarStore(RadarCatalog):
                 if old["request_hash"] != _digest(spec):
                     raise RuntimeError("confirmation_conflict")
                 return self._public(old)
+            if spec.get("citation"):
+                if citation_epoch != self.citation_epoch(conn):
+                    raise ValueError("preview_expired")
+                self.require_citation(spec, conn)
             wl = self.db.get_watchlist(spec["watchlist_id"], connection=conn)
             if wl.status != "active":
                 raise RuntimeError("inactive_watchlist")
@@ -249,6 +262,13 @@ class RadarStore(RadarCatalog):
             row = self.get(mid, conn)
             if row["status"] != "deleted" or row["revision"] != revision:
                 raise RuntimeError("archive_before_purge")
+            # A delayed confirmation must not recreate a deleted monitor or reuse removed evidence.
+            self._sql(
+                conn,
+                """INSERT INTO radar_citation_epochs(owner_id,epoch) VALUES (?,?)
+                ON CONFLICT(owner_id) DO UPDATE SET epoch=excluded.epoch""",
+                uuid4().hex,
+            )
             for statement in (
                 "DELETE FROM radar_links WHERE owner_id=? AND monitor_id=?",
                 "DELETE FROM radar_coverage WHERE owner_id=? AND monitor_id=?",
@@ -287,9 +307,44 @@ class RadarStore(RadarCatalog):
             self._sql(conn, "DELETE FROM scrape_jobs WHERE user_id=? AND id=? AND active=0", row["job_id"])
             return {"id": mid, "purged": True}
 
-    def work_aliases(self, work_id: str) -> dict[str, str]:
+    def citation_seed(self, match_id: str, observation_id: str, conn: Any = None) -> tuple[int, dict[str, str]]:
+        """Require the retained OpenAlex observation and its registered, live Watchlist identity."""
+        from .research_radar_handoff import HandoffStore
+
+        evidence = HandoffStore(self.db).observation(match_id, observation_id, conn=conn, require_identity=True)
+        record = evidence["record"]
+        seed = record.get("aliases", {}).get("openalex")
+        aliases = self.work_aliases(evidence["work_id"], conn)
+        member = self._sql(conn, "SELECT watchlist_id FROM radar_members WHERE owner_id=? AND id=?", match_id).first
+        if (
+            not member
+            or record.get("provider") != "openalex"
+            or not isinstance(seed, str)
+            or not re.fullmatch(r"W[0-9]{1,20}", seed)
+            or aliases.get("openalex") != seed
+            or self.db.get_watchlist(member["watchlist_id"], connection=conn).status != "active"
+        ):
+            raise KeyError("seed_unavailable")
+        return member["watchlist_id"], aliases
+
+    def require_citation(self, spec: dict[str, Any], conn: Any = None) -> dict[str, str]:
+        """Revalidate the original authorization at dispatch and under the page write lock."""
+        target = spec["citation"]
+        watchlist, aliases = self.citation_seed(target["match_id"], target["observation_id"], conn)
+        if (
+            watchlist != spec["watchlist_id"]
+            or spec["query"]["providers"] != ["openalex"]
+            or aliases["openalex"] != target["openalex_id"]
+            or spec["query"].get("cites") != aliases["openalex"]
+            or target["depth"] != 1
+            or target["direction"] != "citers"
+        ):
+            raise KeyError("seed_unavailable")
+        return aliases
+
+    def work_aliases(self, work_id: str, conn: Any = None) -> dict[str, str]:
         """Return the current owner's registered identifiers for local self-link suppression."""
-        rows = self._sql(None, "SELECT kind,value FROM radar_aliases WHERE owner_id=? AND work_id=?", work_id).rows
+        rows = self._sql(conn, "SELECT kind,value FROM radar_aliases WHERE owner_id=? AND work_id=?", work_id).rows
         return {row["kind"]: row["value"] for row in rows}
 
     def _work(self, conn: Any, aliases: dict[str, str], title: str) -> str:
@@ -581,6 +636,7 @@ class RadarStore(RadarCatalog):
         mid = row["id"]
         with self._write() as conn:
             self._live(conn, row, run_id)
+            seed = self.require_citation(row["spec"], conn) if row["spec"].get("citation") else {}
             if self.progress(row, provider, conn)[0] != version:
                 raise RuntimeError("stale_progress")
             added = 0
@@ -594,6 +650,9 @@ class RadarStore(RadarCatalog):
                 )
                 if not seen.rowcount:
                     raise ValueError("duplicate_page")
+                # Count self-edges against the page budget without extending the seed's lifetime.
+                if any(record["aliases"].get(kind) == value for kind, value in seed.items()):
+                    continue
                 added += self._observe(conn, row, run_id, record, baseline)
             if coverage is not None:
                 stats = json.loads(self.db.get_run(run_id, connection=conn).stats_json or "{}")
@@ -632,6 +691,8 @@ class RadarStore(RadarCatalog):
         """Publish run coverage under the same job and cancellation fences as a page."""
         with self._write() as conn:
             self._live(conn, row, run_id)
+            if row["spec"].get("citation") and stats["status"] != "failed":
+                self.require_citation(row["spec"], conn)
             scheduled = stats["occurrence"]["trigger"] != "manual"
             if scheduled:
                 from .research_radar_briefings import BriefingStore

@@ -1,4 +1,27 @@
 {
+  "radarCitation": {
+    "ineligible": "Watching citations requires an OpenAlex work ID on this version of the paper.",
+    "action": "Watch citations",
+    "paused": "Citation watch paused. Choose Resume in Monitors to restart it.",
+    "deleted": "Citation watch deleted. Choose Restore in Monitors to bring it back.",
+    "pending": "Citation watch waiting for a schedule. Check its status in Monitors.",
+    "saved": "Citation watch saved. Manage it in Monitors.",
+    "expired": "Preview unavailable. Preview again before confirming.",
+    "conflict": "Check Monitors for an existing citation watch before trying again.",
+    "direction": "Watch only papers that cite this work directly (depth 1). Results never start new watches.",
+    "cost": "Preview and each daily check send the work ID to OpenAlex in one request. The first window records history without alerts. Later checks overlap by 2 days of publication dates. Late citations can be missed.",
+    "saving": "Saving citation watch…",
+    "loading": "Checking OpenAlex…",
+    "source": "Watchlist #{{list}} · OpenAlex {{seed}} · Evidence {{version}}",
+    "incomplete": "Incomplete coverage. More papers may remain after this check.",
+    "empty": "No citing papers found in this window.",
+    "preview": "Preview citations",
+    "confirm": "Confirm citation watch",
+    "coverage": "Direct citations of {{seed}} · One OpenAlex request per check · Up to {{limit}} papers",
+    "limit": "Records per check (1–50)",
+    "missing": "Original paper unavailable. Restore access before checking for citations.",
+    "disabled": "Checks disabled by the server"
+  },
   "radarInspect": {
     "action": "Inspect a passage",
     "error": "Could not check this passage. Search your Media again.",

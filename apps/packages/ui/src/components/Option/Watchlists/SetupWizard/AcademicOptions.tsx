@@ -4,30 +4,42 @@ import type { RadarSettings, RadarSpec } from "@/types/research-radar"
 
 export const fieldStyle = "mt-1 block min-h-10 w-full rounded-md border border-border bg-surface px-2 text-sm text-text focus:border-primary"
 
-export function AcademicOptions({ settings, spec }: { settings: RadarSettings; spec?: RadarSpec }) {
+export function AcademicSchedule({ spec, citation = false, timeRef }: {
+  spec?: RadarSpec
+  citation?: boolean
+  timeRef?: React.Ref<HTMLInputElement>
+}) {
   const { t } = useTranslation("watchlists")
   const zones = React.useId()
+  const zone = spec?.schedule.timezone ?? (citation ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone)
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <label>{t("watchlists:radar.time", "Daily check")}
+        <input ref={timeRef} name="time" type="time" required className={fieldStyle} defaultValue={spec?.schedule.local_time ?? (citation ? "08:00" : "07:30")} />
+      </label>
+      <label>{t("watchlists:radar.zone", "Time zone")}
+        <input name="zone" list={zones} maxLength={128} required className={fieldStyle} defaultValue={zone} />
+        <datalist id={zones}>{Intl.supportedValuesOf?.("timeZone").map(z => <option key={z} value={z} />)}</datalist>
+      </label>
+      <label>{t("watchlists:radar.days", "History in days (1–31)")}
+        <input name="days" type="number" required className={fieldStyle} min={1} max={31} defaultValue={spec?.limits.initial_days ?? 7} />
+      </label>
+      <label>{citation ? t("watchlists:radarCitation.limit", "Records per check (1–50)") : t("watchlists:radar.works", "Records per check (1–500)")}
+        <input name="works" type="number" required className={fieldStyle} min={1} max={citation ? 50 : 500}
+          defaultValue={spec?.limits.works_per_run ?? (citation ? 20 : 200)} />
+      </label>
+    </div>
+  )
+}
+
+export function AcademicOptions({ settings, spec }: { settings: RadarSettings; spec?: RadarSpec }) {
+  const { t } = useTranslation("watchlists")
   const cap = Math.min(100, Math.max(0, settings.cards_per_day))
   const canAnalyze = Boolean(cap && settings.provider && settings.model)
-  const zone = spec?.schedule.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const targetMatches = settings.provider === spec?.analysis_target?.provider && settings.model === spec?.analysis_target?.model
   return (
     <>
-      <div className="grid grid-cols-2 gap-3">
-        <label>{t("watchlists:radar.time", "Daily check")}
-          <input name="time" type="time" required className={fieldStyle} defaultValue={spec?.schedule.local_time ?? "07:30"} />
-        </label>
-        <label>{t("watchlists:radar.zone", "Time zone")}
-          <input name="zone" list={zones} maxLength={128} required className={fieldStyle} defaultValue={zone} />
-          <datalist id={zones}>{Intl.supportedValuesOf?.("timeZone").map(z => <option key={z} value={z} />)}</datalist>
-        </label>
-        <label>{t("watchlists:radar.days", "History in days (1–31)")}
-          <input name="days" type="number" required className={fieldStyle} min={1} max={31} defaultValue={spec?.limits.initial_days ?? 7} />
-        </label>
-        <label>{t("watchlists:radar.works", "Records per check (1–500)")}
-          <input name="works" type="number" required className={fieldStyle} min={1} max={500} defaultValue={spec?.limits.works_per_run ?? 200} />
-        </label>
-      </div>
+      <AcademicSchedule spec={spec} />
       <fieldset className="space-y-2">
         <legend className="font-medium">{t("watchlists:radar.analysis", "Model analysis")}</legend>
         {canAnalyze ? (

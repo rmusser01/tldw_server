@@ -24,9 +24,9 @@ export const observationPath = (id: string) => `/api/v1/watchlists/academic/matc
 export const posts = () => request.mock.calls.map(([req]) => req).filter(r => r.method === "POST")
 export const button = (name: string) => screen.getByRole("button", { name })
 
-export async function showPaper(saved: boolean, settings: Record<string, boolean>) {
+export async function showPaper(saved: boolean, settings: Record<string, boolean>, aliases?: Record<string, string>) {
   const id = saved ? frozen : live
-  const observation = { id, provider: "openalex", abstract: "Private abstract" }
+  const observation = { id, aliases, provider: "openalex", abstract: "Private abstract" }
   const paper = {
     id: match, title: "Maize", first_seen: "2026-12-20", reason: "Private saved search", observation,
     card: { status: "metadata", observation_id: id, claims: [], suggestions: [] }

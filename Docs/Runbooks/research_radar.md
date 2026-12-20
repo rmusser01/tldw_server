@@ -38,6 +38,18 @@ With approval, configure the server credential and checked HTTPS egress describe
 
 For A9, test a known passage and a missing term, change the document and recheck the first locator, then revoke access and try again. A changed version must never replace an old quote. Record verified passage counts per test question, incomplete searches, denied requests and costs without storing private questions or excerpts. Stop the pilot on a stale disclosure or unexpected provider request. To disable the external reader, turn off its flag and restart the API instances. Confirm the provider action disappears and a direct external request returns 404 while local inspection and the original card remain usable.
 
+## Citation watches
+
+Keep `RESEARCH_RADAR_CITATIONS_ENABLED` unset by default. Upgrade every producer, scheduler and worker together. Confirm OpenAlex access, terms, quota and egress approval before enabling this switch alongside Radar on a pilot. The dedicated continuation key must be identical across processes. Verify `settings.citations_enabled` on the monitor list. The Firecrawl switches have no effect on these watches.
+
+From Updates or a frozen Briefing, [preview and confirm](../API-related/Watchlists_API.md#watch-incoming-citations) a paper with a registered OpenAlex ID. Only the public work ID, publication dates and paging parameters are needed for this search. Preview costs one request. Each occurrence, including a manual check, allows one page of 1–50 works (default 20). The first 1–31 publication days (default seven) form a silent baseline even if it takes several runs. Later windows overlap the last completed date by two days. A citation indexed late outside this range can be missed. Watches never follow results recursively or run model analysis.
+
+Check provider status and run dates. A capped page (`more`), changed count, missing page, unverified edge, rate limit or overflow leaves coverage unfinished. Do not treat an incomplete zero as evidence that no papers cited the seed. A crash after request reservation consumes that attempt. Allow the next occurrence to resume. Compare the rate of new matches with the budget before adding watches. A busy paper may fall behind indefinitely. `seed_unavailable` means the selected observation or identity is no longer authorized. Archive the watch or make a new selection after resolving the source. Other retained observations and memberships still follow normal purge rules.
+
+For rollback pause citation watches, drain in-flight work, unset the citation switch and restart the fleet. Existing entries remain manageable. Each Radar purge rotates a per-owner value in `radar_citation_epochs`. Ask that owner to repeat any pending citation previews. An active watch left behind reports `disabled` without calling OpenAlex. Confirm topic monitors, exploration and inspection still follow their own settings. Rehearse A10 with duplicate works, baseline restart, provider errors and purge during collection before production use.
+
+Use the [offline coverage comparison](research_radar_coverage.md) on matched captures for any proposed recurring provider. The included simulation tests the report. Real incremental coverage and acceptable cost remain unproven.
+
 ## Diagnose and recover
 
 | Symptom | Check and action |

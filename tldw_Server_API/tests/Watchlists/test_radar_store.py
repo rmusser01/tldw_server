@@ -205,3 +205,30 @@ def test_owner_daily_freeze_and_recovery(database):
     assert not briefs.claim(frozen["id"], now)
     with pytest.raises(KeyError):
         BriefingStore(WatchlistsDatabase("2", backend=db.backend)).get(frozen["id"])
+
+
+def test_citation_confirmation_racing_purge_is_fenced_per_owner(database, monkeypatch):
+    """A stale insert cannot reverse a purge, even after successful proof validation."""
+    from cryptography.fernet import Fernet
+
+    from tldw_Server_API.app.services.research_radar_monitors import _citation_spec
+    from tldw_Server_API.tests.Watchlists.test_radar_handoff_api import seed
+
+    monkeypatch.setenv("RESEARCH_RADAR_ENABLED", "1")
+    monkeypatch.setenv("RESEARCH_RADAR_CITATIONS_ENABLED", "1")
+    monkeypatch.setenv("RESEARCH_RADAR_CONTINUATION_KEY", Fernet.generate_key().decode())
+    store = RadarStore(database)
+    other = RadarStore(WatchlistsDatabase("2", backend=database.backend))
+    _, pairs = seed(database)
+    options = {"schedule": {"local_time": "07:30", "timezone": "UTC"}, "initial_days": 7, "works_per_run": 10}
+    target = _citation_spec(store, **pairs[0], options=options)
+    key = ["citation", pairs[0]["match_id"]]
+    original = store.citation_epoch()
+    unrelated = other.citation_epoch()
+    watch = store.create(target, key, citation_epoch=original)
+    store.change(watch["id"], 1, target, "deleted")
+    store.purge(watch["id"], 2)
+    with pytest.raises(ValueError, match="preview_expired"):
+        store.create(target, key, citation_epoch=original)
+    assert other.citation_epoch() == unrelated
+    assert store.create(target, key, citation_epoch=store.citation_epoch())["id"] != watch["id"]

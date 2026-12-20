@@ -231,3 +231,57 @@ test("inspection checks a local quote before a separate Firecrawl request", asyn
   await expect(trigger).toBeFocused()
   await expect(page.getByText("Measured maize growth in 20 plots.", { exact: true })).toBeVisible()
 })
+
+test("a keyboard preview authorizes one separate citation watch for the reviewed paper", async ({ page }) => {
+  test.skip(!api, "Requires the local Research Radar rehearsal API")
+  expect(isLocalE2eServerUrl(api)).toBe(true)
+  await shell(page)
+  const posts: Array<{ path: string; data: unknown }> = []
+  let proof: string | undefined
+  await page.route(/\/api\/v1\/watchlists\/academic\//, async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.includes("/citation-watch")) {
+      posts.push({ path: url.pathname, data: route.request().postDataJSON() })
+    }
+    const response = await route.fetch({ url: new URL(url.pathname + url.search, api).href })
+    if (url.pathname.endsWith("/citation-watch/preview")) proof = (await response.json()).preview_token
+    await route.fulfill({ response })
+  })
+  await page.goto("/watchlists?tab=items", { waitUntil: "domcontentloaded" })
+  const card = page.getByRole("button", { name: paper, exact: true })
+  await expect(card).toBeVisible({ timeout: 90_000 })
+  await card.press("Enter")
+  const trigger = page.getByRole("button", { name: "Watch citations" })
+  await trigger.press("Enter")
+  const dialog = page.getByRole("dialog", { name: "Watch citations" })
+  const time = dialog.getByLabel("Daily check")
+  await expect(time).toBeFocused()
+  await time.press("Escape")
+  await expect(trigger).toBeFocused()
+  expect(posts).toHaveLength(0)
+  await trigger.press("Enter")
+  await expect(time).toBeFocused()
+  await expect(dialog).toContainText(/OpenAlex.*W123/)
+  const confirm = dialog.getByRole("button", { name: "Confirm citation watch" })
+  await expect(confirm).toHaveCount(0)
+  await dialog.getByRole("button", { name: "Preview citations" }).press("Enter")
+  await expect(dialog.getByText("Citing trial")).toBeVisible()
+  await expect(dialog).toContainText(/Next check.*UTC/)
+  const options = { schedule: { local_time: "08:00", timezone: "UTC" }, initial_days: 7, works_per_run: 20 }
+  expect(posts).toHaveLength(1)
+  expect(posts[0].path).toMatch(/\/matches\/[a-f0-9]{64}\/observations\/[a-f0-9]{64}\/citation-watch\/preview$/)
+  expect(posts[0].data).toEqual(options)
+  expect(proof).toBeTruthy()
+  await confirm.press("Enter")
+  await expect(page.getByText(/Citation watch saved/)).toBeVisible()
+  await expect(trigger).toBeFocused()
+  expect(posts).toHaveLength(2)
+  expect(posts[1]).toEqual({
+    path: posts[0].path.slice(0, -"/preview".length),
+    data: { ...options, preview_token: proof, confirm: true }
+  })
+  await page.goto("/watchlists?tab=jobs", { waitUntil: "domcontentloaded" })
+  const row = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Papers citing W123" }) })
+  await expect(row.getByRole("button", { name: "Pause" })).toBeVisible()
+  await expect(row.getByRole("button", { name: "Edit" })).toHaveCount(0)
+})

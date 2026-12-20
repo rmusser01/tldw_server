@@ -88,6 +88,8 @@ async def patch_monitor(
     store = RadarStore(db)
     old = await asyncio.to_thread(store.get, monitor_id)
     changes = dict(changes)
+    if old["spec"].get("citation") and changes.keys() - {"paused", "restore"}:
+        raise ValueError("immutable_citation")
     if (old["status"] == "deleted") != changes.pop("restore", False):
         raise RuntimeError("invalid_restore")
     paused = changes.pop("paused", old["status"] == "paused")
@@ -117,3 +119,87 @@ async def delete_monitor(db: WatchlistsDatabase, monitor_id: str, revision: int)
         raise RuntimeError("already_archived")
     row = await asyncio.to_thread(store.change, monitor_id, revision, old["spec"], "deleted")
     return await asyncio.to_thread(attach_monitor, store, row)
+
+
+def _citation_spec(store: RadarStore, match_id: str, observation_id: str, options: dict[str, Any]) -> dict[str, Any]:
+    """Derive the full target from retained evidence, never from submitted filters."""
+    if not academic_monitor.citations_enabled():
+        raise KeyError("disabled")
+    watchlist_id, aliases = store.citation_seed(match_id, observation_id)
+    seed = aliases["openalex"]
+    return {
+        "watchlist_id": watchlist_id,
+        "query": {"providers": ["openalex"], "text": f"Papers citing {seed}", "cites": seed},
+        "citation": {
+            "match_id": match_id,
+            "observation_id": observation_id,
+            "openalex_id": seed,
+            "direction": "citers",
+            "depth": 1,
+        },
+        "schedule": options["schedule"],
+        "limits": {
+            "initial_days": options["initial_days"],
+            "works_per_run": options["works_per_run"],
+            "cards_per_day": 0,
+        },
+        "analysis_enabled": False,
+        "confirmed_ids": [],
+    }
+
+
+async def preview_citation(
+    db: WatchlistsDatabase, match_id: str, observation_id: str, options: dict[str, Any]
+) -> dict[str, Any]:
+    """Seal a successful counted sample only while the original evidence remains available."""
+    from ..core.Watchlists.radar_confirmation import generate
+
+    store = RadarStore(db)
+    spec = await asyncio.to_thread(_citation_spec, store, match_id, observation_id, options)
+    epoch = await asyncio.to_thread(store.citation_epoch)
+    preview = await academic_monitor.preview(db, spec)
+    sample = preview["providers"]["openalex"]
+    aliases = await asyncio.to_thread(store.require_citation, spec)
+    if not academic_monitor.citations_enabled():
+        raise KeyError("disabled")
+    seed = aliases["openalex"]
+    token = (
+        generate(store.owner, {"epoch": epoch, "watch": spec}, [seed])
+        if sample["status"] in {"complete", "more"}
+        else None
+    )
+    return {
+        **options,
+        "match_id": match_id,
+        "observation_id": observation_id,
+        "watchlist_id": spec["watchlist_id"],
+        "provider": "openalex",
+        "seed_id": seed,
+        "direction": "citers",
+        "depth": 1,
+        "requests_per_run": 1,
+        "next_run_at": preview["next_run_at"],
+        "preview_token": token,
+        "status": sample["status"],
+        "truncated": sample["truncated"],
+        "results": [
+            item for item in sample["results"] if not any(item["aliases"].get(k) == v for k, v in aliases.items())
+        ],
+    }
+
+
+async def confirm_citation(
+    db: WatchlistsDatabase, match_id: str, observation_id: str, options: dict[str, Any], token: str
+) -> dict[str, Any]:
+    """One follow per Watchlist member, including concurrent confirmations and retries."""
+    from ..core.Watchlists.radar_confirmation import verify
+
+    store = RadarStore(db)
+    spec = await asyncio.to_thread(_citation_spec, store, match_id, observation_id, options)
+    epoch = await asyncio.to_thread(store.citation_epoch)
+    verify(store.owner, {"epoch": epoch, "watch": spec}, [spec["citation"]["openalex_id"]], token)
+    # A structured key is disjoint from the public topic monitor's string keys.
+    row = await asyncio.to_thread(
+        store.create, academic_monitor._validated(spec), ["citation", match_id], citation_epoch=epoch
+    )
+    return await asyncio.to_thread(attach_monitor, store, row) if row["status"] == "pending" else row

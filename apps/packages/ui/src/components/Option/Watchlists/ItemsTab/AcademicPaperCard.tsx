@@ -8,6 +8,7 @@ import {
   getCardSummary, getPaper, getPapers, getSelection, retryAnalysis,
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
+import { AcademicCitationWatch } from "./AcademicCitationWatch"
 import { AcademicInspection } from "./AcademicInspection"
 import { AcademicExploration } from "./AcademicExploration"
 import { usePaperSelection } from "./AcademicHandoffDialog"
@@ -48,7 +49,7 @@ function highlightedAbstract(abstract: string, claims: Paper["card"]["claims"]) 
 
 const providerName = (id: string) => isRadarProvider(id) ? providerNames[id] : id
 
-export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?: boolean }) {
+export function AcademicPaperCard({ paper, watchlistId, live = false }: { paper: Paper; watchlistId?: number; live?: boolean }) {
   const { t } = useTranslation("watchlists")
   const { observation, card } = paper
   const [showAbstract, setShowAbstract] = useState(false)
@@ -126,6 +127,7 @@ export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?
         <div key={paper.id + ":" + observation.id} className="flex flex-wrap gap-2 empty:hidden">
           <AcademicInspection {...seed} />
           <AcademicExploration {...seed} />
+          {watchlistId && <AcademicCitationWatch {...seed} watchlistId={watchlistId} openalex={observation.aliases?.openalex} />}
         </div>}
     </article>
   )
@@ -148,7 +150,7 @@ export function FrozenSelection({ briefing }: { briefing: RadarBriefing }) {
         <p role="alert">{t("watchlists:radarReading.delivery", "Delivery incomplete. Review delivery in Activity.")}</p>}
       {briefing.artifact_status === "failed" && <p role="alert">{t("watchlists:radarReading.artifact", "Report creation failed. Review the run in Activity.")}</p>}
       {briefing.selected.length === 0 && <p>{t("watchlists:radarReading.empty", "No new papers in this selection.")}</p>}
-      <FrozenPapers key={generation + ":" + briefing.id} papers={briefing.selected} />
+      <FrozenPapers key={generation + ":" + briefing.id} watchlistId={briefing.watchlist_id} papers={briefing.selected} />
       {briefing.omitted_count > 0 && <p>{t("watchlists:radarReading.omitted", "Additional papers in Updates · {{total}}", { total: briefing.omitted_count })}</p>}
       <Button onClick={() => { select(briefing.watchlist_id); setActiveTab("items") }}>
         {t("watchlists:radarReading.view", "View all academic updates")}
@@ -164,14 +166,14 @@ export function FrozenSelection({ briefing }: { briefing: RadarBriefing }) {
   )
 }
 
-function FrozenPapers({ papers }: { papers: Paper[] }) {
+function FrozenPapers({ papers, watchlistId }: { papers: Paper[]; watchlistId: number }) {
   const selection = usePaperSelection()
   return <>
     <div className="divide-y divide-border">
       {papers.map(paper => <div key={paper.id} className="flex items-start">
         {paper.observation.id === paper.card.observation_id &&
           selection.checkbox(paper.id, paper.observation.title ?? paper.title, paper.observation.id)}
-        <AcademicPaperCard paper={paper} />
+        <AcademicPaperCard paper={paper} watchlistId={watchlistId} />
       </div>)}
     </div>
     {selection.controls}
@@ -185,7 +187,7 @@ function useLivePaper(id: string | null) {
   })
 }
 
-function LivePaper({ id, refresh, result }: { id: string; refresh: () => void; result: ReturnType<typeof useLivePaper> }) {
+function LivePaper({ id, watchlistId, refresh, result }: { id: string; watchlistId: number; refresh: () => void; result: ReturnType<typeof useLivePaper> }) {
   const { t } = useTranslation("watchlists")
   const [retrying, setRetrying] = useState(false)
   const [failure, setFailure] = useState("")
@@ -207,7 +209,7 @@ function LivePaper({ id, refresh, result }: { id: string; refresh: () => void; r
     }
   }
   return <>
-    <AcademicPaperCard paper={{ ...paper, observation }} live />
+    <AcademicPaperCard paper={{ ...paper, observation }} watchlistId={watchlistId} live />
     {paper.card.status === "failed" && <Button onClick={retry} loading={retrying}>
       {t("watchlists:radarReading.retry", "Retry analysis")}
     </Button>}
@@ -251,7 +253,7 @@ function PaperList({ id }: { id: number }) {
             <span className="shrink-0 text-xs text-text-muted">{item.first_seen.slice(0, 10)}</span>
           </button>
         </div>
-        {open === item.id && <LivePaper key={item.id} id={item.id} result={live} refresh={() => void counts.refetch()} />}
+        {open === item.id && <LivePaper key={item.id} watchlistId={id} id={item.id} result={live} refresh={() => void counts.refetch()} />}
       </li>)}
     </ul>
     {selection.controls}

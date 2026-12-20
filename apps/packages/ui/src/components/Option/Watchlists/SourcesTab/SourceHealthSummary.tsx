@@ -118,6 +118,9 @@ export function AcademicHealthSummary({ monitor }: { monitor: RadarMonitor }) {
         {" · "}{spec.query.providers.map(name => providerNames[name]).join(", ")}
         {" · "}{local_time} {timezone} · {t("watchlists:radar.revision", "Revision {{number}}", { number: monitor.revision })}
       </p>
+      {spec.citation && <p>{t("watchlists:radarCitation.coverage", "Direct citations of {{seed}} · One OpenAlex request per check · Up to {{limit}} papers", {
+        seed: spec.citation.openalex_id, limit: spec.limits.works_per_run
+      })}</p>}
       {active && health.overdue && <p role="alert" className="font-medium">{t("watchlists:radar.overdue", "Overdue since {{date}}. Catch-up is pending.", { date: health.overdue.slot })}</p>}
       {active && health.missed && <p role="alert" className="font-medium">{t("watchlists:radar.missed", "Missed check on {{date}}. Check now to recover.", { date: health.missed.slot })}</p>}
       <p className="m-0">

@@ -201,6 +201,20 @@ Use the `match_id` and `observation_id` from the displayed live or frozen paper.
 
 Each response includes the original observation pair, `source`, `retrieved_at`, `items`, `verified_count`, `truncated` and `status`. A verified excerpt matches the exact local version and offsets. No claim is automatically accepted. `no_match` means the search found no relevant passages and `unavailable` means there was no usable copy or indexed record. Neither rules out a finding. Check for truncation before drawing conclusions. Handle 403 for lost access, 404 for disabled or removed resources, 412 for changed accounts, 422 for invalid input and 429 or 5xx for temporary failures.
 
+### Watch incoming citations
+
+Use the same private prefix and `X-TLDW-Expected-User-ID` as inspection. Check `GET /monitors` for `settings.citations_enabled`. The server requires an OpenAlex observation with a registered identifier on an active Watchlist. The exact pair from a frozen selection works while that evidence remains available.
+
+1. With read access, send `POST /matches/{match_id}/observations/{observation_id}/citation-watch/preview`. For example, this checks daily at 08:00 UTC with a seven-day initial window and a maximum of twenty works per occurrence.
+
+```json
+{"schedule":{"local_time":"08:00","timezone":"UTC"},"initial_days":7,"works_per_run":20}
+```
+
+2. Review the returned Watchlist, OpenAlex `seed_id`, `direction: "citers"`, depth, limits, schedule and next run. Preview uses one request for up to five sample works. Only `status: "complete"` or `"more"` issues a private one-hour `preview_token`. Purging any Radar monitor invalidates that owner’s pending citation previews. A truncated sample can omit papers. The preview never establishes the baseline.
+3. After explicit approval, POST to the same path without `/preview`, adding `"confirm":true` and the exact `preview_token` to the unchanged body. Read and write access are required. Repeating a confirmed request returns the existing monitor. A conflicting request for the same Watchlist member returns 409. Invalid limits or altered preview settings return 422. Missing evidence or a disabled capability returns 404.
+4. Manage the monitor through the existing pause, resume, archive, restore and purge routes. The target and settings are fixed. To replace a watch, archive and purge it first. The next watch starts with a fresh silent baseline. Check the [operator guide](../Runbooks/research_radar.md#citation-watches) for request costs, failure states and limitations.
+
 ## Content alert rules
 
 Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.

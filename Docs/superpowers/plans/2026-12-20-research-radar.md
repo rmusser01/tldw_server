@@ -237,7 +237,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A implemented and verified locally · TASK-16936. 5B implemented and verified locally · TASK-16937. 5C in progress · TASK-16938.
+**Status:** 5A implemented and verified locally · TASK-16936. 5B implemented and verified locally · TASK-16937. 5C implemented locally · TASK-16938. Representative provider comparison pending.
 
 **ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
@@ -272,13 +272,18 @@ These checks used deterministic providers and temporary accounts. The local fixt
 **ADR check.** ADR required: yes. Proposed [ADR-346](../../ADR/346-research-radar-citation-watches.md) adds durable seed authorization and independent activation to ADRs 343 and 344. OpenAlex is the counted citation source. Firecrawl remains an offline coverage candidate.
 
 1. [x] Review 5B and reproduce contradictory provider identifiers against local and external passage verification.
-2. [ ] Compare captured provider results on a frozen known-work corpus, including biomedical preprints. Report missing pages, rank limits, dates, unique contributions and unresolved coverage. Keep new recurring providers off.
-3. [ ] Bind preview and confirmation to the original owner, monitor settings and retained OpenAlex seed. Test read/write separation, stale accounts, invalid parameters and confirmation replay.
-4. [ ] Reuse the daily job and checkpoint path. Validate edges and the seed, bound per-run work and test A10 including restart, overlap, purge and cancellation.
-5. [ ] Add live and frozen controls, scoped confirmation, monitor management and coverage warnings. Verify the rollout and rollback instructions.
+2. [x] Implement the [offline comparison](../../Runbooks/research_radar_coverage.md) for matched provider captures on a frozen known-work corpus, including biomedical preprints. Report missing pages, rank limits, dates, unique contributions and unresolved coverage. Keep new recurring providers off.
+3. [x] Bind preview and confirmation to the original owner, monitor settings and retained OpenAlex seed. Test read/write separation, stale accounts, invalid parameters and confirmation replay.
+4. [x] Reuse the daily job and checkpoint path. Validate edges and the seed, bound per-run work and test A10 including restart, overlap, purge and cancellation.
+5. [x] Add live and frozen controls, scoped confirmation, monitor management and coverage warnings. Verify the rollout and rollback instructions.
 
-- [ ] Preview and confirm a one-hop citation watch with a per-run cap, direction, provenance and budget. Suppress cycles and replays at Watchlist scope. Compare Firecrawl coverage against a frozen corpus and the existing providers. Test ranked caps, updated dates, pagination, overlap, cancellation and quota exhaustion. Require A10 and demonstrable incremental coverage before enabling any new recurring provider. Leave OpenAlex and arXiv schedules alone.
-- [ ] Keep passage inspection and monitoring independently switchable. Reassess provider terms, applicable plan limits and egress policy at rollout. Treat a specialized protein lookup as a separate low-priority proposal requiring a validated use case.
+**Provider evaluation gate.** The simulated four-work fixture exercises missing pages, a rank limit and an update date without a publication date. The OpenAlex and arXiv union covers two, adding the simulated Firecrawl rows covers three. The apparent increment is one biomedical preprint. Missing baseline data and synthetic rows preclude a real recall estimate. Representative captures and a cost review remain required before adding any recurring source.
+
+- [x] Preview and confirm a one-hop citation watch with a per-run cap, direction, provenance and budget. Suppress cycles and replays at Watchlist scope. Test the comparison against a frozen simulated corpus. Test ranked caps, updated dates, pagination, overlap, cancellation and quota exhaustion. Leave existing OpenAlex and arXiv schedules alone.
+- [x] Keep passage inspection and monitoring independently switchable.
+- [ ] At rollout, reassess provider terms, applicable plan limits and egress policy. Require A10 and demonstrable incremental coverage on representative captures before enabling any new recurring provider. A specialized protein lookup remains a separate low-priority proposal requiring a validated use case.
+
+**A10 local verification · TASK-16938.** The citation tests cover confirmed creation, a multi-page silent baseline after reopening the database, overlap, alias cycles, changing evidence, partial responses, rate limits and replay. A request reservation survives an interrupted worker and a purge invalidates old confirmations. The [runbook](../../Runbooks/research_radar.md#citation-watches) covers operator checks. All 93 Radar UI tests passed. All five Chromium scenarios passed in each account mode with the rehearsal principals, a simulated OpenAlex response and an inert schedule attachment. Real provider traffic, production authentication and timed dispatch remain pilot checks.
 
 **Subsequent work · RR-08 through RR-10**
 
@@ -328,11 +333,18 @@ python -m pytest -q tldw_Server_API/tests/Research/test_radar_{passages,firecraw
   tldw_Server_API/tests/Watchlists/test_radar_{passages_api,api,handoff_api}.py \
   tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_handoff.py
 (cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadar)
+# Stage 5C
+python -m pytest -q tldw_Server_API/tests/Research/test_radar_{pages,coverage}.py \
+  tldw_Server_API/tests/Watchlists/test_radar_{citations,api,store,runs,scheduler,health,briefing,delivery}.py
+python -m Helper_Scripts.research_radar_coverage tldw_Server_API/tests/Research/fixtures/radar_coverage_simulated.json.example
+(cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadarCitations.test.tsx)
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```
 
 Run repository lint, formatting, type checks, OpenAPI generation and route-policy tests on the changed scope. Run `python -m bandit -r` on touched Python paths in the activated environment and resolve new findings. Require zero failing release fixtures, no cross-owner leaks and no missing evidence locators on displayed extractions. Record counts for duplicate alerts, missed slots, queued age, denied handoffs and cost. Keep sensitive content out of diagnostics.
+
+**Citation rollback.** Pause the citation monitors, drain checks, unset `RESEARCH_RADAR_CITATIONS_ENABLED` and restart the fleet. Preserve checkpoints and the purge fence. Verify ordinary topic schedules and inspection separately.
 
 **Passage rollback.** Disable `RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED` on all API instances and restart. Local quote rechecks remain available. Never substitute an external passage for an unavailable local locator.
 

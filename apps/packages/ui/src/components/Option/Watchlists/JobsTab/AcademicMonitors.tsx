@@ -67,7 +67,7 @@ function MonitorRow({ monitor }: { monitor: RadarMonitor }) {
             <Button disabled={busy} onClick={() => void run(() => patchRadarMonitor(monitor, { paused: !paused }))}>
               {paused ? t("watchlists:radar.resume", "Resume") : t("watchlists:radar.pause", "Pause")}
             </Button>
-            <AcademicMonitorAction monitor={monitor} label={t("common:edit", "Edit")} beforeOpen={() => !busy} />
+            {!monitor.spec.citation && <AcademicMonitorAction monitor={monitor} label={t("common:edit", "Edit")} beforeOpen={() => !busy} />}
           </>
         )}
         {check && <Button disabled={busy} onClick={() => { setTab("runs"); openRun(check.run_id) }}>
@@ -98,7 +98,7 @@ export function AcademicMonitors({ watchlistId, editId, closeEdit }: {
   if (!query.data) return null
   const { settings, items } = query.data
   const monitors = items.filter(monitor => watchlistId == null || monitor.watchlist_id === watchlistId)
-  const editing = items.find(monitor => monitor.id === editId && monitor.status !== "deleted")
+  const editing = items.find(monitor => monitor.id === editId && monitor.status !== "deleted" && !monitor.spec.citation)
   return (
     <section className="space-y-3 rounded-lg border border-border bg-surface p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">

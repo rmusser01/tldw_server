@@ -1,4 +1,67 @@
 {
+  "radarCitation_ineligible": {
+    "message": "Watching citations requires an OpenAlex work ID on this version of the paper."
+  },
+  "radarCitation_action": {
+    "message": "Watch citations"
+  },
+  "radarCitation_paused": {
+    "message": "Citation watch paused. Choose Resume in Monitors to restart it."
+  },
+  "radarCitation_deleted": {
+    "message": "Citation watch deleted. Choose Restore in Monitors to bring it back."
+  },
+  "radarCitation_pending": {
+    "message": "Citation watch waiting for a schedule. Check its status in Monitors."
+  },
+  "radarCitation_saved": {
+    "message": "Citation watch saved. Manage it in Monitors."
+  },
+  "radarCitation_expired": {
+    "message": "Preview unavailable. Preview again before confirming."
+  },
+  "radarCitation_conflict": {
+    "message": "Check Monitors for an existing citation watch before trying again."
+  },
+  "radarCitation_direction": {
+    "message": "Watch only papers that cite this work directly (depth 1). Results never start new watches."
+  },
+  "radarCitation_cost": {
+    "message": "Preview and each daily check send the work ID to OpenAlex in one request. The first window records history without alerts. Later checks overlap by 2 days of publication dates. Late citations can be missed."
+  },
+  "radarCitation_saving": {
+    "message": "Saving citation watch…"
+  },
+  "radarCitation_loading": {
+    "message": "Checking OpenAlex…"
+  },
+  "radarCitation_source": {
+    "message": "Watchlist #{{list}} · OpenAlex {{seed}} · Evidence {{version}}"
+  },
+  "radarCitation_incomplete": {
+    "message": "Incomplete coverage. More papers may remain after this check."
+  },
+  "radarCitation_empty": {
+    "message": "No citing papers found in this window."
+  },
+  "radarCitation_preview": {
+    "message": "Preview citations"
+  },
+  "radarCitation_confirm": {
+    "message": "Confirm citation watch"
+  },
+  "radarCitation_coverage": {
+    "message": "Direct citations of {{seed}} · One OpenAlex request per check · Up to {{limit}} papers"
+  },
+  "radarCitation_limit": {
+    "message": "Records per check (1–50)"
+  },
+  "radarCitation_missing": {
+    "message": "Original paper unavailable. Restore access before checking for citations."
+  },
+  "radarCitation_disabled": {
+    "message": "Checks disabled by the server"
+  },
   "radarInspect_action": {
     "message": "Inspect a passage"
   },

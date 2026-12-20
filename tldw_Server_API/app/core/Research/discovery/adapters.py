@@ -102,14 +102,22 @@ class OpenAlexDiscoveryAdapter:
             filters.append(f"authorships.author.orcid:{query.orcid}")
         if query.issn:
             filters.append(f"primary_location.source.issn:{query.issn}")
+        if query.cites:
+            filters.append(f"referenced_works:{query.cites}")
         works, total = OpenAlex.fetch_monitoring_works(
-            query.text, filters, offset // query.page_size + 1, query.page_size
+            "" if query.cites else query.text, filters, offset // query.page_size + 1, query.page_size
         )
         identities: dict[str, str] = {}
         records = []
         for work in works:
             if not re.fullmatch(r"(?:https://openalex\.org/)?W[0-9]+", work.get("id") or ""):
                 raise ValueError("invalid_openalex_id")
+            if query.cites:
+                references = work.get("referenced_works")
+                if not isinstance(references, list) or not (
+                    query.cites in references or f"https://openalex.org/{query.cites}" in references
+                ):
+                    raise ValueError("unverified_citation")
             matched = _matching_identities(work, query)
             if query.orcid and not any(key.startswith("A") for key in matched):
                 raise DiscoveryProviderError(safe_message="unresolved_identity")

@@ -59,6 +59,9 @@ def monitor() -> DiscoveryMonitor:
     "changes",
     [
         {"provider": "crossref"},
+        {"provider": "arxiv", "cites": "W1"},
+        {"cites": "W1,other:W2"},
+        {"cites": "W1", "issn": "0028-0836"},
         {"provider": "arxiv", "issn": "0028-0836"},
         {"category": "cs.AI"},
         {"provider": "arxiv", "category": "cs.AI OR all:*"},

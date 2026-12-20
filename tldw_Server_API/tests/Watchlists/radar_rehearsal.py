@@ -158,17 +158,39 @@ def main() -> None:
             JWT_SECRET_KEY=Fernet.generate_key().decode(),
             TEST_MODE="1",
             RESEARCH_RADAR_ENABLED="1",
+            RESEARCH_RADAR_CITATIONS_ENABLED="1",
             RESEARCH_RADAR_CONTINUATION_KEY=Fernet.generate_key().decode(),
             AUTH_MODE="single_user" if single else "multi_user",
             DATABASE_URL=f"sqlite:///{tmp}/auth.db",
         )
         from tldw_Server_API.app.api.v1.API_Deps import auth_deps
         from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
-        from tldw_Server_API.app.core.Third_Party import firecrawl_research
-        from tldw_Server_API.app.core.Watchlists import academic_handoff
+        from tldw_Server_API.app.core.Third_Party import OpenAlex, firecrawl_research
+        from tldw_Server_API.app.core.Watchlists import academic_handoff, academic_monitor
+        from tldw_Server_API.app.services import research_radar_monitors
+
+        def attach(store: Any, row: dict[str, Any]) -> dict[str, Any]:
+            """Keep rehearsal schedules local and inert."""
+            if row["status"] != "pending":
+                return row
+            generation = f"rehearsal-{row['id']}-{row['revision']}"
+            store.db.set_job_schedule_id(row["job_id"], generation)
+            due = academic_monitor.next_due(row["spec"]["schedule"], academic_monitor.now())
+            return store.activate(row["id"], row["revision"], generation, due.isoformat())
+
+        citing = {
+            "id": "https://openalex.org/W456",
+            "title": "Citing trial",
+            "doi": "10.1234/citing",
+            "publication_date": datetime.now(timezone.utc).date().isoformat(),
+            "referenced_works": ["https://openalex.org/W123"],
+            "primary_location": {"license": "cc-by"},
+        }
 
         with (
             patch.object(auth_deps, "enforce_rbac_rate_limit", AsyncMock()),
+            patch.object(OpenAlex, "fetch_json_checked", return_value={"meta": {"count": 1}, "results": [citing]}),
+            patch.object(research_radar_monitors, "attach_monitor", side_effect=attach),
             patch.object(academic_handoff, "workspace_private", AsyncMock(return_value=True)),
             patch.object(academic_handoff, "_media_allowed", return_value=True),
             patch.object(firecrawl_research, "inspection_enabled", return_value=True),

@@ -35,6 +35,9 @@ from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlist
 from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     AcademicMatchDetail,
     AcademicMatches,
+    CitationConfirmRequest,
+    CitationPreviewRequest,
+    CitationPreviewResult,
     Monitor,
     MonitorCreate,
     MonitorList,
@@ -93,7 +96,9 @@ class _RadarRoute(APIRoute):
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         """Preserve existing monitor validation and redact only the reader request bodies."""
         handler = super().get_route_handler()
-        if not self.path.endswith(("/explore", "/inspect", "/inspect/resolve")):
+        if not self.path.endswith(
+            ("/explore", "/inspect", "/inspect/resolve", "/citation-watch", "/citation-watch/preview")
+        ):
             return handler
 
         async def private_request(request: Request) -> Response:
@@ -143,6 +148,7 @@ def list_monitors(
         "items": rows[:limit],
         "settings": {
             **academic_cards.settings(),
+            "citations_enabled": academic_monitor.citations_enabled(),
             "exploration_enabled": exploration.enabled(),
             "external_passages_enabled": firecrawl_research.inspection_enabled(),
         },
@@ -446,4 +452,43 @@ async def handoff(
             background_tasks=background_tasks,
             usage_log=usage_log,
             jm=jm,
+        )
+
+
+@router.post(
+    "/matches/{match_id}/observations/{observation_id}/citation-watch/preview",
+    response_model=CitationPreviewResult,
+    dependencies=[
+        Depends(require_expected_user),
+        *_read,
+        Depends(check_rate_limit),
+        Depends(rbac_rate_limit("research.discovery.search")),
+    ],
+)
+async def preview_citation_watch(
+    match_id: ResourceID, observation_id: ResourceID, payload: CitationPreviewRequest, db: OwnerDB, response: Response
+) -> dict[str, Any]:
+    """Sample incoming citations without persisting a watch or its baseline."""
+    response.headers["Cache-Control"] = "no-store"
+    with radar_errors():
+        return await research_radar_monitors.preview_citation(db, match_id, observation_id, payload.model_dump())
+
+
+@router.post(
+    "/matches/{match_id}/observations/{observation_id}/citation-watch",
+    response_model=Monitor,
+    dependencies=[Depends(require_expected_user), *_read, _write, Depends(rbac_rate_limit("watchlists.create"))],
+)
+async def confirm_citation_watch(
+    match_id: ResourceID, observation_id: ResourceID, payload: CitationConfirmRequest, db: OwnerDB, response: Response
+) -> dict[str, Any]:
+    """Schedule the exact retained work and limits the reader previewed."""
+    response.headers["Cache-Control"] = "no-store"
+    with radar_errors():
+        return await research_radar_monitors.confirm_citation(
+            db,
+            match_id,
+            observation_id,
+            payload.model_dump(exclude={"confirm", "preview_token"}),
+            payload.preview_token,
         )
