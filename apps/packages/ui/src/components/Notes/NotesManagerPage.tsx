@@ -3980,6 +3980,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         handleSelectNote={async (id) => {
           await ed.handleSelectNote(id)
         }}
+        recentNotes={ed.recentNotes}
         openGraphWorkspace={openGraphWorkspace}
         createManualLink={createManualLink}
         removeManualLink={removeManualLink}

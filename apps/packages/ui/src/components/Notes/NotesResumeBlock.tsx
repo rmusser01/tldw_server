@@ -1,0 +1,120 @@
+import React from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useTranslation } from "react-i18next"
+import { listTasks, type NoteTask } from "@/services/notes-tasks"
+import type { NotesRecentOpenedEntry } from "@/services/settings/ui-settings"
+
+export type DueCounts = { overdue: number; dueToday: number }
+
+/** Local calendar date as YYYY-MM-DD (not UTC, which is wrong for part of every day). */
+export const localDateString = (now: Date = new Date()): string =>
+  `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`
+
+/** Counts open tasks due before / on `today` (local YYYY-MM-DD), by the date part of due_date. */
+export const summarizeDueTasks = (tasks: NoteTask[], today: string): DueCounts => {
+  const counts: DueCounts = { overdue: 0, dueToday: 0 }
+  for (const task of tasks) {
+    if (task.status !== "open") continue
+    const due = task.metadata?.due_date?.slice(0, 10)
+    if (!due) continue
+    if (due < today) counts.overdue += 1
+    else if (due === today) counts.dueToday += 1
+  }
+  return counts
+}
+
+export interface NotesResumeBlockProps {
+  lastNote: NotesRecentOpenedEntry | null
+  dueCounts: DueCounts
+  onOpenNote: (id: string) => void
+  onOpenTasks: () => void
+}
+
+const buttonClass =
+  "pointer-events-auto rounded text-text-muted underline-offset-2 hover:text-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+
+export const NotesResumeBlock: React.FC<NotesResumeBlockProps> = ({
+  lastNote,
+  dueCounts,
+  onOpenNote,
+  onOpenTasks
+}) => {
+  const { t } = useTranslation(["option"])
+  const canContinue = Boolean(lastNote?.id)
+  const dueTotal = dueCounts.overdue + dueCounts.dueToday
+  if (!canContinue && dueTotal === 0) return null
+  const parts: string[] = []
+  if (dueCounts.overdue > 0) {
+    parts.push(
+      t("option:notesSearch.resumeOverdue", { defaultValue: "{{count}} overdue", count: dueCounts.overdue })
+    )
+  }
+  if (dueCounts.dueToday > 0) {
+    parts.push(
+      t("option:notesSearch.resumeDueToday", { defaultValue: "{{count}} due today", count: dueCounts.dueToday })
+    )
+  }
+  return (
+    <div className="pointer-events-none flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-text-muted">
+      {canContinue && lastNote ? (
+        <button type="button" className={buttonClass} onClick={() => onOpenNote(lastNote.id)}>
+          {t("option:notesSearch.resumeContinue", {
+            defaultValue: "Continue “{{title}}”",
+            title: lastNote.title
+          })}
+        </button>
+      ) : null}
+      {dueTotal > 0 ? (
+        <span className="inline-flex items-center gap-2">
+          <span>{parts.join(" · ")}</span>
+          <button type="button" className={buttonClass} onClick={onOpenTasks}>
+            {t("option:notesSearch.resumeOpenTasks", { defaultValue: "Open tasks" })}
+          </button>
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+export interface NotesResumeCuesProps {
+  isOnline: boolean
+  recentNotes: NotesRecentOpenedEntry[]
+  onOpenNote: (id: string) => void
+  onOpenTasks?: () => void
+}
+
+/**
+ * Resume cues for the blank draft: positioned under the placeholder, never
+ * focusable before the textarea and never in the way of typing (ADR-142).
+ * Mounted only while the draft is blank, so the tasks query runs only then.
+ */
+export const NotesResumeCues: React.FC<NotesResumeCuesProps> = ({
+  isOnline,
+  recentNotes,
+  onOpenNote,
+  onOpenTasks
+}) => {
+  // Same key and fetch as NotesTasksWorkspace for open / all / 100, so the cache is shared.
+  const tasksQuery = useQuery({
+    queryKey: ["notes-global-tasks", "open", "all", 100],
+    enabled: isOnline,
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: () => listTasks({ status: "open", projection_status: null, limit: 100 })
+  })
+  const dueCounts = React.useMemo(
+    () => summarizeDueTasks(tasksQuery.data?.tasks ?? [], localDateString()),
+    [tasksQuery.data]
+  )
+  return (
+    <div className="pointer-events-none absolute inset-x-0 top-9" data-testid="notes-resume-cues">
+      <NotesResumeBlock
+        lastNote={recentNotes[0] ?? null}
+        dueCounts={dueCounts}
+        onOpenNote={onOpenNote}
+        onOpenTasks={onOpenTasks ?? (() => undefined)}
+      />
+    </div>
+  )
+}

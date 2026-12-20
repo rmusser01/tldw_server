@@ -59,9 +59,10 @@ import type {
 } from './notes-manager-types'
 import type { SingleNoteCopyMode, SingleNoteExportFormat } from './export-utils'
 import type { NoteStudioState, NotesStudioDiagramType, NotesStudioPaperSize } from './notes-studio-types'
-import type { NotesTitleSuggestStrategy } from '@/services/settings/ui-settings'
+import type { NotesRecentOpenedEntry, NotesTitleSuggestStrategy } from '@/services/settings/ui-settings'
 import type { NotesSaveIssue } from './hooks/useNotesEditorState'
 import { notesEditorSupportHint } from './notes-editor-hints'
+import { NotesResumeCues } from './NotesResumeBlock'
 import { useConnectionsDisclosure, type ConnectionsMemory } from './notes-connections'
 import {
   NOTES_EDITOR_REGION_ID,
@@ -319,6 +320,7 @@ export interface NotesEditorPaneProps {
   saveAndStartNew: () => Promise<void>
   deleteNote: () => Promise<void>
   handleSelectNote: (id: string | number) => Promise<void>
+  recentNotes?: NotesRecentOpenedEntry[]
   openGraphWorkspace: () => void
   createManualLink: () => Promise<void>
   removeManualLink: (edgeId: string) => Promise<void>
@@ -531,6 +533,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   saveAndStartNew,
   deleteNote,
   handleSelectNote,
+  recentNotes,
   openGraphWorkspace,
   createManualLink,
   removeManualLink,
@@ -2011,6 +2014,14 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     activeQuery={activeWikilinkQuery?.query}
                     onCreateNote={createNoteFromMarkdownWikilink}
                   />
+                  {isBlankUnsavedDraft ? (
+                    <NotesResumeCues
+                      isOnline={isOnline}
+                      recentNotes={recentNotes ?? []}
+                      onOpenNote={(id) => void handleSelectNote(id)}
+                      onOpenTasks={onOpenTasksWorkspace}
+                    />
+                  ) : null}
                 </div>
               )}
               <MetaText

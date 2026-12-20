@@ -263,6 +263,32 @@ describe("NotesManagerPage first-run layout", { timeout: 60_000 }, () => {
     expect(screen.getByText("Markdown + LaTeX supported")).toBeInTheDocument()
   })
 
+  it("offers resume cues in the blank draft without taking focus, and drops them on typing (RN-HOME-01)", async () => {
+    listState.items = [savedNote("n-1", "First saved note")]
+    mockGetSetting.mockImplementation(async (setting: { localStorageKey?: string }) =>
+      String(setting?.localStorageKey ?? "").includes("notesRecentOpened")
+        ? [{ id: "n-1", title: "Alpha" }]
+        : null
+    )
+    renderPage()
+    const listRegion = screen.getByTestId("notes-list-region")
+    await within(listRegion).findByText("First saved note", {}, { timeout: 5000 })
+
+    // This file's t() mock does not interpolate, so match the stable prefix.
+    const cue = await screen.findByRole("button", { name: /^Continue/ })
+    const editor = screen.getByPlaceholderText("Write your note here... (Markdown supported)")
+    // The cues never take focus, and come after the textarea in tab order.
+    expect(document.activeElement).not.toBe(cue)
+    expect(editor.compareDocumentPosition(cue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    editor.focus()
+    expect(document.activeElement).toBe(editor)
+
+    fireEvent.change(editor, { target: { value: "a" } })
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Continue/ })).not.toBeInTheDocument()
+    })
+  })
+
   it("guides users through creating, editing, and saving a note", () => {
     const tour = notesTutorials.find((entry) => entry.id === "notes-basics")
     expect(tour?.steps.map((step) => step.titleFallback)).toEqual([
