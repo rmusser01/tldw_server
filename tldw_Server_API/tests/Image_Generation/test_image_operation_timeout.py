@@ -27,6 +27,7 @@ class _Provider:
         self.now = 100.0
         self.calls: list[tuple[str, float, float | None]] = []
         self.sleeps: list[float] = []
+        self.json_limits: list[int] = []
         self.responses: list[tuple[float, Any]] = []
         config = SimpleNamespace(
             novita_image_api_key="fixture",
@@ -55,7 +56,7 @@ class _Provider:
         self, url: str, *, method: str = "download", timeout: float, deadline: float | None = None, **kwargs: Any
     ) -> Any:
         if method != "download":
-            assert kwargs["max_response_bytes"] >= 4 * ((1000 + 2) // 3)  # nosec B101
+            self.json_limits.append(kwargs["max_response_bytes"])
         self.calls.append((method, timeout, deadline))
         if not self.responses:
             pytest.fail(f"Unexpected {method} at {self.now}")
@@ -85,6 +86,13 @@ class _Provider:
         )
 
 
+def _assert_inline_budget(provider: _Provider) -> None:
+    """Every JSON request must fit base64 encoding of the configured 1,000 bytes."""
+    assert provider.json_limits
+    assert len(provider.json_limits) == sum(method != "download" for method, _, _ in provider.calls)
+    assert min(provider.json_limits) >= 4 * ((1000 + 2) // 3)
+
+
 @pytest.fixture(params=(novita, modelstudio), ids=("novita", "modelstudio"))
 def provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _Provider:
     return _Provider(monkeypatch, request.param)
@@ -95,12 +103,14 @@ def test_late_poll_and_short_sleep_use_remaining_time(provider: _Provider) -> No
         provider.generate((6, SUBMITTED), (1, PENDING), (0.75, PENDING))
     assert provider.calls == [("POST", 10, 110), ("GET", 4, 110), ("GET", 1, 110)]  # nosec B101
     assert provider.sleeps == [2, 0.25]  # nosec B101
+    _assert_inline_budget(provider)
 
 
 def test_result_download_uses_remaining_time(provider: _Provider) -> None:
     result = provider.generate((2, SUBMITTED), (7.75, READY), (0.125, (PNG, "image/png")))
     assert result.content == PNG  # nosec B101
     assert provider.calls == [("POST", 10, 110), ("GET", 8, 110), ("download", 0.25, 110)]  # nosec B101
+    _assert_inline_budget(provider)
 
 
 @pytest.mark.parametrize(
@@ -118,12 +128,14 @@ def test_expiry_rejects_late_results(provider: _Provider, responses: list[tuple[
         provider.generate(*responses)
     assert len(provider.calls) == len(responses)  # nosec B101
     assert not provider.sleeps  # nosec B101
+    _assert_inline_budget(provider)
 
 
 def test_remote_cancellation_is_terminal(provider: _Provider) -> None:
     with pytest.raises(ImageGenerationError, match="task failed: cancelled"):
         provider.generate((1, SUBMITTED), (1, {"status": "cancelled"}))
     assert not provider.sleeps  # nosec B101
+    _assert_inline_budget(provider)
 
 
 def test_modelstudio_auto_shares_budget_with_async_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,6 +143,7 @@ def test_modelstudio_auto_shares_budget_with_async_fallback(monkeypatch: pytest.
     result = provider.generate((6, RuntimeError()), (1, SUBMITTED), (1, READY), (1, (PNG, "image/png")), mode="auto")
     assert result.content == PNG  # nosec B101
     assert provider.calls == [("POST", 10, 110), ("POST", 4, 110), ("GET", 3, 110), ("download", 2, 110)]  # nosec B101
+    _assert_inline_budget(provider)
 
 
 def test_modelstudio_auto_does_not_restart_after_sync_download_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,12 +151,14 @@ def test_modelstudio_auto_does_not_restart_after_sync_download_timeout(monkeypat
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((9, READY), (1, (PNG, "image/png")), mode="auto")
     assert provider.calls == [("POST", 10, 110), ("download", 1, 110)]  # nosec B101
+    _assert_inline_budget(provider)
 
 
 def test_modelstudio_auto_propagates_caller_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _Provider(monkeypatch, modelstudio)
     with pytest.raises(asyncio.CancelledError):
         provider.generate((10, asyncio.CancelledError()), mode="auto")
+    _assert_inline_budget(provider)
 
 
 def test_download_passes_deadline_and_output_limit_to_transport(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,6 +192,7 @@ def test_inline_result_must_be_ready_before_deadline(provider: _Provider, monkey
     monkeypatch.setattr(module, "decode_base64_image", slow_decode)
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((1, SUBMITTED), (8.5, {"status": "success", "b64_json": "fixture"}))
+    _assert_inline_budget(provider)
 
 
 def test_auto_mode_async_timeout_keeps_timeout_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,3 +200,4 @@ def test_auto_mode_async_timeout_keeps_timeout_message(monkeypatch: pytest.Monke
     with pytest.raises(ImageGenerationError, match="timed out"):
         provider.generate((8, RuntimeError()), (1, SUBMITTED), (1, PENDING), mode="auto")
     assert not provider.sleeps  # nosec B101
+    _assert_inline_budget(provider)

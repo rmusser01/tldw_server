@@ -58,6 +58,10 @@ class _FailingPermissionSeedPool(_StubPostgresPool):
 
 
 class _TimesUsedOnlyRegistrationCodesPool(_StubPostgresPool):
+    def __init__(self) -> None:
+        super().__init__()
+        self.column_queries: list[str] = []
+
     async def execute(self, query: str, *args: object) -> None:
         if "SET times_used = uses" in query:
             raise RuntimeError('column "uses" does not exist')
@@ -68,7 +72,7 @@ class _TimesUsedOnlyRegistrationCodesPool(_StubPostgresPool):
             return await super().fetchval(query, *args)
         if "to_regclass" in query:
             return "idx_users_previous_email_lower"
-        assert "information_schema.columns" in query
+        self.column_queries.append(query)
         return False
 
 
@@ -164,6 +168,11 @@ async def test_authnz_core_migration_skips_legacy_uses_copy_when_column_absent(
 
     assert await pg_migrations_extra.ensure_authnz_core_tables_pg(pool) is True
     assert pool.migration_lock_taken
+    assert all("information_schema.columns" in query for query in pool.column_queries)
+    assert any(
+        "table_name = 'registration_codes'" in query and "column_name = 'uses'" in query
+        for query in pool.column_queries
+    )
     assert not any("SET times_used = uses" in sql for sql in pool.executed_sql)
 
 

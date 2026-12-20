@@ -62,12 +62,18 @@ def test_repair_locks_projects_before_reading_prompts(pg_restricted_backend, mon
         return execute(conn, query, params)
 
     try:
-        monkeypatch.setattr(db._impl, "_cursor_exec", check_order)
-        if repair == "lineage":
-            backfill_lineage(db._impl)
-        else:
-            PromptsRepository(db._impl).repair_generated_uuids()
+        project = db.create_project("Repair target")
+        prompt = db.create_prompt(project["id"], "Keep me", user_prompt="Original text")
+        db.close_connection()
+        with monkeypatch.context() as patch:
+            patch.setattr(db._impl, "_cursor_exec", check_order)
+            if repair == "lineage":
+                backfill_lineage(db._impl)
+            else:
+                PromptsRepository(db._impl).repair_generated_uuids()
         assert observed == [True]
+        repaired = db.get_prompt(prompt["id"])
+        assert (repaired["project_id"], repaired["user_prompt"]) == (project["id"], "Original text")
     finally:
         db.close()
 

@@ -10,6 +10,7 @@ single-source notes query, which is what these tests cover.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -83,24 +84,24 @@ def test_a_note_that_does_not_match_is_still_returned_but_scored_zero(
 
 
 @pytest.mark.unit
-def test_the_chacha_include_path_scores_the_same_way(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Both include-list paths must agree; only one of them is used per deployment."""
-    retriever = NotesDBRetriever.__new__(NotesDBRetriever)
-    retriever.config = RetrievalConfig(max_results=10)
-    by_id = {row["id"]: row for row in _ROWS}
+def test_the_chacha_include_path_scores_the_same_way(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both include-list paths must agree on real note content, even with an excluded match."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    class Notes:
-        def get_notes_by_ids(self, ids: list[str], include_deleted: bool = False) -> list[dict[str, Any]]:
-            return [by_id[key] for key in ids]
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+    path = tmp_path / "ChaChaNotes.db"
+    db = CharactersRAGDB(path, client_id="include-ranking")
+    try:
+        assert db.backend_type.value == "sqlite"
+        ids = [db.add_note(row["title"], row["content"]) for row in _ROWS]
+        db.add_note("Alpha excluded", "alpha")
+        retriever = NotesDBRetriever(str(path), chacha_db=db)
+        documents = retriever._retrieve_allowed_notes(ids, None, "alpha")
 
-    retriever.chacha_db = Notes()
-
-    documents = retriever._retrieve_allowed_notes(["1", "2", "3"], None, "alpha")
-
-    assert [document.metadata["note_id"] for document in documents] == ["2", "3", "1"]
-    assert [document.score for document in documents] == [1.5, 0.5, 0.0]
+        assert [document.metadata["note_id"] for document in documents] == [ids[1], ids[2], ids[0]]
+        assert [document.score for document in documents] == [1.5, 0.5, 0.0]
+    finally:
+        db.close_all_connections()
 
 
 @pytest.mark.integration

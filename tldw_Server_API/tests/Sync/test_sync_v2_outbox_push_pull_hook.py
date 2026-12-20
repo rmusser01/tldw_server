@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -54,6 +55,7 @@ from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain_postgres_contract import stack as stack
 from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone import _strand_device_tombstone
+from tldw_Server_API.tests.Sync.test_sync_v2_storage_targets import isolated as isolated_sync_storage
 from tldw_Server_API.tests.Sync.test_sync_v2_unenrolled_delete import _blocker
 
 pytestmark = pytest.mark.integration
@@ -151,6 +153,7 @@ def test_a_push_settles_a_stranded_tombstone_before_it_starts_its_drain(sync_ser
     dataset.
     """
     _strand_device_tombstone(sync_service)
+    assert _blocker(sync_service) is not None
     seen: list[Any] = []
 
     def drainer(service: SyncV2Service, *, user_id: str) -> None:
@@ -161,6 +164,7 @@ def test_a_push_settles_a_stranded_tombstone_before_it_starts_its_drain(sync_ser
     _push_nothing(sync_service)
 
     assert seen == [None]
+    assert _blocker(sync_service) is None
 
 
 def test_a_drain_publishes_at_most_a_batch_and_later_pulls_take_the_rest(
@@ -417,22 +421,24 @@ def test_a_drain_of_the_owner_already_running_in_this_process_is_left_to_it(
 
 def test_the_factory_gives_every_service_a_drainer_bound_to_the_owners_chacha_notes(
     monkeypatch: pytest.MonkeyPatch,
+    isolated_sync_storage: Path,
 ) -> None:
-    from types import SimpleNamespace
-
-    note_db = SimpleNamespace(task_store=object())
-    monkeypatch.setattr(factory, "_sync_v2_store_for_user", lambda *args: SimpleNamespace(db=object()))
-    monkeypatch.setattr(factory, "_chacha_notes_db_for_user", lambda user_id: note_db)
-    monkeypatch.setattr(factory, "_sync_v2_blob_store_for_user", lambda user_id: None)
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_BATCH", "50")
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "0.5")
 
-    service = factory.sync_v2_service_for_user("owner-1")
-
-    drainer = service.outbox_drainer
-    assert isinstance(drainer, SyncOutboxRequestDrainer)
-    assert (drainer.db, drainer.limit, drainer.wait_sec) == (note_db, 50, 0.5)
-    assert service.materializers["chat.message"].note_db is note_db
+    service = factory.sync_v2_service_for_user("411")
+    note_db = factory._chacha_notes_db_for_user("411")
+    try:
+        assert note_db.backend_type.value == "sqlite"
+        drainer = service.outbox_drainer
+        assert isinstance(drainer, SyncOutboxRequestDrainer)
+        assert drainer.db is note_db
+        assert (drainer.limit, drainer.wait_sec) == (50, 0.5)
+        assert service.materializers["chat.message"].note_db is note_db
+        assert Path(note_db.db_path_str).is_relative_to(isolated_sync_storage / "users" / "411")
+    finally:
+        note_db.close_all_connections()
 
 
 # ---------------------------------------------------------------------------

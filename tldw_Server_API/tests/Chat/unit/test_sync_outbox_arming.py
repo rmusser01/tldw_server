@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,7 +41,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     TransientContentionError,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Sync.v2.adapters import StaticSyncAdapter, SyncAdapterRegistry
 from tldw_Server_API.app.core.Sync.v2.errors import (
     SyncMaterializationBusyError,
@@ -421,51 +422,63 @@ async def test_a_chat_is_recorded_only_for_an_armed_save_into_a_chat_it_found(
     assert [kwargs for _, kwargs in db.sync_outbox.calls] == [_message_row("m-1")]
 
 
-async def test_a_chat_that_cannot_be_recorded_never_fails_its_message(warnings_logged: list[str]) -> None:
-    """The chat's row is rolled back to its savepoint, and the message's row still goes into the transaction."""
+@pytest.fixture
+def outbox_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[CharactersRAGDB]:
+    """Exercise real SQLite writes and savepoints in a private database."""
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+    db = CharactersRAGDB(db_path=str(tmp_path / "ChaChaNotes.db"), client_id="7")
+    try:
+        assert db.backend_type == BackendType.SQLITE
+        yield db
+    finally:
+        db.close_all_connections()
 
-    class _Refusing(_RecordingOutbox):
-        def enqueue(self, conn: Any, **kwargs: Any) -> bool:
-            if kwargs["domain"] == "chat.conversation":
-                raise CharactersRAGDBError("outbox refused")
-            return super().enqueue(conn, **kwargs)
 
-    db = _Db()
-    db.sync_outbox = _Refusing()
+def _refuse_conversation(db: CharactersRAGDB) -> None:
+    # FAIL after insertion leaves the row for the caller's savepoint to undo.
+    with db.transaction() as conn:
+        conn.execute(
+            "CREATE TEMP TRIGGER refuse_conversation AFTER INSERT ON sync_outbox "
+            "WHEN NEW.object_domain = 'chat.conversation' BEGIN SELECT RAISE(FAIL, 'disk full'); END"
+        )
+
+
+async def test_a_chat_that_cannot_be_recorded_never_fails_its_message(
+    outbox_db: CharactersRAGDB,
+    warnings_logged: list[str],
+) -> None:
+    """Only the message survives the failed conversation write, in the original transaction."""
+    _refuse_conversation(outbox_db)
     arming = SyncOutboxArming("7")
     current_sync_outbox_arming.set(arming)
-    await record_existing_conversation(db, "chat-1", created=False, persists=True)
+    await record_existing_conversation(outbox_db, "chat-1", created=False, persists=True)
 
-    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-1", ["m-1"])
+    with outbox_db.transaction() as conn:
+        arming.enqueue_messages(outbox_db, conn, "chat-1", ["m-1"])
+        assert conn.in_transaction
+        with contextlib.closing(sqlite3.connect(outbox_db.db_path_str)) as reader:
+            assert reader.execute("SELECT count(*) FROM sync_outbox").fetchone()[0] == 0
 
-    assert db.sync_outbox.calls == [(_CALLERS_TRANSACTION, _message_row("m-1"))]
-    assert db.savepoints == ["rolled back"]
+    [row] = outbox_db.sync_outbox.list_pending("7", 10)
+    assert (row["domain"], row["object_id"], row["conversation_id"]) == ("chat.message", "m-1", "chat-1")
     assert any("chat-1" in message and "owner 7" in message for message in warnings_logged), warnings_logged
 
 
-async def test_a_chat_row_whose_failure_ended_the_transaction_fails_the_message_too() -> None:
-    """SQLite rolls a whole transaction back by itself on a full disk or an I/O error; nothing then holds the message.
-
-    Going on would write the message's outbox row on its own, outside the
-    transaction its message row was rolled back with.
-    """
-
-    class _Refusing(_RecordingOutbox):
-        def enqueue(self, conn: Any, **kwargs: Any) -> bool:
-            if kwargs["domain"] == "chat.conversation":
-                raise CharactersRAGDBError("disk full")
-            return super().enqueue(conn, **kwargs)
-
-    db = _Db()
-    db.sync_outbox = _Refusing()
+async def test_a_chat_row_whose_failure_ended_the_transaction_fails_the_message_too(
+    outbox_db: CharactersRAGDB,
+) -> None:
+    """After a transaction ends the message must never be queued on its own."""
+    _refuse_conversation(outbox_db)
     arming = SyncOutboxArming("7")
     current_sync_outbox_arming.set(arming)
-    await record_existing_conversation(db, "chat-1", created=False, persists=True)
-    ended = SimpleNamespace(in_transaction=False)
+    await record_existing_conversation(outbox_db, "chat-1", created=False, persists=True)
+    ended = outbox_db.get_connection()
+    assert not ended.in_transaction
 
     with pytest.raises(CharactersRAGDBError, match="disk full"):
-        arming.enqueue_messages(db, ended, "chat-1", ["m-1"])
-    assert db.sync_outbox.calls == []
+        arming.enqueue_messages(outbox_db, ended, "chat-1", ["m-1"])
+    assert not ended.in_transaction
+    assert not outbox_db.sync_outbox.has_pending("7")
 
 
 def test_the_arming_enqueues_in_the_callers_transaction() -> None:
@@ -690,16 +703,20 @@ async def test_the_owner_is_released_after_its_drain(drain: _FakeDrain, error: B
     release_owner_drain("7")
 
 
-async def test_a_failing_outbox_read_never_fails_the_reply(drain: _FakeDrain) -> None:
-    class _Unreadable(_Outbox):
-        def has_pending(self, _owner_id: str) -> bool:
-            raise CharactersRAGDBError("outbox unreadable")
+async def test_a_failing_outbox_read_never_fails_the_reply(
+    drain: _FakeDrain,
+    outbox_db: CharactersRAGDB,
+    warnings_logged: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha import sync_outbox_store
 
-    db = _OwnerDb()
-    db.sync_outbox = _Unreadable(True)
+    # Exercise the driver's missing-table path without modifying the schema.
+    monkeypatch.setattr(sync_outbox_store, "_HAS_PENDING", "SELECT 1 FROM unavailable_outbox WHERE owner_id = ?")
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=_service()))
-    await _drained(db)
+    await _drained(outbox_db)
     assert drain.calls == []
+    assert any("a drain failed for owner 7" in message for message in warnings_logged)
 
 
 async def test_the_drain_runs_in_a_chacha_operation_of_its_own(drain: _FakeDrain) -> None:

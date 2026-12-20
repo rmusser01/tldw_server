@@ -16,15 +16,16 @@ _LIMIT = 17
 
 
 class ShortUpload:
-    """Supply short reads and reject requests larger than the remaining budget."""
+    """Supply short reads and record the offset and size of each request."""
 
     filename = "reading.csv"
 
     def __init__(self, data: bytes) -> None:
         self.stream = BytesIO(data)
+        self.requests: list[tuple[int, int]] = []
 
     async def read(self, size: int = -1) -> bytes:
-        assert 0 < size <= _LIMIT + 1 - self.stream.tell()
+        self.requests.append((self.stream.tell(), size))
         return self.stream.read(min(5, size))
 
 
@@ -53,6 +54,9 @@ async def test_upload_stages_only_accepted_bytes(monkeypatch: pytest.MonkeyPatch
         assert exc.value.detail == ("reading_import_too_large" if size else "reading_import_empty")
         manager.create_job.assert_not_called()
         assert not list(tmp_path.iterdir())
+    assert upload.requests
+    for offset, requested in upload.requests:
+        assert 0 < requested <= _LIMIT + 1 - offset
     assert upload.stream.tell() == min(size, _LIMIT + 1)
 
 

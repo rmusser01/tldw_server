@@ -29,7 +29,12 @@ async def _async_value(value):  # noqa: ANN001, ANN201
 
 
 class _FakeOrgSecretRepo:
-    def __init__(self, _pool: object, row: dict | None, touched: list[tuple[str, int, str]] | None = None) -> None:
+    def __init__(
+        self,
+        _pool: object,
+        row: dict | None,
+        touched: list[tuple[str, int, str, datetime, str]] | None = None,
+    ) -> None:
         self._row = row
         self._touched = touched if touched is not None else []
 
@@ -48,9 +53,7 @@ class _FakeOrgSecretRepo:
     async def touch_last_used(
         self, scope_type: str, scope_id: int, provider: str, used_at: datetime, expected_blob: str
     ) -> None:
-        assert used_at.utcoffset() is not None
-        assert expected_blob == "blob-123"
-        self._touched.append((scope_type, scope_id, provider))
+        self._touched.append((scope_type, scope_id, provider, used_at, expected_blob))
 
 
 class _MissingOrgSecretRepo(_FakeOrgSecretRepo):
@@ -432,7 +435,7 @@ async def test_exchange_authorization_code_resolves_byok_org_client_secret_refer
         headers={"kid": "oidc-key-1"},
     )
     seen_form: dict[str, str] = {}
-    touched: list[tuple[str, int, str]] = []
+    touched: list[tuple[str, int, str, datetime, str]] = []
 
     async def _fake_afetch_json(*, method: str, url: str, **kwargs) -> dict:  # noqa: ANN003
         if method.upper() == "POST" and url == token_url:
@@ -472,7 +475,11 @@ async def test_exchange_authorization_code_resolves_byok_org_client_secret_refer
     )
 
     assert seen_form["client_secret"] == "resolved::blob-123"
-    assert touched == [("org", 123, "idp:corp-oidc")]
+    assert len(touched) == 1
+    scope, owner, provider_key, used_at, expected_blob = touched[0]
+    assert (scope, owner, provider_key) == ("org", 123, "idp:corp-oidc")
+    assert used_at.utcoffset() is not None
+    assert expected_blob == "blob-123"
     assert claims["sub"] == "external-user-999"
 
 
@@ -480,7 +487,7 @@ async def test_exchange_authorization_code_resolves_byok_org_client_secret_refer
 async def test_inspect_provider_configuration_does_not_touch_byok_secret_last_used(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    touched: list[tuple[str, int, str]] = []
+    touched: list[tuple[str, int, str, datetime, str]] = []
 
     monkeypatch.setattr(oidc_module, "get_db_pool", lambda: _async_value(object()))
     monkeypatch.setattr(

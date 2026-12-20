@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.PrivilegeMaps.snapshots import (
 class _FakePostgresConnection:
     def __init__(self) -> None:
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
+        self.batches: list[tuple[str, list[tuple[Any, ...]]]] = []
 
     async def execute(self, query: str, *args: Any) -> str:
         if "?" in query:
@@ -33,7 +34,7 @@ class _FakePostgresConnection:
         return "OK"
 
     async def executemany(self, query: str, rows: list[tuple[Any, ...]]) -> None:
-        assert "VALUES ($1, $2, $3, $4)" in query  # nosec B101
+        self.batches.append((query, list(rows)))
         self.executed.extend((query, row) for row in rows)
 
 
@@ -100,6 +101,10 @@ async def test_snapshot_store_transactions_normalize_postgres_placeholders() -> 
     )
 
     assert any("$1" in query for query, _args in pool.connection.executed)
+    [(detail_sql, rows)] = pool.connection.batches
+    assert "INSERT INTO privilege_snapshot_details" in detail_sql
+    assert "VALUES ($1, $2, $3, $4)" in detail_sql
+    assert [row[:2] for row in rows] == [("snap-unit", 0)]
 
 
 def _observe_batches(pool: DatabasePool, monkeypatch: pytest.MonkeyPatch, *, fail_second: bool = False) -> list[int]:

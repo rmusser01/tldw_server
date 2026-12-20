@@ -69,11 +69,14 @@ async def test_priority_then_admission_order_at_identical_timestamps(monkeypatch
     release = asyncio.Event()
     order: list[str] = []
 
-    async def process(request: queues.QueuedRequest) -> None:
+    process_request = queue._process_request
+
+    async def process(request: queues.QueuedRequest) -> dict[str, str]:
         if request.request_id == "held":
             entered.set()
             await release.wait()
         order.append(request.request_id)
+        return await process_request(request)
 
     monkeypatch.setattr(queue, "_process_request", process)
     await queue.start(num_workers=1)
@@ -83,7 +86,11 @@ async def test_priority_then_admission_order_at_identical_timestamps(monkeypatch
         others = [await queue.enqueue(str(i), {}, "a") for i in range(5)]
         high = await queue.enqueue("urgent", {}, "b", priority=RequestPriority.HIGH)
         release.set()
-        await asyncio.wait_for(asyncio.gather(first, high, *others), timeout=2)
+        results = await asyncio.wait_for(asyncio.gather(first, high, *others), timeout=2)
+        assert results == [
+            {"status": "completed", "request_id": request_id}
+            for request_id in ("held", "urgent", "0", "1", "2", "3", "4")
+        ]
         assert order == ["held", "urgent", "0", "1", "2", "3", "4"]
     finally:
         release.set()

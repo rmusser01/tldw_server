@@ -219,13 +219,17 @@ async def test_slow_retirement_discovery_keeps_cron_lease_alive():
         renewed.set()
         return True
 
+    scheduler_thread = threading.get_ident()
+
     def discover(still_leader):
-        observed.append(renewed.wait(timeout=1))
+        observed.append((threading.get_ident(), renewed.wait(timeout=1)))
 
     scheduler._may_submit_cron = renew
     scheduler._retire_pending_schedules = discover
     await asyncio.wait_for(scheduler._recover_schedule_retirements(), timeout=2)
-    assert observed == [True]  # nosec B101
+    [(worker_thread, renewed_during_discovery)] = observed
+    assert worker_thread != scheduler_thread
+    assert renewed_during_discovery
 
 
 async def test_leader_rescan_offloads_retirement_io_and_rechecks_lease(monkeypatch):

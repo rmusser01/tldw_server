@@ -608,6 +608,7 @@ async def test_a_stop_during_the_start_jitter_runs_no_pass(monkeypatch: pytest.M
 
     await asyncio.wait_for(drain_service.run_sync_outbox_drain_loop(stop), timeout=5)
 
+    assert stop.is_set()
     assert passes == []
 
 
