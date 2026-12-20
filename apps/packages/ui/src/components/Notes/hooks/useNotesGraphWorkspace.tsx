@@ -665,7 +665,7 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       .catch((error) => {
         if (isPermissionError(error) || isCancelledError(error)) return null
         if (activeAuthorityRef.current === authorityScope) setFailedPage(pageIdentity)
-        return null
+        throw error
       })
     expansionInFlight.current.set(queryIdentity, expansion)
     const clear = () => {

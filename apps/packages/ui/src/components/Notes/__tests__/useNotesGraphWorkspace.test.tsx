@@ -221,9 +221,10 @@ describe("useNotesGraphWorkspace", () => {
   })
 
   it("keeps the graph and retries the same cursor after a temporary failure", async () => {
+    const failure = new Error("temporary failure")
     mocks.fetchNotesGraph
       .mockResolvedValueOnce(graph({ has_more: true, cursor: "page-2" }))
-      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockRejectedValueOnce(failure)
       .mockResolvedValueOnce(graph({
         nodes: [{ id: "note:extra", type: "note", label: "Extra" }],
         edges: []
@@ -236,7 +237,9 @@ describe("useNotesGraphWorkspace", () => {
     )
     await flush()
     const original = result.current.graph
-    await act(async () => { await result.current.expand() })
+    await act(async () => {
+      await expect(result.current.expand()).rejects.toBe(failure)
+    })
     await flush()
     expect(result.current.graph).toEqual(original)
     expect(result.current.expansionFailed).toBe(true)
