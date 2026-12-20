@@ -166,6 +166,26 @@ def test_concurrent_initializers_repair_unmarked_current_file_once(tmp_path: Pat
         _assert_read_only(trace)
 
 
+def test_marked_database_repairs_missing_character_fields_once(tmp_path: Path, trace: list[str]):
+    """DML can change legacy rows without changing the catalog cookie."""
+    path = tmp_path / "character.db"
+    with _open(path) as db:
+        character = db.add_character_card({"name": "Historical binding"})
+        conversation = db.add_conversation({"character_id": character, "title": "Legacy"})
+        with db.transaction() as conn:
+            conn.execute("UPDATE conversations SET assistant_id = ' ' WHERE id = ?", (conversation,))
+    trace.clear()
+    with _open(path) as db:
+        row = db.get_conversation_by_id(conversation)
+        if row["assistant_id"] != str(character):
+            pytest.fail("A current schema cookie hid a missing character binding")
+        if any(sql.startswith(("alter ", "create ", "drop ")) for sql in trace):
+            pytest.fail("Row repair should not rerun schema maintenance")
+    trace.clear()
+    with _open(path):
+        _assert_read_only(trace)
+
+
 def test_healthy_reopen_succeeds_while_a_writer_is_active(tmp_path: Path, trace: list[str]):
     path = tmp_path / "busy.db"
     with _open(path) as db:

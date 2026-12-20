@@ -3010,6 +3010,15 @@ class CharactersRAGDB:
 
 
 
+    _INCOMPLETE_CHARACTER_BINDINGS_SQL = """
+        SELECT id, character_id, assistant_kind, assistant_id, persona_memory_mode,
+               assistant_startup_json
+          FROM conversations
+         WHERE character_id IS NOT NULL
+           AND (COALESCE(TRIM(assistant_kind), '') = ''
+                OR COALESCE(TRIM(assistant_id), '') = '')
+    """
+
     def repair_conversation_assistant_identity(self, conn: Any) -> None:
         """Repair only historical missing Character fields, comparing locked normalized bindings."""
         repair_scope: contextlib.AbstractContextManager[ChaChaOperation | None]
@@ -3024,14 +3033,7 @@ class CharactersRAGDB:
         with repair_scope:
             if self.backend_type == BackendType.POSTGRESQL:
                 conn = BackendConnectionWrapper(self, conn._connection, conn._backend)
-            query = """
-                SELECT id, character_id, assistant_kind, assistant_id, persona_memory_mode,
-                       assistant_startup_json
-                  FROM conversations
-                 WHERE character_id IS NOT NULL
-                   AND (COALESCE(TRIM(assistant_kind), '') = ''
-                        OR COALESCE(TRIM(assistant_id), '') = '')
-            """
+            query = self._INCOMPLETE_CHARACTER_BINDINGS_SQL
             if self.backend_type == BackendType.POSTGRESQL:
                 # Clean storage needs validation without requesting write permissions.
                 if conn.execute(query + " LIMIT 1").fetchone() is None:
@@ -3289,6 +3291,11 @@ class CharactersRAGDB:
                     feedback_schema.ensure_sqlite(self)
                 else:
                     self._message_metadata_table_ready = True
+                    # The catalog cookie covers DDL, not rows left by older writers.
+                    # Recheck under the writer lock only if a binding needs repair.
+                    if self.get_connection().execute(self._INCOMPLETE_CHARACTER_BINDINGS_SQL + " LIMIT 1").fetchone():
+                        with self.transaction() as conn:
+                            self.repair_conversation_assistant_identity(conn)
                 # These schemas have independent version markers. Check them
                 # even on a healthy reopen and finish them before publication.
                 manuscript_word_counts.ensure_manuscript_word_counts(self)

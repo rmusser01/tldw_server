@@ -126,6 +126,7 @@ class _FakeBackend:
 
 
 def test_postgres_initializer_uses_postgres_safe_v33_migration(monkeypatch):
+    monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 35)
     db = CharactersRAGDB.__new__(CharactersRAGDB)
     db._backend = _FakeBackend()
     db._uses_shared_content_backend = False

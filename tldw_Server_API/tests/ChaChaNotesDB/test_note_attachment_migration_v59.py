@@ -919,10 +919,10 @@ def test_postgres_initializer_locks_schema_version_before_v59_migration() -> Non
     fn = ladder.postgres_init_function()
     calls = ladder.ladder_calls(fn)
     order = ladder.names(calls)
-    first_lock = calls[order.index("_get_schema_version_postgres")]
-    assert first_lock.kwargs == {"lock": True}
+    preflight, locked = [i for i, name in enumerate(order) if name == "_get_schema_version_postgres"]
+    assert [calls[preflight].kwargs, calls[locked].kwargs] == [{}, {"lock": True}]
     assert "_migrate_from_v58_to_v59_postgres" in ladder.names(ladder.branch_calls(fn, 59))
-    assert order.index("_get_schema_version_postgres") < order.index("_migrate_from_v58_to_v59_postgres")
+    assert preflight < order.index("verify_postgres_predecessor") < locked < order.index("_migrate_from_v58_to_v59_postgres")
 
 
 def test_live_postgres_tenancy_test_delegates_availability_to_shared_fixture() -> None:

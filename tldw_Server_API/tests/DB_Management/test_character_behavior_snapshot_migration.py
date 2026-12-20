@@ -1227,6 +1227,12 @@ class _PostgresStoreBackend:
         values = tuple(params or ())
         self.executed.append((normalized, values))
 
+        if normalized in {
+            "savepoint chacha_compound_write",
+            "rollback to savepoint chacha_compound_write",
+            "release savepoint chacha_compound_write",
+        }:
+            return self._result()
         if normalized.startswith("insert into conversation_behavior_snapshots"):
             self.snapshot_row = {
                 "status": "valid",
@@ -1288,6 +1294,7 @@ class _PostgresStoreBackend:
                 raise BackendDatabaseError(self.message_insert_error)
             self.messages[str(values[0])] = {
                 "conversation_id": str(values[1]),
+                "sender": values[3],
                 "content": values[4],
                 "version": int(values[11]),
                 "deleted": bool(values[12]),
@@ -1300,6 +1307,15 @@ class _PostgresStoreBackend:
                 (str(values[0]), int(values[1]), bytes(values[2]), str(values[3]))
             )
             return self._result(rowcount=1)
+        if normalized == (
+            "select m.content, mm.extra_json from messages m join message_metadata mm "
+            "on mm.message_id = m.id where m.id = %s and m.sender = 'assistant' and mm.extra_json is not null"
+        ):
+            message = self.messages.get(str(values[0]))
+            metadata = self.metadata.get(str(values[0]))
+            if not message or message["sender"] != "assistant" or not metadata or metadata["extra_json"] is None:
+                return self._result()
+            return self._result([{"content": message["content"], "extra_json": metadata["extra_json"]}], rowcount=1)
         if "left join message_metadata" in normalized:
             message_id = str(values[0])
             message = self.messages.get(message_id)
@@ -1442,8 +1458,11 @@ def test_postgres_settings_upsert_locks_conversation_before_replacing_json() -> 
     )
 
     statements = [statement for statement, _params in backend.executed[start_index:]]
-    assert statements[0].startswith("select id from conversations")
-    assert statements[0].endswith("for update")
+    assert statements[:2] == [
+        "savepoint chacha_compound_write",
+        "select id from conversations where id = %s and deleted = false for update",
+    ]
+    assert statements[-1] == "release savepoint chacha_compound_write"
     assert backend.settings_version == 2
 
 
@@ -1584,6 +1603,11 @@ def test_postgres_settings_upsert_rejects_stale_expected_version_atomically() ->
     assert json.loads(backend.settings_json) == {"writer": "winner"}
     assert backend.settings_version == 2
     assert backend.conversation_version == winner_conversation_version
+    if [sql for sql, _ in backend.executed[-2:]] != [
+        "rollback to savepoint chacha_compound_write",
+        "release savepoint chacha_compound_write",
+    ]:
+        pytest.fail("The stale settings writer must roll back and release its savepoint")
 
 
 def test_postgres_resume_state_lock_precedes_settings_read() -> None:
