@@ -137,6 +137,8 @@ async def test_fresh_postgres_initialize_executes_trusted_schema_as_guarded_stat
                 return True
             if "information_schema.tables" in query:
                 return False
+            if "information_schema.columns" in query and "column_name = 'retained_media_bytes'" in query:
+                return False
             raise AssertionError(f"Unexpected query: {query}")
 
         async def execute(self, query: object) -> str:
@@ -197,6 +199,9 @@ async def test_fresh_postgres_initialize_executes_trusted_schema_as_guarded_stat
     )
     assert "DEFAULT gen_random_uuid()" in executed[users_index]
     assert len(executed) > 1
+    assert executed.count(
+        "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS retained_media_bytes BIGINT NOT NULL DEFAULT 0"
+    ) == 1
     assert readiness_connections == [main_pool.connection]
     assert candidate_repair_connections == [main_pool.connection]
     assert candidate_validation_connections == [main_pool.connection]

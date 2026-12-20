@@ -201,3 +201,40 @@ def test_aged_trash_cleanup_preserves_submillisecond_cutoff(stores, monkeypatch)
     for media_id in (before, offset_before):
         assert db.get_media_by_id(media_id, include_deleted=True, include_trash=True)["deleted"]
     assert db.get_media_by_id(after, include_trash=True)["is_trash"]
+
+
+def test_retrash_excludes_pending_index_and_ignores_late_completion(stores):
+    from tldw_Server_API.app.core.DB_Management.DB_Manager import get_unprocessed_media, mark_media_as_processed
+
+    writer, other = stores
+    media_id, _, _ = writer.add_media_with_keywords(
+        title="Restore race", media_type="document", content="Restore race", owner_user_id=101
+    )
+    mark_media_as_processed(db_instance=writer, media_id=media_id)
+    assert writer.mark_as_trash(media_id)
+    assert writer.restore_from_trash(media_id)
+    assert [row["id"] for row in get_unprocessed_media(db_instance=other)] == [media_id]
+    assert other.mark_as_trash(media_id)
+    mark_media_as_processed(db_instance=writer, media_id=media_id)
+    assert get_unprocessed_media(db_instance=other) == []
+    assert other.get_media_by_id(media_id, include_trash=True)["vector_processing"] == 0
+
+
+@pytest.mark.parametrize("initial", [0, -1])
+def test_restore_preserves_unindexed_and_failed_state_without_vector_store(stores, client, monkeypatch, initial):
+    from tldw_Server_API.app.core.config import settings
+
+    monkeypatch.setitem(settings, "RAG", {})
+    db, other = stores
+    media_id, _, _ = db.add_media_with_keywords(
+        title="No index", media_type="document", content="No index", owner_user_id=101
+    )
+    if initial == -1:
+        db.mark_embeddings_error(media_id, "provider unavailable")
+    prior = other.get_media_by_id(media_id)
+    assert db.mark_as_trash(media_id)
+    assert client.post(f"/api/v1/media/{media_id}/restore").status_code == 200
+    restored = other.get_media_by_id(media_id)
+    assert restored["vector_processing"] == initial
+    assert restored["chunking_status"] == prior["chunking_status"]
+    assert restored["version"] == prior["version"] + 2

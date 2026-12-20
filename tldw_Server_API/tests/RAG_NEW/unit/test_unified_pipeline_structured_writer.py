@@ -43,7 +43,8 @@ def _doc_fixture() -> list[Document]:
 
 
 @pytest.mark.asyncio
-async def test_structured_writer_quality_low_token_budget_marks_degraded_policy(monkeypatch):
+@pytest.mark.parametrize("budget", [50, 500, 800])
+async def test_structured_writer_quality_low_token_budget_marks_degraded_policy(monkeypatch, budget):
     _CaptureGenerator.last_generate_kwargs = None
     monkeypatch.setattr(up, "AnswerGenerator", _CaptureGenerator)
     # Keep this unit test offline/deterministic: disable quality-mode HyDE helpers.
@@ -74,7 +75,7 @@ async def test_structured_writer_quality_low_token_budget_marks_degraded_policy(
             enable_generation=True,
             enable_structured_response=True,
             search_depth_mode="quality",
-            max_generation_tokens=800,
+            max_generation_tokens=budget,
         )
 
     assert isinstance(result, UnifiedRAGResponse)
@@ -85,7 +86,10 @@ async def test_structured_writer_quality_low_token_budget_marks_degraded_policy(
     writer_meta = result.metadata.get("structured_writer", {})
     assert writer_meta.get("enabled") is True
     assert writer_meta.get("mode") == "quality"
-    assert writer_meta.get("max_generation_tokens") == 800
+    assert writer_meta.get("max_generation_tokens") == budget
+    lower, upper = writer_meta["depth_policy"]["target_word_range"]
+    assert 0 < lower <= upper <= budget * 3 // 4
+    assert f"{lower}-{upper} words" in prompt_template
     assert writer_meta.get("depth_policy", {}).get("degraded_due_to_token_budget") is True
 
 

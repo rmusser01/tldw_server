@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone as dt_timezone
-from typing import Any
+from typing import Any, overload
 from uuid import uuid4
 
 from loguru import logger
@@ -91,6 +91,12 @@ class AuthnzBackupSchedulesRepo:
         if isinstance(rowcount, int):
             return rowcount != 0
         return True
+
+    @overload
+    def _normalize_timestamp(self, value: str) -> str | datetime: ...
+
+    @overload
+    def _normalize_timestamp(self, value: None) -> None: ...
 
     def _normalize_timestamp(self, value: str | None) -> str | datetime | None:
         """Normalize timestamps for the active backend."""
@@ -510,6 +516,8 @@ class AuthnzBackupSchedulesRepo:
             row = await fetch_one(
                 conn, pg, "SELECT dispatch_queue FROM backup_schedule_run_state WHERE run_id = ?", (run_id,), ()
             )
+            if row is None or not isinstance(row["dispatch_queue"], str):
+                raise ValueError("backup_dispatch_queue_missing")
             return row["dispatch_queue"]
 
     async def get_run_result(self, run_id: str, *, connection: Any | None = None) -> dict[str, Any] | None:

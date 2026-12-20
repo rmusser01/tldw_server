@@ -484,7 +484,8 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.sha }}
+          # Classify the exact event commit that main PRs and publishers qualify.
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Classify changed paths
         id: detect
@@ -559,7 +560,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-ffmpeg
         with:
@@ -2031,6 +2032,7 @@ jobs:
               tldw_Server_API/tests/Services/test_phase5_webscraping_authorization.py
               tldw_Server_API/tests/Services/test_pr3436_observation_snapshot.py
               tldw_Server_API/tests/Services/test_placeholder_*.py
+              tldw_Server_API/tests/Services/test_recovery_fence.py
               tldw_Server_API/tests/Services/test_service_*.py
               tldw_Server_API/tests/Services/test_storage_*.py
               tldw_Server_API/tests/Services/test_tts_*.py

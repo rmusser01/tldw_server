@@ -115,6 +115,7 @@ def apply_commercial_output_default(provider: str, request: dict[str, Any]) -> N
 
     _hosts, _model, context, _ceiling, budget = entry
     selected_model = request.get("model") or resolve_provider_model(provider, config)
+    endpoint: str | None
     if provider == "bedrock":
         from tldw_Server_API.app.core.LLM_Calls.providers.bedrock_adapter import BedrockAdapter
 

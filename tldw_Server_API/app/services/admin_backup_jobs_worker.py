@@ -44,7 +44,7 @@ async def handle_backup_schedule_job(
     *,
     repo=None,
     create_backup_snapshot_fn: Callable[..., Any] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """Execute one scheduled backup job using the existing backup service."""
     payload = parse_backup_schedule_job_payload(job.get("payload") or {})
     repo = repo or await _get_repo()
@@ -71,9 +71,10 @@ async def handle_backup_schedule_job(
     async with backup_execution_guard(repo.db_pool, payload["schedule_id"]) as connection:
         # A cancelled waiter never starts an archive. Once admitted, thread I/O
         # and its result commit must finish before relinquishing the guard.
-        return await await_cancellation_safe_cleanup(
+        result: dict[str, Any] | None = await await_cancellation_safe_cleanup(
             _publish_scheduled_backup(repo, connection, job, schedule, payload, create_fn)
         )
+        return result
 
 
 async def _publish_scheduled_backup(
@@ -83,7 +84,7 @@ async def _publish_scheduled_backup(
     schedule: dict[str, Any],
     payload: dict[str, Any],
     create_fn: Callable[..., Any],
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     run_id = payload["run_id"]
     historical = completed_backup_job_result(job, schedule_id=payload["schedule_id"], run_id=run_id)
     if historical is not None:

@@ -53,7 +53,7 @@ def test_model_weights_reused_via_lru_cache_with_isolated_instances(
             self.model_name = model_name
 
     fake_flashrank = types.ModuleType("flashrank")
-    fake_flashrank.Ranker = _FakeRanker  # type: ignore[attr-defined]
+    fake_flashrank.Ranker = _FakeRanker
     monkeypatch.setitem(sys.modules, "flashrank", fake_flashrank)
 
     first = create_reranker(
