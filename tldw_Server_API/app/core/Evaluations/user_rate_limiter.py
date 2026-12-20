@@ -26,6 +26,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from functools import partial
 from collections.abc import Callable
 from typing import Any, Optional
 
@@ -272,7 +273,7 @@ class UserRateLimiter:
     def _init_database(self):
         """Initialize rate limiting tables."""
         # Register explicit adapters to avoid deprecated defaults on Python 3.12+
-        with contextlib.suppress(_USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS):
             sqlite3.register_adapter(datetime, lambda d: d.isoformat(sep=" "))
         conn = self._connect(detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES)
         with contextlib.closing(conn), conn:
@@ -578,16 +579,17 @@ class UserRateLimiter:
                         ledger = ResourceDailyLedger()
                         await ledger.initialize()
                         _evals_daily_ledger = ledger
+            def clear_published(day: str, revision: int, conn: sqlite3.Connection) -> int:
+                return conn.execute(
+                    "DELETE FROM evaluation_ledger_pending WHERE user_id = ? AND date = ? AND revision = ?",
+                    (user_id, day, revision),
+                ).rowcount
+
             for day, revision, evaluations, tokens in pending:
                 await _evals_daily_ledger.publish_evaluation_totals(
                     user_id, day, revision, evaluations, tokens
                 )
-                await self._run_db(
-                    lambda conn, day=day, revision=revision: conn.execute(
-                        "DELETE FROM evaluation_ledger_pending WHERE user_id = ? AND date = ? AND revision = ?",
-                        (user_id, day, revision),
-                    ).rowcount
-                )
+                await self._run_db(partial(clear_published, day, revision))
         except _LEDGER_ERRORS as exc:
             logger.debug("Evaluations daily usage remains pending ({})", type(exc).__name__)
 

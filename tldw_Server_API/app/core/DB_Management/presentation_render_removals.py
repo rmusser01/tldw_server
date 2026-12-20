@@ -105,7 +105,8 @@ def render_removals_ready(backend: DatabaseBackend, connection: Any | None = Non
         WHERE (type = 'table' AND name = 'removed_presentation_renders')
            OR (type = 'trigger' AND tbl_name = 'outputs' AND name = 'record_removed_presentation_render')
         """
-    return bool(backend.execute(query, connection=connection).first["ready"])
+    row = backend.execute(query, connection=connection).first
+    return row is not None and bool(row["ready"])
 
 
 def ensure_render_removals(backend: DatabaseBackend) -> None:

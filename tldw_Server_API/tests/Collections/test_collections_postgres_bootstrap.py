@@ -1139,3 +1139,25 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
     assert result["skipped"] is True  # nosec B101
     assert list(outputs.glob("file_*")) == []  # nosec B101
     assert _owner_rows("file_artifact_export_cleanup", export_owner_id, serving) == []  # nosec B101
+
+
+def test_postgres_multi_user_templates_exclude_old_directory_imports(collections_backend, monkeypatch):
+    """Filtering must precede paging and default selection on the native backend."""
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    db = CollectionsDatabase.from_backend("1", collections_backend)
+    owned = db.create_output_template("owned", "summary", "md", "owner", None, True)
+    old = db.create_output_template(
+        "legacy", "summary", "md", "legacy", None, True,
+        metadata_json='{"seeded_from": "watchlists_templates"}',
+    )
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    assert db.get_default_output_template_by_type("summary") == owned
+    assert db.list_output_templates(q="legacy", limit=1, offset=0) == ([], 0)
+    with pytest.raises(KeyError):
+        db.update_output_template(old.id, {"body": "changed"})
+    assert not db.delete_output_template(old.id)
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    assert db.get_output_template(old.id) == old
