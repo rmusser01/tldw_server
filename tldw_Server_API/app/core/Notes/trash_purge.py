@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -50,13 +51,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
     legacy_attachment_base_directory,
     legacy_attachment_note_directory,
 )
 from tldw_Server_API.app.core.Sync.v2 import server_origin as _server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncHeadConflictError, SyncMaterializationPredecessorError
-from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncObjectState
+from tldw_Server_API.app.core.Sync.v2.models import SyncDomain, SyncEnvelope, SyncObjectState
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     SERVER_ORIGIN_DEVICE_ID,
     AppliedServerOriginObject,
@@ -66,7 +67,7 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
 
 NotePurgeReason = Literal["user_purged", "retention_purged"]
 
-_NOTE_DOMAIN = "notes.note"
+_NOTE_DOMAIN: SyncDomain = "notes.note"
 # The routing label of a published tombstone; it also keys an id-only tombstone's envelope.
 _SOURCES: dict[str, str] = {"user_purged": "server_api", "retention_purged": "notes_trash_retention"}
 
@@ -143,6 +144,10 @@ class _OutboxTombstone:
     payload: dict[str, object]
 
 
+class _DeferRetention(Exception):
+    """Roll back the direct delete when Sync could not publish it."""
+
+
 class _GuardedPurge:
     """The direct delete ``delete_unenrolled_server_origin_objects`` runs inside its fence.
 
@@ -156,9 +161,14 @@ class _GuardedPurge:
         self._expected_version = expected_version
         self._outbox = outbox
         self.called = False
+        self.retention_stack: ExitStack | None = None
 
     def __call__(self, _objects: Sequence[tuple[str, str]]) -> None:
         self.called = True
+        if self.retention_stack is not None:
+            # Acquire product locks only after the Sync fence. Retention can
+            # still roll back the product and outbox if the Sync commit fails.
+            self.retention_stack.enter_context(self._db.savepoint_transaction())
         if not _purge_row(self._db, self._note_id, self._expected_version, outbox=self._outbox):
             raise _NoteGone(self._note_id)
 
@@ -378,28 +388,38 @@ def _purge_with_sync(
     payload = _tombstone_payload(sync_service, reason)
     outbox = _OutboxTombstone(owner_id=user_id, payload=payload)
     direct = _GuardedPurge(db, note_id, expected_version, outbox)
-    published: list[tuple[str, str]] = []
-    held_elsewhere: list[tuple[str, str]] = []
+    published: list[tuple[SyncDomain, str]] = []
+    held_elsewhere: list[tuple[SyncDomain, str]] = []
     unpublishable: Exception | None = None
     try:
-        enrolled = _server_origin.delete_unenrolled_server_origin_objects(
-            sync_service,
-            user_id=user_id,
-            objects=[(_NOTE_DOMAIN, note_id)],
-            delete=direct,
-            tombstones=[
-                AppliedServerOriginObject(
-                    domain=_NOTE_DOMAIN,
-                    operation="tombstone",
-                    object_id=note_id,
-                    payload=payload,
-                )
-            ],
-            source=source,
-            published_out=published,
-            refuse_while_blocked=defer_unpublished,
-            held_elsewhere_out=held_elsewhere,
-        )
+        with ExitStack() as stack:
+            if defer_unpublished:
+                direct.retention_stack = stack
+            enrolled = _server_origin.delete_unenrolled_server_origin_objects(
+                sync_service,
+                user_id=user_id,
+                objects=[(_NOTE_DOMAIN, note_id)],
+                delete=direct,
+                tombstones=[
+                    AppliedServerOriginObject(
+                        domain=_NOTE_DOMAIN,
+                        operation="tombstone",
+                        object_id=note_id,
+                        payload=payload,
+                    )
+                ],
+                source=source,
+                published_out=published,
+                refuse_while_blocked=defer_unpublished,
+                # Sync commits first. If the product transaction rolls back, the
+                # applied tombstone must match the retained row for restore.
+                retention_note_version=expected_version if defer_unpublished else None,
+                held_elsewhere_out=held_elsewhere,
+            )
+            if defer_unpublished and not enrolled and not published and not held_elsewhere:
+                raise _DeferRetention
+    except _DeferRetention:
+        return NotePurgeResult(purged=False, tombstone_published=False, deferred=True)
     except _NoteGone:
         return NotePurgeResult(purged=False, tombstone_published=False)
     except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
@@ -424,17 +444,21 @@ def _purge_with_sync(
         return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished, outbox=outbox)
     if state is not None and state.deleted:
         # The log tombstoned the note when it went to Trash; devices already deleted it.
-        return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
+        return _purge_at_tombstone(
+            db, sync_service, note_id, state.dataset_id, state.latest_server_cursor,
+            expected_version, published=False, defer=defer_unpublished,
+        )
     if unpublishable is not None or state is None:
         # Sync refused the purge, or holds history that was never applied, which no tombstone can build on.
+        queued_outbox: _OutboxTombstone | None = outbox
         if unpublishable is not None and _history_never_applied(
             sync_service, user_id=user_id, note_id=note_id, state=state
         ):
             # Such history may still apply, but a purge must not wait on it, so the purge records
             # nothing in the outbox: the same outcome as an unblocked purge behind such a head (decision 35).
-            outbox = None
+            queued_outbox = None
         return _purge_unpublished(
-            db, note_id, expected_version, unpublishable, defer=defer_unpublished, outbox=outbox
+            db, note_id, expected_version, unpublishable, defer=defer_unpublished, outbox=queued_outbox
         )
     return _tombstone_then_purge(
         db,
@@ -532,7 +556,10 @@ def _tombstone_then_purge(
     envelope = captured.envelope
     if envelope.base_server_cursor != state.latest_server_cursor or envelope.object_revision is None:
         raise _changed_during_purge(note_id)
-    return _purge_at_tombstone(db, note_id, envelope)
+    return _purge_at_tombstone(
+        db, sync_service, note_id, envelope.dataset_id, envelope.server_cursor,
+        envelope.object_revision, published=True, defer=defer_unpublished,
+    )
 
 
 def _after_the_head_moved(
@@ -613,10 +640,15 @@ def _purge_behind_unapplied_head(
     ):
         try:
             applied = _server_origin.complete_server_origin_capture(sync_service, head)
+        except SyncServerOriginBaseChangedError as exc:
+            raise _changed_during_purge(note_id) from exc
         except Exception as exc:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
             return _purge_unpublished(db, note_id, expected_version, exc, defer=defer_unpublished, outbox=None)
         logger.info("Notes purge: completed the Sync tombstone an earlier purge of note {} left unapplied.", note_id)
-        return _purge_at_tombstone(db, note_id, applied)
+        return _purge_at_tombstone(
+            db, sync_service, note_id, applied.dataset_id, applied.server_cursor,
+            applied.object_revision, published=True, defer=defer_unpublished,
+        )
     if head.apply_status == "pending":
         raise _changed_during_purge(note_id)
     return _purge_unpublished(db, note_id, expected_version, None, defer=defer_unpublished, outbox=None)
@@ -649,12 +681,42 @@ def _history_never_applied(
     )
 
 
-def _purge_at_tombstone(db: CharactersRAGDB, note_id: str, envelope: SyncEnvelope) -> NotePurgeResult:
-    """Purge the row the applied tombstone ``envelope`` projected; projection stamped its revision on the row."""
-    return NotePurgeResult(
-        purged=_purge_row(db, note_id, int(envelope.object_revision or 0)),
-        tombstone_published=True,
-    )
+def _purge_at_tombstone(
+    db: CharactersRAGDB, service: Any, note_id: str, dataset_id: str,
+    cursor: int | None, version: int | None, *, published: bool, defer: bool,
+) -> NotePurgeResult:
+    """Hold acceptance still through the physical delete, including after completion."""
+    if cursor is None or version is None:
+        raise _changed_during_purge(note_id)
+    attempted = False
+    purged: bool | None = None
+    try:
+        with service.store.projection_fence(dataset_id, [_NOTE_DOMAIN]) as guarded:
+            head = guarded.get_current_head(dataset_id, _NOTE_DOMAIN, note_id)
+            state = guarded.get_object_state(dataset_id, _NOTE_DOMAIN, note_id)
+            if (
+                head is None or head.server_cursor != cursor or head.operation != "tombstone"
+                or head.apply_status != "applied" or state is None or not state.deleted
+                or state.latest_server_cursor != cursor or head.payload_hash != state.object_hash
+                or (head.object_revision is not None and head.object_revision != state.object_revision)
+            ):
+                raise _changed_during_purge(note_id)
+            attempted = True
+            purged = _purge_row(db, note_id, version)
+    except ConflictError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - manual purge remains best effort on Sync failure
+        if purged is not None:
+            # The fence was read-only. Its release cannot undo the product commit.
+            logger.warning("Notes purge: tombstone fence release failed ({})", type(exc).__name__)
+            return NotePurgeResult(purged=purged, tombstone_published=published)
+        if attempted:
+            raise
+        if defer:
+            return NotePurgeResult(purged=False, tombstone_published=False, deferred=True)
+        logger.warning("Notes purge: tombstone fence unavailable ({})", type(exc).__name__)
+        purged = _purge_row(db, note_id, version)
+    return NotePurgeResult(purged=purged, tombstone_published=published)
 
 
 def _purge_unpublished(
@@ -690,7 +752,7 @@ def _purge_unpublished(
 
 
 def _changed_during_purge(note_id: str) -> ConflictError:
-    return ConflictError(  # noqa: TRY003
+    return ConflictError(
         "The note changed on a synced device while it was being deleted permanently; it was not deleted.",
         entity="notes",
         entity_id=note_id,
@@ -700,14 +762,14 @@ def _changed_during_purge(note_id: str) -> ConflictError:
 def _require_purgeable(row: dict[str, Any], *, note_id: str, expected_version: int) -> None:
     """Refuse, before anything reaches Sync, a note the guarded purge would refuse."""
     if not bool(row.get("deleted")):
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             "Move the note to Trash before permanently deleting it.",
             entity="notes",
             entity_id=note_id,
         )
     current_version = int(row.get("version") or 0)
     if current_version != int(expected_version):
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             f"Permanent delete for Note ID {note_id} failed: version mismatch "
             f"(db has {current_version}, client expected {expected_version}).",
             entity="notes",

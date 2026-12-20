@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -130,6 +131,7 @@ from .openwebui_hydration import (
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
     hydrate_image_reference,
+    iter_openwebui_import_metadata,
     register_non_image_reference,
     resolve_openwebui_file_path,
     validate_openwebui_data_root,
@@ -631,7 +633,7 @@ class ChatbookService:
 
     @staticmethod
     def _resolve_template_settings(manifest: ChatbookManifest) -> dict[str, Any]:
-        metadata = dict((manifest.metadata or {}))
+        metadata = dict(manifest.metadata or {})
         mode = str(metadata.get("template_mode", "pass_through")).strip().lower()
         if mode not in _CHATBOOK_TEMPLATE_MODES:
             mode = "pass_through"
@@ -2044,7 +2046,7 @@ class ChatbookService:
         if 'content_types' in kwargs:
             content_types = kwargs.pop('content_types')
             # Convert simple list to dict format
-            content_selections = {}
+            content_selections: dict[ContentType, list[str]] = {}
             for ct in content_types:
                 if ct == "conversations":
                     # Get all conversation IDs when none specified
@@ -2055,9 +2057,9 @@ class ChatbookService:
                         )
                         rows = self._fetch_results(cursor)
                         conv_ids = [
-                            (row.get("id") if isinstance(row, dict) else row[0])
+                            row["id"] if isinstance(row, dict) else row[0]
                             for row in (rows or [])
-                            if row is not None
+                            if row is not None and (not isinstance(row, dict) or row.get("id") is not None)
                         ]
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Error getting conversations for export: {e}")
@@ -2087,9 +2089,9 @@ class ChatbookService:
                         )
                         rows = self._fetch_results(cursor)
                         note_ids = [
-                            (row.get("id") if isinstance(row, dict) else row[0])
+                            row["id"] if isinstance(row, dict) else row[0]
                             for row in (rows or [])
-                            if row is not None
+                            if row is not None and (not isinstance(row, dict) or row.get("id") is not None)
                         ]
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Error getting notes for export: {e}")
@@ -2222,7 +2224,7 @@ class ChatbookService:
             if content_selections is None or content_selections == {}
             else "allowlist"
         )
-        if selection_mode == "allowlist" and sum(len(ids or []) for ids in content_selections.values()) == 0:
+        if content_selections and not any(content_selections.values()):
             return False, "Export allowlist contains no exportable items.", None
 
         job_limits = await self._resolve_job_limits()
@@ -2257,7 +2259,7 @@ class ChatbookService:
                     "selection_mode": selection_mode,
                     "content_selections": (
                         None
-                        if selection_mode == FULL_ACCOUNT_EXPORT_MODE
+                        if not content_selections
                         else {k.value if hasattr(k, 'value') else str(k): v for k, v in content_selections.items()}
                     ),
                     "author": author,
@@ -2437,7 +2439,7 @@ class ChatbookService:
             await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
+        except (_CHATBOOK_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, BackendDatabaseError)) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
@@ -4236,28 +4238,10 @@ class ChatbookService:
     def _count_openwebui_attachment_refs(self, conversation_id: str) -> int:
         """Count preserved OpenWebUI attachment references for one imported conversation."""
         count = 0
-        offset = 0
-        page_size = 500
-        while True:
-            messages = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit=page_size,
-                offset=offset,
-            )
-            if not messages:
-                break
-            message_ids = [str(message["id"]) for message in messages if message.get("id") is not None]
-            metadata_by_message_id = self.db.get_message_metadata_map(message_ids)
-            for message_id in message_ids:
-                metadata = metadata_by_message_id.get(message_id)
-                extra = metadata.get("extra") if isinstance(metadata, dict) else None
-                openwebui_import = extra.get("openwebui_import") if isinstance(extra, dict) else None
-                refs = openwebui_import.get("attachment_refs") if isinstance(openwebui_import, dict) else None
-                if isinstance(refs, list):
-                    count += len(refs)
-            if len(messages) < page_size:
-                break
-            offset += page_size
+        for _, import_meta in iter_openwebui_import_metadata(self.db, conversation_id):
+            refs = import_meta.get("attachment_refs")
+            if isinstance(refs, list):
+                count += len(refs)
         return count
 
     @staticmethod
@@ -5151,7 +5135,7 @@ class ChatbookService:
         """Get export job status."""
         job = self._get_export_job(job_id)
         if job and getattr(self, "_jobs_adapter", None) is not None:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_export_status(job)
         if job:
             self._normalize_job_timestamps_for_api(job)
@@ -5161,7 +5145,7 @@ class ChatbookService:
         """Get import job status."""
         job = self._get_import_job(job_id)
         if job and getattr(self, "_jobs_adapter", None) is not None:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_import_status(job)
         if job:
             self._normalize_job_timestamps_for_api(job)
@@ -5499,87 +5483,58 @@ class ChatbookService:
             return 0
 
     def cleanup_expired_exports(self, batch_size: int = 100) -> int:
-        """Clean up expired export files. Returns number of files deleted.
+        """Expire downloads and retry unresolved paths once per pass. Count only actual unlinks."""
+        from ..DB_Management import chatbook_export_cleanup as cleanup
 
-        Args:
-            batch_size: Number of jobs to process per batch to prevent memory issues
-        """
-        try:
-            # Get expired jobs in batches to prevent memory issues with large result sets
-            # Use the same timestamp format as stored in the jobs table for lexicographic compare
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-            now_str = now.strftime('%Y-%m-%d %H:%M:%S.%f')
-            deleted_count = 0
-            no_progress_batches = 0
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+        limit = max(1, batch_size)
+        after = ""
+        deleted = 0
+        errors: tuple[type[BaseException], ...] = (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError)
+        while True:
+            try:
+                rows = self._fetch_results(cleanup.expired_page(self.db, self.user_id, cutoff, after, limit))
+            except errors as exc:
+                logger.error("Could not read expired Chatbook exports ({})", type(exc).__name__)
+                break
+            if not rows:
+                break
 
-            while True:
-                cursor = self.db.execute_query(
-                    "SELECT * FROM export_jobs WHERE user_id = ? AND expires_at < ? AND status = ? LIMIT ?",
-                    (self.user_id, now_str, ExportStatus.COMPLETED.value, batch_size)
-                )
-                results = self._fetch_results(cursor)
-
-                if not results:
-                    break
-
-                updated_status_count = 0
-                for row in results:
-                    # Support both dict and tuple rows
-                    if isinstance(row, dict):
-                        output_path = row.get('output_path')
-                        job_id = row.get('job_id')
-                    else:
-                        # tuple field order: job_id, user_id, status, chatbook_name, output_path, ...
-                        output_path = row[4] if len(row) > 4 else None
-                        job_id = row[0]
-
-                    if output_path:
-                        try:
-                            file_path = Path(output_path).resolve()
-                            expected_base = Path(self.export_dir).resolve()
-                            if os.path.commonpath([str(file_path), str(expected_base)]) != str(expected_base):
-                                logger.warning(f"Refusing to delete export outside export dir: {file_path}")
-                            elif file_path.exists() and file_path.is_file():
-                                file_path.unlink()
-                                deleted_count += 1
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                            logger.error(f"Error deleting expired export: {e}")
-
-                    # Update job status
-                    try:
-                        self.db.execute_query(
-                            "UPDATE export_jobs SET status = ? WHERE job_id = ?",
-                            ('expired', job_id),
-                            commit=True,
-                        )
-                        updated_status_count += 1
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS as _e:
-                        logger.warning(f"Failed to mark job {job_id} expired: {_e}")
-
-                if updated_status_count == 0:
-                    no_progress_batches += 1
-                    logger.warning(
-                        f"cleanup_expired_exports made no progress for user={self.user_id} "
-                        f"(batch_size={len(results)}, attempt={no_progress_batches})"
-                    )
+            for row in rows:
+                if isinstance(row, dict):
+                    job_id, output_path = row["job_id"], row.get("output_path")
                 else:
-                    no_progress_batches = 0
+                    job_id, output_path = row
+                try:
+                    if not cleanup.expire_export(self.db, self.user_id, cutoff, job_id, output_path):
+                        continue
+                    if not output_path:
+                        continue
+                    if not cleanup.has_live_reference(self.db, self.user_id, output_path):
+                        deleted += self._unlink_expired_export(output_path)
+                    cleanup.finish_cleanup(self.db, self.user_id, job_id, output_path)
+                except errors as exc:
+                    # The path survives either an unlink failure or a failed acknowledgement.
+                    logger.warning("Chatbook export cleanup deferred ({})", type(exc).__name__)
 
-                if no_progress_batches >= 2:
-                    logger.warning(
-                        f"Aborting cleanup_expired_exports loop for user={self.user_id} "
-                        "after repeated no-progress batches"
-                    )
-                    break
+            # Advance even if a whole page failed. Never poll a stuck page indefinitely.
+            if len(rows) < limit or job_id == after:
+                break
+            after = job_id
+        return deleted
 
-                # If we got fewer results than batch_size, we're done
-                if len(results) < batch_size:
-                    break
-
-            return deleted_count
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error cleaning up expired exports: {e}")
+    def _unlink_expired_export(self, output_path: str) -> int:
+        """Confirm an absent file, or unlink a regular file inside the owner's export directory."""
+        path = Path(output_path)
+        try:
+            if not path.resolve().is_relative_to(self.export_dir.resolve()) or not stat.S_ISREG(path.lstat().st_mode):
+                raise SecurityError(
+                    "Refusing to remove an unmanaged export", violation_type="unmanaged_export_path"
+                )
+            path.unlink()
+        except FileNotFoundError:
             return 0
+        return 1
 
     def cleanup_import_orphans(
         self,
@@ -6283,8 +6238,8 @@ class ChatbookService:
 
                     # Preserve structured tool_calls and sanitized extra_metadata (stripping run-bound continuation)
                     try:
-                        if hasattr(self.db, "get_message_metadata"):
-                            meta_row = self.db.get_message_metadata(msg['id'])
+                        if hasattr(self.db, "message_store"):
+                            meta_row = self.db.message_store.get_message_metadata(msg['id'])
                             if isinstance(meta_row, dict):
                                 if meta_row.get("tool_calls"):
                                     message_payload["tool_calls"] = meta_row["tool_calls"]
@@ -6422,8 +6377,8 @@ class ChatbookService:
 
                 conv_settings = None
                 try:
-                    if hasattr(self.db, "get_conversation_settings"):
-                        settings_row = self.db.get_conversation_settings(conv_id)
+                    if hasattr(self.db, "conversation_store"):
+                        settings_row = self.db.conversation_store.get_conversation_settings(conv_id)
                         if isinstance(settings_row, dict):
                             conv_settings = settings_row.get("settings") if "settings" in settings_row else settings_row
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -6867,7 +6822,7 @@ class ChatbookService:
 
         existing_by_id = None
         try:
-            candidate = self.db.get_conversation_by_id(canonical_id)
+            candidate = self.db.conversation_store.get_conversation_by_id(canonical_id)
             if isinstance(candidate, dict):
                 existing_by_id = candidate
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -6912,9 +6867,9 @@ class ChatbookService:
         for em in (existing_msgs or []):
             item = dict(em)
             mid = item.get("id")
-            if mid and hasattr(self.db, "get_message_metadata"):
+            if mid and hasattr(self.db, "message_store"):
                 try:
-                    meta = self.db.get_message_metadata(mid) or {}
+                    meta = self.db.message_store.get_message_metadata(mid) or {}
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                     meta = {}
                 if meta.get("tool_calls"):
@@ -7146,15 +7101,15 @@ class ChatbookService:
                     resolved_parent = None
                     if raw_parent:
                         resolved_parent = local_conv_map.get(raw_parent)
-                        if not resolved_parent and self.db.get_conversation_by_id(raw_parent):
+                        if not resolved_parent and self.db.conversation_store.get_conversation_by_id(raw_parent):
                             resolved_parent = raw_parent
                     resolved_root = None
                     if raw_root:
                         resolved_root = local_conv_map.get(raw_root)
-                        if not resolved_root and self.db.get_conversation_by_id(raw_root):
+                        if not resolved_root and self.db.conversation_store.get_conversation_by_id(raw_root):
                             resolved_root = raw_root
                     if not resolved_root and resolved_parent:
-                        parent_row = self.db.get_conversation_by_id(resolved_parent)
+                        parent_row = self.db.conversation_store.get_conversation_by_id(resolved_parent)
                         resolved_root = (parent_row or {}).get("root_id") or resolved_parent
                     if not resolved_root:
                         resolved_root = cid
@@ -7233,9 +7188,9 @@ class ChatbookService:
                 cleaned_extra, _ = strip_run_bound_continuation(msg["extra_metadata"])
                 restored_extra.update(cleaned_extra)
             restored_tools = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else None
-            if (restored_tools or restored_extra) and hasattr(self.db, "add_message_metadata"):
+            if (restored_tools or restored_extra) and hasattr(self.db, "message_store"):
                 try:
-                    self.db.add_message_metadata(
+                    self.db.message_store.add_message_metadata(
                         new_message_id,
                         tool_calls=restored_tools,
                         extra=restored_extra or None,
@@ -7473,13 +7428,13 @@ class ChatbookService:
                         if raw_parent_conv:
                             if str(raw_parent_conv) in local_conv_map:
                                 conv_dict['parent_conversation_id'] = local_conv_map[str(raw_parent_conv)]
-                            elif self.db.get_conversation_by_id(str(raw_parent_conv)):
+                            elif self.db.conversation_store.get_conversation_by_id(str(raw_parent_conv)):
                                 conv_dict['parent_conversation_id'] = str(raw_parent_conv)
                         raw_root_conv = conv_data.get("root_id")
                         if raw_root_conv:
                             if str(raw_root_conv) in local_conv_map:
                                 conv_dict['root_id'] = local_conv_map[str(raw_root_conv)]
-                            elif self.db.get_conversation_by_id(str(raw_root_conv)):
+                            elif self.db.conversation_store.get_conversation_by_id(str(raw_root_conv)):
                                 conv_dict['root_id'] = str(raw_root_conv)
                         raw_fork_msg = conv_data.get("forked_from_message_id")
                         if raw_fork_msg and raw_parent_conv:
@@ -7490,9 +7445,9 @@ class ChatbookService:
 
                     if new_conv_id:
                         imported_settings = conv_data.get("settings")
-                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "upsert_conversation_settings"):
+                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "conversation_store"):
                             try:
-                                self.db.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
+                                self.db.conversation_store.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
                             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as set_err:
                                 status.warnings.append(f"Conversation {conv_id} settings partially omitted: {set_err}")
                         imported_bundle = conv_data.get("native_bundle")
@@ -8746,7 +8701,7 @@ class ChatbookService:
 
                 if new_dict_id:
                     if not bool(dict_data.get('is_active', True)):
-                        with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                             dict_service.update_dictionary(dictionary_id=int(new_dict_id), is_active=False)
                     # Import entries
                     for entry in dict_data.get('entries', []):
@@ -9396,7 +9351,7 @@ class ChatbookService:
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         # Core backend: cancel queued or request cancel for processing in core Jobs
         try:
@@ -9432,7 +9387,7 @@ class ChatbookService:
             return False
         task = self._tasks.pop(job_id, None)
         if task:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         try:
             from tldw_Server_API.app.core.Jobs.manager import JobManager

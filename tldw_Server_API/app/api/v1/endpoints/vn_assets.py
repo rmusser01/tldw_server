@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -9,9 +10,9 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, ParamSpec, TypeVar
 
 import aiofiles
 import aiofiles.os
@@ -61,11 +62,13 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
     VNPackPortabilityJobResponse,
     VNStorageScanSource,
 )
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import DEFAULT_VN_ASSET_UPLOAD_MAX_BYTES
 from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
+from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import pack_worker_connection
 from tldw_Server_API.app.core.exceptions import VNAssetApprovalConflict, VNAssetGenerationError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
@@ -141,6 +144,25 @@ def _job_manager() -> JobManager:
     return JobManager()
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _pack_worker(handler: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Release the SQLite connection in the FastAPI thread that ran this sync route."""
+
+    @wraps(handler)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        # FastAPI passes resolved dependencies by name.
+        service = kwargs.get("service")
+        if not isinstance(service, VNAssetPackService):
+            return handler(*args, **kwargs)
+        with pack_worker_connection(service.repo.db):
+            return handler(*args, **kwargs)
+
+    return run
+
+
 def _service(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
@@ -152,7 +174,8 @@ def _service(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid_user_id",
         )
-    return VNAssetPackService(db, owner_user_id=owner_user_id, jobs_manager=jobs_manager)
+    with pack_worker_connection(db):
+        return VNAssetPackService(db, owner_user_id=owner_user_id, jobs_manager=jobs_manager)
 
 
 async def _generated_files_repo() -> AuthnzGeneratedFilesRepo:
@@ -228,11 +251,17 @@ async def _run_generation_receipt_operation(
 def _cleanup_blocker_provider(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> VNAssetCleanupBlockerProvider:
-    return VNAssetCleanupBlockerProvider(db)
+    with pack_worker_connection(db):
+        return VNAssetCleanupBlockerProvider(db)
 
 
 def _handle_value_error(exc: ValueError) -> HTTPException:
     detail = str(exc) or "invalid_request"
+    if detail == "idempotency_key_in_progress":
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=vn_error_detail(detail, "An identical VN operation is already in progress.", retryable=True),
+        )
     if isinstance(exc, VNAssetApprovalConflict):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -296,6 +325,7 @@ def _claim_or_replay_idempotency(
     idempotency_key: str | None,
     payload_hash: str,
     response_model: type[BaseModel],
+    storage_token: str | None = None,
     generation_pack_id: int | None = None,
     jobs_manager: JobManager | None = None,
 ) -> BaseModel | None:
@@ -307,6 +337,7 @@ def _claim_or_replay_idempotency(
             resource_id=resource_id,
             idempotency_key=idempotency_key,
             payload_hash=payload_hash,
+            storage_token=storage_token,
             generation_pack_id=generation_pack_id,
             jobs_manager=jobs_manager,
         )
@@ -314,14 +345,7 @@ def _claim_or_replay_idempotency(
         if str(exc) == "idempotency_key_conflict":
             raise _idempotency_conflict(scope=scope, resource_id=resource_id) from exc
         if str(exc) == "idempotency_key_in_progress":
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=vn_error_detail(
-                    "idempotency_key_in_progress",
-                    "An identical VN operation is already in progress.",
-                    retryable=True,
-                ),
-            ) from exc
+            raise _handle_value_error(exc) from exc
         if isinstance(exc, VNAssetGenerationError):
             raise _handle_value_error(exc) from exc
         raise
@@ -356,6 +380,7 @@ def _release_idempotency_claim(
     scope: str,
     resource_id: str,
     idempotency_key: str | None,
+    storage_token: str | None = None,
 ) -> None:
     if not idempotency_key:
         return
@@ -364,6 +389,7 @@ def _release_idempotency_claim(
         scope=scope,
         resource_id=resource_id,
         idempotency_key=idempotency_key,
+        storage_token=storage_token,
     )
 
 
@@ -812,6 +838,15 @@ async def _expire_import_preview(
     service: VNAssetPackService, jobs_manager: JobManager, *, preview_id: int, owner_user_id: int,
 ) -> None:
     """Claim an idle expired preview before removing its owner-local staging file."""
+    await service.repo.run_pack_operation(
+        _remove_expired_preview, service, jobs_manager, preview_id=preview_id, owner_user_id=owner_user_id,
+    )
+
+
+def _remove_expired_preview(
+    service: VNAssetPackService, jobs_manager: JobManager, *, preview_id: int, owner_user_id: int,
+) -> None:
+    """Keep the expiry claim, unlink and metadata update in one worker."""
     with service.repo.db.transaction():
         preview = service.repo.get_import_preview(preview_id, owner_user_id=owner_user_id)
         if not preview or preview["status"] in {"deleted", "deleting"} or not _import_preview_expired(preview):
@@ -831,7 +866,7 @@ async def _expire_import_preview(
         except ValueError:
             return
         service.repo.update_import_preview(preview_id, {"status": "expired"}, owner_user_id=owner_user_id)
-    await _remove_file_if_exists(path)
+    path.unlink(missing_ok=True)
     service.repo.update_import_preview(preview_id, {"status": "expired", "archive_path": ""}, owner_user_id=owner_user_id)
 
 
@@ -876,7 +911,9 @@ async def _validate_approval_assets(
     *,
     load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = _load_runtime_file_records,
 ) -> dict[int, VNAssetApprovalFile]:
-    items = [service.get_item_for_pack(pack_id, item_id) for item_id in dict.fromkeys(item_ids)]
+    items = await service.repo.run_pack_operation(
+        lambda: [service.get_item_for_pack(pack_id, item_id) for item_id in dict.fromkeys(item_ids)]
+    )
     references = [VNAssetRuntimeReference(item.id, item.generated_file_id, item.mime_type) for item in items]
     issues = await inspect_runtime_assets(
         references, user_id=service.owner_user_id, load_file_records=load_file_records,
@@ -895,7 +932,7 @@ async def _item_file_response(
     require_image: bool = True,
 ) -> FileResponse:
     try:
-        item = service.get_item_for_pack(pack_id, item_id)
+        item = await service.repo.run_pack_operation(service.get_item_for_pack, pack_id, item_id)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
@@ -908,8 +945,8 @@ async def _item_file_response(
         raise _content_not_found()
 
     try:
-        full_path, media_type = resolve_registered_vn_asset_content(
-            file_record, user_id=user_id, item_id=item_id, fallback_mime_type=item.mime_type,
+        full_path, media_type = await run_in_threadpool(
+            resolve_registered_vn_asset_content, file_record, user_id=user_id, item_id=item_id, fallback_mime_type=item.mime_type,
             require_image=require_image,
         )
     except ValueError as exc:
@@ -937,7 +974,8 @@ async def _item_file_response(
     response_model=VNAssetPackResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_pack(
+@_pack_worker
+def create_pack(
     request: VNAssetPackCreate,
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetPackResponse:
@@ -948,14 +986,16 @@ async def create_pack(
 
 
 @router.get("/packs", response_model=list[VNAssetPackResponse])
-async def list_packs(
+@_pack_worker
+def list_packs(
     service: VNAssetPackService = Depends(_service),
 ) -> list[VNAssetPackResponse]:
     return service.list_packs()
 
 
 @router.get("/packs/{pack_id}", response_model=VNAssetPackResponse)
-async def get_pack(
+@_pack_worker
+def get_pack(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetPackResponse:
@@ -966,7 +1006,8 @@ async def get_pack(
 
 
 @router.patch("/packs/{pack_id}", response_model=VNAssetPackResponse)
-async def update_pack(
+@_pack_worker
+def update_pack(
     pack_id: int,
     request: VNAssetPackUpdate,
     service: VNAssetPackService = Depends(_service),
@@ -978,7 +1019,8 @@ async def update_pack(
 
 
 @router.delete("/packs/{pack_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_pack(
+@_pack_worker
+def delete_pack(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> Response:
@@ -1004,6 +1046,7 @@ async def cleanup_pack(
     scope = "vn_asset_cleanup"
     resource_id = f"pack:{pack_id}"
     idempotency_key = None
+    storage_token = uuid.uuid4().hex
     if not request.dry_run:
         idempotency_key = _require_idempotency_key(request.idempotency_key)
         payload_hash = canonical_payload_hash(
@@ -1013,14 +1056,15 @@ async def cleanup_pack(
                 "request": request.model_dump(mode="json", exclude={"idempotency_key", "retention_only"}),
             }
         )
-        replay = _claim_or_replay_idempotency(
-            service,
+        replay = await service.repo.run_pack_operation(
+            _claim_or_replay_idempotency, service,
             owner_user_id=service.owner_user_id,
             scope=scope,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
             payload_hash=payload_hash,
             response_model=VNAssetCleanupResponse,
+            storage_token=storage_token,
         )
         if replay is not None:
             return replay
@@ -1028,7 +1072,8 @@ async def cleanup_pack(
     try:
         audit = None
         if idempotency_key is not None:
-            receipt = service.repo.get_idempotency_record(
+            receipt = await service.repo.run_pack_operation(
+                service.repo.get_idempotency_record,
                 owner_user_id=service.owner_user_id,
                 scope=scope,
                 resource_id=resource_id,
@@ -1036,12 +1081,17 @@ async def cleanup_pack(
             )
             if receipt is None:
                 raise RuntimeError("cleanup_audit_claim_not_found")
+            if receipt["storage_token"] != storage_token:
+                raise ValueError("idempotency_key_in_progress")
             audit = CleanupAudit(
                 repo=service.repo,
                 owner_user_id=service.owner_user_id,
                 pack_id=pack_id,
                 audit_id=int(receipt["id"]),
                 selection=cleanup_audit_selection(request),
+                storage_token=storage_token,
+                progress=json.loads(receipt["storage_progress_json"] or "{}"),
+                prior_snapshot=json.loads(receipt["response_json"]),
             )
         response = await service.cleanup_pack(
             pack_id,
@@ -1049,17 +1099,18 @@ async def cleanup_pack(
             files_repo=files_repo,
             unregister_generated_file=storage_service.unregister_generated_file,
             blocker_provider=blocker_provider,
-            checkpoint=audit.save if audit is not None else None,
+            audit=audit,
         )
         if audit is not None:
             await audit.save(response, None, complete=True)
     except Exception as exc:
-        _release_idempotency_claim(
-            service,
+        await service.repo.run_pack_operation(
+            _release_idempotency_claim, service,
             owner_user_id=service.owner_user_id,
             scope=scope,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
+            storage_token=storage_token,
         )
         if isinstance(exc, ValueError):
             raise _handle_value_error(exc) from exc
@@ -1072,6 +1123,7 @@ async def cleanup_pack(
     response_model=VNAssetCleanupHistoryResponse,
     dependencies=[Depends(get_request_user), Depends(rbac_rate_limit("vn_assets.cleanup_history", per_user=True))],
 )
+@_pack_worker
 def get_cleanup_history(
     pack_id: Annotated[int, PathParam(ge=1, le=2**63 - 1)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -1118,7 +1170,8 @@ async def get_storage_orphans(
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(rbac_rate_limit("vn_assets.export"))],
 )
-async def start_pack_export(
+@_pack_worker
+def start_pack_export(
     pack_id: int,
     request: VNPackExportRequest | None = None,
     service: VNAssetPackService = Depends(_service),
@@ -1144,7 +1197,8 @@ async def start_pack_export(
             return replay
     try:
         try:
-            service.get_pack(pack_id)
+            if service.get_pack(pack_id).cast:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
         except ValueError as exc:
             raise _handle_value_error(exc) from exc
         idempotency_key = _require_idempotency_key(idempotency_key)
@@ -1209,7 +1263,8 @@ async def start_pack_export(
     "/portability/exports/{job_id}",
     response_model=VNPackPortabilityJobResponse,
 )
-async def get_pack_export_status(
+@_pack_worker
+def get_pack_export_status(
     job_id: str,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1233,7 +1288,8 @@ async def get_pack_export_status(
 
 
 @router.get("/portability/exports/{job_id}/download")
-async def download_pack_export(
+@_pack_worker
+def download_pack_export(
     job_id: str,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1269,7 +1325,8 @@ async def download_pack_export(
     "/portability/exports/{job_id}/cancel",
     response_model=VNPackPortabilityJobResponse,
 )
-async def cancel_pack_export(
+@_pack_worker
+def cancel_pack_export(
     job_id: str,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1320,11 +1377,46 @@ async def start_pack_import_preview(
     owner_user_id = _current_user_id(current_user)
     operation_idempotency_key = _operation_idempotency_key(idempotency_key, request_id)
     operation_request_id = request_id or operation_idempotency_key
-    for expired in service.repo.list_expired_import_previews(owner_user_id=owner_user_id):
+    expired_previews = await service.repo.run_pack_operation(
+        service.repo.list_expired_import_previews, owner_user_id=owner_user_id,
+    )
+    for expired in expired_previews:
         try:
             await _expire_import_preview(service, jobs_manager, preview_id=int(expired["id"]), owner_user_id=owner_user_id)
         except OSError as exc:
             logger.warning("Expired VN preview {} could not be removed ({})", expired["id"], type(exc).__name__)
+    archive_path = await run_in_threadpool(_new_preview_archive_path, owner_user_id)
+    handed_off = False
+
+    def submit_preview() -> VNPackImportPreviewStartResponse:
+        """Transfer archive ownership before the queue can publish a job."""
+        nonlocal handed_off
+        handed_off = True
+        return _queue_import_preview(
+            service, jobs_manager, owner_user_id=owner_user_id,
+            operation_request_id=operation_request_id, operation_idempotency_key=operation_idempotency_key,
+            archive_path=archive_path, uploaded_bytes=uploaded_bytes, payload_hash=payload_hash,
+        )
+
+    try:
+        uploaded_bytes = await _save_import_preview_archive(archive, archive_path)
+        archive_sha256 = await _file_sha256(archive_path)
+        payload_hash = canonical_multipart_payload_hash(
+            {},
+            file_sha256=archive_sha256,
+            file_size=uploaded_bytes,
+            filename=archive.filename,
+            content_type=archive.content_type,
+        )
+        return await service.repo.run_pack_operation(submit_preview)
+    except asyncio.CancelledError:
+        if not handed_off:
+            await await_cancellation_safe_cleanup(_remove_file_if_exists(archive_path))
+        raise
+
+
+def _new_preview_archive_path(owner_user_id: int) -> Path:
+    """Resolve an archive target in the owner's staging directory."""
     archive_token = uuid.uuid4().hex
     archive_root = _vn_pack_import_preview_staging_root(owner_user_id)
     archive_path_str = safe_join(
@@ -1335,16 +1427,15 @@ async def start_pack_import_preview(
     )
     if archive_path_str is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_archive_path")
-    archive_path = Path(archive_path_str)
-    uploaded_bytes = await _save_import_preview_archive(archive, archive_path)
-    archive_sha256 = await _file_sha256(archive_path)
-    payload_hash = canonical_multipart_payload_hash(
-        {},
-        file_sha256=archive_sha256,
-        file_size=uploaded_bytes,
-        filename=archive.filename,
-        content_type=archive.content_type,
-    )
+    return Path(archive_path_str)
+
+
+def _queue_import_preview(
+    service: VNAssetPackService, jobs_manager: JobManager, *, owner_user_id: int,
+    operation_request_id: str, operation_idempotency_key: str, archive_path: Path,
+    uploaded_bytes: int, payload_hash: str,
+) -> VNPackImportPreviewStartResponse:
+    """Keep the receipt, queue admission and disposal of duplicate archives together."""
     try:
         replay = _claim_or_replay_idempotency(
             service,
@@ -1356,10 +1447,10 @@ async def start_pack_import_preview(
             response_model=VNPackImportPreviewStartResponse,
         )
     except HTTPException:
-        await _remove_file_if_exists(archive_path)
+        archive_path.unlink(missing_ok=True)
         raise
     if replay is not None:
-        await _remove_file_if_exists(archive_path)
+        archive_path.unlink(missing_ok=True)
         return replay
 
     try:
@@ -1410,7 +1501,7 @@ async def start_pack_import_preview(
             resource_id="import_preview",
             idempotency_key=operation_idempotency_key,
         )
-        await _remove_file_if_exists(archive_path)
+        archive_path.unlink(missing_ok=True)
         raise
     _record_idempotency_response(
         service,
@@ -1428,7 +1519,8 @@ async def start_pack_import_preview(
     "/import/previews/{preview_id}",
     response_model=VNPackImportPreviewResponse,
 )
-async def get_pack_import_preview(
+@_pack_worker
+def get_pack_import_preview(
     preview_id: int,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1456,7 +1548,8 @@ async def get_pack_import_preview(
     "/import/previews/{preview_id}/cancel",
     response_model=VNPackImportPreviewResponse,
 )
-async def cancel_pack_import_preview(
+@_pack_worker
+def cancel_pack_import_preview(
     preview_id: int,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1504,38 +1597,49 @@ async def delete_pack_import_preview(
     jobs_manager: JobManager = Depends(_job_manager),
 ) -> Response:
     owner_user_id = _current_user_id(current_user)
-    with service.repo.db.transaction():
-        preview, portability_job = _portability_import_preview_or_404(
-            service, preview_id=preview_id, owner_user_id=owner_user_id,
+
+    def claim_deletion() -> tuple[Path, str] | None:
+        """Fence new restore admission before removing the archive."""
+        with service.repo.db.transaction():
+            preview, portability_job = _portability_import_preview_or_404(
+                service, preview_id=preview_id, owner_user_id=owner_user_id,
+            )
+            if preview["status"] == "deleted" or (preview["status"] == "expired" and not preview["archive_path"]):
+                return None
+            job_id = str(preview["job_id"])
+            validation_job = _job_for_portability(
+                jobs_manager, job_id, VN_PACK_IMPORT_PREVIEW_JOB_TYPE, preview_id, owner_user_id=owner_user_id,
+            )
+            if preview["status"] == "processing" or (validation_job or {}).get("status") == "processing":
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_preview_processing")
+            if _import_preview_has_active_commit(service, jobs_manager, preview_id=preview_id, owner_user_id=owner_user_id):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_preview_has_active_import")
+            try:
+                path = _owned_import_archive_path(str(preview["archive_path"]), owner_user_id=owner_user_id)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="import_preview_archive_outside_user_root") from exc
+            # Fence new restore admission before unlinking. A failed unlink can be retried.
+            service.repo.update_import_preview(preview_id, {"status": "deleting"}, owner_user_id=owner_user_id)
+        _cancel_portability_job(jobs_manager, validation_job, reason="vn_pack_import_preview_delete_requested")
+        return path, str(portability_job["job_id"])
+
+    def mark_deleted(job_id: str) -> None:
+        service.repo.update_import_preview(
+            preview_id,
+            {"status": "deleted"},
+            owner_user_id=owner_user_id,
         )
-        if preview["status"] == "deleted" or (preview["status"] == "expired" and not preview["archive_path"]):
-            return Response(status_code=status.HTTP_204_NO_CONTENT)
-        job_id = str(preview["job_id"])
-        validation_job = _job_for_portability(
-            jobs_manager, job_id, VN_PACK_IMPORT_PREVIEW_JOB_TYPE, preview_id, owner_user_id=owner_user_id,
+        service.repo.update_portability_job(
+            job_id,
+            {"status": "cancelled", "stage": "deleted"},
+            owner_user_id=owner_user_id,
         )
-        if preview["status"] == "processing" or (validation_job or {}).get("status") == "processing":
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_preview_processing")
-        if _import_preview_has_active_commit(service, jobs_manager, preview_id=preview_id, owner_user_id=owner_user_id):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_preview_has_active_import")
-        try:
-            path = _owned_import_archive_path(str(preview["archive_path"]), owner_user_id=owner_user_id)
-        except (OSError, ValueError) as exc:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="import_preview_archive_outside_user_root") from exc
-        # Fence new restore admission before unlinking. A failed unlink can be retried.
-        service.repo.update_import_preview(preview_id, {"status": "deleting"}, owner_user_id=owner_user_id)
-    _cancel_portability_job(jobs_manager, validation_job, reason="vn_pack_import_preview_delete_requested")
-    await _remove_file_if_exists(path)
-    service.repo.update_import_preview(
-        preview_id,
-        {"status": "deleted"},
-        owner_user_id=owner_user_id,
-    )
-    service.repo.update_portability_job(
-        str(portability_job["job_id"]),
-        {"status": "cancelled", "stage": "deleted"},
-        owner_user_id=owner_user_id,
-    )
+
+    claimed = await service.repo.run_pack_operation(claim_deletion)
+    if claimed is not None:
+        path, job_id = claimed
+        await _remove_file_if_exists(path)
+        await service.repo.run_pack_operation(mark_deleted, job_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1545,7 +1649,8 @@ async def delete_pack_import_preview(
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(rbac_rate_limit("vn_assets.import"))],
 )
-async def start_pack_import_commit(
+@_pack_worker
+def start_pack_import_commit(
     request: VNPackImportCommitRequest,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1581,7 +1686,8 @@ async def start_pack_import_commit(
             if request.target_pack_id is None:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_pack_required")
             try:
-                service.get_pack(int(request.target_pack_id))
+                if service.get_pack(int(request.target_pack_id)).cast:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
             except ValueError as exc:
                 raise _handle_value_error(exc) from exc
         if request.character_action == "fail_import":
@@ -1699,7 +1805,8 @@ async def start_pack_import_commit(
     "/portability/imports/{job_id}",
     response_model=VNPackImportJobResponse,
 )
-async def get_pack_import_commit_status(
+@_pack_worker
+def get_pack_import_commit_status(
     job_id: str,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1735,7 +1842,8 @@ async def get_pack_import_commit_status(
     "/portability/imports/{job_id}/cancel",
     response_model=VNPackImportJobResponse,
 )
-async def cancel_pack_import_commit(
+@_pack_worker
+def cancel_pack_import_commit(
     job_id: str,
     service: VNAssetPackService = Depends(_service),
     current_user: User = Depends(get_request_user),
@@ -1786,33 +1894,42 @@ async def cleanup_pack_import_commit(
     jobs_manager: JobManager = Depends(_job_manager),
 ) -> VNPackImportJobResponse:
     owner_user_id = _current_user_id(current_user)
-    journal = service.repo.get_import_journal(import_id, owner_user_id=owner_user_id)
-    if journal is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="import_journal_not_found")
-    portability_job = service.repo.get_portability_job_by_job_id(
-        str(journal["job_id"]),
-        owner_user_id=owner_user_id,
-    )
-    if portability_job is None or portability_job.get("operation") != "import_commit" or portability_job["import_id"] != import_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="import_commit_job_not_found")
-    job = _job_for_portability(
-        jobs_manager, str(journal["job_id"]), VN_PACK_IMPORT_COMMIT_JOB_TYPE, import_id,
-        owner_user_id=owner_user_id,
-    )
-    if job is not None and job.get("status") not in {"failed", "cancelled", "quarantined"}:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_cleanup_requires_terminal_failure")
-    # A bound numeric job that is absent from the owner's active Jobs table cannot hold a live lease.
-    if job is None and not str(journal["job_id"]).isdecimal():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_cleanup_requires_terminal_failure")
+
+    def load_failed_import() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
+        """Check the owner and terminal failure before discarding a checkpoint."""
+        journal = service.repo.get_import_journal(import_id, owner_user_id=owner_user_id)
+        if journal is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="import_journal_not_found")
+        portability_job = service.repo.get_portability_job_by_job_id(
+            str(journal["job_id"]),
+            owner_user_id=owner_user_id,
+        )
+        if portability_job is None or portability_job.get("operation") != "import_commit" or portability_job["import_id"] != import_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="import_commit_job_not_found")
+        job = _job_for_portability(
+            jobs_manager, str(journal["job_id"]), VN_PACK_IMPORT_COMMIT_JOB_TYPE, import_id,
+            owner_user_id=owner_user_id,
+        )
+        if job is not None and job.get("status") not in {"failed", "cancelled", "quarantined"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_cleanup_requires_terminal_failure")
+        # A bound numeric job that is absent from the owner's active Jobs table cannot hold a live lease.
+        if job is None and not str(journal["job_id"]).isdecimal():
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="import_cleanup_requires_terminal_failure")
+        return journal, portability_job, job
+
+    journal, portability_job, job = await service.repo.run_pack_operation(load_failed_import)
     records = _json_field(journal, "created_records_json", {})
     try:
         await discard_import_checkpoint(
             service.repo, import_id=import_id, owner_user_id=owner_user_id, abandoned=True,
-            storage=await get_storage_service() if records.get("checkpoint_version") == 1 else None,
+            storage=await _storage_service() if records.get("checkpoint_version") == 1 else None,
         )
     except ImportCleanupConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    journal = service.repo.get_import_journal(import_id, owner_user_id=owner_user_id) or journal
+    refreshed = await service.repo.run_pack_operation(
+        service.repo.get_import_journal, import_id, owner_user_id=owner_user_id,
+    )
+    journal = refreshed or journal
     try:
         await _expire_import_preview(
             service, jobs_manager, preview_id=int(journal["preview_id"]), owner_user_id=owner_user_id,
@@ -1824,8 +1941,8 @@ async def cleanup_pack_import_commit(
         if job is not None
         else ({"status": "failed"} if str(portability_job["status"]) not in TERMINAL_JOB_STATUSES else None)
     )
-    return _compose_import_commit_response(
-        service,
+    return await service.repo.run_pack_operation(
+        _compose_import_commit_response, service,
         journal=journal,
         portability_job=portability_job,
         job=effective_job,
@@ -1854,7 +1971,8 @@ async def list_starter_matrices() -> VNAssetStarterMatricesResponse:
 
 
 @router.post("/packs/{pack_id}/matrix/apply", response_model=list[VNAssetSlotResponse])
-async def apply_matrix(
+@_pack_worker
+def apply_matrix(
     pack_id: int,
     request: VNAssetMatrixApplyRequest,
     service: VNAssetPackService = Depends(_service),
@@ -1866,7 +1984,8 @@ async def apply_matrix(
 
 
 @router.get("/packs/{pack_id}/slots", response_model=list[VNAssetSlotResponse])
-async def list_slots(
+@_pack_worker
+def list_slots(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> list[VNAssetSlotResponse]:
@@ -1881,7 +2000,8 @@ async def list_slots(
     response_model=VNAssetSlotResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def create_slot(
+@_pack_worker
+def create_slot(
     pack_id: int,
     request: VNAssetSlotCreate,
     service: VNAssetPackService = Depends(_service),
@@ -1893,7 +2013,8 @@ async def create_slot(
 
 
 @router.patch("/packs/{pack_id}/slots/{slot_id}", response_model=VNAssetSlotResponse)
-async def update_slot(
+@_pack_worker
+def update_slot(
     pack_id: int,
     slot_id: int,
     request: VNAssetSlotUpdate,
@@ -1906,7 +2027,8 @@ async def update_slot(
 
 
 @router.delete("/packs/{pack_id}/slots/{slot_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_slot(
+@_pack_worker
+def delete_slot(
     pack_id: int,
     slot_id: int,
     service: VNAssetPackService = Depends(_service),
@@ -1919,7 +2041,8 @@ async def delete_slot(
 
 
 @router.get("/packs/{pack_id}/items", response_model=list[VNAssetItemResponse])
-async def list_items(
+@_pack_worker
+def list_items(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> list[VNAssetItemResponse]:
@@ -1947,7 +2070,9 @@ async def review_item(
                     service, pack_id, [item_id], load_file_records=load_file_records
                 )
             )[item_id]
-        return service.review_item_for_pack(pack_id, item_id, request, verified_file=verified_file)
+        return await service.repo.run_pack_operation(
+            service.review_item_for_pack, pack_id, item_id, request, verified_file=verified_file,
+        )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
@@ -2030,7 +2155,9 @@ async def bulk_review_items(
             verified_files = await _validate_approval_assets(
                 service, pack_id, request.item_ids, load_file_records=load_file_records
             )
-        return service.bulk_review_items_for_pack(pack_id, request, verified_files=verified_files)
+        return await service.repo.run_pack_operation(
+            service.bulk_review_items_for_pack, pack_id, request, verified_files=verified_files,
+        )
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
@@ -2046,6 +2173,8 @@ async def upload_item(
     slot_id: int = Form(...),
     file: UploadFile = File(...),
     variant_index: int = Form(0),
+    parent_item_id: int | None = Form(None, gt=0),
+    sprite_cutout: bool = Form(False),
     idempotency_key: str | None = Form(None, min_length=1, max_length=160),
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetItemResponse:
@@ -2067,65 +2196,102 @@ async def upload_item(
             "pack_id": pack_id,
             "slot_id": slot_id,
             "variant_index": variant_index,
+            **({"parent_item_id": parent_item_id} if parent_item_id is not None else {}),
+            **({"sprite_cutout": True} if sprite_cutout else {}),
         },
-        file_sha256=hashlib.sha256(image_bytes).hexdigest(),
+        file_sha256=await run_in_threadpool(lambda: hashlib.sha256(image_bytes).hexdigest()),
         file_size=len(image_bytes),
         filename=file.filename,
         content_type=mime_type,
     )
-    replay = _claim_or_replay_idempotency(
-        service,
-        owner_user_id=service.owner_user_id,
-        scope="vn_asset_item_upload",
-        resource_id=f"pack:{pack_id}:slot:{slot_id}",
-        idempotency_key=idempotency_key,
-        payload_hash=payload_hash,
-        response_model=VNAssetItemResponse,
-    )
-    if replay is not None:
+
+    storage_token = uuid.uuid4().hex
+    claimed = False
+
+    def claim_upload() -> BaseModel | None:
+        """Remember whether this request owns a claim if cancelled during the write."""
+        nonlocal claimed
+        replay = _claim_or_replay_idempotency(
+            service,
+            owner_user_id=service.owner_user_id,
+            scope="vn_asset_item_upload",
+            resource_id=f"pack:{pack_id}:slot:{slot_id}",
+            idempotency_key=idempotency_key,
+            payload_hash=payload_hash,
+            response_model=VNAssetItemResponse,
+            storage_token=storage_token,
+        )
+        claimed = replay is None
         return replay
 
     try:
-        response = await service.upload_item(
+        replay = await service.repo.run_pack_operation(claim_upload)
+    except asyncio.CancelledError:
+        # An unstarted or competing upload has no receipt to release.
+        if claimed:
+            await await_cancellation_safe_cleanup(service.repo.run_pack_operation(
+                _release_idempotency_claim, service,
+                owner_user_id=service.owner_user_id,
+                scope="vn_asset_item_upload",
+                resource_id=f"pack:{pack_id}:slot:{slot_id}",
+                idempotency_key=idempotency_key,
+                storage_token=storage_token,
+            ))
+        raise
+    if replay is not None:
+        return replay
+
+    # A disconnected client can retry with the same key. Finish the receipt
+    # even when cancellation arrives during item reservation or attachment.
+    completed: VNAssetItemResponse = await await_cancellation_safe_cleanup(
+        _persist_upload(
+            service, pack_id=pack_id, slot_id=slot_id, variant_index=variant_index,
+            image_bytes=image_bytes, mime_type=mime_type, idempotency_key=idempotency_key,
+            storage_token=storage_token, parent_item_id=parent_item_id, sprite_cutout=sprite_cutout,
+        )
+    )
+    return completed
+
+
+async def _persist_upload(
+    service: VNAssetPackService, *, pack_id: int, slot_id: int, variant_index: int,
+    image_bytes: bytes, mime_type: str, idempotency_key: str,
+    storage_token: str, parent_item_id: int | None, sprite_cutout: bool,
+) -> VNAssetItemResponse:
+    """Own an admitted upload through registration and receipt completion."""
+    try:
+        return await service.upload_item(
             pack_id,
             slot_id=slot_id,
             image_bytes=image_bytes,
             mime_type=mime_type,
             variant_index=variant_index,
+            storage_token=storage_token,
+            parent_item_id=parent_item_id,
+            sprite_cutout=sprite_cutout,
         )
-    except ValueError as exc:
-        _release_idempotency_claim(
-            service,
+    except Exception as exc:
+        if isinstance(exc, VNAssetGenerationError) and exc.code == "vn_asset_storage_handoff_retryable":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=vn_error_detail(exc.code, "Retry this upload with the same idempotency key.", retryable=True),
+            ) from exc
+        await service.repo.run_pack_operation(
+            _release_idempotency_claim, service,
             owner_user_id=service.owner_user_id,
             scope="vn_asset_item_upload",
             resource_id=f"pack:{pack_id}:slot:{slot_id}",
             idempotency_key=idempotency_key,
+            storage_token=storage_token,
         )
-        raise _handle_value_error(exc) from exc
-    except Exception:
-        _release_idempotency_claim(
-            service,
-            owner_user_id=service.owner_user_id,
-            scope="vn_asset_item_upload",
-            resource_id=f"pack:{pack_id}:slot:{slot_id}",
-            idempotency_key=idempotency_key,
-        )
+        if isinstance(exc, ValueError):
+            raise _handle_value_error(exc) from exc
         raise
-
-    _record_idempotency_response(
-        service,
-        owner_user_id=service.owner_user_id,
-        scope="vn_asset_item_upload",
-        resource_id=f"pack:{pack_id}:slot:{slot_id}",
-        idempotency_key=idempotency_key,
-        payload_hash=payload_hash,
-        response=response,
-    )
-    return response
 
 
 @router.post("/packs/{pack_id}/items/{item_id}/preferred", response_model=VNAssetItemResponse)
-async def set_preferred_item(
+@_pack_worker
+def set_preferred_item(
     pack_id: int,
     item_id: int,
     service: VNAssetPackService = Depends(_service),
@@ -2145,7 +2311,7 @@ async def get_manifest(
     ),
 ) -> VNAssetManifestResponse:
     try:
-        manifest = service.build_manifest(pack_id)
+        manifest = await service.repo.run_pack_operation(service.build_manifest, pack_id)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
     issues = await inspect_runtime_assets(
@@ -2174,7 +2340,7 @@ async def get_generation_preflight(
         return generation_preflight(pack, slots), service.list_items(pack_id)
 
     try:
-        preflight, items = await run_in_threadpool(read_pack_data)
+        preflight, items = await service.repo.run_pack_operation(read_pack_data)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
 
@@ -2201,7 +2367,8 @@ async def get_readiness(
 
 
 @router.post("/packs/{pack_id}/prompt-preview", response_model=VNAssetPromptPreviewResponse)
-async def prompt_preview(
+@_pack_worker
+def prompt_preview(
     pack_id: int,
     request: VNAssetPromptPreviewRequest,
     service: VNAssetPackService = Depends(_service),
@@ -2294,7 +2461,8 @@ async def start_generation(
 
 
 @router.get("/packs/{pack_id}/generation", response_model=VNAssetGenerationStatusResponse)
-async def get_generation_status(
+@_pack_worker
+def get_generation_status(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetGenerationStatusResponse:
@@ -2305,7 +2473,8 @@ async def get_generation_status(
 
 
 @router.post("/packs/{pack_id}/generation/cancel", response_model=VNAssetGenerationStatusResponse)
-async def cancel_generation(
+@_pack_worker
+def cancel_generation(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetGenerationStatusResponse:

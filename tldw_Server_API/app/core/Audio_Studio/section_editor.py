@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-SECTION_SAMPLE_RATE_HZ = 48_000
+SECTION_SAMPLE_RATE_HZ: Final = 48_000
 MAX_SECTION_FRAMES = 5 * 60 * SECTION_SAMPLE_RATE_HZ
 MAX_SECTION_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_SECTION_DECODED_BYTES = 256 * 1024 * 1024
@@ -31,7 +31,7 @@ def _omit_default(schema: dict[str, Any]) -> None:
 
 _SourceId = Annotated[
     _Identifier | SkipJsonSchema[None],
-    Field(default=None, exclude_if=lambda value: value is None, json_schema_extra=_omit_default),
+    Field(exclude_if=lambda value: value is None, json_schema_extra=_omit_default),
 ]
 
 
@@ -49,8 +49,8 @@ class SectionAudioSource(_SectionAudioModel):
         json_schema_extra={"oneOf": [{"required": ["artifact_id"]}, {"required": ["stage_id"]}]},
     )
 
-    artifact_id: _SourceId
-    stage_id: _SourceId
+    artifact_id: _SourceId = None
+    stage_id: _SourceId = None
 
     @model_validator(mode="after")
     def _check_identity(self) -> Self:

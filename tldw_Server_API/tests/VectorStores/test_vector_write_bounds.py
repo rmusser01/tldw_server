@@ -28,7 +28,7 @@ def backend(monkeypatch):
     monkeypatch.setattr(vs, "_STORE_DIMENSIONS", {STORE: 3})
     monkeypatch.setattr(vs, "_BATCH_STATUS", {})
     monkeypatch.setattr(vs, "settings", {})
-    monkeypatch.setattr(vs, "_get_adapter_for_user", AsyncMock(return_value=adapter))
+    monkeypatch.setattr(vs.vector_store_deps, "get_adapter_for_user", AsyncMock(return_value=adapter))
     monkeypatch.setattr(vs, "_embed_texts", AsyncMock(return_value=[[0.0] * 3]))
     monkeypatch.setattr(vs, "_count_tokens", Mock(return_value=1))
     monkeypatch.setattr(vs._vector_store_batches_db, "init_db", Mock())
@@ -67,7 +67,7 @@ def test_excess_rejected_before_side_effects(client, monkeypatch, suffix, limit,
     response = client.post(PATH + suffix, json={"records": records})
     assert response.status_code == 413, response.text
     vs._count_tokens.assert_not_called()
-    vs._get_adapter_for_user.assert_not_called()
+    vs.vector_store_deps.get_adapter_for_user.assert_not_called()
     vs._embed_texts.assert_not_called()
     vs._vector_store_batches_db.init_db.assert_not_called()
     assert not vs._BATCH_STATUS
@@ -77,14 +77,14 @@ def test_creation_rejects_excess_width_before_adapter(client, monkeypatch):
     monkeypatch.setenv("VECTOR_STORE_MAX_DIMENSIONS", "3")
     response = client.post("/vector_stores", json={"dimensions": 4})
     assert response.status_code == 413
-    vs._get_adapter_for_user.assert_not_called()
+    vs.vector_store_deps.get_adapter_for_user.assert_not_called()
 
 
 def test_excess_width_is_rejected_before_converting_input_floats(client, monkeypatch):
     monkeypatch.setenv("VECTOR_STORE_MAX_DIMENSIONS", "3")
     response = client.post(PATH, json={"records": [{"values": [1, 2, 3, "not-a-number"]}]})
     assert response.status_code == 413
-    vs._get_adapter_for_user.assert_not_called()
+    vs.vector_store_deps.get_adapter_for_user.assert_not_called()
 
 
 def test_stored_width_checked_after_lookup_before_embedding(client, backend, monkeypatch):
@@ -173,7 +173,7 @@ def test_invalid_limit_still_enforces_default(client, monkeypatch, invalid):
     monkeypatch.setenv("VECTOR_STORE_MAX_RECORDS", invalid)
     response = client.post(PATH, json={"records": [{"content": "x"}] * 2049})
     assert response.status_code == 413
-    vs._get_adapter_for_user.assert_not_called()
+    vs.vector_store_deps.get_adapter_for_user.assert_not_called()
 
 
 def test_nonpositive_provider_cap_rejects_text_but_raw_writes_still_work(client, backend, monkeypatch):

@@ -35,7 +35,7 @@ const notes: NoteListItem[] = [
     content: "content",
     updated_at: new Date().toISOString(),
     deleted: false,
-    keywords: ["research"],
+    keywords: ["research", "sources", "review", "drafting", "reference", "citations"],
     conversation_id: "conv-1"
   },
   {
@@ -80,6 +80,9 @@ describe("NotesListPanel stage 15 metadata badges", () => {
 
     const badgeRow = screen.getByTestId("notes-item-badges-n-recent")
     expect(badgeRow.querySelectorAll("svg").length).toBe(3)
+    expect(screen.getByTestId("notes-row-date-n-recent")).toHaveClass("text-caption")
+    expect(screen.getByText("research", { exact: true })).toHaveClass("text-caption")
+    expect(screen.getByText("+1", { exact: true })).toHaveClass("text-caption")
     expect(screen.queryByTestId("notes-item-badges-n-plain")).not.toBeInTheDocument()
     // XP-14, NL-04: a chat whose title is not known yet reads "From chat", without ids.
     expect(container).toHaveTextContent("From chat")
