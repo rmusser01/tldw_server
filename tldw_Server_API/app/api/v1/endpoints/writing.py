@@ -78,6 +78,7 @@ from tldw_Server_API.app.core.LLM_Calls.extra_body_compat_catalog import (
     get_model_extra_body_compat,
     get_provider_extra_body_compat,
 )
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
     ProviderNativeTokenizerHTTPAdapter as _SharedProviderNativeTokenizerHTTPAdapter,
     normalize_provider_for_tokenizer as _shared_normalize_provider_for_tokenizer,
@@ -420,15 +421,16 @@ def _runtime_context() -> dict[str, Any]:
     try:
         config_parser = _config.load_comprehensive_config()
         if config_parser.has_section("Local-API") and config_parser.has_option("Local-API", "strict_openai_compat"):
-            strict_openai_compat = _truthy(
-                config_parser.get("Local-API", "strict_openai_compat", fallback="false")
+            strict_openai_compat = parse_bool(
+                config_parser.get("Local-API", "strict_openai_compat", fallback="false"),
+                default=False,
             )
     except Exception:  # noqa: BLE001 - capabilities metadata should fail open
         strict_openai_compat = False
 
     env_override = os.getenv("LOCAL_LLM_STRICT_OPENAI_COMPAT")
     if env_override is not None:
-        strict_openai_compat = _truthy(env_override)
+        strict_openai_compat = parse_bool(env_override, default=False)
 
     return {"strict_openai_compat": strict_openai_compat}
 

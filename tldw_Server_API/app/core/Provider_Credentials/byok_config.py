@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import normalize_provider_name
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_number,
     custom_openai_section_name,
@@ -205,7 +206,7 @@ def normalize_runtime_environment_config_value(
     if normalize_provider_name(provider) != "local-llm":
         return value
     if field in _LOCAL_LLM_BOOLEAN_CONFIG_FIELDS:
-        return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+        return parse_bool(value, default=False)
     if field in _LOCAL_LLM_FLOAT_CONFIG_DEFAULTS:
         try:
             return float(value)

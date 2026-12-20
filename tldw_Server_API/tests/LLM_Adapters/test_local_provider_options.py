@@ -8,11 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints.llm_providers import _build_runtime_context
+from tldw_Server_API.app.api.v1.endpoints.writing import _runtime_context as _writing_runtime_context
 from tldw_Server_API.app.core.exceptions import ChatBadRequestError
 from tldw_Server_API.app.core.LLM_Calls import provider_config_resolution
 from tldw_Server_API.app.core.LLM_Calls.extra_body_compat_catalog import get_provider_extra_body_compat
 from tldw_Server_API.app.core.LLM_Calls.llamacpp_request_extensions import resolve_llamacpp_runtime_caps
 from tldw_Server_API.app.core.LLM_Calls.providers import local_adapters as local
+from tldw_Server_API.app.core.Provider_Credentials.byok_config import normalize_runtime_environment_config_value
 
 _MESSAGES = [{"role": "user", "content": "hello"}]
 _MODEL = "test-model"
@@ -103,6 +105,9 @@ def test_strict_mode_matches_llama_options_and_catalog(
     assert _build_runtime_context(config)["strict_openai_compat"] is strict
     caps = resolve_llamacpp_runtime_caps(app_config={"llama_api": {"strict_openai_compat": value}})
     assert caps["strict_openai_compat"] is strict
+    assert normalize_runtime_environment_config_value("local-llm", "strict_openai_compat", str(value)) is strict
+    monkeypatch.setenv("LOCAL_LLM_STRICT_OPENAI_COMPAT", str(value))
+    assert _writing_runtime_context()["strict_openai_compat"] is strict
 
 
 @pytest.mark.integration
