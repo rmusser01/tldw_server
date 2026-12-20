@@ -81,6 +81,9 @@ class _PostgresConnWithSqliteTrap:
     async def execute(self, *args, **kwargs):  # noqa: ANN001, ANN002, ARG002
         raise AssertionError("Postgres backend create_invite should use conn.fetchrow")
 
+    async def fetchval(self, query: str) -> bool:
+        return False  # Original schema has a timestamp without time zone.
+
     async def fetchrow(self, query: str, *params: Any) -> dict[str, Any]:
         lower_q = str(query).lower()
         if "?" in lower_q:
@@ -113,6 +116,9 @@ class _PostgresConnForListInvites:
     async def execute(self, query: str, cutoff: datetime) -> str:
         self.execute_calls.append((query, cutoff))
         return "UPDATE 1" if query.startswith("UPDATE") else "DELETE 1"
+
+    async def fetchval(self, query: str) -> bool:
+        return False  # Original schema has a timestamp without time zone.
 
     async def fetchrow(self, query: str, *params: Any) -> tuple[int]:
         lower_q = str(query).lower()

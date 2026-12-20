@@ -31,6 +31,12 @@ describe("shipping Next pages and the effective smoke inventory", () => {
     expect(claims.map(({ pattern }) => pattern).sort()).toEqual([...patterns].sort())
   })
 
+  it.each(["/calendar", "/chat/agent"])("keeps %s in active smoke coverage", (route) => {
+    const entry = PAGES.find((row) => row.path === route)
+    expect(entry).toBeDefined()
+    expect(entry?.skip).toBeUndefined()
+  })
+
   it("does not count a static sibling as a dynamic detail sample", () => {
     for (const [sibling, detail] of [
       ["/sources/new", "/sources/[sourceId]"],

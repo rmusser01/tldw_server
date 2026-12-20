@@ -271,7 +271,7 @@ async def test_resolve_permission_context_admin_short_circuits_after_one_query()
 
 
 @pytest.mark.asyncio
-async def test_tools_list_preserves_two_arg_permission_overrides() -> None:
+async def test_tools_list_preserves_two_arg_permission_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = get_module_registry()
     await registry.register_module(_MODULE_ID, _RBACToolModule, ModuleConfig(name=_MODULE_ID))
     try:
@@ -289,8 +289,8 @@ async def test_tools_list_preserves_two_arg_permission_overrides() -> None:
             tool_calls.append(tool_name)
             return tool_name.endswith("_0")
 
-        proto._has_module_permission = _module_override  # type: ignore[method-assign]
-        proto._has_tool_permission = _tool_override  # type: ignore[method-assign]
+        monkeypatch.setattr(proto, "_has_module_permission", _module_override)
+        monkeypatch.setattr(proto, "_has_tool_permission", _tool_override)
 
         context = RequestContext(request_id="rbac-override-compat", user_id=_USER_ID, client_id="c1")
         request = MCPRequest(method="tools/list", params={}, id="rbac-override-compat")
