@@ -17,6 +17,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Ingestion_Media_Processing.transcription_models as _transcription_models
+import tldw_Server_API.app.core.Logging.log_context as _log_context
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
+import tldw_Server_API.app.core.Utils.pydantic_compat as _pydantic_compat
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     TokenScopeGuard,
@@ -30,11 +35,6 @@ from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.transcription_service import _map_openai_audio_model_to_whisper
 from tldw_Server_API.app.core.TTS.circuit_breaker import build_qwen_runtime_breaker_key
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Ingestion_Media_Processing.transcription_models as _transcription_models
-import tldw_Server_API.app.core.Logging.log_context as _log_context
-import tldw_Server_API.app.core.TTS.tts_config as _tts_config
-import tldw_Server_API.app.core.Utils.pydantic_compat as _pydantic_compat
 
 router = APIRouter(
     tags=["Audio"],

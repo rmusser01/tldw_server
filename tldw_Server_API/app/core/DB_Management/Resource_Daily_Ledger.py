@@ -312,7 +312,7 @@ class ResourceDailyLedger:
                     "DELETE FROM resource_daily_ledger WHERE day_utc=$1 AND entity_scope=$2 AND entity_value=$3 "
                     "AND category=$4 AND op_id=$5 AND units=$6 AND id=$7"
                 )
-                day = date.fromisoformat(day_utc)
+                day: date | str = date.fromisoformat(day_utc)
             else:
                 query = (
                     "DELETE FROM resource_daily_ledger WHERE day_utc=? AND entity_scope=? AND entity_value=? "

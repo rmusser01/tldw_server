@@ -360,7 +360,7 @@ def _build_status_data_window(
 
 def _build_quota_metric(used: float, limit_value: Any) -> RouterAnalyticsQuotaMetric | None:
     limit = _as_float(limit_value, None)
-    if limit is None or limit <= 0:
+    if limit is None or limit < 0:
         return None
     used_val = float(used or 0.0)
     utilization_pct = (used_val / float(limit)) * 100.0 if limit > 0 else None
@@ -375,7 +375,7 @@ def _build_quota_metric(used: float, limit_value: Any) -> RouterAnalyticsQuotaMe
 def _has_budget_values(*values: Any) -> bool:
     for value in values:
         as_float = _as_float(value, None)
-        if as_float is not None and as_float > 0:
+        if as_float is not None and as_float >= 0:
             return True
     return False
 
@@ -772,6 +772,8 @@ async def get_router_analytics_quota(
     token_id: int | None,
     granularity: RouterAnalyticsGranularity | None,
 ) -> RouterAnalyticsQuotaResponse:
+    from tldw_Server_API.app.core.DB_Management.router_quota import key_budget_query, scoped_key_filter
+
     _ = granularity  # reserved for future bucketing variants
     try:
         org_ids = await _resolve_admin_org_scope(principal, org_id)
@@ -797,8 +799,10 @@ async def get_router_analytics_quota(
             provider=provider,
             model=model,
             token_id=token_id,
-            org_ids=org_ids,
+            org_ids=None,
         )
+        if org_ids is not None:
+            range_where_clause += scoped_key_filter(is_pg, org_ids, range_params)
         range_where_clause = f"{range_where_clause} AND llm_usage_log.key_id IS NOT NULL"
 
         token_expression = (
@@ -857,44 +861,9 @@ async def get_router_analytics_quota(
                 data_window=data_window,
             )
 
-        day_start = window_end.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        month_start = window_end.astimezone(timezone.utc) - timedelta(days=30)
-
-        month_join_clause, month_where_clause, month_params = _build_usage_where_clause(
-            is_pg=is_pg,
-            start=month_start,
-            end=window_end,
-            provider=provider,
-            model=model,
-            token_id=token_id,
-            org_ids=org_ids,
-        )
-        month_where_clause = f"{month_where_clause} AND llm_usage_log.key_id IS NOT NULL"
-
-        if is_pg:
-            day_start_placeholder = f"${len(month_params) + 1}"
-            month_sql = (  # nosec B608
-                "SELECT llm_usage_log.key_id AS key_id, "  # nosec B608
-                "COALESCE(SUM(llm_usage_log.total_tokens),0) AS month_tokens, "
-                f"COALESCE(SUM(CASE WHEN llm_usage_log.ts >= {day_start_placeholder} THEN llm_usage_log.total_tokens ELSE 0 END),0) AS day_tokens, "
-                "COALESCE(SUM(llm_usage_log.total_cost_usd),0)::float AS month_usd, "
-                f"COALESCE(SUM(CASE WHEN llm_usage_log.ts >= {day_start_placeholder} THEN llm_usage_log.total_cost_usd ELSE 0 END),0)::float AS day_usd "
-                f"FROM llm_usage_log{month_join_clause}{month_where_clause} "
-                "GROUP BY llm_usage_log.key_id"
-            )
-            month_rows = await _fetch_rows(db, month_sql, [*month_params, _to_db_ts(day_start, is_pg=True)])
-        else:
-            month_sql = (  # nosec B608
-                "SELECT llm_usage_log.key_id AS key_id, "  # nosec B608
-                "IFNULL(SUM(llm_usage_log.total_tokens),0) AS month_tokens, "
-                "IFNULL(SUM(CASE WHEN datetime(llm_usage_log.ts) >= datetime(?) THEN llm_usage_log.total_tokens ELSE 0 END),0) AS day_tokens, "
-                "IFNULL(SUM(llm_usage_log.total_cost_usd),0.0) AS month_usd, "
-                "IFNULL(SUM(CASE WHEN datetime(llm_usage_log.ts) >= datetime(?) THEN llm_usage_log.total_cost_usd ELSE 0 END),0.0) AS day_usd "
-                f"FROM llm_usage_log{month_join_clause}{month_where_clause} "
-                "GROUP BY llm_usage_log.key_id"
-            )
-            day_ts = _to_db_ts(day_start, is_pg=False)
-            month_rows = await _fetch_rows(db, month_sql, [day_ts, day_ts, *month_params])
+        key_ids = sorted(range_usage)
+        month_sql, month_params = key_budget_query(is_pg, key_ids, window_end)
+        month_rows = await _fetch_rows(db, month_sql, month_params)
 
         month_usage: dict[int, dict[str, float]] = {}
         for row in month_rows:
@@ -908,7 +877,6 @@ async def get_router_analytics_quota(
                 "day_usd": float(_as_float(_row_value(row, "day_usd", 4, 0.0), 0.0) or 0.0),
             }
 
-        key_ids = sorted(range_usage.keys())
         key_meta = await _fetch_quota_key_metadata(db=db, is_pg=is_pg, key_ids=key_ids)
 
         items: list[RouterAnalyticsQuotaRow] = []

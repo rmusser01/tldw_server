@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_asset_schemas import (
 from tldw_Server_API.app.api.v1.utils import storage_mutations
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_PACK_EXPORT_JOB_TYPE,
@@ -1055,7 +1056,7 @@ def test_cleanup_interrupted_import_preserves_original_pack_and_removes_expired_
         return storage
 
     monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
-    monkeypatch.setattr(vn_assets.DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", staticmethod(lambda _: outputs))
     endpoint = f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup"
     current_user_id["value"] = 43
     assert client.post(endpoint).status_code == 404
@@ -1390,3 +1391,19 @@ def _write_preview_archive(archive_path: Path) -> Path:
         for path, content in sorted(payloads.items()):
             archive.writestr(path, content)
     return archive_path
+
+
+def test_cast_export_is_rejected_before_enqueue(
+    client: TestClient, fake_jobs: FakeJobManager, chacha_db: CharactersRAGDB, character_id: int,
+) -> None:
+    """The one-character archive cannot preserve cast ownership."""
+    guest = chacha_db.add_character_card({"name": "Guest", "description": "Second actor"})
+    url = "/api/v1/vn/vn-assets/packs"
+    pack = client.post(url, json={
+        "primary_character_id": character_id, "title": "Pair", "cast": {"lead": character_id, "guest": guest},
+    })
+    assert pack.status_code == 201
+    response = client.post(f"{url}/{pack.json()['id']}/export", json={"idempotency_key": "pair-export"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "vn_cast_requires_v2_archive"
+    assert fake_jobs.created == []

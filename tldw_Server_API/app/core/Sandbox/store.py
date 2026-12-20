@@ -1805,7 +1805,7 @@ class SQLiteStore(SandboxStore):
                 "finished_at=?, claim_owner=NULL, claim_expires_at=NULL WHERE id=? AND phase='queued'",
                 (datetime.utcnow().isoformat(), str(run_id)),
             )
-            return cur.rowcount == 1
+            return bool(cur.rowcount == 1)
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
@@ -3365,7 +3365,7 @@ class PostgresStore(SandboxStore):
                 "finished_at=%s, claim_owner=NULL, claim_expires_at=NULL WHERE id=%s AND phase='queued'",
                 (datetime.utcnow().isoformat(), str(run_id)),
             )
-            return cur.rowcount == 1
+            return bool(cur.rowcount == 1)
 
     def try_claim_run(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> RunStatus | None:
         wid = str(worker_id or "").strip()
