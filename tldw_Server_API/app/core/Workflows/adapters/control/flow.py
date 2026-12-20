@@ -17,10 +17,11 @@ from loguru import logger
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.exceptions import AdapterError, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.Metrics import start_async_span as _start_span
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
 from tldw_Server_API.app.core.Workflows.adapters._common import (
+    STEP_FAILING_LLM_ERRORS,
     resolve_artifacts_dir,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import get_adapter, registry
@@ -434,8 +435,10 @@ async def run_parallel_adapter(config: dict[str, Any], context: dict[str, Any]) 
                 results[idx] = {"error": "parallel_step_error"}
                 if fail_fast:
                     errors.append("parallel_step_error")
-            except LLMQuotaExceededError:
-                raise  # the user's limit fails the step, with or without fail_fast (TASK-13638)
+            except STEP_FAILING_LLM_ERRORS:
+                # The user's limit, a moderation refusal or a provider the step can't use as
+                # configured fails the step, with or without fail_fast (TASK-13638, TASK-16535.29).
+                raise
             except Exception as exc:
                 if fail_fast:
                     raise

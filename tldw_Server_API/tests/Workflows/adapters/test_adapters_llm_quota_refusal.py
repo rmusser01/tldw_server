@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.exceptions import (
     ChatAuthenticationError,
     ChatConfigurationError,
     ChatProviderError,
+    LLMPolicyRefusal,
     LLMQuotaExceededError,
 )
 from tldw_Server_API.app.core.Workflows.adapters.content import generation, image, summarize
@@ -239,3 +240,24 @@ async def test_character_chat_fails_on_a_provider_config_error(monkeypatch, erro
             {"user_id": "1"},
         )
     assert posts == []
+
+
+@pytest.mark.asyncio
+@CONFIG_ERRORS
+async def test_parallel_fails_on_a_provider_config_error_without_fail_fast(error: Exception) -> None:
+    async def misconfigured_step(_config, _context):
+        raise error
+
+    with patch.object(flow, "get_adapter", return_value=misconfigured_step):
+        with pytest.raises(type(error)):
+            await flow.run_parallel_adapter({"steps": [{"type": "translate", "config": {}}]}, {})
+
+
+@pytest.mark.asyncio
+async def test_parallel_fails_on_a_moderation_refusal_without_fail_fast() -> None:
+    async def refused_step(_config, _context):
+        raise LLMPolicyRefusal("Input violates moderation policy")
+
+    with patch.object(flow, "get_adapter", return_value=refused_step):
+        with pytest.raises(LLMPolicyRefusal):
+            await flow.run_parallel_adapter({"steps": [{"type": "translate", "config": {}}]}, {})

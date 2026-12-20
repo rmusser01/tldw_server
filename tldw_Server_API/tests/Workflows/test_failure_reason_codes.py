@@ -180,3 +180,48 @@ async def test_investigation_reports_credential_code(tmp_path, monkeypatch):
     assert investigation["primary_failure"]["retryable"] is False
     assert len(investigation["attempts"]) == 1
     assert investigation["recommended_actions"][0] == _KEY_ACTION
+
+
+@pytest.mark.asyncio
+async def test_translate_without_a_key_fails_the_run_with_the_credential_code(tmp_path, monkeypatch):
+    """A real translate step with no key fails once with the credential code, not with fallback text (TASK-16535.29)."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Workflows.adapters.llm import translate
+
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-translate-without-key"
+    db.create_run(
+        run_id=run_id,
+        tenant_id="default",
+        user_id="1",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={
+            "name": "translate-without-key",
+            "version": 1,
+            "steps": [
+                {
+                    "id": "s1",
+                    "type": "translate",
+                    "retry": 2,
+                    "config": {"input": "Bonjour", "target_lang": "en", "provider": "openai", "model": "gpt-4o-mini"},
+                }
+            ],
+        },
+    )
+    chat_call = AsyncMock(side_effect=ChatConfigurationError(provider="openai", message="OpenAI API Key required."))
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", chat_call)
+    monkeypatch.setattr(translate, "is_test_mode", lambda: False)
+
+    await engine_mod.WorkflowEngine(db).start_run(run_id)
+
+    assert db.get_run(run_id).status == "failed"
+    step = db.get_latest_step_run(run_id=run_id, step_id="s1")
+    assert "fallback" not in (step.get("outputs_json") or "")
+    investigation = build_run_investigation(db, run_id=run_id)
+    assert investigation["primary_failure"]["reason_code_core"] == "provider_credential_error"
+    assert investigation["primary_failure"]["retryable"] is False
+    assert len(investigation["attempts"]) == 1
+    assert chat_call.await_count == 1

@@ -22,6 +22,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, ChatConfigurationError
+
 pytestmark = pytest.mark.unit
 
 
@@ -784,6 +786,40 @@ class TestSubtitleGenerateAdapter:
 
 class TestSubtitleTranslateAdapter:
     """Tests for run_subtitle_translate_adapter."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ChatAuthenticationError(provider="openai", message="The provider rejected the credential while listing its models."),
+            ChatConfigurationError(provider="openai", message="OpenAI API Key required."),
+            ChatConfigurationError(message="Model is denied by the administrator.", error_code="model_denied"),
+        ],
+        ids=["rejected-key", "missing-key", "denied-model"],
+    )
+    async def test_subtitle_translate_fails_on_a_provider_config_error(
+        self, monkeypatch, tmp_path, tmp_subtitle_file, basic_context, error
+    ):
+        """A missing or rejected key fails the step, not subtitle_translate_error (TASK-16535.29)."""
+        from tldw_Server_API.app.core.Workflows.adapters.llm import translate
+        from tldw_Server_API.app.core.Workflows.adapters.video import run_subtitle_translate_adapter
+
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.video.subtitles.resolve_workflow_file_path",
+            make_mock_resolve_workflow_file_path(tmp_subtitle_file),
+        )
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.video.subtitles.resolve_artifacts_dir",
+            lambda x: tmp_path / "artifacts",
+        )
+        with patch.object(translate, "is_test_mode", return_value=False), patch(
+            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async",
+            AsyncMock(side_effect=error),
+        ):
+            with pytest.raises(type(error)):
+                await run_subtitle_translate_adapter(
+                    {"input_path": str(tmp_subtitle_file), "target_language": "es"}, basic_context
+                )
 
     @pytest.mark.asyncio
     async def test_valid_config(self, monkeypatch, tmp_path, tmp_subtitle_file, basic_context):
