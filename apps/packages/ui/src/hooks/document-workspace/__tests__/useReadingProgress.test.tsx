@@ -1,9 +1,10 @@
 import React from "react"
-import { act, cleanup, renderHook } from "@testing-library/react"
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  useReadingProgress,
   useUpdateReadingProgress,
   useReadingProgressAutoSave,
   useReadingProgressSaveOnClose,
@@ -13,6 +14,7 @@ import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 
 const mocks = vi.hoisted(() => ({
   updateReadingProgress: vi.fn(),
+  getReadingProgress: vi.fn(),
 }))
 
 const owner = {authorityKey:"progress-owner",authorityRevision:1,requestScope:{config:{serverUrl:"https://a.test",authMode:"single-user"},userId:null},signal:new AbortController().signal,isCurrent:()=>true,assertCurrent:()=>{}}
@@ -20,6 +22,7 @@ vi.mock("@/hooks/document-workspace/useDocumentOperation",()=>({useDocumentOpera
 vi.mock("@/services/tldw", () => ({
   tldwClient: {
     updateReadingProgress: mocks.updateReadingProgress,
+    getReadingProgress: mocks.getReadingProgress,
   },
   tldwModels: {
     subscribeInvalidation: vi.fn(),
@@ -36,6 +39,89 @@ const buildWrapper = () => {
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   )
 }
+
+// RN-SRC-01 (Review Focus 1): a link to a page wins over the saved position.
+describe("useReadingProgress", () => {
+  let initialConnectionStore: ReturnType<typeof useConnectionStore.getState>
+  let initialWorkspaceStore: ReturnType<typeof useDocumentWorkspaceStore.getState>
+
+  beforeEach(() => {
+    initialConnectionStore = useConnectionStore.getState()
+    initialWorkspaceStore = useDocumentWorkspaceStore.getState()
+    useConnectionStore.setState({
+      state: { ...initialConnectionStore.state, isConnected: true, mode: "normal" },
+    })
+    mocks.getReadingProgress.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    useConnectionStore.setState(initialConnectionStore, true)
+    useDocumentWorkspaceStore.setState(initialWorkspaceStore, true)
+  })
+
+  it("opens a linked page instead of the saved reading position", async () => {
+    mocks.getReadingProgress.mockResolvedValue({
+      media_id: 42,
+      current_page: 5,
+      total_pages: 300,
+      zoom_level: 100,
+      view_mode: "single",
+      percent_complete: 2,
+      last_read_at: new Date(0).toISOString(),
+    })
+    useDocumentWorkspaceStore.setState({
+      activeDocumentId: 42,
+      totalPages: 0,
+      pendingJump: { documentId: 42, page: 142 },
+    })
+
+    const hook = renderHook(() => useReadingProgress(42), { wrapper: buildWrapper() })
+
+    await waitFor(() => expect(hook.result.current.isSuccess).toBe(true))
+    expect(useDocumentWorkspaceStore.getState().currentPage).toBe(142)
+    expect(useDocumentWorkspaceStore.getState().pendingJump).toBeNull()
+  })
+
+  it("leaves a jump for another document alone", async () => {
+    mocks.getReadingProgress.mockResolvedValue({
+      media_id: 42,
+      current_page: 5,
+      total_pages: 300,
+      zoom_level: 100,
+      view_mode: "single",
+      percent_complete: 2,
+      last_read_at: new Date(0).toISOString(),
+    })
+    useDocumentWorkspaceStore.setState({
+      activeDocumentId: 42,
+      totalPages: 0,
+      pendingJump: { documentId: 7, page: 142 },
+    })
+
+    const hook = renderHook(() => useReadingProgress(42), { wrapper: buildWrapper() })
+
+    await waitFor(() => expect(useDocumentWorkspaceStore.getState().currentPage).toBe(5))
+    expect(hook.result.current.isSuccess).toBe(true)
+    expect(useDocumentWorkspaceStore.getState().pendingJump).toEqual({ documentId: 7, page: 142 })
+  })
+
+  it("sends a linked EPUB location to the reader", async () => {
+    mocks.getReadingProgress.mockReturnValue(new Promise(() => {}))
+    const cfi = "epubcfi(/6/4!/4/2,/1:0,/3:5)"
+    const navigations: unknown[] = []
+    const listen = (event: Event) => navigations.push((event as CustomEvent).detail)
+    window.addEventListener("epub-navigate-cfi", listen)
+    useDocumentWorkspaceStore.setState({ activeDocumentId: 42, pendingJump: { documentId: 42, cfi } })
+
+    renderHook(() => useReadingProgress(42), { wrapper: buildWrapper() })
+    window.removeEventListener("epub-navigate-cfi", listen)
+
+    expect(useDocumentWorkspaceStore.getState().currentCfi).toBe(cfi)
+    expect(navigations).toEqual([{ cfi, documentId: 42 }])
+    expect(useDocumentWorkspaceStore.getState().pendingJump).toBeNull()
+  })
+})
 
 describe("useReadingProgressAutoSave", () => {
   let initialConnectionStore: ReturnType<typeof useConnectionStore.getState>

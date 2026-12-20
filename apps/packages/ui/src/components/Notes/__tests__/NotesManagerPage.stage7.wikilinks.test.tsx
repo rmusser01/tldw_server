@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { MarkdownPreviewProps } from "@/components/Common/MarkdownPreview"
 import NotesManagerPage from "../NotesManagerPage"
@@ -549,6 +549,31 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     const expected = note.split("\n")
     expected[8] = "- [x] second"
     await waitFor(() => expect(getEditor()).toHaveValue(expected.join("\n")))
+  })
+
+  // RN-SRC-01: an excerpt's source link opens the Document Workspace in-app;
+  // a modified click keeps the browser's own behaviour.
+  it("opens an app link from the Preview in-app, but not on a modified click", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "[Source](/document-workspace?open=12&page=3)" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    const link = await within(surface).findByRole("link", { name: "Source" }, { timeout: 15_000 })
+    const modified = createEvent.click(link, { metaKey: true })
+    fireEvent(link, modified)
+    expect(modified.defaultPrevented).toBe(false)
+    expect(mockNavigate).not.toHaveBeenCalledWith("/document-workspace?open=12&page=3")
+
+    fireEvent.click(link)
+    expect(mockNavigate).toHaveBeenCalledWith("/document-workspace?open=12&page=3")
   })
 
   it("shows the note that links here by [[Title]] under Backlinks", async () => {

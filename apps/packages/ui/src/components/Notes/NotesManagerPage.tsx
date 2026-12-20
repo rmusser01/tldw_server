@@ -2892,14 +2892,25 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   )
 
   // Preview link click: open a resolved wikilink, or offer to create a missing note.
+  // A plain click on an app path (an excerpt's source page) navigates in-app, which
+  // also works under the extension's HashRouter; modified clicks keep browser behaviour.
   const handlePreviewLinkClick = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null
       if (!target) return
       const anchor = target.closest('a')
       if (!(anchor instanceof HTMLAnchorElement)) return
-      const wikilink = parseWikilinkHref(String(anchor.getAttribute('href') || ''))
-      if (!wikilink) return
+      const href = String(anchor.getAttribute('href') || '')
+      const wikilink = parseWikilinkHref(href)
+      if (!wikilink) {
+        const plainClick = event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+        // "//host" and "/\host" leave the origin, so they stay ordinary links.
+        if (plainClick && /^\/(?![/\\])/.test(href)) {
+          event.preventDefault()
+          navigate(href)
+        }
+        return
+      }
       event.preventDefault()
       if (wikilink.kind === 'create') {
         void handleCreateNoteFromWikilink(wikilink.title)
@@ -2907,7 +2918,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       void ed.handleSelectNote(wikilink.noteId)
     },
-    [ed, handleCreateNoteFromWikilink]
+    [ed, handleCreateNoteFromWikilink, navigate]
   )
 
   const closeNotesStudioCreateModal = React.useCallback(() => {

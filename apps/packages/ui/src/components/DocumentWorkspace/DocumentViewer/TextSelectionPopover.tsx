@@ -27,6 +27,8 @@ import { DocumentNarrationConsumer } from "./DocumentNarration"
 import { useMediaQuery, useMobile } from "@/hooks/useMediaQuery"
 import type { AnnotationColor, AnnotationRect } from "../types"
 import { HIGHLIGHT_COLORS, TARGET_LANGUAGES } from "../config"
+import { buildDocumentWorkspacePath } from "@/routes/route-paths"
+import { buildExcerptMarkdown } from "./excerpt-markdown"
 
 interface TextSelectionPopoverProps {
   documentId: number
@@ -225,8 +227,13 @@ const SelectionActions = ({
       const locLabel = epubCfi
         ? live.currentChapterTitle || "EPUB excerpt"
         : `Page ${pdfPage ?? live.currentPage}`
+      const href = buildDocumentWorkspacePath({
+        mediaId: documentId,
+        page: epubCfi ? null : pdfPage ?? live.currentPage,
+        cfi: epubCfi
+      })
       await tldwClient.createNote(
-        `> ${text}\n\n— *${docTitle}* (${locLabel})`,
+        buildExcerptMarkdown({ text, docTitle, locLabel, href }),
         {
           title: `${docTitle} — ${locLabel}`,
           keywords: ["document-excerpt", `media:${documentId}`]

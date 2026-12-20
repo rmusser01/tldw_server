@@ -4,6 +4,7 @@ import type {
   OpenDocument,
   ClosedDocument,
   DocumentViewerState,
+  DocumentJump,
   SidebarTab,
   RightPanelTab,
   ViewMode,
@@ -75,6 +76,7 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     activeSidebarTab: "toc",
     activeRightTab: "chat",
     pendingSelectionPrompt: null,
+    pendingJump: null,
     focusedAnnotationId: null,
     annotationsSearchPrefill: "",
     currentPage: 1,
@@ -335,6 +337,10 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
     },
 
     // Viewer
+    setPendingJump: (jump: DocumentJump | null) => {
+      set({ pendingJump: jump })
+    },
+
     setCurrentPage: (page: number) => {
       const { totalPages } = get()
       const clampedPage = Math.max(1, Math.min(page, totalPages || page))
@@ -601,6 +607,7 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
         activeSidebarTab: "toc",
         activeRightTab: "chat",
         pendingSelectionPrompt: null,
+        pendingJump: null,
         focusedAnnotationId: null,
         annotationsSearchPrefill: "",
         currentPage: 1,

@@ -294,6 +294,34 @@ describe("DocumentWorkspacePage design-system alerts", () => {
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 
+  // RN-SRC-01 (Ruling 5): a linked page is handed to the reader once, then dropped from the URL.
+  it("hands a linked page to the reader and drops it from the URL without jumping again",()=>{
+    testState.searchParams=new URLSearchParams("open=42&page=7")
+    store.setState({activeDocumentId:1,openDocuments:[{id:1,title:"A",type:"pdf",url:"blob:a"},{id:42,title:"Linked",type:"pdf",url:"blob:linked"}]})
+    const view=render(<DocumentWorkspacePage />)
+    expect(store.getState().pendingJump).toEqual({documentId:42,page:7})
+    expect(store.getState().activeDocumentId).toBe(42)
+    const stripped=testState.setSearchParams.mock.calls[0][0] as URLSearchParams
+    expect([stripped.get("open"),stripped.has("page"),testState.setSearchParams.mock.calls[0][1]]).toEqual(["42",false,{replace:true}])
+    // The reader applied the jump; the rewritten URL must not select, open or jump again.
+    act(()=>store.setState({pendingJump:null}))
+    const setActiveDocument=vi.fn(store.getState().setActiveDocument)
+    store.setState({setActiveDocument})
+    testState.searchParams=stripped
+    view.rerender(<DocumentWorkspacePage />)
+    expect({jump:store.getState().pendingJump,selections:setActiveDocument.mock.calls.length,opens:testState.getMediaDetails.mock.calls.length}).toEqual({jump:null,selections:0,opens:0})
+  })
+
+  it("hands a linked EPUB location to a cold open and drops it from the URL",async()=>{
+    const cfi="epubcfi(/6/4!/4/2,/1:0,/3:5)"
+    testState.searchParams=new URLSearchParams({open:"42",cfi})
+    render(<DocumentWorkspacePage />)
+    await waitFor(()=>expect(testState.getMediaDetails).toHaveBeenCalledWith(42,expect.anything()))
+    expect(store.getState().pendingJump).toEqual({documentId:42,cfi})
+    const stripped=testState.setSearchParams.mock.calls[0][0] as URLSearchParams
+    expect([stripped.get("open"),stripped.has("cfi")]).toEqual(["42",false])
+  })
+
   it("does not rewrite a warm URL target before its tab selection commits",()=>{
     testState.searchParams=new URLSearchParams("open=2")
     store.setState({activeDocumentId:1,openDocuments:[{id:1,title:"A",type:"pdf",url:"blob:a"},{id:2,title:"B",type:"pdf",url:"blob:b"}]})

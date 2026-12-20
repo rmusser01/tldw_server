@@ -1457,8 +1457,10 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
     }
   }, [activeStreamDoc?.id, activeStreamDoc?.streamExpiresAt, activeStreamDoc?.type, openDocumentById])
 
-  // Handle ?open={mediaId} or ?media_id={mediaId} URL parameter for auto-opening documents
+  // Handle ?open={mediaId} or ?media_id={mediaId} URL parameter for auto-opening documents,
+  // with an optional ?page= or ?cfi= to jump to once it is open (RN-SRC-01)
   const autoOpenId = searchParams.get("open") ?? searchParams.get("media_id")
+  const autoOpenKey = autoOpenId && `${autoOpenId}|${searchParams.get("page") ?? ""}|${searchParams.get("cfi") ?? ""}`
   const autoOpenHandledRef = useRef<string | null>(null)
 
   useEffect(() => () => {
@@ -1466,36 +1468,56 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   }, [])
 
   useEffect(() => {
-    if (!autoOpenId) {
+    if (!autoOpenKey) {
       autoOpenHandledRef.current = null
       return
     }
-    if (autoOpenHandledRef.current === autoOpenId) return
+    if (autoOpenHandledRef.current === autoOpenKey) return
+    // Only the handed-over page or cfi left the URL: nothing to open or jump to again.
+    if (autoOpenHandledRef.current?.startsWith(`${autoOpenId}|`) && autoOpenKey === `${autoOpenId}||`) {
+      autoOpenHandledRef.current = autoOpenKey
+      return
+    }
     // Wait until we are not already loading another document
     if (loadingDocumentId !== null) return
     const mediaId = Number(autoOpenId)
     if (!Number.isFinite(mediaId) || mediaId <= 0) return
 
-    autoOpenHandledRef.current = autoOpenId
+    autoOpenHandledRef.current = autoOpenKey
+    const page = Number(searchParams.get("page"))
+    const cfi = searchParams.get("cfi")
+    const jump = {
+      documentId: mediaId,
+      ...(Number.isInteger(page) && page > 0 ? { page } : {}),
+      ...(cfi?.startsWith("epubcfi(") ? { cfi } : {})
+    }
+    // Before selecting the document, so its saved reading position never shows first.
+    if (jump.page || jump.cfi) useDocumentWorkspaceStore.getState().setPendingJump(jump)
     if (openDocuments.some(doc => doc.id === mediaId)) {
       openingMediaIdRef.current = mediaId
       useDocumentWorkspaceStore.getState().setActiveDocument(mediaId)
-      return
+    } else {
+      void openDocumentById(mediaId)
     }
-    void openDocumentById(mediaId)
-  }, [autoOpenId, loadingDocumentId, openDocuments, openDocumentById, searchParams, setSearchParams])
+    if (searchParams.has("page") || searchParams.has("cfi")) {
+      const next = new URLSearchParams(searchParams)
+      next.delete("page")
+      next.delete("cfi")
+      setSearchParams(next, {replace: true})
+    }
+  }, [autoOpenId, autoOpenKey, loadingDocumentId, openDocuments, openDocumentById, searchParams, setSearchParams])
 
   useEffect(() => {
     if (openingMediaIdRef.current !== null) {
       if (openingMediaIdRef.current !== activeDocumentId || loadingDocumentId !== null) return
       openingMediaIdRef.current = null
     }
-    if (activeDocumentId === null || loadingDocumentId !== null || (autoOpenId && autoOpenHandledRef.current !== autoOpenId)) return
+    if (activeDocumentId === null || loadingDocumentId !== null || (autoOpenKey && autoOpenHandledRef.current !== autoOpenKey)) return
     if (autoOpenId === String(activeDocumentId)) return
     const next = new URLSearchParams(searchParams)
     next.set("open", String(activeDocumentId))
     setSearchParams(next, {replace: true})
-  }, [activeDocumentId, loadingDocumentId, autoOpenId, searchParams, setSearchParams])
+  }, [activeDocumentId, loadingDocumentId, autoOpenId, autoOpenKey, searchParams, setSearchParams])
 
   const openErrorAlert = openError ? (
     <div className="px-4 pt-2">
