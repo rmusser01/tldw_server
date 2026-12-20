@@ -40,7 +40,7 @@ def deck_evidence_cursor(db: CharactersRAGDB, deck_id: int, text_chars: int) -> 
         ) ordered JOIN flashcards f ON f.id = ordered.id
         ORDER BY ordered.due_at, ordered.created_at DESC, ordered.id
     """  # nosec B608 -- Only fixed project-owned columns and dialect syntax are interpolated.
-    params = (STRIP_CHARS, text_chars + 1) * 4 + (deck_id,)
+    params: tuple[str | int, ...] = (STRIP_CHARS, text_chars + 1) * 4 + (deck_id,)
     if postgres:
         params = (*params, db.client_id)
     with evidence_cursor(db, query, params) as cursor:
@@ -55,6 +55,8 @@ def evidence_cursor(db: CharactersRAGDB, query: str, params: tuple[Any, ...]) ->
         # normal ChaCha PG cursor materializes the entire QueryResult at execute.
         sql, bindings = db.ctx.prepare_statement(query, params)
         with db.transaction(preserve_existing=True) as conn:
+            if not hasattr(conn, "_connection"):
+                raise RuntimeError("PostgreSQL evidence requires a backend connection")
             with conn._connection.cursor(name=f"quiz_evidence_{uuid4().hex}") as cursor:
                 cursor.execute(sql, bindings)
                 yield cursor

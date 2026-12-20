@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -65,24 +66,25 @@ def load_module_yaml(
 
 def _merge_layer(
     base: dict[str, Any],
-    layer: dict[str, Any],
+    layer: Mapping[str, Any],
     source: str,
     sources: dict[str, Any],
 ) -> None:
+    """Merge into owned mappings and record the winning layer at each leaf."""
     for key, value in layer.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            nested_sources = sources.get(key)
-            if not isinstance(nested_sources, dict):
-                nested_sources = {}
-            _merge_layer(base[key], value, source, nested_sources)
-            sources[key] = nested_sources
+        if isinstance(value, Mapping):
+            if not isinstance(base.get(key), dict):
+                base[key] = {}
+                sources[key] = {}
+            _merge_layer(base[key], value, source, sources[key])
         else:
-            base[key] = value
+            # Collections replace the previous value as a unit and get one source tag.
+            base[key] = deepcopy(value)
             sources[key] = source
 
 
 def merge_config_layers(
-    layers: Iterable[tuple[str, dict[str, Any]]]
+    layers: Iterable[tuple[str, Mapping[str, Any]]]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Merge config layers and return merged config + source map."""
     merged: dict[str, Any] = {}

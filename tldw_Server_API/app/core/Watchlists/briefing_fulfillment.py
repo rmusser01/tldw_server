@@ -386,6 +386,7 @@ def _next_run_at(watchlists_db: Any, job: Any) -> str | None:
 
 def _render_briefing_text(
     *,
+    user_id: int,
     title: str,
     items: list[dict[str, Any]],
     contract: Mapping[str, Any],
@@ -419,7 +420,7 @@ def _render_briefing_text(
     if template_name:
         from tldw_Server_API.app.core.Watchlists import template_store
 
-        template = template_store.load_template(template_name)
+        template = template_store.load_template(template_name, owner_id=user_id)
         return render_output_template(template.content, context)
 
     lines = [f"# {title}", ""]
@@ -1086,6 +1087,7 @@ async def _run_text_flow(
         occurrence = _save_occurrence(watchlists_db, int(occurrence.id), stages, artifact_status="running")
         try:
             content = _render_briefing_text(
+                user_id=user_id,
                 title=title,
                 items=items,
                 contract=contract,
