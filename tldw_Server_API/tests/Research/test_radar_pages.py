@@ -119,6 +119,40 @@ async def test_pages_are_bound_and_replayable(monkeypatch: pytest.MonkeyPatch, m
         await monitor.page("owner", query(), token)
 
 
+async def test_worker_checkpoint_survives_missed_days(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor
+) -> None:
+    """Only a matching worker with the same key can resume after missing several daily runs."""
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: response(1, 2))
+    issued = 1_800_000_000
+    monkeypatch.setattr("cryptography.fernet.time.time", lambda: issued)
+    preview = (await monitor.page("owner", query())).continuation
+    checkpoint = (await monitor.page("owner", query(), durable=True)).continuation
+    assert checkpoint and preview
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: pytest.fail("unexpected dispatch"))
+    with pytest.raises(ValueError, match="invalid_continuation"):
+        await monitor.page("owner", query(), preview, durable=True)
+    with pytest.raises(ValueError, match="invalid_continuation"):
+        await monitor.page("owner", query(), checkpoint)
+    with pytest.raises(ValueError, match="invalid_continuation"):
+        await monitor.page("other", query(), checkpoint, durable=True)
+    with pytest.raises(ValueError, match="invalid_continuation"):
+        await monitor.page("owner", query(text="other"), checkpoint, durable=True)
+    rotated = ResearchDiscoveryService().monitoring(Fernet.generate_key())
+    with pytest.raises(ValueError, match="invalid_continuation"):
+        await rotated.page("owner", query(), checkpoint, durable=True)
+
+    monkeypatch.setattr("cryptography.fernet.time.time", lambda: issued + 86_401)
+    with pytest.raises(ValueError, match="invalid_continuation"):
+        await monitor.page("owner", query(), preview)
+    monkeypatch.setattr("cryptography.fernet.time.time", lambda: issued + 3 * 86_400)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: response(3))
+    restarted = ResearchDiscoveryService().monitoring(KEY)
+    final = await restarted.page("owner", query(), checkpoint, durable=True)
+    assert final.status == "complete" and final.results[0].doi == "10.1234/work3"
+
+
 async def test_exact_identifiers(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
     """Show provider identities to the user for confirmation."""
     data = response(1, total=1)
@@ -206,6 +240,7 @@ async def test_overflow_and_empty_slice(monkeypatch: pytest.MonkeyPatch, monitor
     monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
     page = await monitor.page("owner", query())
     assert page.status == "more" and not page.results
+    assert page.record_count == 0 and not page.observations
     assert (await monitor.page("owner", query(start="2026-10-02", end="2026-10-02"))).status == "overflow"
     data = response(total=0)
     next_page = await monitor.page("owner", query(), page.continuation)
@@ -237,6 +272,9 @@ async def test_arxiv_uses_submission_clock(monkeypatch: pytest.MonkeyPatch, moni
     assert page.results[0].arxiv_id == "2610.11111"
     assert page.results[0].merged_provenance[0].provider_ids["arxiv_id"] == "2610.11111v2"
     assert page.results[0].abstract == "Study"
+    assert page.observations[0].provider_ids["arxiv_id"] == "2610.11111v2"
+    body = body.replace(b"2610.11111v2", b"2610.11111")
+    assert (await monitor.page("owner", criteria)).status == "invalid_response"
     body = b"<feed/>"
     assert (await monitor.page("owner", criteria)).status == "invalid_response"
 
@@ -270,9 +308,7 @@ async def test_late_indexing_and_repeat_order(monkeypatch: pytest.MonkeyPatch, m
 
 async def test_shared_doi_survives_provider_replay(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
     """A2 discovery inputs converge even if an interrupted reader replays the last page."""
-    monkeypatch.setattr(
-        OpenAlex, "fetch_json_checked", lambda **kwargs: response(kwargs["params"]["page"], total=2)
-    )
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: response(kwargs["params"]["page"], total=2))
     entries = "".join(
         f"""<entry><id>https://arxiv.org/abs/2610.1111{i}v1</id><title>Paper {i}</title>
         <published>2026-10-01T18:23:00Z</published><arxiv:doi>10.1234/Work{i}</arxiv:doi></entry>"""
@@ -332,3 +368,78 @@ def test_malformed_scope(bad_filter: dict[str, Any]) -> None:
     """Reject malformed separators and epoch coercion in a calendar window."""
     with pytest.raises(ValidationError):
         query(**bad_filter)
+
+
+async def test_confirmed_empty_day(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Only a previously approved author and venue can close a filtered empty day."""
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: response(total=0))
+    criteria = query(orcid="0000-0002-1825-0097", issn="0028-0836")
+    assert (await monitor.page("owner", criteria)).status == "unresolved_identity"
+    empty = await monitor.page("owner", criteria, confirmed_ids=("S1", "A1"))
+    assert empty.status == "complete"
+    assert not empty.observations and empty.record_count == 0
+
+
+@pytest.mark.parametrize("invalid", [("S1",), ("A1", "A2"), ("A1", "A1"), ("A1", "S"), ("A1", "S1?"), (1, "S1"), None])
+async def test_invalid_confirmations_fail_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor, invalid: Any
+) -> None:
+    """Do not accept missing, repeated, malformed or wrong-kind provider IDs."""
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: pytest.fail("unexpected dispatch"))
+    with pytest.raises(ValueError, match="invalid_confirmed_ids"):
+        await monitor.page("owner", query(orcid="0000-0002-1825-0097", issn="0028-0836"), confirmed_ids=invalid)
+
+
+async def test_pinned_identities_on_resume(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Changing the confirmation invalidates the token and provider identity drift stops the read."""
+    criteria = query(issn="0028-0836", page_size=1)
+    source = {"id": "S1", "display_name": "Nature", "issn": ["0028-0836"]}
+
+    def fetch(**kwargs: Any) -> dict[str, Any]:
+        data = response(kwargs["params"]["page"], total=2)
+        data["results"][0]["primary_location"]["source"] = source
+        return data
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", fetch)
+    first = await monitor.page("owner", criteria, confirmed_ids=("S1",))
+    assert first.status == "more" and first.record_count == 1
+    assert first.observations[0].provider_ids["openalex_id"] == "https://openalex.org/W1"
+    for changed in [("S2",), ()]:
+        with pytest.raises(ValueError, match="invalid_continuation"):
+            await monitor.page("owner", criteria, first.continuation, confirmed_ids=changed)
+    source["id"] = "S2"
+    for token in [None, first.continuation]:
+        drift = await monitor.page("owner", criteria, token, confirmed_ids=("S1",))
+        assert drift.status == "ambiguous_identity" and drift.continuation == token
+        assert not drift.results and not drift.observations and drift.record_count == 0
+
+
+async def test_distinct_observations_behind_merged_work(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor
+) -> None:
+    """A shared DOI must preserve both source records and their own evidence."""
+    data = response(2, 1, total=2)
+    data["results"][0]["doi"] = "https://doi.org/10.1234/Work1"
+    data["results"][1]["primary_location"]["license"] = None
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    page = await monitor.page("owner", query())
+    assert page.status == "complete" and len(page.results) == 1
+    assert page.record_count == 2
+    assert [(r.provider_ids["openalex_id"], r.title, r.abstract) for r in page.observations] == [
+        ("https://openalex.org/W2", "Work 2", "water"),
+        ("https://openalex.org/W1", "Work 1", None),
+    ]
+
+
+async def test_unparseable_provider_link_keeps_cursor(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor
+) -> None:
+    """Malformed provider metadata during normalization must not crash or close a window."""
+    data = response(1, 2)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    first = await monitor.page("owner", query())
+    data = response(3)
+    del data["results"][0]["doi"]
+    data["results"][0]["primary_location"]["landing_page_url"] = "https://[broken"
+    page = await monitor.page("owner", query(), first.continuation)
+    assert page.status == "invalid_response" and page.continuation == first.continuation

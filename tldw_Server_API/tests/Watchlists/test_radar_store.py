@@ -1,0 +1,175 @@
+"""Owner, migration and identity invariants on both Watchlists backends."""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore, ensure_radar_schema
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.tests.Watchlists.test_watchlists_postgres_integration import _pg_backend
+
+pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_full_fixtures"]
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def database(request, tmp_path: Path):
+    """Use the repository's isolated PostgreSQL database or a private SQLite catalog."""
+    if request.param == "postgres":
+        _, name = request.getfixturevalue("isolated_test_environment")
+        backend = _pg_backend(name)
+    else:
+        backend = DatabaseBackendFactory.create_backend(
+            DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "content.db"))
+        )
+    return WatchlistsDatabase("1", backend=backend)
+
+
+def spec(watchlist_id: int) -> dict:
+    return {
+        "watchlist_id": watchlist_id,
+        "query": {"text": "maize", "providers": ["openalex"]},
+        "schedule": {"local_time": "07:30", "timezone": "UTC"},
+        "limits": {"works_per_run": 4, "initial_days": 7, "cards_per_day": 1},
+        "analysis_enabled": True,
+    }
+
+
+def test_owner_confirmation_and_archive(database):
+    db = database
+    wl = db.create_watchlist(name="Daily")
+    source = db.create_source(
+        name="Seed", url="https://example.org/feed", source_type="rss", active=True, settings_json=None, tags=[]
+    )
+    ensure_radar_schema(db.backend)
+    ensure_radar_schema(db.backend)
+    assert db.get_source(source.id).name == "Seed"
+    store = RadarStore(db)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rows = list(pool.map(lambda _: store.create(spec(wl.id), "confirm"), range(2)))
+    assert rows[0]["id"] == rows[1]["id"]
+    assert rows[0]["status"] == "pending"
+    with pytest.raises(RuntimeError):
+        store.create({**spec(wl.id), "analysis_enabled": False}, "confirm")
+    other = RadarStore(WatchlistsDatabase("2", backend=db.backend))
+    with pytest.raises(KeyError):
+        other.get(rows[0]["id"])
+    with pytest.raises(KeyError):
+        other.create(spec(wl.id), "confirm")
+    mid = rows[0]["id"]
+    row = store.change(mid, 1, spec(wl.id), "deleted")
+    assert row["status"] == "deleted" and not db.get_job(row["job_id"]).active
+    with pytest.raises(RuntimeError):
+        store.change(mid, 1, spec(wl.id), "pending")
+    assert store.change(mid, 2, spec(wl.id), "pending")["revision"] == 3
+    with pytest.raises(RuntimeError):
+        store.purge(mid, 3)
+    store.change(mid, 3, spec(wl.id), "deleted")
+    store.purge(mid, 4)
+    with pytest.raises(KeyError):
+        store.get(mid)
+
+
+def test_atomic_page_and_alias_conflict(database, monkeypatch):
+    from datetime import datetime, timezone
+
+    db = database
+    wl = db.create_watchlist(name="Evidence")
+    store = RadarStore(db)
+
+    def activate(key):
+        row = store.create(spec(wl.id), key)
+        db.set_job_schedule_id(row["job_id"], key)
+        row = store.activate(row["id"], 1, key, "2026-10-03T07:30:00+00:00")
+        run, _ = store.admit(
+            row, {"trigger": "scheduled", "generation": key, "slot": "2026-10-03"}, datetime.now(timezone.utc)
+        )
+        return row, run
+
+    row, run = activate("first")
+    record = {
+        "provider": "openalex",
+        "aliases": {"openalex": "W1", "doi": "10.1234/a"},
+        "record_id": "W1",
+        "title": "Trial",
+        "abstract": "Authors report A",
+    }
+    observe = store._observe
+
+    def crash(*args):
+        observe(*args)
+        raise RuntimeError("before checkpoint")
+
+    monkeypatch.setattr(store, "_observe", crash)
+    with pytest.raises(RuntimeError, match="before checkpoint"):
+        store.save_page(row, run, "openalex", 0, {"token": "opaque"}, [record], baseline=False)
+    assert store.progress(row, "openalex") == (0, {})
+    assert store.matches(watchlist_id=wl.id, run_id=None) == []
+    monkeypatch.setattr(store, "_observe", observe)
+    assert store.save_page(row, run, "openalex", 0, {"token": "opaque"}, [record], baseline=False) == 1
+    with pytest.raises(RuntimeError, match="stale_progress"):
+        store.save_page(row, run, "openalex", 0, {}, [record], baseline=False)
+    changed = dict(record, abstract="Updated result")
+    store.save_page(row, run, "openalex", 1, {}, [], baseline=False, reset=True)
+    assert store.save_page(row, run, "openalex", 2, {}, [changed], baseline=False, reset=True) == 0
+    match = store.matches(watchlist_id=wl.id, run_id=None)[0]
+    assert len(store.match(match["id"])["observations"]) == 2
+    assert store.intent_summary()["pending"] == 2
+    other = RadarStore(WatchlistsDatabase("2", backend=db.backend))
+    with pytest.raises(KeyError):
+        other.match(match["id"])
+    linked, run2 = activate("second")
+    assert store.save_page(linked, run2, "openalex", 0, {}, [record], baseline=False, reset=True) == 0
+    conflict = dict(record, aliases={"openalex": "W1", "doi": "10.1234/b"})
+    store.save_page(linked, run2, "openalex", 1, {}, [conflict], baseline=False, reset=True)
+    assert sum(m["review"] for m in store.matches(watchlist_id=wl.id, run_id=None)) == 1
+    store.change(row["id"], 1, row["spec"], "deleted")
+    store.purge(row["id"], 2)
+    assert len(store.match(match["id"])["observations"]) == 1
+    assert store.match(match["id"])["triage"] == "unread"
+
+
+def test_upgrade_seeded_feed_and_output_twice(tmp_path, monkeypatch):
+    """Start with a pre-Radar catalog, including its independent output store."""
+    from tldw_Server_API.app.core.DB_Management import research_radar
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+
+    backend = DatabaseBackendFactory.create_backend(
+        DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "old-catalog.db"))
+    )
+    with monkeypatch.context() as old:
+        old.setattr(research_radar, "ensure_radar_schema", lambda _: None)
+        db = WatchlistsDatabase("1", backend=backend)
+        source = db.create_source(
+            name="Old RSS", url="https://example.org/rss", source_type="rss", active=True, settings_json=None, tags=[]
+        )
+        job = db.create_job(
+            name="Legacy",
+            description=None,
+            scope_json='{"sources":[1]}',
+            schedule_expr=None,
+            schedule_timezone=None,
+            active=True,
+            max_concurrency=1,
+            per_host_delay_ms=None,
+            retry_policy_json=None,
+            output_prefs_json=None,
+        )
+        run = db.create_run(job.id)
+        outputs = CollectionsDatabase.from_backend(user_id="1", backend=backend)
+        artifact = outputs.create_output_artifact(
+            run_id=run.id,
+            type_="briefing_markdown",
+            title="Daily",
+            format_="md",
+            storage_path="daily.md",
+            metadata_json="{}",
+        )
+    db.ensure_schema()
+    db.ensure_schema()
+    assert db.get_source(source.id).name == "Old RSS"
+    assert outputs.get_output_artifact(artifact.id).title == "Daily"
+    assert db.get_job(job.id).scope_json == job.scope_json
+    assert RadarStore(db).list_monitors() == []

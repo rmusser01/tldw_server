@@ -107,10 +107,10 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 **2.1 · Store identity and progress**
 
-- [ ] Record the ADR decision above. Write `T/Watchlists/test_radar_store.py` against both supported content backends. Cover migration reruns, races, conflicting aliases, owner separation, revisions, archived jobs, restore and purge.
-- [ ] Add `API/core/DB_Management/research_radar.py` and integrate schema initialization with `API/core/DB_Management/Watchlists_DB.py`. Implement indexed owner-scoped lookups and uniqueness for monitor revision, provider checkpoint, work aliases, observation version, Watchlist membership, per-run match and pending analysis intent. Retain original attribution separately from the canonical work. Use the existing DB abstractions for every write.
-- [ ] Extend `API/core/Research/discovery/identity.py` or add a companion resolver. Match exact compatible aliases before weaker hints. Preserve the relationship between explicitly linked preprint and published versions. Queue uncertain matches for review. Concurrency tests must produce one active alias binding and stable triage.
-- [ ] Commit additive migrations and tests after a seeded old catalog upgrades twice without losing feeds, outputs or owner boundaries.
+- [x] Record the ADR decision above. Write `T/Watchlists/test_radar_store.py` against both supported content backends. Cover migration reruns, races, conflicting aliases, owner separation, revisions, archived jobs, restore and purge.
+- [x] Add `API/core/DB_Management/research_radar.py` and integrate schema initialization with `API/core/DB_Management/Watchlists_DB.py`. Implement indexed owner-scoped lookups and uniqueness for monitor revision, provider checkpoint, work aliases, observation version, Watchlist membership, per-run match and pending analysis intent. Retain original attribution separately from the canonical work. Use the existing DB abstractions for every write.
+- [x] Extend `API/core/Research/discovery/identity.py` or add a companion resolver. Match exact compatible aliases before weaker hints. Preserve the relationship between explicitly linked preprint and published versions. Queue uncertain matches for review. Concurrency tests must produce one active alias binding and stable triage.
+- [x] Commit additive migrations and tests after a seeded old catalog upgrades twice without losing feeds, outputs or owner boundaries.
 
 **2.2 · Execute one monitor**
 

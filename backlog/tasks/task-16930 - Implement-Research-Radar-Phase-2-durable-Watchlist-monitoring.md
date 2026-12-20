@@ -15,8 +15,8 @@ Review Phase 1, record ADR-343 and implement Stage 2 of Docs/superpowers/plans/2
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Record ADR, validate Phase 1 fixes and add owner-scoped migrations and identity reconciliation.
-- [ ] #2 Collect bounded pages atomically with schedule fencing, replay, baseline and coverage.
+- [x] #1 Record ADR, validate Phase 1 fixes and add owner-scoped migrations and identity reconciliation.
+- [x] #2 Collect bounded pages atomically with schedule fencing, replay, baseline and coverage.
 - [ ] #3 Expose authorized lifecycle, matches and health behind an off-by-default capability.
 - [ ] #4 Verify both supported backends where available, ordinary Watchlist regressions and Bandit.
 <!-- AC:END -->
@@ -25,6 +25,7 @@ Review Phase 1, record ADR-343 and implement Stage 2 of Docs/superpowers/plans/2
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: yes. Docs/ADR/343-research-radar-monitoring-and-identity.md defines durable identity, monitoring and recovery boundaries under ADRs 003, 018, 026, 141 and 322.
+ADR-343 proposed first in 54da4fb4bac. Stage 2.1 red missing store module, then verification on SQLite and the repository isolated PostgreSQL fixture via Docker. Added per-owner aliases, version evidence, membership, intent and per-occurrence checkpoint transactions. Reader preserves unmerged observations and permits empty days only after identity verification. Separate authenticated worker positions survive daily intervals while preview cursors expire. Stage 2.2 red on missing engine and failed recovery cases. Reruns verified non-adjacent repeats, ID conflicts, rollback, concurrent confirmation, stale attachments, cancelled and abandoned runs, post-commit recovery and DST. The worker queue isolates old consumers and keeps the attached schedule generation authoritative.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

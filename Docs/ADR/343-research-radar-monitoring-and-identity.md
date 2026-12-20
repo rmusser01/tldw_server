@@ -37,3 +37,5 @@ A URL feed cannot represent a dated author query. Providers can report the same 
 ## Follow-up
 
 Validate fleet readiness, provider limits, key distribution, retention and deletion policy before private activation. Rotate a dedicated continuation key by replaying incomplete windows. Preserve additive tables while disabled. Review owner decisions before enabling a production release.
+
+The [private deployment guide](../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) documents the operational contract. A review of daily polling found that a 24-hour expiry can strand a second page indefinitely when a worker starts late. Use separate authenticated purposes for one-hour identity proofs, 24-hour interactive positions, match cursors and durable worker positions. Only the trusted worker can supply a durable position from the owner database. Never accept that position through an API. Rotation invalidates existing positions and forces bounded replay.

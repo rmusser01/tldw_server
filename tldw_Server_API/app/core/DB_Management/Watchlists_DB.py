@@ -115,15 +115,15 @@ def _normalize_run_status_filter(status: str | Iterable[str] | None) -> list[str
             raw_items.extend(str(entry).split(","))
     normalized: list[str] = []
     for item in raw_items:
-        token = item.strip().lower()
-        if not token:
+        status_name = item.strip().lower()
+        if not status_name:
             continue
-        if token == "completed":
+        if status_name == "completed":
             for alias in ("completed", "succeeded"):
                 if alias not in normalized:
                     normalized.append(alias)
-        elif token not in normalized:
-            normalized.append(token)
+        elif status_name not in normalized:
+            normalized.append(status_name)
     return normalized
 
 
@@ -637,6 +637,7 @@ _WATCHLISTS_REQUIRED_TABLES = (
     "watchlist_undo_conflicts",
     "watchlist_identity_highwater",
     "watchlist_legacy_source_ids",
+    "radar_intents",
 )
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
@@ -865,7 +866,7 @@ class WatchlistsDatabase:
         required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
+            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
             required_names,
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1817,6 +1818,9 @@ class WatchlistsDatabase:
                 )
         self._ensure_preference_default_indexes()
         ensure_watchlist_identities(self.backend)
+        from .research_radar import ensure_radar_schema
+
+        ensure_radar_schema(self.backend)
 
     def _ensure_preference_default_indexes(self) -> None:
         """Keep the first listed historical default per scope and enforce that choice on future writes."""

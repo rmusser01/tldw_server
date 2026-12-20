@@ -120,13 +120,18 @@ class ProviderPage:
 
 @dataclass(frozen=True)
 class MonitoringPage:
-    """Only complete permits the caller to advance the completed-window watermark."""
+    """Expose merged preview results and one observation per accepted provider row.
+
+    A split request emits no rows. Only complete allows a window checkpoint.
+    """
 
     status: str
     continuation: str | None = field(default=None, repr=False)
     results: tuple[DiscoveryResult, ...] = ()
     identities: dict[str, str] = field(default_factory=dict)
     retry_after: str | None = None
+    observations: tuple[DiscoveryResult, ...] = ()
+    record_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,6 +146,27 @@ class _Position:
     confirmed: tuple[str, ...] = ()
 
 
+def _identity_kinds(ids: tuple[str, ...]) -> str:
+    """Return the sorted author and source prefixes, rejecting malformed IDs."""
+    if any(not isinstance(key, str) or not re.fullmatch(r"[AS][0-9]{1,20}", key) for key in ids):
+        raise ValueError("invalid_confirmed_ids")
+    return "".join(sorted(key[0] for key in ids))
+
+
+def _record_fingerprint(provider: str, record: dict[str, Any]) -> str:
+    """Detect overlapping provider works even if a revision changed between pages."""
+    if provider == "arxiv":
+        revision = record["provider_ids"]["arxiv_id"]
+        if not re.search(r"v[1-9][0-9]*$", revision) or revision != record["arxiv_id"]:
+            raise ValueError("invalid_arxiv_revision")
+        identifier = revision.rsplit("v", 1)[0].lower()
+    else:
+        identifier = record["provider_ids"]["openalex_id"].removeprefix("https://openalex.org/")
+        if not re.fullmatch(r"W[0-9]+", identifier):
+            raise ValueError("invalid_openalex_id")
+    return hashlib.sha256(identifier.encode()).hexdigest()[:24]
+
+
 class DiscoveryMonitor:
     """Run one page per call, without snapshot, OA, ingestion or scheduling side effects."""
 
@@ -149,34 +175,75 @@ class DiscoveryMonitor:
         self._router = router
         self._tokens = Fernet(key)
 
-    def _resume(self, token: str, binding: str) -> _Position:
+    def _resume(self, token: str, binding: str, *, durable: bool) -> _Position:
         """Authenticate the opaque progress before consulting any provider."""
-        if len(token) > 5120 or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", token):
+        if not isinstance(token, str) or len(token) > 5120 or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", token):
             raise ValueError("invalid_continuation")
         try:
-            raw = self._tokens.decrypt(token.encode("ascii"), ttl=86400)
+            raw = self._tokens.decrypt(token.encode("ascii"), ttl=None if durable else 86_400)
             scope, start, end, offset, total, previous, ids = json.loads(raw)
             if scope != binding:
                 raise ValueError("wrong_scope")
-            return _Position(date.fromisoformat(start), date.fromisoformat(end), offset, total, tuple(previous), tuple(ids))
+            return _Position(
+                date.fromisoformat(start), date.fromisoformat(end), offset, total, tuple(previous), tuple(ids)
+            )
         except (InvalidToken, ValueError, TypeError):
             raise ValueError("invalid_continuation") from None
 
-    async def page(self, owner: str, query: MonitoringQuery, continuation: str | None = None) -> MonitoringPage:
-        """Read one fixed window slice. Retry failures with the unchanged input token."""
-        if not owner.strip():
+    async def page(
+        self,
+        owner: str,
+        query: MonitoringQuery,
+        continuation: str | None = None,
+        *,
+        confirmed_ids: tuple[str, ...] = (),
+        durable: bool = False,
+    ) -> MonitoringPage:
+        """Read one fixed window slice. Retry failures with the unchanged input token.
+
+        Reserve durable mode for checkpoints read from trusted worker storage.
+        Caller-supplied preview tokens expire after one day.
+        """
+        if not isinstance(owner, str) or not owner.strip():
             raise ValueError("owner_required")
-        binding = hashlib.sha256(json.dumps(["radar-v1", owner, query.model_dump_json()]).encode()).hexdigest()
-        pos = self._resume(continuation, binding) if continuation is not None else _Position(query.start, query.end)
+        if not isinstance(durable, bool):
+            raise ValueError("invalid_durable_mode")
+        expected = ("A" if query.orcid else "") + ("S" if query.issn else "")
+        if not isinstance(confirmed_ids, tuple) or (confirmed_ids and _identity_kinds(confirmed_ids) != expected):
+            raise ValueError("invalid_confirmed_ids")
+        pinned = tuple(sorted(confirmed_ids))
+        # Authenticate purpose with the owner and query so an expired preview can
+        # never be resumed under the worker's unlimited lifetime.
+        purpose = "radar-worker-v1" if durable else "radar-v2"
+        scope = [purpose, owner, query.model_dump_json(), pinned]
+        binding = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        pos = (
+            self._resume(continuation, binding, durable=durable)
+            if continuation is not None
+            else _Position(query.start, query.end, confirmed=pinned)
+        )
         window = query.model_copy(update={"start": pos.start, "end": pos.end})
         page = await self._router.monitor_page(window, pos.offset)
         if isinstance(page, MonitoringPage):
             return MonitoringPage(page.status, continuation, retry_after=page.retry_after)
+        if type(page.total) is not int or page.total < 0:
+            return MonitoringPage("invalid_response", continuation)
         count = len(page.records)
         if pos.total is not None and page.total != pos.total:
             return MonitoringPage("incomplete", continuation)
         if count != min(query.page_size, page.total - pos.offset):
             return MonitoringPage("incomplete", continuation)
+        if count:
+            try:
+                kinds = _identity_kinds(tuple(page.identities))
+            except ValueError:
+                return MonitoringPage("invalid_response", continuation)
+            if any(not isinstance(label, str) or not label.strip() for label in page.identities.values()):
+                return MonitoringPage("invalid_response", continuation)
+            if len(kinds) < len(expected):
+                return MonitoringPage("unresolved_identity", continuation)
+            if kinds != expected or (pos.confirmed and tuple(sorted(page.identities)) != pos.confirmed):
+                return MonitoringPage("ambiguous_identity", continuation)
         # Basic paging is bounded at 10k. Split dense intervals before emitting any hits.
         if page.total > (10_000 // query.page_size * query.page_size):
             if pos.start == pos.end:
@@ -184,33 +251,38 @@ class DiscoveryMonitor:
             midpoint = pos.start + timedelta(days=(pos.end - pos.start).days // 2)
             return self._more(binding, _Position(pos.start, midpoint, confirmed=pos.confirmed))
 
-        ids = tuple(sorted(set(pos.confirmed).union(page.identities)))
-        expected = int(bool(query.orcid)) + int(bool(query.issn))
-        if len(ids) > expected:
-            return MonitoringPage("ambiguous_identity", continuation)
-        if expected and count and len(page.identities) < expected:
-            return MonitoringPage("unresolved_identity", continuation)
+        ids = pos.confirmed or tuple(sorted(page.identities))
         # Check provider IDs before DOI merging. Distinct provider works may share a DOI.
         # Bound the token to one page of compact fingerprints, even for long IDs.
-        fingerprints = set()
-        for record in page.records:
-            if query.provider == "arxiv":
-                identifier = re.sub(r"v[0-9]+$", "", record["arxiv_id"])
-            else:
-                identifier = record["provider_ids"]["openalex_id"].removeprefix("https://openalex.org/")
-            fingerprints.add(hashlib.sha256(identifier.encode()).hexdigest()[:24])
+        try:
+            fingerprints = {_record_fingerprint(query.provider, record) for record in page.records}
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return MonitoringPage("invalid_response", continuation)
         if len(fingerprints) != count or not fingerprints.isdisjoint(pos.previous):
             return MonitoringPage("stalled", continuation)
-        results = tuple(normalize_and_merge_records(page.records, catalog_version=self._router.catalog_version))
+        try:
+            version = self._router.catalog_version
+            results = tuple(normalize_and_merge_records(page.records, catalog_version=version))
+            # Reuse singletons. Only merged groups require fresh per-record normalization.
+            key = f"{query.provider}_id"
+            singletons = {r.provider_ids[key]: r for r in results if len(r.merged_provenance) == 1}
+            observations = tuple(
+                singletons.get(record["provider_ids"][key]) or normalize_and_merge_records([record], version)[0]
+                for record in page.records
+            )
+        except (KeyError, TypeError, ValueError):
+            return MonitoringPage("invalid_response", continuation)
         if pos.offset + count < page.total:
             next_pos = _Position(pos.start, pos.end, pos.offset + count, page.total, tuple(sorted(fingerprints)), ids)
         elif pos.end < query.end:
             next_pos = _Position(pos.end + timedelta(days=1), query.end, confirmed=ids)
-        elif len(ids) < expected:
+        elif expected and not ids:
             return MonitoringPage("unresolved_identity", continuation)
         else:
-            return MonitoringPage("complete", results=results, identities=page.identities)
-        return self._more(binding, next_pos, results, page.identities)
+            return MonitoringPage(
+                "complete", results=results, identities=page.identities, observations=observations, record_count=count
+            )
+        return self._more(binding, next_pos, results, page.identities, observations)
 
     def _more(
         self,
@@ -218,8 +290,11 @@ class DiscoveryMonitor:
         pos: _Position,
         results: tuple[DiscoveryResult, ...] = (),
         identities: dict[str, str] | None = None,
+        observations: tuple[DiscoveryResult, ...] = (),
     ) -> MonitoringPage:
         """Seal the next numeric position without preserving provider URLs or secrets."""
         data = [binding, pos.start.isoformat(), pos.end.isoformat(), pos.offset, pos.total, pos.previous, pos.confirmed]
         token = self._tokens.encrypt(json.dumps(data).encode()).decode("ascii")
-        return MonitoringPage("more", token, results, identities or {})
+        return MonitoringPage(
+            "more", token, results, identities or {}, observations=observations, record_count=len(observations)
+        )
