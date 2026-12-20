@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 
@@ -27,20 +28,20 @@ func NewGitTools(cfg *config.Config, session *workspace.Session) *GitTools {
 
 // runGit runs a git command in the workspace.
 func (t *GitTools) runGit(args ...string) (string, string, error) {
+	var stdout, stderr bytes.Buffer
+	err := t.runGitTo(&stdout, &stderr, args...)
+	return stdout.String(), stderr.String(), err
+}
+
+func (t *GitTools) runGitTo(stdout, stderr io.Writer, args ...string) error {
 	cwd := t.session.AbsCwd()
 	if cwd == "" {
-		return "", "", fmt.Errorf("no workspace set")
+		return fmt.Errorf("no workspace set")
 	}
-
 	cmd := exec.Command("git", args...)
 	cmd.Dir = cwd
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	return cmd.Run()
 }
 
 // Status returns git repository status.
@@ -140,28 +141,20 @@ func (t *GitTools) Diff(args map[string]interface{}) (*types.ToolResult, error) 
 		}
 	}
 
-	stdout, stderr, err := t.runGit(gitArgs...)
-	if err != nil {
+	const diffLimit = 100000
+	stdout, stderr := &outputPrefix{limit: diffLimit}, &outputPrefix{limit: diffLimit}
+	if err := t.runGitTo(stdout, stderr, gitArgs...); err != nil {
 		return &types.ToolResult{
 			OK:    false,
 			Error: fmt.Sprintf("git diff failed: %s", stderr),
 		}, nil
 	}
 
-	// Truncate if too large
-	diff := stdout
-	truncated := false
-	maxSize := 100000 // 100KB
-	if len(diff) > maxSize {
-		diff = diff[:maxSize]
-		truncated = true
-	}
-
 	return &types.ToolResult{
 		OK: true,
 		Data: map[string]interface{}{
-			"diff":      diff,
-			"truncated": truncated,
+			"diff":      stdout.String(),
+			"truncated": stdout.truncated(),
 		},
 	}, nil
 }

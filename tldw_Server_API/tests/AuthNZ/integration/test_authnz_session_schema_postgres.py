@@ -132,12 +132,21 @@ async def test_postgres_production_bootstrap_creates_usable_session_activity_sch
         >= touched_activity
     )
 
-    await repo.normalize_session_token_hash(
-        session_id=session_id, new_token_hash="bootstrap-access-normalized"
+    original = "bootstrap-access-new"
+    normalized = f"normalized-{original}"
+    assert await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=original,
+        new_token_hash=normalized,
+    )
+    assert not await repo.normalize_session_token_hash(
+        session_id=session_id,
+        expected_token_hash=original,
+        new_token_hash=original,
     )
     assert (
         await pool.fetchval("SELECT token_hash FROM sessions WHERE id = ?", session_id)
-        == "bootstrap-access-normalized"
+        == normalized
     )
 
 

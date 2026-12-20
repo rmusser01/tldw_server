@@ -22,7 +22,6 @@ from tldw_Server_API.app.api.v1.schemas.media_collections import (
     MediaCollectionItemResponse,
     PlanKey,
     QuickIngestDispatchState,
-    positive_quick_ingest_media_id,
 )
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, MediaCollectionItemRow
 from tldw_Server_API.app.core.exceptions import (
@@ -32,6 +31,7 @@ from tldw_Server_API.app.core.exceptions import (
     WebCrawlFailedBeforeSave,
 )
 from tldw_Server_API.app.core.Jobs.manager import MediaUploadCancelled
+from tldw_Server_API.app.core.Utils.media_ids import positive_quick_ingest_media_id
 
 
 @dataclass(frozen=True)
@@ -252,7 +252,7 @@ def _register(transport: str, legacy_router: APIRouter, path: str) -> None:
         return await receive(plan_attempt, transport, inputs, original.endpoint)
 
     # Keep FastAPI's validated inputs and dependencies identical to the unplanned route.
-    dispatch.__signature__ = signature.replace(  # type: ignore[attr-defined]
+    dispatch.__signature__ = signature.replace(  # type: ignore[attr-defined]  # FastAPI inspects this dynamic signature.
         parameters=[
             *signature.parameters.values(),
             inspect.Parameter(
