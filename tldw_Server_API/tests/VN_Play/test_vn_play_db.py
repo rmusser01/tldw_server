@@ -1490,6 +1490,21 @@ def test_update_session_action_is_owner_scoped_and_keeps_identity_fields_immutab
     assert updated["request_payload_hash"] == "restore-original-hash"
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_scene_state_save_requires_session_owner(chacha_db: CharactersRAGDB, existing: bool) -> None:
+    repo = VNPlayRepository.initialized(chacha_db)
+    session = repo.create_session(
+        owner_user_id=42, mode="story", title="Private", primary_character_id=1, vn_asset_pack_id=10
+    )
+    if existing:
+        repo.set_scene_state(session_id=session["id"], owner_user_id=42, scene_version=1)
+    before = repo.get_scene_state(session["id"])
+    with pytest.raises(RuntimeError, match="session_not_found"):
+        repo.set_scene_state(session_id=session["id"], owner_user_id=43, scene_version=2)
+    assert repo.get_scene_state(session["id"]) == before
+    assert repo.get_session(session["id"], owner_user_id=42)["scene_version"] == int(existing)
+
+
 def test_scene_branches_and_checkpoints_round_trip_json(chacha_db: CharactersRAGDB) -> None:
     repo = VNPlayRepository.initialized(chacha_db)
     session = repo.create_session(

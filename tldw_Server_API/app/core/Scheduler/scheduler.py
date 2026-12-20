@@ -4,6 +4,8 @@ Main Scheduler class that orchestrates all components.
 
 import asyncio
 import contextlib
+import hashlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -70,7 +72,7 @@ class Scheduler:
         self._stopping = False
         self._stop_lock = asyncio.Lock()
 
-        logger.info(f"Scheduler initialized with backend: {self.config.database_url}")
+        logger.info("Scheduler initialized")
 
     async def start(self, start_workers: bool = True) -> None:
         """
@@ -315,8 +317,6 @@ class Scheduler:
 
             if existing_id:
                 result_ids.append(existing_id)
-                if idempotency_key:
-                    pending_idempotency[idempotency_key] = existing_id
                 continue
 
             if task is None:
@@ -576,11 +576,12 @@ class Scheduler:
 
         # Metadata is required
         metadata = self._validate_metadata(metadata)
+        owner = metadata["user_id"]
+        if auth_context is not None and not auth_context.is_admin and auth_context.user_id != owner:
+            raise PermissionError("Task owner must match the submitting user")
 
         sanitized_payload = payload
         if payload is not None:
-            import json
-
             if self._has_code_injection(payload):
                 logger.warning("Code injection patterns detected in payload")
                 raise ValueError("Payload contains potentially malicious content")
@@ -603,30 +604,37 @@ class Scheduler:
                 logger.warning(f"Suspicious content still present after sanitization for handler {handler}")
                 raise ValueError("Payload contains potentially malicious content")
 
+        # An empty string must not occupy a shared unique database key.
+        if idempotency_key == "":
+            idempotency_key = None
         if idempotency_key:
             if len(idempotency_key) > 255:
                 raise ValueError(f"Idempotency key too long: {len(idempotency_key)} > 255")
 
-            existing_task_id = await self.backend.get_task_by_idempotency_key(idempotency_key)
-            if existing_task_id:
-                logger.info(
-                    f"Idempotent task submission: key '{idempotency_key}' already exists, returning task {existing_task_id}"
-                )
-                return None, existing_task_id
+            # All backends enforce global uniqueness. Scope before consulting any
+            # buffer or index, encoding the pair unambiguously within 255 chars.
+            raw_key = idempotency_key
+            pair = json.dumps([owner, raw_key], separators=(",", ":")).encode()
+            idempotency_key = "sched:v1:" + hashlib.sha256(pair).hexdigest()
+            for lookup_key in (idempotency_key, raw_key):
+                existing_id = await self.backend.get_task_by_idempotency_key(lookup_key)
+                if existing_id:
+                    existing = await self.backend.get_task(existing_id)
+                    if existing and (existing.metadata or {}).get("user_id") == owner:
+                        return None, existing_id
+                    # A pre-upgrade key can have any spelling, even a scoped one.
+                    if lookup_key == idempotency_key:
+                        raise PermissionError("Task idempotency key conflict")
 
             if pending_idempotency and idempotency_key in pending_idempotency:
                 return None, pending_idempotency[idempotency_key]
 
             if self.write_buffer and hasattr(self.write_buffer, 'buffer'):
                 for pending in list(self.write_buffer.buffer):
-                    try:
-                        if getattr(pending, 'idempotency_key', None) == idempotency_key:
-                            logger.info(
-                                f"Idempotent (buffer) submission: key '{idempotency_key}' maps to task {pending.id}"
-                            )
-                            return None, pending.id
-                    except (AttributeError, RuntimeError, TypeError, ValueError):
-                        continue
+                    if pending.idempotency_key == idempotency_key:
+                        if (pending.metadata or {}).get("user_id") != owner:
+                            raise PermissionError("Task idempotency key conflict")
+                        return None, pending.id
 
         if self.payload_service:
             sanitized_payload = self.payload_service.prepare_payload(sanitized_payload)

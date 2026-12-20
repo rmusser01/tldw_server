@@ -57,12 +57,8 @@ class PostgreSQLBackend(QueueBackend):
         self._listener_task: Optional[asyncio.Task] = None
         self._notifications: dict[str, asyncio.Queue] = {}
 
-        # Parse connection string
+        # Both asyncpg connections require the complete URI, including its scheme.
         self.dsn = config.database_url
-        if self.dsn.startswith('postgresql://'):
-            self.dsn = self.dsn.replace('postgresql://', '')
-        elif self.dsn.startswith('postgres://'):
-            self.dsn = self.dsn.replace('postgres://', '')
 
     async def connect(self) -> None:
         """
@@ -92,8 +88,9 @@ class PostgreSQLBackend(QueueBackend):
             )
 
         except Exception as e:
-            logger.error(f"Failed to connect to PostgreSQL: {e}")
-            raise BackendError(f"Connection failed: {e}") from e
+            await self.disconnect()
+            logger.bind(error_type=type(e).__name__).error("Failed to initialize PostgreSQL scheduler")
+            raise BackendError(f"Scheduler connection failed ({type(e).__name__})") from None
 
     async def disconnect(self) -> None:
         """
@@ -147,7 +144,7 @@ class PostgreSQLBackend(QueueBackend):
                 -- Partial indexes for efficient queries
                 CREATE INDEX IF NOT EXISTS idx_tasks_dequeue
                 ON tasks (queue_name, priority DESC, created_at)
-                WHERE status = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= NOW());
+                WHERE status = 'queued';
 
                 CREATE INDEX IF NOT EXISTS idx_tasks_status
                 ON tasks (status) WHERE status IN ('queued', 'running');
@@ -214,10 +211,18 @@ class PostgreSQLBackend(QueueBackend):
                 END;
                 $$ LANGUAGE plpgsql;
 
-                CREATE TRIGGER update_tasks_updated_at
-                BEFORE UPDATE ON tasks
-                FOR EACH ROW
-                EXECUTE FUNCTION update_updated_at();
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_trigger
+                        WHERE tgrelid = 'tasks'::regclass AND tgname = 'update_tasks_updated_at'
+                    ) THEN
+                        CREATE TRIGGER update_tasks_updated_at
+                        BEFORE UPDATE ON tasks
+                        FOR EACH ROW
+                        EXECUTE FUNCTION update_updated_at();
+                    END IF;
+                END $$;
             """)
 
     async def create_schema(self) -> None:
@@ -890,6 +895,7 @@ class PostgreSQLBackend(QueueBackend):
         """
         Background task to listen for NOTIFY events.
         """
+        conn = None
         try:
             conn = await asyncpg.connect(self.dsn)
             await conn.add_listener('queue_update', self._handle_notification)
@@ -899,13 +905,11 @@ class PostgreSQLBackend(QueueBackend):
                 await asyncio.sleep(30)
                 await conn.fetchval("SELECT 1")  # Heartbeat
 
-        except asyncio.CancelledError:
-            if conn:
-                await conn.remove_listener('queue_update', self._handle_notification)
-                await conn.close()
-            raise
         except Exception as e:
-            logger.error(f"Notification listener error: {e}")
+            logger.bind(error_type=type(e).__name__).error("Scheduler notification listener failed")
+        finally:
+            if conn is not None:
+                await conn.close()
 
     def _handle_notification(self, connection, pid, channel, payload):
         """

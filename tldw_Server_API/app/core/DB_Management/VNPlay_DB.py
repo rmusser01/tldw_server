@@ -2649,7 +2649,17 @@ class VNPlayRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            conn.execute(
+            session = conn.execute(
+                """
+                UPDATE vn_play_sessions
+                SET scene_version = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND owner_user_id = ? AND deleted = 0
+                """,
+                (scene_version, session_id, owner_user_id),
+            )
+            if session.rowcount != 1:
+                raise RuntimeError("session_not_found")
+            scene = conn.execute(
                 """
                 INSERT INTO vn_play_scene_state (
                     session_id,
@@ -2670,7 +2680,6 @@ class VNPlayRepository:
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
-                    owner_user_id = excluded.owner_user_id,
                     last_event_id = excluded.last_event_id,
                     current_background_item_id = excluded.current_background_item_id,
                     current_depth_item_id = excluded.current_depth_item_id,
@@ -2685,6 +2694,7 @@ class VNPlayRepository:
                     scene_version = excluded.scene_version,
                     warnings_json = excluded.warnings_json,
                     updated_at = CURRENT_TIMESTAMP
+                WHERE vn_play_scene_state.owner_user_id = excluded.owner_user_id
                 """,
                 (
                     session_id,
@@ -2704,16 +2714,10 @@ class VNPlayRepository:
                     _json_dump(list(warnings or [])),
                 ),
             )
-            conn.execute(
-                """
-                UPDATE vn_play_sessions
-                SET scene_version = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND owner_user_id = ?
-                """,
-                (scene_version, session_id, owner_user_id),
-            )
+            if scene.rowcount != 1:
+                raise RuntimeError("scene_state_not_found")
 
-        state = self.get_scene_state(session_id)
+        state = self.get_scene_state(session_id, owner_user_id=owner_user_id)
         if state is None:
             raise RuntimeError("scene_state_not_found")
         return state
