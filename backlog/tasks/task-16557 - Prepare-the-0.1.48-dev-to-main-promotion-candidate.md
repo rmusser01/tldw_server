@@ -29,9 +29,9 @@ The requester chose 2026-12-18 and 2028-12-18T12:00:00Z. The source-only manifes
 All 460 tests passed with release source verification enabled, including strict MkDocs and release record consistency. Fast CI passed including Bandit, Ruff, mypy, 117 static tests and 192 selected tests. Both 0.1.48 server distributions passed backend-only and Twine checks. Installed wheel smoke passed with existing Python 3.12 dependencies. Live platform qualification, PR and license review, and post-merge verification remain pending for the separate promotion.
 
 Current candidate
-Protected source: `bd63ba80506376990bafe9c7a77e408fcceafca4`.
-Protected manifest SHA-256: `4b66414911c3ca72e232a5d77bacf69faf5ae4587505d4e651d7b6da7cb5385e`.
-The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. The updated WebUI isolation test is included. New human review is required. TASK-16558 tracks qualification.
+Protected source: `d6cf4ebf6f3c64154378deb81ceebdbb890d9e77`.
+Protected manifest SHA-256: `c93a01f0457940c94d132d0876c8563296c27f415681e03a7bb7832004b00317`.
+The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The Watchlists test is the only protected file changed since the previous 9,267-file record. New human review is required. TASK-16558 tracks qualification.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

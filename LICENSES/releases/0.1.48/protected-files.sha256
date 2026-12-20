@@ -812,7 +812,7 @@ f04ce0d4d3e54b36f4e91ae0cd6d424d4d931515e871f9d1e33c10aa05b4a72d  apps/extension
 c532143819664f793077440e1d63efde3733bcab69b617a40487c54502f6b84e  apps/extension/tests/e2e/ux-review-complete.spec.ts
 cd52ba4b8bc2af7f79292effe1de68e261a105a15d40438cd81509d296169c86  apps/extension/tests/e2e/ux-validate.spec.ts
 842f3857484e3766acfa05c89c88e64e0ace45150c25561abcdd1ec77dd3bd52  apps/extension/tests/e2e/visual-edge-qa.spec.ts
-b76f9ab3660191234eb2b28bba7f2f781154457d1b667863f56d890a667ecc0b  apps/extension/tests/e2e/watchlists.spec.ts
+1be73aa545bfd23388034de01e859ba797a69528c9c7b950c0b7e5926ab0387f  apps/extension/tests/e2e/watchlists.spec.ts
 5d53f2b958d0c93fdd2fc48ab52c4b629dc4374c2029744a521ff964c4f983f3  apps/extension/tests/e2e/worldBooks.spec.ts
 5989ca55f35e863c0646290e6ff4cd5a7e2db5e44303c38f5295c656b8364e03  apps/extension/tests/e2e/writing-playground-mode-parity.spec.ts
 c775237c27fea21b528b27dd1b1443b8aff2b6ac7452f17251f9e610e9143ac6  apps/extension/tests/e2e/writing-playground-themes-templates.spec.ts
