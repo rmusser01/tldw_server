@@ -1178,7 +1178,10 @@ def test_focused_summary_prose_budget(runner_module, count):
     assert "summary_word_count" not in runner_module.completion_checks(body, passages, "Discuss 120–180 pages.")
 
 
-def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, strict_config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("repeat", [False, True])
+def test_recovery_journal_only_rechecks_incomplete_findings(
+    runner_module, strict_config, tmp_path, monkeypatch, repeat,
+):
     from argparse import Namespace
 
     from Helper_Scripts.Evals import recover_political_pdf_checks as recovery
@@ -1192,6 +1195,8 @@ def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, stric
     with runner_module.Runner(plan, old) as run:
         for status in ("supported", "unsupported", "error", "not_checked"):
             claim = f"Condition {status} [P1]"
+            if repeat:
+                claim += f"\n\nCondition {status}. [P1]"
             run.request(status, "qa_verification", "POST", "/verify", body={
                 "evidence": [quote], "text": claim, "api_provider": "openai", "model": "test-verifier",
             }, local=lambda claim=claim, status=status: _strict_receipt(claim, [quote], status))
@@ -1226,6 +1231,12 @@ def test_recovery_journal_only_rechecks_incomplete_findings(runner_module, stric
     recovery.run(args)
     assert origins == [plan["config"]["api"]["base_url"]] * 3
     assert calls == ["Condition not_checked [P1]", "Condition error [P1]", "Condition error [P1]"]
+    events = [json.loads(line) for line in (target / "attempts.jsonl").read_text().splitlines()]
+    finished = [e for e in events if e["event"] == "finished" and e["stage"] == "finding_retry"]
+    assert len(finished) == 3
+    assert all(e["prior_finding"] == "C1" for e in finished)
+    if repeat:
+        assert all(e["prior_finding_ids"] == ["C1", "C2"] for e in finished)
     assert journal == (old / "attempts.jsonl").read_bytes()
     with pytest.raises(ValueError, match="source text changed"):
         recovery.rebind([quote], ["P1"], {**current, "content": "Something else"})

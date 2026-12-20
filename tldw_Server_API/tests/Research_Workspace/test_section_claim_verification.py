@@ -347,6 +347,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v36", {4}),
     ("propositions-v37", {4}),
     ("propositions-v38", {4}),
+    ("propositions-v39", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -375,7 +376,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
     assert checks.verification_is_current(saved, text, evidence, **identity) is (
-        version in {f"propositions-v{number}" for number in range(26, 39)}
+        version in {f"propositions-v{number}" for number in range(26, 40)}
     )
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
@@ -394,7 +395,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
 
     assert sorted(calls) == expected_calls(expected)
-    assert result["context"]["support_protocol"] == "propositions-v38"
+    assert result["context"]["support_protocol"] == "propositions-v39"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()

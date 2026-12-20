@@ -39,10 +39,12 @@ def rebind(original, ids, snapshot):
 
 
 def jobs(roots, config):
+    """Read the latest receipt for each original verification without changing the journal."""
     from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
     from Helper_Scripts.Evals.run_political_pdf_eval import Runner
 
-    """Read the latest receipt for each original verification without changing the journal."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_syntax import qa_copy_key
+
     (model,) = config["models"]
     override = config.get("verification", {})
     target = (override.get("provider", model["provider"]), override.get("model", model["model"]))
@@ -72,12 +74,20 @@ def jobs(roots, config):
             metrics = verification_metrics(report, req["text"], quotes, expected_identity=target)
             if not metrics["integrity_valid"]:
                 raise ValueError("Invalid prior report")
+            # Passage IDs are local to one response. Keep every original occurrence
+            # in the recovery fingerprint, even when only its first copy is sent.
+            leaders = {}
+            retries = []
             for row in pending(report["findings"]):
                 key = identity(op, row["id"], row["text"])
                 if key in done:
                     raise ValueError("Duplicate operation in input")
                 done.add(key)
-                yield {
+                group = qa_copy_key(row["text"], row["evidence_ids"])
+                if group and group in leaders:
+                    leaders[group].setdefault("copies", []).append(row)
+                    continue
+                job = {
                     "key": key,
                     "original": op,
                     "finding": row,
@@ -85,6 +95,10 @@ def jobs(roots, config):
                     "expected": e["checks"].get("expected_statuses"),
                     "model": target,
                 }
+                retries.append(job)
+                if group:
+                    leaders[group] = job
+            yield from retries
 
 
 def run(args):
@@ -101,7 +115,8 @@ def run(args):
     if args.execute:
         configure_local_egress(cfg["api"]["base_url"])
     selected = list(jobs(args.previous, cfg))
-    print(len(selected), "unfinished findings", flush=True)
+    count = sum(1 + len(job.get("copies", [])) for job in selected)
+    print(f"Unfinished findings = {count}, verification requests = {len(selected)}", flush=True)
     if not args.execute or not selected:
         return
     from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
@@ -130,6 +145,7 @@ def run(args):
             )
         for job, body in items:
             op = "recover:" + job["key"]
+            ids = [job["finding"]["id"], *(copy["id"] for copy in job.get("copies", []))]
             last = next((e for e in reversed(client.events) if e["operation_id"] == op), None)
             if args.resume and last and last["event"] == "finished" and last.get("http_status") == 200:
                 previous = client.body(last)
@@ -144,6 +160,7 @@ def run(args):
                 metadata={
                     "prior_operation": job["original"],
                     "prior_finding": job["finding"]["id"],
+                    "prior_finding_ids": ids,
                     "expected": job["expected"],
                 },
             )
@@ -157,7 +174,7 @@ def run(args):
             (item,) = res["findings"]
             if not terminal(item):
                 raise ValueError("Stopped at first incomplete check. Preserve the run before retrying.")
-            print(job["original"], job["finding"]["id"], item["status"], flush=True)
+            print(job["original"], ",".join(ids), item["status"], flush=True)
 
 
 if __name__ == "__main__":

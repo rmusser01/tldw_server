@@ -16,6 +16,8 @@ The [quantity and repeated QA cases](../../Helper_Scripts/Evals/configs/politica
 
 In strict verification, `duplicate_groups` counts statements repeated with the same ordered passage IDs within one answer. A terminal period and spacing before the citations can differ. Check `conflicting_groups` for disagreements. Any conflicting group invalidates the receipt in the evaluation. Identical rejections still count as consistent, so also inspect whether the evidence supports each rejected statement. Review incomplete checks separately.
 
+The [v38 cold walkthrough and v39 follow-up](POLITICAL_PDF_LUNA_V38_20261220.md) also exercise [four compound dollar cases](../../Helper_Scripts/Evals/configs/political_pdf_compound_dollars.v1.json). Use that fixture with digest `b264b874238b353bd473ac6300b84f076c4280da6c755d3b52f492e0746fcb0e` in a separate run. It covers the scale appearing in the generated claim or the original title. Keep the acceptance and rejection counts separate from the 230 frozen cases and the 20 quantity and duplicate checks.
+
 ## Prepare a local configuration
 
 Run commands from the repository root with the project's installed environment:
@@ -308,7 +310,9 @@ python -m Helper_Scripts.Evals.recover_political_pdf_checks \
   --output "$PILOT/recovery"
 ```
 
-Add `--execute` for a live run. The command verifies the source fingerprint and quote offsets before sending any claim. It submits only findings marked `error` or `not_checked`, with each statement and its own evidence in isolation. It stops on an incomplete result. After resolving the provider issue, add `--resume` to the same command with `--execute`. Completed verdicts are reused. Reconcile unknown HTTP outcomes in the original runner separately. Keep recovery results separate from first-attempt scores because the surrounding answer context differs.
+Add `--execute` for a live run. The command verifies the source fingerprint and quote offsets before sending any claim. It submits only findings marked `error` or `not_checked`. Within one original answer, repeated copies with identical wording and ordered passage IDs share one retry. The journal records all original IDs in `prior_finding_ids` and retains `prior_finding` for the first copy. For older journals with no list, the result applies only to `prior_finding`.
+
+The command stops on an incomplete result. After resolving the provider issue, add `--resume` to the same command with `--execute`. Completed verdicts are reused. A pre-upgrade retry journal with separately submitted duplicates has a different input fingerprint. Use a new output directory for the grouped recheck. Reconcile unknown HTTP outcomes in the original runner separately. Keep recovery results separate from first-attempt scores because the surrounding answer context differs.
 
 The eight [attribution and conditions controls](../../Helper_Scripts/Evals/configs/political_pdf_attribution_conditions.v1.json) cover contributor identity, what a trend indicates, the scope of a disagreement and limits on authority. They use the existing `verification_regressions` stage. Each positive and negative pair shares its exact source passage. The labels await human review.
 

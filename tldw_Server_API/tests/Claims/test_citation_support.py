@@ -1979,6 +1979,9 @@ def test_table_checks_refresh_old_receipts_without_reusing_decimal_judgments():
 @pytest.mark.parametrize(("source", "correct", "wrong"), [
     ("WIC covers _50 percent_ of purchases.", "50 percent", "55 percent"),
     ("The cost ranges from $85.1 to $120 billion.", "$85.1 billion", "$85.1 million"),
+    ("Operations could cost less than $700 million per year.",
+     "The under-$700-million figure is an estimate", "The under-$700-billion figure is an estimate"),
+    ("The under-$700-million figure is an estimate.", "Less than $700 million", "Less than $700"),
     ("The reserve contains 440 million acres.", "440-million-acre", "440-thousand-acre"),
     ("There were 2 .7 million reports.", "2.7 million", "27 million"),
     ("The rule was proposed in 1960.", "1960 K-Percent Rule", "1961 K-Percent Rule"),
@@ -1999,6 +2002,8 @@ async def test_pdf_quantity_checks_only_use_original_cited_units(source, correct
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("source", "claim"), [
     ("A grant of $85.1. A separate $120 billion fund.", "$85.1 billion"),
+    ("Operations cost less than $700 per year.", "an under-$700-million estimate"),
+    ("Operations cost less than $700 million per year.", "an under-$700-thousand estimate"),
     ("There were 2.7 million filings.", "2.7 billion filings"),
     ("The period ends in 1960.", "1960 K units"),
     ("Sales rose 12 percent.", "10.5 percent"),
@@ -2089,3 +2094,15 @@ def test_pdf_quantity_upgrade_refreshes_only_affected_old_receipts():
     assert not compatible_finding("propositions-v37", "2.7 million reports. [P1]", example)
     assert compatible_finding("propositions-v38", "2.7 million reports. [P1]", example)
     assert compatible_finding("propositions-v37", "The budget is $20 million. [P1]", {})
+
+
+def test_compound_dollar_upgrade_only_refreshes_changed_amounts():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+    from tldw_Server_API.app.core.Claims_Extraction.citation_quantities import numeric_copy
+
+    text = "The under-$700-million estimate. [P1]"
+    assert not compatible_finding("propositions-v38", text, {})
+    assert not compatible_finding("propositions-v38", "Budget [P1]", {"P1": {"text": "$994-Billion budget"}})
+    assert compatible_finding("propositions-v39", text, {})
+    assert compatible_finding("propositions-v38", "A $700-million-per-year estimate.", {})
+    assert numeric_copy("See /the-350-million?ref=1") == "See /the-350-million?ref=1"

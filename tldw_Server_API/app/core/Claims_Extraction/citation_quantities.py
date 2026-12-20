@@ -9,6 +9,9 @@ _EMPHASIS = re.compile(
 )
 _SPLIT_DECIMAL = re.compile(rf"(?<![\w.,])(\d+)[ \t]+\.(\d+)(?=[ \t]+{_SCALE}\b)", re.I)
 _HYPHENATED = re.compile(rf"(?<=\d)-({_SCALE})(?=-[A-Za-z])", re.I)
+# A compound adjective can end at the scale ("an under-$700-million estimate").
+# Require the dollar sign here so URL slugs don't introduce scaled quantities.
+COMPOUND_DOLLARS = re.compile(rf"(\${_NUMBER})-({_SCALE})\b(?!-[A-Za-z])", re.I)
 _DOLLAR_RANGE = re.compile(
     rf"([$]{_NUMBER})([ \t]+to[ \t]+[$]{_NUMBER}[ \t]+)({_SCALE})\b", re.I,
 )
@@ -26,6 +29,7 @@ def numeric_copy(text: str, *, claim: bool = False) -> str:
     text = _EMPHASIS.sub(r"\2", text)
     text = _SPLIT_DECIMAL.sub(r"\1.\2", text)
     text = _HYPHENATED.sub(r" \1", text)
+    text = COMPOUND_DOLLARS.sub(r"\1 \2", text)
     text = _DOLLAR_RANGE.sub(r"\1 \3\2\3", text)
     # Separate a named rule from the year. The guard reads a trailing K as thousand.
     return _YEAR_RULE.sub(r"\1 (K)", text)
