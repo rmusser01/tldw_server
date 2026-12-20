@@ -96,32 +96,34 @@ class CodeGraphContextBuilder:
                 skipped_files += 1
                 continue
 
+            errors: list[str] = []
+            snippets: list[dict[str, Any]] = []
             file_context: dict[str, Any] = {
                 "path": budget.take(file_path),
                 "language": _dominant_language(file_nodes),
                 "exists": resolved.exists(),
-                "snippets": [],
-                "errors": [],
+                "snippets": snippets,
+                "errors": errors,
             }
             if not resolved.exists():
-                file_context["errors"].append("source file not found")
+                errors.append("source file not found")
                 files.append(file_context)
                 continue
 
             if not resolved.is_file():
-                file_context["errors"].append("source path is not a file")
+                errors.append("source path is not a file")
                 files.append(file_context)
                 continue
 
             try:
                 size = resolved.stat().st_size
             except OSError as exc:
-                file_context["errors"].append(f"source file stat failed: {exc.strerror or exc.__class__.__name__}")
+                errors.append(f"source file stat failed: {exc.strerror or exc.__class__.__name__}")
                 files.append(file_context)
                 continue
 
             if size > self.max_file_size_bytes:
-                file_context["errors"].append("source file exceeds max_file_size_bytes")
+                errors.append("source file exceeds max_file_size_bytes")
                 files.append(file_context)
                 continue
 
@@ -134,9 +136,9 @@ class CodeGraphContextBuilder:
                             file_context["snippets"] = _read_snippets(stream, file_nodes, budget, python=python)
                 except (SyntaxError, LookupError, ValueError) as exc:
                     # Codec errors can embed source text, including an entire declaration.
-                    file_context["errors"].append(f"source file decoding failed: {type(exc).__name__}")
+                    errors.append(f"source file decoding failed: {type(exc).__name__}")
                 except OSError as exc:
-                    file_context["errors"].append(f"source file read failed: {exc.strerror or exc.__class__.__name__}")
+                    errors.append(f"source file read failed: {exc.strerror or exc.__class__.__name__}")
             files.append(file_context)
 
         for symbol in symbols:

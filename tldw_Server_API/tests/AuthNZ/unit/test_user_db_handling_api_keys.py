@@ -148,7 +148,7 @@ async def test_get_request_user_rejects_inactive_api_key_user(monkeypatch):
         "tldw_Server_API.app.core.DB_Management.Users_DB.get_user_by_id",
         fake_get_user_by_id,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", fake_list_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", fake_list_memberships)
     monkeypatch.setattr(user_handling, "set_scope", lambda *_, **__: None)
 
     request = _build_request()
@@ -196,7 +196,7 @@ async def test_get_request_user_allows_active_api_key_user(monkeypatch):
         "tldw_Server_API.app.core.DB_Management.Users_DB.get_user_by_id",
         fake_get_user_by_id,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", fake_list_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", fake_list_memberships)
     monkeypatch.setattr(user_handling, "set_scope", lambda *_, **__: None)
 
     request = _build_request()
@@ -254,7 +254,7 @@ async def test_api_key_principal_subject_single_user_only_in_single_user_mode(
         "tldw_Server_API.app.core.DB_Management.Users_DB.get_user_by_id",
         fake_get_user_by_id,
     )
-    monkeypatch.setattr(user_handling, "list_memberships_for_user", fake_list_memberships)
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", fake_list_memberships)
     monkeypatch.setattr(user_handling, "set_scope", lambda *_, **__: None)
 
     request = _build_request()
@@ -264,5 +264,81 @@ async def test_api_key_principal_subject_single_user_only_in_single_user_mode(
     assert getattr(ctx.principal, "subject", None) == expected_subject
 
     for env_key in ("AUTH_MODE", "DATABASE_URL", "SINGLE_USER_FIXED_ID", "SINGLE_USER_API_KEY"):
+        monkeypatch.delenv(env_key, raising=False)
+    reset_settings()
+
+
+@pytest.mark.asyncio
+async def test_authenticate_api_key_user_uses_active_scope_memberships_and_handles_read_error(
+    monkeypatch,
+):
+    from tldw_Server_API.app.core.exceptions import MembershipReadError
+
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
+    reset_settings()
+
+    class StubAPIKeyManager:
+        def __init__(self, key_info: dict):
+            self._key_info = key_info
+
+        async def validate_api_key(self, api_key: str, ip_address=None):
+            return dict(self._key_info)
+
+    async def fake_get_user_by_id(user_id: int):
+        return {
+            "id": user_id,
+            "username": "direct-org-member",
+            "email": "direct@example.com",
+            "is_active": 1,
+            "roles": [],
+            "permissions": [],
+        }
+
+    # 1. Direct org member without any team membership resolves org_ids and active_org_id.
+    async def active_org_only(user_id: int):
+        return [{"org_id": 19, "team_id": None}]
+
+    async def get_mgr_unscoped():
+        return StubAPIKeyManager({"id": 7, "user_id": 77})
+
+    monkeypatch.setattr(user_handling, "get_api_key_manager", get_mgr_unscoped)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.DB_Management.Users_DB.get_user_by_id",
+        fake_get_user_by_id,
+    )
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", active_org_only)
+    monkeypatch.setattr(user_handling, "set_scope", lambda *_, **__: None)
+
+    request = _build_request()
+    await user_handling.authenticate_api_key_user(request, "valid-key")
+    assert request.state.org_ids == [19]
+    assert request.state.team_ids == []
+    assert request.state.active_org_id == 19
+
+    # 2. Org-scoped key rejects non-active/unlisted org without falling back to unfiltered org list.
+    async def get_mgr_other_org():
+        return StubAPIKeyManager({"id": 8, "user_id": 77, "org_id": 23})
+
+    monkeypatch.setattr(user_handling, "get_api_key_manager", get_mgr_other_org)
+    with pytest.raises(HTTPException) as exc_info:
+        await user_handling.authenticate_api_key_user(_build_request(), "valid-key")
+    assert exc_info.value.status_code == status.HTTP_403_FORBIDDEN
+
+    # 3. MembershipReadError is handled gracefully for unscoped keys and fails closed for org-scoped keys.
+    async def failing_memberships(user_id: int):
+        raise MembershipReadError()
+
+    monkeypatch.setattr(user_handling, "list_active_scope_memberships_for_user", failing_memberships)
+    with pytest.raises(HTTPException) as exc_info_err:
+        await user_handling.authenticate_api_key_user(_build_request(), "valid-key")
+    assert exc_info_err.value.status_code == status.HTTP_403_FORBIDDEN
+
+    monkeypatch.setattr(user_handling, "get_api_key_manager", get_mgr_unscoped)
+    unscoped_req = _build_request()
+    await user_handling.authenticate_api_key_user(unscoped_req, "valid-key")
+    assert unscoped_req.state.org_ids == []
+
+    for env_key in ("AUTH_MODE", "DATABASE_URL"):
         monkeypatch.delenv(env_key, raising=False)
     reset_settings()

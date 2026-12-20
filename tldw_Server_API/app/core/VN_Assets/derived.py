@@ -34,8 +34,10 @@ def sprite_cutout(data: bytes) -> tuple[bytes, dict[str, int]]:
         diff = ImageChops.difference(rgb, Image.new("RGB", image.size, matte))
         red, green, blue = diff.split()
         distance = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-        if any(distance.getpixel(point) > 24 for point in ((-1, 0), (0, -1), (-1, -1))):
-            raise ValueError("vn_sprite_needs_flat_background")
+        for point in ((-1, 0), (0, -1), (-1, -1)):
+            pixel = distance.getpixel(point)
+            if not isinstance(pixel, int) or pixel > 24:
+                raise ValueError("vn_sprite_needs_flat_background")
         # A one-pixel frame connects every exterior region, but not enclosed details.
         mask = ImageOps.expand(distance.point(lambda value: 255 if value > 24 else 0), 1)
         ImageDraw.floodfill(mask, (0, 0), 128)

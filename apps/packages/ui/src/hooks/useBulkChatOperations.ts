@@ -1,11 +1,11 @@
 import React from "react"
 import type { TFunction } from "i18next"
 import { message } from "antd"
+import { describeChatDeleteRequestErrors } from "@/utils/server-error-message"
 
 type UseBulkChatOperationsParams = {
   selectedConversationIds: string[]
   folderApiAvailable: boolean | null
-  deleteConversation: (conversationId: string) => Promise<void>
   t: TFunction
   setBulkFolderPickerOpen: (open: boolean) => void
   setBulkTagPickerOpen: (open: boolean) => void
@@ -21,6 +21,7 @@ type RunBulkDeleteParams = {
   deleteConversation: (conversationId: string) => Promise<void>
   t: TFunction
   isCurrent?: () => boolean
+  permanent?: boolean
   /** Skip the success toast when the caller reports success itself (an Undo offer). */
   quietSuccess?: boolean
 }
@@ -30,49 +31,48 @@ export const runBulkDelete = async ({
   deleteConversation,
   t,
   isCurrent = () => true,
+  permanent = false,
   quietSuccess = false
 }: RunBulkDeleteParams): Promise<BulkDeleteResult | null> => {
   if (selectedConversationIds.length === 0 || !isCurrent()) return null
 
   const results = await Promise.allSettled(
-    selectedConversationIds.map((conversationId) =>
-      isCurrent()
-        ? deleteConversation(conversationId)
-        : Promise.reject(new Error("server_history_action_expired"))
-    )
+    selectedConversationIds.map(async (conversationId) => {
+      if (!isCurrent()) throw new Error("server_history_action_expired")
+      await deleteConversation(conversationId)
+    })
   )
   if (!isCurrent()) return null
   const deletedConversationIds = new Set<string>()
   const failedConversationIds = new Set<string>()
-  let failures = 0
+  const errors: unknown[] = []
   results.forEach((result, index) => {
     const conversationId = selectedConversationIds[index]
     if (result.status === "rejected") {
-      failures += 1
+      errors.push(result.reason)
       failedConversationIds.add(conversationId)
     } else {
       deletedConversationIds.add(conversationId)
     }
   })
 
-  if (failures === 0) {
-    if (!quietSuccess) message.success(
-      t("sidepanel:multiSelect.deleteSuccess", "Chats moved to trash.")
-    )
-  } else if (failures === selectedConversationIds.length) {
-    message.error(
-      t(
-        "sidepanel:multiSelect.deleteFailed",
-        "Unable to move selected chats to trash."
-      )
-    )
+  if (errors.length === 0) {
+    if (!quietSuccess) {
+      message.success(permanent
+        ? t("common:chatSidebar.chatsPermanentlyDeleted", { defaultValue: "Chats permanently deleted." })
+        : t("sidepanel:multiSelect.deleteSuccess", "Chats moved to trash."))
+    }
   } else {
-    message.error(
-      t(
-        "sidepanel:multiSelect.deletePartial",
-        "Some chats could not be moved to trash."
-      )
-    )
+    const recovery = describeChatDeleteRequestErrors(errors, t, { permanent })
+    if (deletedConversationIds.size > 0) {
+      const counts = { deleted: deletedConversationIds.size, total: selectedConversationIds.length }
+      const progress = permanent
+        ? t("common:chatSidebar.permanentDeleteProgress", { ...counts, defaultValue: "Permanently deleted {{deleted}} of {{total}} chats." })
+        : t("common:chatSidebar.moveToTrashProgress", { ...counts, defaultValue: "Moved {{deleted}} of {{total}} chats to Trash." })
+      message.warning(`${progress} ${recovery}`)
+    } else {
+      message.error(recovery)
+    }
   }
 
   return { deletedConversationIds, failedConversationIds }
@@ -81,7 +81,6 @@ export const runBulkDelete = async ({
 export const useBulkChatOperations = ({
   selectedConversationIds,
   folderApiAvailable,
-  deleteConversation,
   t,
   setBulkFolderPickerOpen,
   setBulkTagPickerOpen
@@ -130,25 +129,8 @@ export const useBulkChatOperations = ({
     setBulkTagPickerOpen(true)
   }, [folderApiAvailable, selectedConversationIds, setBulkTagPickerOpen, t])
 
-  const applyBulkDelete = React.useCallback(
-    async (
-      isCurrent?: () => boolean,
-      options: { quietSuccess?: boolean } = {}
-    ): Promise<BulkDeleteResult | null> => {
-      return runBulkDelete({
-        selectedConversationIds,
-        deleteConversation,
-        t,
-        isCurrent,
-        quietSuccess: options.quietSuccess
-      })
-    },
-    [deleteConversation, selectedConversationIds, t]
-  )
-
   return {
     openBulkFolderPicker,
-    openBulkTagPicker,
-    applyBulkDelete
+    openBulkTagPicker
   }
 }
