@@ -876,6 +876,29 @@ describe("retained fresh composer recovery", () => {
     expect(view.result.current.form.values.message).toBe("FAST FAILED TEXT")
   })
 
+  it.each([
+    ["side panel", deployedAfterSend],
+    ["WebUI", deployedWebAfterSend]
+  ] as const)("checks the request source when %s commits draft restoration", async (_, afterSend) => {
+    const view = mount()
+    await settle()
+    act(() => view.result.current.setMessageValue("OWNED FAILED TEXT"))
+    let attempt!: number
+    act(() => { attempt = view.result.current.beginPromptAssistReset() })
+    await settle()
+
+    let current = true
+    act(() => {
+      afterSend(attempt, view.result.current)({
+        status: "failed", errorMessage: "Scope changed", restoreDraft: true,
+        restoreDraftIsCurrent: () => current
+      })
+      current = false
+    })
+
+    expect(view.result.current.form.values.message).toBe("")
+  })
+
   it("restores original text after its one accepted first-ID bind", async () => {
     const view = mount()
     await settle()

@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Header } from "../Header"
 import { resetServerChatSaveStatus } from "@/store/server-chat-save-status"
@@ -22,6 +22,23 @@ const messageOptionState = {
 let selectedCharacter: { id: string; name: string } | null = null
 const forkParent = vi.hoisted(() => ({ value: null as { id: string; title: string } | null, requested: [] as unknown[] }))
 const chatFiles = vi.hoisted(() => ({ exportServerChat: vi.fn(), success: vi.fn(), error: vi.fn(), loading: vi.fn(), destroy: vi.fn() }))
+const exportOwner = vi.hoisted(() => ({
+  requestScope: { config: { serverUrl: "https://chat.test", authMode: "multi-user" }, userId: "U1" },
+  isCurrent: vi.fn(() => true),
+  retryVerification: vi.fn()
+}))
+vi.mock("@/hooks/useChatDraftOwner", () => ({ useVerifiedChatOwner: () => exportOwner }))
+const chatTitle = vi.hoisted(() => ({
+  owner: { saving: false, serverChatId: "chat-1" },
+  isCurrent: vi.fn(() => true),
+  rename: vi.fn(),
+  warning: vi.fn()
+}))
+vi.mock("@/hooks/useActiveChatTitle", () => ({
+  useActiveChatTitle: () => ({
+    title: "Saved title", owner: chatTitle.owner, isCurrent: chatTitle.isCurrent, renameTitle: chatTitle.rename, ready: true
+  })
+}))
 vi.mock("@/services/chat-transcript-export", () => ({
   exportServerChat: (...args: unknown[]) => chatFiles.exportServerChat(...args),
   ChatExportTooLargeError: class ChatExportTooLargeError extends Error {}
@@ -37,14 +54,15 @@ vi.mock("@/services/service-prompts", () => ({
 
 const mockT = (
   key: string,
-  fallback?: string,
+  fallback?: string | { defaultValue?: string },
   values?: Record<string, unknown>
 ) => {
-  if (!fallback) return key
-  if (!values) return fallback
+  const template = typeof fallback === "string" ? fallback : fallback?.defaultValue
+  if (!template) return key
+  if (!values) return template
   return Object.entries(values).reduce((acc, [name, value]) => {
     return acc.replaceAll(`{{${name}}}`, String(value))
-  }, fallback)
+  }, template)
 }
 
 vi.mock("react-i18next", () => ({
@@ -70,7 +88,7 @@ vi.mock("antd", () => ({
   Input: ({ value, onChange, placeholder }: any) => (
     <input value={value} onChange={onChange} placeholder={placeholder} />
   ),
-  message: { success: chatFiles.success, error: chatFiles.error, loading: chatFiles.loading, destroy: chatFiles.destroy },
+  message: { success: chatFiles.success, error: chatFiles.error, loading: chatFiles.loading, destroy: chatFiles.destroy, warning: chatTitle.warning },
   InputNumber: ({ value, onChange }: any) => (
     <input
       type="number"
@@ -123,7 +141,7 @@ vi.mock("../ChatHeader", () => ({
     onStartSavedChat,
     onStartTemporaryChat,
     onStartCharacterChat,
-    activeCharacterName, persistenceKind
+    activeCharacterName, persistenceKind, showChatTitle, chatTitle, isEditingTitle, onTitleChange, onTitleEditStart, onTitleCommit
   }: {
     onOpenCommandPalette?: () => void
     onStartSavedChat?: () => void
@@ -135,8 +153,19 @@ vi.mock("../ChatHeader", () => ({
     onOpenParentChat?: () => void
     onExportChat?: (format: "markdown" | "json") => void
     onEditFolders?: () => void
+    showChatTitle?: boolean
+    chatTitle: string
+    isEditingTitle: boolean
+    onTitleChange: (value: string) => void
+    onTitleEditStart: () => void
+    onTitleCommit: (value: string) => void
   }) => (
     <div>
+      {showChatTitle && (isEditingTitle ? (
+        <input aria-label="Conversation title" value={chatTitle} onChange={(event) => onTitleChange(event.target.value)} onBlur={() => onTitleCommit(chatTitle)} />
+      ) : (
+        <button type="button" onClick={onTitleEditStart}>Rename conversation</button>
+      ))}
       {onExportChat ? (
         <button type="button" onClick={() => onExportChat("json")}>Export JSON</button>
       ) : null}
@@ -219,6 +248,7 @@ describe("Header branch lineage (CM-12)", () => {
 describe("Header per-chat Export and Move to folder (CS-09)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    exportOwner.isCurrent.mockReturnValue(true)
     messageOptionState.serverChatId = "saved-chat"
     messageOptionState.temporaryChat = false
     forkParent.value = null
@@ -230,7 +260,9 @@ describe("Header per-chat Export and Move to folder (CS-09)", () => {
     render(<Header />)
     fireEvent.click(screen.getByRole("button", { name: "Export JSON" }))
     await vi.waitFor(() =>
-      expect(chatFiles.exportServerChat).toHaveBeenCalledWith("saved-chat", "json", expect.any(Object))
+      expect(chatFiles.exportServerChat).toHaveBeenCalledWith("saved-chat", "json", expect.objectContaining({
+        title: "Saved title", requestScope: exportOwner.requestScope, isCurrent: expect.any(Function)
+      }))
     )
     await vi.waitFor(() => expect(chatFiles.success).toHaveBeenCalledWith(expect.objectContaining({ content: "Chat exported." })))
   })
@@ -239,7 +271,16 @@ describe("Header per-chat Export and Move to folder (CS-09)", () => {
     chatFiles.exportServerChat.mockRejectedValue(new Error("HTTP 503"))
     render(<Header />)
     fireEvent.click(screen.getByRole("button", { name: "Export JSON" }))
-    await vi.waitFor(() => expect(chatFiles.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." })))
+    await vi.waitFor(() => expect(chatFiles.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Could not export this chat. Try again." })))
+  })
+
+  it("asks to verify the active account before exporting a saved chat", () => {
+    exportOwner.isCurrent.mockReturnValue(false)
+    render(<Header />)
+    fireEvent.click(screen.getByRole("button", { name: "Export JSON" }))
+    expect(chatFiles.exportServerChat).not.toHaveBeenCalled()
+    expect(chatFiles.error).toHaveBeenCalledWith("Could not verify the active account. Try exporting again.")
+    expect(exportOwner.retryVerification).toHaveBeenCalledOnce()
   })
 
   it("edits the open saved chat's folders for the current account", async () => {
@@ -256,6 +297,43 @@ describe("Header per-chat Export and Move to folder (CS-09)", () => {
     render(<Header />)
     expect(screen.queryByRole("button", { name: "Export JSON" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Add to folder" })).toBeNull()
+  })
+})
+
+describe("Header title recovery", () => {
+  beforeEach(() => {
+    locationPathname = "/chat"
+    messageOptionState.temporaryChat = false
+    chatTitle.rename.mockReset()
+    chatTitle.warning.mockClear()
+  })
+
+  const submitDraft = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Rename conversation" }))
+    const field = screen.getByRole("textbox", { name: "Conversation title" })
+    fireEvent.change(field, { target: { value: "Title draft" } })
+    fireEvent.blur(field)
+  }
+
+  it("shows shared recovery and reopens the submitted title for editing", async () => {
+    chatTitle.rename.mockRejectedValueOnce(Object.assign(new Error("private timeout detail"), { status: 504 }))
+    render(<Header />)
+    submitDraft()
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not confirm the chat title change. Refresh Chat history and check the saved chat before trying again."
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Retry rename" }))
+    expect(screen.getByRole("textbox", { name: "Conversation title" })).toHaveValue("Title draft")
+  })
+
+  it("shows a separate warning for an acknowledged server rename", async () => {
+    chatTitle.rename.mockResolvedValueOnce({ deviceCopyFailed: true })
+    render(<Header />)
+    submitDraft()
+
+    await waitFor(() => expect(chatTitle.warning).toHaveBeenCalledWith("Chat title saved. The copy on this device could not be updated."))
+    expect(screen.queryByRole("button", { name: "Retry rename" })).not.toBeInTheDocument()
   })
 })
 
