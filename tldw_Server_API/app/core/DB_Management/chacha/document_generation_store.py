@@ -125,7 +125,7 @@ class DocumentGenerationStore:
 
     def document_count(self, conversation_id: str | None = None, kind: str | None = None) -> int:
         query = self._document_query("SELECT COUNT(*) AS total FROM generated_documents", conversation_id, kind)
-        return self._read(*query).fetchone()["total"]
+        return int(self._read(*query).fetchone()["total"])
 
     def document(self, document_id: int | str) -> dict | None:
         row = self._read(*self._scoped(_DOCUMENT_SELECT, id=document_id)).fetchone()
@@ -134,7 +134,7 @@ class DocumentGenerationStore:
     def delete(self, document_id: int | str) -> bool:
         with self.db.transaction(preserve_existing=True):
             query, params = self._scoped("DELETE FROM generated_documents", id=document_id)
-            return self.db.execute_query(query, params, log_params=False).rowcount > 0
+            return int(self.db.execute_query(query, params, log_params=False).rowcount) > 0
 
     def create_job(
         self, job_id: str, conversation_id: str | None, kind: str, provider: str, model: str, config: dict

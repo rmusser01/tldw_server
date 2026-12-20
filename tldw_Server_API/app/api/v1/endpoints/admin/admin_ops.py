@@ -5,16 +5,17 @@ import os
 import re
 import time
 from collections.abc import Awaitable
-from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Annotated, Any, Callable
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Annotated, Any, Callable, NoReturn
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     EmailDeliveryItem,
     EmailDeliveryListResponse,
@@ -38,16 +39,19 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     MaintenanceUpdateRequest,
 )
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import MessageResponse
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_offset_pagination_meta,
+)
 from tldw_Server_API.app.core.Admin_Webhooks.domain import (
     WebhookError,
     normalize_request_id,
 )
 from tldw_Server_API.app.core.AuthNZ import compliance_stats
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.rbac_repo import AuthnzRbacRepo
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.services.compliance_reports import send_compliance_report
 from tldw_Server_API.app.services.admin_maintenance_rotation_service import (
     AdminMaintenanceRotationService,
 )
@@ -87,11 +91,7 @@ from tldw_Server_API.app.services.admin_system_ops_service import (
 from tldw_Server_API.app.services.admin_system_ops_service import (
     upsert_feature_flag as svc_upsert_feature_flag,
 )
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_ROLES
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
-import tldw_Server_API.app.services.admin_system_ops_service as _admin_system_ops_service
+from tldw_Server_API.app.services.compliance_reports import send_compliance_report
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.repos.maintenance_rotation_runs_repo import (
@@ -129,7 +129,7 @@ def _public_exception_label(exc: Exception) -> str:
     return exc.__class__.__name__ or "operation_failed"
 
 
-def _raise_internal_admin_error(message: str, exc: Exception) -> None:
+def _raise_internal_admin_error(message: str, exc: Exception) -> NoReturn:
     """Raise a generic 500 without reflecting backend exception details to clients."""
     logger.warning("{}: {}", message, exc.__class__.__name__)
     raise HTTPException(status_code=500, detail=message) from exc
