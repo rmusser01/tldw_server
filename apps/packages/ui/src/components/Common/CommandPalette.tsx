@@ -851,33 +851,21 @@ export function CommandPalette({
     [groupedCommands]
   )
 
-  // The highlight follows a command, not a row: when chats and notes arrive
-  // above it, the command the user saw highlighted is still the one Enter
-  // runs. If it is gone, the row index is clamped instead.
-  const highlightedIdRef = useRef<string | null>(null)
-  const shownIds = useMemo(() => orderedCommands.map((command) => command.id).join("\n"), [orderedCommands])
-  const shownIdsRef = useRef(shownIds)
-  useEffect(() => {
-    let nextIndex = selectedIndex
-    if (shownIdsRef.current !== shownIds && highlightedIdRef.current != null) {
-      const keptIndex = orderedCommands.findIndex((command) => command.id === highlightedIdRef.current)
-      if (keptIndex >= 0) nextIndex = keptIndex
-    }
-    shownIdsRef.current = shownIds
-    nextIndex =
-      orderedCommands.length === 0
-        ? 0
-        : Math.max(0, Math.min(nextIndex, orderedCommands.length - 1))
-    highlightedIdRef.current = orderedCommands[nextIndex]?.id ?? null
-    if (nextIndex !== selectedIndex) {
-      setSelectedIndex(nextIndex)
-    }
-  }, [orderedCommands, selectedIndex, shownIds])
-
-  // Reset selection when filtered results change
-  useEffect(() => {
-    setSelectedIndex(0)
-  }, [query])
+  // Resolve a changed list before committing the highlighted row and Enter handler.
+  // A passive effect would briefly select a late search result at the old row index.
+  const ids = orderedCommands.map((command) => command.id)
+  const [previousList, setPreviousList] = useState({ query, ids })
+  if (
+    query !== previousList.query ||
+    ids.length !== previousList.ids.length ||
+    ids.some((id, index) => id !== previousList.ids[index])
+  ) {
+    const previousId = previousList.ids[selectedIndex]
+    const keptIndex = previousId == null ? -1 : ids.indexOf(previousId)
+    const fallback = Math.max(0, Math.min(selectedIndex, ids.length - 1))
+    setPreviousList({ query, ids })
+    setSelectedIndex(query !== previousList.query ? 0 : keptIndex >= 0 ? keptIndex : fallback)
+  }
 
   useEffect(() => {
     onQueryChange?.(query)

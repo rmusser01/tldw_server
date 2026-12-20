@@ -49,7 +49,7 @@
   },
   "packages/ui/src/components/Common/CommandPalette.tsx": {
     "react-hooks/set-state-in-effect": {
-      "count": 4
+      "count": 2
     }
   },
   "packages/ui/src/components/Common/CommandPaletteHost.tsx": {

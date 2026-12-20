@@ -210,12 +210,20 @@ describe("CommandPalette chats and notes (XP-06)", () => {
       return <output data-testid="address">{location.pathname}</output>
     }
     const openNote = vi.fn()
+    const highlights = new Set<string | null | undefined>()
+    const recordHighlight = () => {
+      if (document.querySelector('[data-command-id="note-n1"]')) {
+        highlights.add(document.querySelector('[role="option"][aria-selected="true"]')?.getAttribute("data-command-id"))
+      }
+    }
     render(
       <MemoryRouter initialEntries={["/chat"]}>
         <Address />
-        <CommandPalette
-          contentProviders={[{ id: "notes", search: async () => [item("note", "n1", openNote)] }]}
-        />
+        <React.Profiler id="palette" onRender={recordHighlight}>
+          <CommandPalette
+            contentProviders={[{ id: "notes", search: async () => [item("note", "n1", openNote)] }]}
+          />
+        </React.Profiler>
       </MemoryRouter>
     )
     window.dispatchEvent(new CustomEvent("tldw:open-command-palette"))
@@ -231,6 +239,8 @@ describe("CommandPalette chats and notes (XP-06)", () => {
       timeout: COMMAND_PALETTE_CONTENT_DEBOUNCE_MS + 1000
     })
     expect(highlighted()).toHaveAttribute("data-command-id", "nav-notes")
+    // Even the first commit containing the late result must keep Enter on Navigation.
+    expect(highlights).toEqual(new Set(["nav-notes"]))
 
     fireEvent.keyDown(input, { key: "Enter" })
     expect(openNote).not.toHaveBeenCalled()
