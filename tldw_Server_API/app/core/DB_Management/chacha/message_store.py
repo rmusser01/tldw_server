@@ -890,6 +890,8 @@ class MessageStore:
             self._require_history_tip(fresh, parent, history_branch)
             data.update(conversation_id=conversation_id, parent_message_id=parent, client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             scope = dict(
@@ -983,7 +985,7 @@ class MessageStore:
             )
             parent = body["messages"][-1]["id"] if body["messages"] else None
             self._require_history_tip(fresh, parent, history_branch)
-            chain = []
+            chain: list[dict[str, str]] = []
             for message in messages:
                 data = dict(message)
                 if "parent_message_id" in data and data["parent_message_id"] != parent:
@@ -995,6 +997,8 @@ class MessageStore:
                     client_id=owner_client_id,
                 )
                 mid = self.add_message(data, conn=active)
+                if mid is None:
+                    raise HistorySelectionError("message_not_found")
                 if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                     self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
                 self._write_history_authority(
@@ -1267,6 +1271,8 @@ class MessageStore:
                 conversation_id=conversation_id, parent_message_id=binding["input_message_id"], client_id=owner_client_id
             )
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             result_authority = {
@@ -1365,6 +1371,8 @@ class MessageStore:
             data.update(conversation_id=conversation_id, parent_message_id=question_id,
                         client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             authority = {
@@ -2119,7 +2127,7 @@ class MessageStore:
                     if isinstance(img_bytes, memoryview):
                         record["image_data"] = img_bytes.tobytes()
                     images_by_message.setdefault(str(record.get("message_id")), []).append(record)
-            return images_by_message  # noqa: TRY300
+            return images_by_message
         except CharactersRAGDBError as e:
             logger.error(f"Failed to fetch images for message batch: {e}")
             return images_by_message

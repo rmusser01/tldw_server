@@ -12,7 +12,6 @@ from typing import Any, Literal, cast
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.core.Watchlists import fetchers as _fetchers
 from tldw_Server_API.app.core.Watchlists.fetchers import (
     fetch_rss_feed,
@@ -339,7 +338,6 @@ async def build_source_preview(
 
     items: list[dict[str, Any]] = []
     feed_title: str | None = None
-    test_mode = _is_test_mode()
     diagnostics: SourcePreviewDiagnostics | None = None
 
     if st == "rss":
@@ -425,15 +423,9 @@ async def build_source_preview(
                 items = []
             else:
                 apply_fetch_diagnostic_events(diagnostics, fetch_events)
-        elif test_mode:
+        elif (offline := _fetchers.offline_site(normalized_url)) is not None:
             diagnostics = build_source_preview_diagnostics(fetch_mode="test_mode")
-            items = [
-                {
-                    "title": "Test scraped item 1",
-                    "url": f"{normalized_url.rstrip('/')}/test-item-1",
-                    "summary": "Test summary from source preview.",
-                }
-            ]
+            items = [offline.preview_item()]
         else:
             diagnostics = build_source_preview_diagnostics(fetch_mode="discovery")
             top_links_fn = _resolve_fetch_site_top_links()
