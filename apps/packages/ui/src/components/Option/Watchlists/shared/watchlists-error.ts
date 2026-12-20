@@ -1,4 +1,6 @@
 import { formatErrorMessage } from "@/utils/format-error-message"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 
 type ErrorSeverity = "warning" | "error"
 type ErrorKind =
@@ -17,6 +19,9 @@ type Translator = (...args: any[]) => unknown
 
 const toText = (value: unknown, fallback = ""): string =>
   typeof value === "string" && value.trim().length > 0 ? value : fallback
+
+export const createWatchlistsUndoScopeChangedError = () =>
+  Object.assign(createServicePromptScopeChangedError("Watchlists account changed"), { name: "AbortError" })
 
 export interface WatchlistsMappedError {
   kind: ErrorKind
@@ -283,6 +288,19 @@ const getNextStep = (
     ),
     "Retry the request. If the problem continues, review server diagnostics."
   )
+}
+
+export const toWatchlistsUndoError = (error: unknown, t: Translator, context: string): unknown => {
+  switch (getWatchlistsErrorStatus(error)) {
+    case 404:
+      return new UndoOutcomeError(getNextStep("not_found", t, context))
+    case 410: {
+      const fallback = "This Undo window ended. Refresh the list to see the latest changes."
+      return new UndoOutcomeError(toText(t("common:undo.expired", fallback), fallback))
+    }
+    default:
+      return error
+  }
 }
 
 export const mapWatchlistsError = (

@@ -5,9 +5,14 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, json_or_none
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
+
+
+class AblationRunParams(dict):
+    """Mark server-generated parameters so user model settings cannot claim experiment ownership."""
 
 
 class TestRunsRepository:
@@ -43,12 +48,24 @@ class TestRunsRepository:
         db = self.session
 
         def _read() -> dict[str, Any]:
-            count = db._execute("SELECT COUNT(*) FROM prompt_studio_test_runs WHERE project_id = ?", (project_id,)).fetchone()
+            # Experiment runs are addressable only through verified detail. Apply the
+            # same filter before counting and paging to preserve ordinary history.
+            ordinary = (
+                "(r.model_params::jsonb -> 'ablation') IS NULL "
+                "AND (r.scores::jsonb ->> 'protocol') IS DISTINCT FROM 'studio_ablation_v1'"
+                if db.backend_type == BackendType.POSTGRESQL
+                else "json_type(r.model_params, '$.ablation') IS NULL "
+                "AND json_extract(r.scores, '$.protocol') IS NOT 'studio_ablation_v1'"
+            )
+            count = db._execute(
+                f"SELECT COUNT(*) FROM prompt_studio_test_runs r WHERE r.project_id = ? AND {ordinary}",  # nosec B608
+                (project_id,),
+            ).fetchone()
             cursor = db._execute(
-                "SELECT r.*, p.name AS prompt_name, p.version_number AS prompt_version_number "
+                "SELECT r.*, p.name AS prompt_name, p.version_number AS prompt_version_number "  # nosec B608
                 "FROM prompt_studio_test_runs r LEFT JOIN prompt_studio_prompts p "
                 "ON p.id = r.prompt_id AND p.project_id = r.project_id WHERE r.project_id = ? "
-                "ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?",
+                f"AND {ordinary} ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?",
                 (project_id, per_page, (page - 1) * per_page),
             )
             total = int(count[0]) if count else 0
@@ -80,6 +97,12 @@ class TestRunsRepository:
         client_id: Optional[str] = None,
     ) -> dict[str, Any]:
         db = self.session
+        if isinstance(model_params, AblationRunParams):
+            # A missing or erased model_params binding must not make an experiment
+            # visible in ordinary history. Keep a separate protocol marker on its grade.
+            scores = {**(scores or {}), "protocol": "studio_ablation_v1"}
+        elif (model_params and "ablation" in model_params) or (scores or {}).get("protocol") == "studio_ablation_v1":
+            raise InputError("Experiment ownership is reserved for the Studio worker")
         payload = (
             str(uuid.uuid4()),
             project_id,

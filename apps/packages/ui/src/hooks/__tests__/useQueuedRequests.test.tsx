@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest"
 
 import { useStoreMessageOption } from "@/store/option"
 import { useQueuedRequests } from "@/hooks/chat/useQueuedRequests"
-import { buildQueuedRequest, type QueuedRequest } from "@/utils/chat-request-queue"
+import { buildQueuedRequest, QueuedRequestBlockedError, type QueuedRequest } from "@/utils/chat-request-queue"
+import { describeChatRequestError } from "@/utils/server-error-message"
 
 const createQueueSetter = (queueRef: { current: QueuedRequest[] }) =>
   vi.fn((nextQueueOrUpdater: QueuedRequest[] | ((prev: QueuedRequest[]) => QueuedRequest[])) => {
@@ -333,7 +334,7 @@ describe("useQueuedRequests", () => {
     const setQueue = createQueueSetter(queueRef)
     const sendQueuedRequest = vi
       .fn()
-      .mockRejectedValue(new Error("selected model unavailable"))
+      .mockRejectedValue(new Error("GET /api/v1/chats/private/messages"))
 
     const { result } = renderHook(() =>
       useQueuedRequests({
@@ -353,9 +354,38 @@ describe("useQueuedRequests", () => {
     expect(queueRef.current[0]).toMatchObject({
       id: first.id,
       status: "blocked",
-      blockedReason: "selected model unavailable"
+      blockedReason: "dispatch_failed"
     })
     expect(queueRef.current[1]?.id).toBe(second.id)
+  })
+
+  it.each([
+    [
+      () => Object.assign(new Error("GET /api/v1/chats/private/messages"), { status: 429 }),
+      "Could not complete the chat request. Wait a moment and try again."
+    ],
+    [
+      () => new QueuedRequestBlockedError("Choose an available model before running this request."),
+      "Choose an available model before running this request."
+    ]
+  ])("keeps the queued request with plain recovery", async (failure, message) => {
+    const queued = buildQueuedRequest({ promptText: "Keep the original text", clientRequestId: "attempt-1" })
+    const queueRef = { current: [queued] }
+    const { result } = renderHook(() => useQueuedRequests({
+      isConnectionReady: true,
+      isStreaming: false,
+      queue: queueRef.current,
+      setQueue: createQueueSetter(queueRef),
+      sendQueuedRequest: vi.fn().mockRejectedValue(failure()),
+      describeDispatchError: (error) => describeChatRequestError(error, (_key, { defaultValue }) => defaultValue),
+      stopStreamingRequest: vi.fn()
+    }))
+
+    await act(async () => { await result.current.flushNext() })
+    expect(queueRef.current[0]).toMatchObject({
+      id: queued.id, promptText: queued.promptText, clientRequestId: queued.clientRequestId,
+      status: "blocked", blockedReason: "dispatch_failed", blockedRecovery: message
+    })
   })
 
   it("does not edit or reorder requests that are already sending", async () => {
