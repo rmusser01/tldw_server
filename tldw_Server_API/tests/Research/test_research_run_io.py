@@ -496,7 +496,8 @@ async def test_failed_producer_returns_one_sanitized_error_and_observes_task(res
     from contextlib import closing
 
     app, service, db, run_id = research_app
-    monkeypatch.setattr(research_runs, "is_test_mode", lambda: False)
+    # The producer must stop inside the outer one-second deadline on its own.
+    monkeypatch.setenv("RESEARCH_RUNS_SSE_TEST_MAX_SECONDS", "30")
     monkeypatch.delenv("STREAM_MAX_DURATION_S", raising=False)
     original = service.list_run_events_after
     polls = []

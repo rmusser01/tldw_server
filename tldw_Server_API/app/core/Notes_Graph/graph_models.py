@@ -87,13 +87,13 @@ class GraphNode(BaseModel):
     id: str = Field(..., description="Opaque node identifier (e.g., note UUID or typed id)")
     type: Literal["note", "tag", "source"] = Field(..., description="Node entity type")
     label: str = Field(..., description="Human-readable label for rendering")
-    created_at: datetime | None = Field(None, description="Creation timestamp (where applicable)")
-    deleted: bool | None = Field(None, description="Soft-deleted status (applies to notes; clients should dim/mark)")
-    degree: int | None = Field(None, ge=0, description="Degree in the returned subgraph")
-    tag_count: int | None = Field(None, ge=0, description="Number of tags on a note (if computed)")
-    primary_source_id: str | None = Field(None, description="Primary source id for notes (when available)")
+    created_at: datetime | None = Field(default=None, description="Creation timestamp (where applicable)")
+    deleted: bool | None = Field(default=None, description="Soft-deleted status (applies to notes; clients should dim/mark)")
+    degree: int | None = Field(default=None, ge=0, description="Degree in the returned subgraph")
+    tag_count: int | None = Field(default=None, ge=0, description="Number of tags on a note (if computed)")
+    primary_source_id: str | None = Field(default=None, description="Primary source id for notes (when available)")
     has_note_links: bool | None = Field(
-        None,
+        default=None,
         description=(
             "Notes only, with include_link_status=true: whether the note has a manual link or a [[link]], "
             "either way, with another live note anywhere in the library (semantic similarity does not "
@@ -223,7 +223,7 @@ class GraphEdge(BaseModel):
     type: EdgeType = Field(..., description="Edge type")
     directed: bool = Field(..., description="Whether the edge is directed")
     weight: float | None = Field(1.0, ge=0.0, description="Optional weight; defaults to 1.0")
-    label: str | None = Field(None, description="Optional label for the edge")
+    label: str | None = Field(default=None, description="Optional label for the edge")
     evidence: SemanticEdgeEvidence | None = None
     evidence_omitted: Literal["response_byte_cap"] | None = None
 
@@ -516,24 +516,27 @@ class NoteGraphRequest(BaseModel):
     def _normalize_dataset_id(cls, value: object) -> object:
         return _normalize_optional_nonblank(value)
 
+    @staticmethod
+    def edge_type_tokens(value: object) -> list[str]:
+        """Split repeated or CSV edge names without losing order for error reporting."""
+        if value is None:
+            return []
+        values = value if isinstance(value, (list, tuple, set, frozenset)) else [value]
+        tokens: list[str] = []
+        for item in values:
+            if not isinstance(item, str):
+                raise ValueError("edge_types entries must be strings")
+            for part in item.split(","):
+                if token := part.strip():
+                    tokens.append(token)
+        return tokens
+
     @field_validator("edge_types", mode="before")
     @classmethod
-    def _split_csv_edge_types(cls, v):
-        if v is None:
-            return v
-        # Accept CSV string or repeated values that arrive as list[str]
-        if isinstance(v, str):
-            parts = [p.strip() for p in v.split(",") if p.strip()]
-            return list(_canonical_edge_types([EdgeType(p) for p in parts]))
-        if isinstance(v, list):
-            out: list[EdgeType] = []
-            for item in v:
-                if isinstance(item, EdgeType):
-                    out.append(item)
-                elif isinstance(item, str):
-                    out.extend(EdgeType(part) for part in (value.strip() for value in item.split(",")) if part)
-            return list(_canonical_edge_types(out))
-        return v
+    def normalize_edge_types(cls, value: object) -> list[EdgeType] | None:
+        """Resolve names and typed enums to a canonical selection, or the legacy default."""
+        edges = [EdgeType(token) for token in cls.edge_type_tokens(value)]
+        return list(_canonical_edge_types(edges)) or None
 
     @property
     def resolved_edge_types(self) -> tuple[EdgeType, ...]:

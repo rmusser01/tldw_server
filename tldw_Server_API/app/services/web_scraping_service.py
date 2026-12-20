@@ -256,7 +256,7 @@ def _ingest_crawl_articles(service_result: Any) -> list[dict[str, Any]]:
     try:
         known_outcome = CrawlOutcome(**outcome) if outcome is not None else None
         if ephemeral_id:
-            stored = ephemeral_storage.get_data(result_id)
+            stored = ephemeral_storage.get_data(ephemeral_id)
             if stored is None:
                 raise ResourceNotFoundError("Web crawl results", result_id, "expired before ingestion")
             service_result = stored["result"]
@@ -276,7 +276,7 @@ def _ingest_crawl_articles(service_result: Any) -> list[dict[str, Any]]:
         return _IngestArticles(articles, terminal, service_status)
     except Exception as error:  # noqa: BLE001 - preserve known receipt facts through normalization failures
         if known_outcome is not None:
-            error.crawl_outcome = public_crawl_outcome(known_outcome)
+            error.__dict__["crawl_outcome"] = public_crawl_outcome(known_outcome)
         raise
     finally:
         if result_id:

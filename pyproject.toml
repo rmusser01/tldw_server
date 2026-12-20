@@ -544,6 +544,7 @@ tldw_Server_API = [
   "app/core/Persona/assets/**/PROVENANCE.md",
   "app/core/Visual_Identities/assets/**/*",
   "app/core/Slides/revealjs/**/*",
+  "app/core/Slides/style_packs/*.css",
   "Databases/**/*.sql",
   "Samples/Workflows/*.json",
 ]
