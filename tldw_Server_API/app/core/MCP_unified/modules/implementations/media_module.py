@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from cachetools import TTLCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
+from cachetools import TTLCache
 from fastapi import HTTPException
 from loguru import logger
 

@@ -5,7 +5,7 @@ import threading
 from collections.abc import MutableMapping
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
-from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
+from cachetools import LRUCache
 
 # Only remember which candidate succeeded, never the DSN, password or caller options.
 _NEGOTIATED_OPTIONS_CACHE: MutableMapping[bytes, int] = LRUCache(maxsize=256)

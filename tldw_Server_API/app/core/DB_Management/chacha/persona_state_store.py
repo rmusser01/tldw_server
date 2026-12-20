@@ -4574,9 +4574,10 @@ class PersonaStateStore:
             match = "activity_surface = ?"
             params.append(surface)
         else:
-            from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
+            from tldw_Server_API.app.core.Utils.persona_session_keys import normalized_creation_key_digest
 
-            params.extend((creation_key_digest(surface, idempotency_key), surface, idempotency_key))
+            digest = normalized_creation_key_digest(surface, idempotency_key)
+            params.extend((digest, surface, idempotency_key))
             # Mirror creation_claims: an array, even an empty one, supersedes
             # the legacy scalar. Match exact JSON strings on both backends.
             if self.backend_type == BackendType.POSTGRESQL:

@@ -1,6 +1,7 @@
 """Tests for Persona Buddy live-control REST and WebSocket behavior."""
 
 import asyncio
+import hashlib
 import json
 import queue
 import threading
@@ -19,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.Persona import live_control as live_control_module
 from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import PersonaExemplarPromptAssembly
 from tldw_Server_API.app.core.Persona.exemplar_runtime import PersonaExemplarRuntimeContext
+from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
 from tldw_Server_API.app.core.Persona.live_control import persona_live_stream_registry
 from tldw_Server_API.app.core.Persona.live_voice_runtime import persona_live_voice_registry
 from tldw_Server_API.app.core.Persona.session_manager import SessionManager
@@ -1399,6 +1401,16 @@ def test_live_session_summary_redacts_sensitive_preferences(monkeypatch, persona
     assert "sk-secret" not in encoded
     assert "private instructions" not in encoded
     assert "safe-key" not in encoded
+
+
+@pytest.mark.parametrize(
+    ("surface", "scope"),
+    [(" Persona.SidePanel ", "persona.sidepanel"), ("unknown", "api.persona"), (None, "api.persona")],
+)
+def test_creation_key_digest_matches_persisted_claims(surface, scope):
+    key = " Key-π "
+    expected = hashlib.sha256(scope.encode() + b"\0" + key.encode()).hexdigest()
+    assert creation_key_digest(surface, key) == expected
 
 
 def test_live_create_keeps_each_active_key_until_stop(persona_db):

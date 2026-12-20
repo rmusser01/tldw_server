@@ -32,7 +32,7 @@ async def resolve_accessible_audio_refs(
         return {}
 
     if files_repo is None:
-        from tldw_Server_API.app.services.storage_quota_service import get_storage_service
+        from tldw_Server_API.app.core import get_storage_service
 
         files_repo = await (await get_storage_service()).get_generated_files_repo()
     records = await files_repo.get_files_by_ids(list(set(media_ref_ids.values())))

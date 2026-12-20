@@ -517,9 +517,10 @@ class ACPTriggerManager:
             if buffer is None or backend is None:
                 raise RuntimeError("ACP webhook handoff not confirmed")
             await buffer.flush()
-            task_id = await backend.get_task_by_idempotency_key(handoff_key)
-            if not task_id:
+            durable_task_id = await backend.get_task_by_idempotency_key(handoff_key)
+            if not durable_task_id:
                 raise RuntimeError("ACP webhook handoff not confirmed")
+            return durable_task_id
         return task_id
 
     # ------------------------------------------------------------------

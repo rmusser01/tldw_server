@@ -1598,6 +1598,45 @@ def _completed_optimization_result(
     return result
 
 
+def _check_cancellation_after_error(
+    processor: JobProcessor,
+    job: dict[str, Any],
+    job_manager: JobManager,
+    entity_id: int,
+    *,
+    measured: bool,
+    expected_optimization_uuid: str | None,
+) -> None:
+    """Recheck cancellation before persisting an optimization failure."""
+    try:
+        cancelled = _sync_live_job_cancellation(
+            processor=processor,
+            optimization_id=entity_id,
+            job=job,
+            job_manager=job_manager,
+        )
+    except PromptStudioJobError as state_error:
+        if measured:
+            raise_detached_error(state_error)
+        if state_error.retryable:
+            _mark_retry_pending_safely(
+                processor,
+                entity_id,
+                state_error,
+                expected_uuid=expected_optimization_uuid,
+            )
+        elif state_error.failure_code != "job_identity_invalid":
+            _mark_failed_safely(
+                processor,
+                entity_id,
+                state_error,
+                expected_uuid=expected_optimization_uuid,
+            )
+        raise_detached_error(state_error)
+    if cancelled:
+        raise_detached_error(_cancelled_job_error())
+
+
 async def _handle_job(
     job: dict[str, Any],
     *,
@@ -1984,33 +2023,11 @@ async def _handle_job(
                 if bounded.failure_code in {"job_cancelled", "job_identity_invalid", "job_lease_lost"}:
                     raise_detached_error(bounded)
                 if job_manager is not None:
-                    try:
-                        cancelled = _sync_live_job_cancellation(
-                            processor=processor,
-                            optimization_id=entity_id,
-                            job=job,
-                            job_manager=job_manager,
-                        )
-                    except PromptStudioJobError as state_error:
-                        if measured:
-                            raise_detached_error(state_error)
-                        if state_error.retryable:
-                            _mark_retry_pending_safely(
-                                processor,
-                                entity_id,
-                                state_error,
-                                expected_uuid=expected_optimization_uuid,
-                            )
-                        elif state_error.failure_code != "job_identity_invalid":
-                            _mark_failed_safely(
-                                processor,
-                                entity_id,
-                                state_error,
-                                expected_uuid=expected_optimization_uuid,
-                            )
-                        raise_detached_error(state_error)
-                    if cancelled:
-                        raise_detached_error(_cancelled_job_error())
+                    _check_cancellation_after_error(
+                        processor, job, job_manager, entity_id,
+                        measured=measured,
+                        expected_optimization_uuid=expected_optimization_uuid,
+                    )
                 guard = (
                     processor.db.bootstrap.worker_transition(entity_id, validate_holdout_lease)
                     if measured else contextlib.nullcontext()
