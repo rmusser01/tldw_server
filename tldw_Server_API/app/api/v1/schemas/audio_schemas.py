@@ -10,7 +10,7 @@
 #######################################################################################################################
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import CursorPaginationMeta
 
@@ -114,7 +114,7 @@ class AudioTokenizerEncodeRequest(BaseModel):
     """Request schema for audio tokenizer encode endpoint (JSON body)."""
     audio_base64: str = Field(
         ...,
-        description="Base64-encoded audio payload (no data URI prefix).",
+        description="Base64-encoded audio, optionally supplied as a base64 data URI.",
     )
     tokenizer_model: Optional[str] = Field(
         default=None,
@@ -129,6 +129,14 @@ class AudioTokenizerEncodeRequest(BaseModel):
         description="Output token encoding: list of ints or base64-encoded bytes.",
     )
 
+    @field_validator("sample_rate", mode="before")
+    @classmethod
+    def reject_boolean_rate(cls, value: Any) -> Any:
+        """Prevent a JSON boolean from becoming a one-Hertz PCM rate."""
+        if isinstance(value, bool):
+            raise ValueError("sample_rate must be an integer")
+        return value
+
 
 class AudioTokenizerEncodeResponse(BaseModel):
     """Response schema for audio tokenizer encode endpoint."""
@@ -142,6 +150,7 @@ class AudioTokenizerEncodeResponse(BaseModel):
 
 class AudioTokenizerDecodeRequest(BaseModel):
     """Request schema for audio tokenizer decode endpoint."""
+    # Validate both representations on the bounded worker after checking their size.
     tokens: Any = Field(
         ...,
         description="Token payload (list[int] or base64-encoded bytes).",

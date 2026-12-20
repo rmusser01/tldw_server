@@ -679,11 +679,27 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
         state.rg_finalized = True
 
     async def _execute_stream_response(
-        active_call_func: Callable[[], Any],
+        active_call_func: Callable[..., Any],
         error_state: dict[str, Any],
         stream_attempt_index: int,
     ):
+        from tldw_Server_API.app.core.Chat.completion_admission import admit_visual_turn
+        from tldw_Server_API.app.core.Chat.visual_state_tool import tool_prompt
+
+        visual_turn = admit_visual_turn(state, stream_attempt_index)
+        tool = visual_turn.tool() if visual_turn else None
+        if tool:
+            # Keep the temporary enum out of the catalog, diagnostics and all fallback rebuilds.
+            active_call_func = partial(
+                active_call_func,
+                tools=[*(state.cleaned_args.get("tools") or []), tool],
+                system_message=tool_prompt(
+                    state.cleaned_args.get("system_message") or "", state.final_system_message or "",
+                    state.character_card_for_context,
+                ),
+            )
         return await with_llm_call_context(deps.execute_streaming_call(
+            visual_turn=visual_turn,
             current_loop=state.current_loop,
             cleaned_args=state.cleaned_args,
             selected_provider=state.selected_provider,

@@ -185,9 +185,21 @@ def held_out_report(snapshot: dict, sides: dict, candidate_id: int | None = None
     return report
 
 
-def matches_checkpointed_report(state: dict | None, report: dict) -> bool:
+def matches_checkpointed_report(state: dict | None, report: dict, *, db: Any = None) -> bool:
     """Validate a redelivery's result from durable work when no new inference was needed."""
     if not state:
+        return False
+    if state.get("snapshot", {}).get("protocol") == "studio_ablation_v1":
+        from .ablation_evidence import verified_report
+
+        if db is None:
+            return False
+        try:
+            reason = "source_changed" if report.get("decision_reason") == "source_changed" else None
+            return report == verified_report(db, state, terminal=True, reason=reason)
+        except (KeyError, TypeError, ValueError):
+            return False
+    if "candidate_id" not in state:
         return False
     candidate = state["candidate_id"]
     if candidate is None and not state.get("training_exhausted"):

@@ -1148,7 +1148,25 @@ async def update_prompt(
         # Create new version
         few_shot_payload = None
         if updates.few_shot_examples is not None:
-            few_shot_payload = [model_dump_compat(ex) for ex in updates.few_shot_examples]
+            # Public examples omit server-owned training digests and variant identity.
+            # Recover them only from this saved parent for unchanged examples.
+            measured = {
+                item["source_case_id"]: item
+                for item in current_prompt.get("few_shot_examples") or []
+                if isinstance(item, dict)
+                and type(item.get("source_case_id")) is int
+                and ("source_task_digest" in item or "source_task_digests" in item)
+            }
+            few_shot_payload = []
+            for example in updates.few_shot_examples:
+                saved = measured.get(example.source_case_id) if example.source_case_id is not None else None
+                if saved and saved.get("inputs") == example.inputs and saved.get("outputs") == example.outputs:
+                    # Explanations are editable notes and do not enter the rendered request.
+                    if saved.get("explanation") != example.explanation:
+                        saved = {**saved, "explanation": example.explanation}
+                    few_shot_payload.append(saved)
+                else:
+                    few_shot_payload.append(model_dump_compat(example))
 
         modules_payload = None
         if updates.modules_config is not None:
@@ -1217,7 +1235,7 @@ async def update_prompt(
             input_detail_attr="safe_message",
         ) from e
 
-@router.get("/{prompt_id}/lineage", response_model=LineageResponse)
+@router.get("/{prompt_id}/lineage", response_model=LineageResponse, response_model_exclude_unset=True)
 async def get_prompt_lineage(
     prompt_id: int = Path(..., gt=0),
     page: int = Query(1, ge=1),

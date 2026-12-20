@@ -247,8 +247,8 @@ def test_stream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "execute_streaming_call")
     assert tuple(a.arg for a in fn.args.kwonlyargs) == call_state.StreamCall.PARAMS
-    assert len(call_state.StreamCall.PARAMS) == 40
-    assert call_state.StreamCall.PARAMS[-2] == "on_usage_claimed"
+    assert len(call_state.StreamCall.PARAMS) == 41
+    assert call_state.StreamCall.PARAMS[-3:] == ("on_usage_claimed", "estimated_request_tokens", "visual_turn")
     assert call_state.StreamCall.__slots__ == (*call_state.StreamCall.PARAMS, *call_state.StreamCall.LOCALS, "__weakref__")
     assert not set(call_state.StreamCall.PARAMS) & set(call_state.StreamCall.LOCALS)
 

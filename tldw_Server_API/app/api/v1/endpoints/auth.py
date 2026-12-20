@@ -82,6 +82,7 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventType,
@@ -773,6 +774,11 @@ async def federation_callback(
                 settings=settings,
                 credential_checked_at=credential_checked_at,
             )
+    except FederatedIdentityConflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Federated account link conflict",
+        ) from None
     except StaleCredentialError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -880,8 +886,7 @@ async def _apply_password_reset(
     token_record_id: int,
     now_utc: datetime,
 ) -> bool:
-    """Spend the token (compare-and-set on `used_at`), then set the password; False, with nothing written, when the
-    token was already spent."""
+    """Spend the token, set the password and sign out sessions. Return False for an already spent token."""
     return await _svc_apply_password_reset(
         db,
         user_id=user_id,
@@ -1039,7 +1044,7 @@ async def _provision_federated_user(
 async def _ensure_user_org_membership(user_id: int, username: Optional[str] = None) -> None:
     """Ensure a user has at least one org membership; create a personal org if not."""
     try:
-        if await _orgs_teams.list_memberships_for_user(int(user_id)):
+        if await _orgs_teams.list_active_scope_memberships_for_user(int(user_id)):
             return
         base_name = f"{username or 'Personal'} Workspace".strip() or "Personal Workspace"
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -1471,7 +1476,7 @@ async def delete_single_user_cookie_session(
 
 async def _build_scope_claims(user_id: int) -> dict[str, Any]:
     try:
-        memberships = await _orgs_teams.list_memberships_for_user(int(user_id))
+        memberships = await _orgs_teams.list_active_scope_memberships_for_user(int(user_id))
     except asyncio.CancelledError:
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS:
@@ -2907,9 +2912,6 @@ async def reset_password(
                 detail="This reset token has already been used",
             )
 
-        # Sign every session out on the request's connection: a failure rolls the reset back (TASK-15682).
-        await _token_blacklist.get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset", conn=db)
-
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
         else:
@@ -2919,7 +2921,7 @@ async def reset_password(
     except HTTPException:
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+        logger.bind(error_type=type(e).__name__).error("Password reset failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to reset password",

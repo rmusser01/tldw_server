@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import Database
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     provider_auth_is_resolved,
 )
@@ -129,13 +130,6 @@ def _jobs_manager() -> JobManager:
         return JobManager()
     backend = "postgres" if db_url.startswith("postgres") else None
     return JobManager(backend=backend, db_url=db_url)
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 _MAX_CACHE_ENTRIES = max(1, _coerce_int(os.getenv("PROMPT_STUDIO_JOBS_CACHE_MAX_USERS"), 20))
@@ -1549,7 +1543,7 @@ async def _handle_job(
                 job_manager is not None
                 and isinstance(metrics, dict)
                 and isinstance(metrics.get("held_out"), dict)
-                and metrics["held_out"].get("protocol") == "bootstrap_holdout_v1"
+                and metrics["held_out"].get("protocol") in ("bootstrap_holdout_v1", "studio_ablation_v1")
             )
 
             @contextlib.contextmanager
@@ -1616,6 +1610,22 @@ async def _handle_job(
                     )
                 if current_status == "completed":
                     completed = processor._completed_optimization_result(entity_id, current)
+                    report = (completed.get("final_metrics") or {}).get("held_out")
+                    if isinstance(report, dict) and report.get("protocol") == "studio_ablation_v1":
+                        saved = processor.db.get_bootstrap_state(entity_id)
+                        if (
+                            not measured
+                            or saved is None
+                            or current.get("optimized_prompt_id") != report.get("recommended_prompt_id")
+                            or not matches_checkpointed_report(saved, report, db=processor.db)
+                        ):
+                            raise PromptStudioJobError(
+                                "Experiment evidence is unavailable",
+                                retryable=False,
+                                failure_code="job_identity_invalid",
+                            )
+                        await validate_holdout_access(saved["snapshot"]["actor"])
+                        validate_holdout_lease()
                     _strip_internal_provider_result_keys(completed)
                     return completed
                 model_selection = durable_config["model_config"]
@@ -1796,11 +1806,21 @@ async def _handle_job(
                         )
                     # A replay can complete from durable case checkpoints with no fresh inference.
                     verified_holdout = False
-                    if not marked and isinstance(result.get("final_metrics"), dict):
+                    if isinstance(result.get("final_metrics"), dict):
                         report = result["final_metrics"].get("held_out")
                         if isinstance(report, dict) and job_manager is not None:
-                            saved = processor.db.get_bootstrap_state(entity_id)
-                            verified_holdout = matches_checkpointed_report(saved, report)
+                            if report.get("protocol") == "studio_ablation_v1":
+                                saved = processor.db.get_bootstrap_state(entity_id)
+                                verified_holdout = matches_checkpointed_report(saved, report, db=processor.db)
+                                if not verified_holdout:
+                                    raise PromptStudioJobError(
+                                        "Experiment evidence is unavailable",
+                                        retryable=False,
+                                        failure_code="job_identity_invalid",
+                                    )
+                            elif not marked:
+                                saved = processor.db.get_bootstrap_state(entity_id)
+                                verified_holdout = matches_checkpointed_report(saved, report)
                     if (not marked and not verified_holdout) or (
                         distinct_scorer_success_required
                         and scorer_dispatched is not False

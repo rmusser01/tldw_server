@@ -7183,7 +7183,8 @@ async def persona_live_sessions(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        payload = list_live_session_summaries(
+        payload = await _run_persona_db_call(
+            list_live_session_summaries,
             db,
             user_id=user_id,
             persona_id=persona_id,
@@ -7212,7 +7213,8 @@ async def persona_live_session_create(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        session = create_or_resume_live_session(
+        session = await _run_persona_db_call(
+            create_or_resume_live_session,
             db,
             session_manager=_session_manager.get_session_manager(),
             user_id=user_id,
@@ -7249,7 +7251,8 @@ async def persona_live_session_focus(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        session = focus_live_session(
+        session = await _run_persona_db_call(
+            focus_live_session,
             db,
             user_id=user_id,
             session_id=session_id,
@@ -7282,7 +7285,8 @@ async def persona_live_session_stop(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        session = stop_live_session(
+        session = await _run_persona_db_call(
+            stop_live_session,
             db,
             user_id=user_id,
             session_id=session_id,

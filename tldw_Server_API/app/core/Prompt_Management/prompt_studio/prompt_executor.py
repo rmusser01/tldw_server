@@ -38,8 +38,13 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_budge
     reported_tokens,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
+    PromptDefinition,
     StructuredPromptAssemblyError,
     assemble_prompt_definition,
+)
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.assembler import (
+    consumed_variables,
+    resolve_consumed_inputs,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_renderer import (
     SingleTextRecipeRenderResult,
@@ -601,18 +606,45 @@ class PromptExecutor:
         return signature
 
     @classmethod
+    def consumed_fields(cls, prompt: dict) -> set[str]:
+        """Identify the case fields that the active renderer substitutes."""
+        if prompt.get("prompt_format") == "structured":
+            return consumed_variables(PromptDefinition.model_validate(prompt.get("prompt_definition")))
+        return {
+            next(value for value in match.groups() if value is not None)
+            for match in cls._PLACEHOLDER_PATTERN.finditer(prompt.get("user_prompt") or "")
+        }
+
+    @classmethod
     def _build_prompt_request(
         cls,
         prompt: dict[str, Any],
         signature: Optional[dict[str, Any]],
         inputs: dict[str, Any],
+        *,
+        strict: bool = False,
     ) -> dict[str, Any]:
-        prepared_inputs = cls._prepare_prompt_inputs(inputs)
+        """Render normally, or fail before any substitution or message clipping in strict mode."""
+        if strict:
+            names = cls.consumed_fields(prompt)
+            prepared_inputs = {k: str(v) if v is not None else "" for k, v in inputs.items() if k in names}
+            if prompt.get("prompt_format") == "structured":
+                prepared_inputs = resolve_consumed_inputs(
+                    PromptDefinition.model_validate(prompt["prompt_definition"]),
+                    prepared_inputs,
+                    cls.MAX_TOTAL_PROMPT_LENGTH,
+                )
+            if any(len(value) > cls.MAX_VARIABLE_VALUE_LENGTH for value in prepared_inputs.values()):
+                raise StructuredPromptAssemblyError("prompt_length_limit", "Variable exceeds the rendering limit")
+        else:
+            prepared_inputs = cls._prepare_prompt_inputs(inputs)
         if prompt.get("prompt_format") == "structured" and prompt.get("prompt_definition"):
-            return cls._build_structured_prompt_request(prompt, signature, prepared_inputs)
+            return cls._build_structured_prompt_request(prompt, signature, prepared_inputs, strict=strict)
 
         # Check original tokens before rendering so replacement text stays literal.
-        for match in cls._PLACEHOLDER_PATTERN.finditer(prompt.get("user_prompt") or ""):
+        template = prompt.get("user_prompt") or ""
+        length = len(template)
+        for match in cls._PLACEHOLDER_PATTERN.finditer(template):
             name = next(value for value in match.groupdict().values() if value is not None)
             if name not in prepared_inputs or not prepared_inputs[name].strip():
                 raise StructuredPromptAssemblyError(
@@ -621,18 +653,34 @@ class PromptExecutor:
                     variable_name=name,
                 )
 
+            if strict:
+                length += len(prepared_inputs[name]) - len(match[0])
+        if strict and length > cls.MAX_TOTAL_PROMPT_LENGTH:
+            raise StructuredPromptAssemblyError("prompt_length_limit", "Prompt exceeds the rendering limit")
         final_prompt = cls._build_prompt(prompt, signature, prepared_inputs)
+        if strict and len(final_prompt) + len(prompt.get("system_prompt") or "") > cls.MAX_TOTAL_PROMPT_LENGTH:
+            raise StructuredPromptAssemblyError("prompt_length_limit", "Prompt exceeds the rendering limit")
+        resolved = {"consumed_inputs": prepared_inputs} if strict else {}
         examples = prompt.get("few_shot_examples")
         if isinstance(examples, list):
             # Earlier legacy versions ignored this field. Only render captured demonstrations.
             from ..structured_prompts.assembler import render_example_messages
 
-            demos = render_example_messages([item for item in examples if isinstance(item, dict) and item.get("source_case_id")])
+            demos = render_example_messages(
+                [item for item in examples if isinstance(item, dict) and item.get("source_case_id")]
+            )
             if demos:
                 assembled = cls._build_legacy_assembled_messages(final_prompt, prompt.get("system_prompt"))
-                messages = cls._enforce_messages_length([*assembled[:-1], *demos, assembled[-1]])
-                return {"prompt": None, "messages": messages, "system_prompt": None, "assembled_messages": messages}
+                messages = cls._enforce_messages_length([*assembled[:-1], *demos, assembled[-1]], strict=strict)
+                return {
+                    **resolved,
+                    "prompt": None,
+                    "messages": messages,
+                    "system_prompt": None,
+                    "assembled_messages": messages,
+                }
         return {
+            **resolved,
             "prompt": final_prompt,
             "messages": None,
             "system_prompt": prompt.get("system_prompt"),
@@ -707,11 +755,14 @@ class PromptExecutor:
         prompt: dict[str, Any],
         signature: Optional[dict[str, Any]],
         inputs: dict[str, Any],
+        *,
+        strict: bool = False,
     ) -> dict[str, Any]:
         try:
             assembly = assemble_prompt_definition(
                 prompt["prompt_definition"],
                 inputs,
+                resolved_inputs=strict,
                 extras={
                     "few_shot_examples": prompt.get("few_shot_examples"),
                     "modules_config": prompt.get("modules_config"),
@@ -732,8 +783,9 @@ class PromptExecutor:
             )
 
         messages = cls._apply_signature_to_messages(assembly.messages, signature)
-        messages = cls._enforce_messages_length(messages)
+        messages = cls._enforce_messages_length(messages, strict=strict)
         return {
+            **({"consumed_inputs": inputs} if strict else {}),
             "prompt": None,
             "messages": messages,
             "system_prompt": None,
@@ -842,11 +894,13 @@ class PromptExecutor:
         )
 
     @classmethod
-    def _enforce_messages_length(cls, messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    def _enforce_messages_length(cls, messages: list[dict[str, str]], *, strict: bool = False) -> list[dict[str, str]]:
         rendered_messages = [message.copy() for message in messages]
         total_length = sum(len(message.get("content", "")) for message in rendered_messages)
         if total_length <= cls.MAX_TOTAL_PROMPT_LENGTH or not rendered_messages:
             return rendered_messages
+        if strict:
+            raise StructuredPromptAssemblyError("prompt_length_limit", "Prompt exceeds the rendering limit")
 
         logger.warning(
             f"Structured prompt truncated from {total_length} to {cls.MAX_TOTAL_PROMPT_LENGTH} chars"

@@ -32,6 +32,7 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 - `service.py`: source lifecycle, snapshot records, artifacts, items, and events.
 - `local_directory.py`: filesystem snapshot builder with allowed-root and suffix checks.
 - `archive_snapshot.py`: ZIP/TAR validation, extraction safety, artifact persistence, and retention.
+- `document_metadata.py` projects PDF and EPUB parser results into raw metadata for local and archived files.
 - `git_repository.py`: local and GitHub repository snapshot builder.
 - `diffing.py`: snapshot comparison and archive root normalization.
 - `jobs.py`: `ingestion_sources` sync job creation.

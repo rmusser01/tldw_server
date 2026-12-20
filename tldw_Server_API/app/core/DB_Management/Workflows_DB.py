@@ -3996,16 +3996,57 @@ class WorkflowsDatabase:
             else:
                 raise
 
+    def _artifact_file_still_referenced(self, conn: Any, uri: str) -> bool:
+        """Check remaining registrations in the transaction retiring the expired row."""
+        # Any step can reference this file. Narrow by literal filename, then compare
+        # paths so redundant separators and dot components cannot hide a live copy.
+        path = Path(uri.removeprefix("file://"))
+        name = path.name.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        query = "SELECT uri FROM workflow_artifacts WHERE uri = ? OR LOWER(uri) LIKE LOWER(?) ESCAPE '!'"
+        params = (uri, f"file://%{name}%")
+        if self._using_backend():
+            rows = self._rows_from_result(self._execute_backend(query, params, connection=conn))
+        else:
+            rows = self._sqlite_retry_execute(query, params).fetchall()
+        return any(
+            other == uri or (other.startswith("file://") and Path(other[7:]) == path)
+            for row in rows if (other := row["uri"])
+        )
+
     def clean_expired_artifact(
         self,
         artifact_id: str,
         cutoff: str,
         uri: str,
-        unlink: Callable[[], None] | None,
+        unlink: Callable[[], bool | None] | None,
+        *,
+        observed: dict[str, Any] | None = None,
     ) -> tuple[bool, bool]:
         """Hold the matching row until local removal succeeds or confirms absence."""
         sql = "DELETE FROM workflow_artifacts WHERE artifact_id = ? AND created_at < ? AND COALESCE(uri, '') = ?"
-        params = (artifact_id, cutoff, uri)
+        params: tuple[Any, ...] = (artifact_id, cutoff, uri)
+        if observed is not None:
+            # A replacement at the same URI must not inherit a prior owner's cleanup.
+            sql += """
+                AND tenant_id = ? AND run_id = ? AND created_at = ?
+                AND COALESCE(step_run_id, '') = ? AND COALESCE(type, '') = ?
+            """
+            params += (
+                observed["tenant_id"], observed["run_id"], observed["created_at"],
+                observed.get("step_run_id") or "", observed.get("type") or "",
+            )
+            if unlink is not None:
+                sql += """
+                    AND EXISTS (
+                        SELECT 1 FROM workflow_step_runs s
+                        JOIN workflow_runs r ON r.run_id = s.run_id AND r.tenant_id = s.tenant_id
+                        WHERE s.step_run_id = workflow_artifacts.step_run_id
+                          AND s.tenant_id = workflow_artifacts.tenant_id
+                          AND s.run_id = workflow_artifacts.run_id
+                          AND COALESCE(s.workdir, '') = ? AND COALESCE(s.type, '') = ?
+                    )
+                """
+                params += (observed.get("gc_workdir") or "", observed.get("gc_step_type") or "")
         use_backend = self._using_backend()
         guard = contextlib.nullcontext() if use_backend else self._sqlite_conn_guard(self._conn)
         with guard, (self.backend.transaction() if use_backend else self._conn) as conn:
@@ -4015,14 +4056,24 @@ class WorkflowsDatabase:
                 removed = self._sqlite_retry_execute(sql, params).rowcount
             if not removed or unlink is None:
                 return bool(removed), False
+            if self._artifact_file_still_referenced(conn, uri):
+                return True, False
             try:
-                unlink()
+                deleted = unlink()
             except FileNotFoundError:
                 return True, False
-            return True, True
+            return True, deleted is not False
 
     def list_artifacts_older_than(self, cutoff_iso: str) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM workflow_artifacts WHERE created_at < ?"
+        """Load cleanup authority from the persisted step, never from artifact metadata."""
+        sql = """
+            SELECT a.*, s.step_run_id AS gc_step, s.workdir AS gc_workdir, s.type AS gc_step_type
+            FROM workflow_artifacts a
+            LEFT JOIN workflow_runs r ON r.run_id = a.run_id AND r.tenant_id = a.tenant_id
+            LEFT JOIN workflow_step_runs s ON s.step_run_id = a.step_run_id
+                AND s.run_id = r.run_id AND s.tenant_id = r.tenant_id
+            WHERE a.created_at < ?
+        """
         rows: list[Any]
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
