@@ -816,7 +816,7 @@ async def _step_real_llm(state: dict[str, Any], mode: ScenarioMode) -> object:
             return _failure("real_llm_env_missing", detail={"env": api_key_env})
         return _skip("real_llm_env_missing", detail={"env": api_key_env})
 
-    from mcp_unified.smoke.real_llm import call_openai_compatible
+    from mcp_unified.smoke.real_llm import InvalidCompletionError, call_openai_compatible
 
     try:
         result = await call_openai_compatible(
@@ -826,6 +826,8 @@ async def _step_real_llm(state: dict[str, Any], mode: ScenarioMode) -> object:
             model=state.get("real_llm_model"),
             http_client=state.get("real_llm_http_client"),
         )
+    except InvalidCompletionError:
+        return _failure("real_llm_invalid_response")
     except Exception as exc:  # noqa: BLE001 - reports must capture provider failures.
         return _failure(
             "real_llm_call_failed",
@@ -1005,10 +1007,12 @@ def _lsp_step_detail(tool_name: str, structured: dict[str, object]) -> dict[str,
     detail: dict[str, object] = {"tool": tool_name}
     if isinstance(structured.get("status"), str):
         detail["status"] = structured["status"]
-    if isinstance(structured.get("diagnostics"), list):
-        detail["diagnostic_count"] = len(structured["diagnostics"])
-    if isinstance(structured.get("symbols"), list):
-        detail["symbol_count"] = len(structured["symbols"])
+    diagnostics = structured.get("diagnostics")
+    if isinstance(diagnostics, list):
+        detail["diagnostic_count"] = len(diagnostics)
+    symbols = structured.get("symbols")
+    if isinstance(symbols, list):
+        detail["symbol_count"] = len(symbols)
     capabilities = structured.get("capabilities")
     if isinstance(capabilities, dict):
         available = capabilities.get("available")

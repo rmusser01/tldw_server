@@ -1,7 +1,7 @@
 """Batch 6 Stage 5+7 performance tests (TASK-13518).
 
 Stage 5: contextual chunking fan-out with bounded thread concurrency
-(order-preserving, per-chunk fallback semantics unchanged).
+(order-preserving, with original text preserved on per-chunk failures).
 
 Stage 7: sitemap scrapes with bounded thread concurrency (URL order
 preserved) and cluster extraction strategy building a single DOM per
@@ -159,12 +159,9 @@ class TestContextualChunkingConcurrency:
         monkeypatch.setenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "1")
         sequential_texts = self._run_contextual(manager, chunks, fake_situate)
 
-        # Failing chunk keeps the pre-change fallback content: empty summary.
+        # Failure preserves the original chunk in both execution modes.
         assert concurrent_texts == sequential_texts
-        assert concurrent_texts[3] == (
-            "Doc: b6.txt | Section: Unknown | Summary: \n\n"
-            f"{chunk_texts[3]}\n\nContextual Summary: "
-        )
+        assert concurrent_texts[3] == chunk_texts[3]
         assert concurrent_texts[0].endswith(f"Contextual Summary: ok-{chunk_texts[0]}")
 
     def test_env_cap_respected(self, manager, monkeypatch):
