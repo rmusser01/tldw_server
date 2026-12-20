@@ -40,6 +40,7 @@ The untouched full serial security lane now exits 0 with 5,285 passes and one ex
 After the locale fixes, 178 release, licensing, Backlog and documentation checks passed with source verification enabled. The independent release review matched all 9,267 protected files, the three legal hashes and the six required notices.
 
 Strengthened eleven tests across ten files to verify response details, retained data, absent queued deletions and an accepted sync cursor in addition to HTTP or envelope status. All 28 selected cases passed, including the five E2E cases. Independent review found no blockers. The full test quality check still fails with 42 new or worse entries, down from 52, with no status-only increases remaining. No thresholds, fixtures or scanner rules changed. Tenant isolation and fresh release record approval remain open.
+Jobs (SQLite) job 156095200017 failed both batch lease routing cases at cf28a16280a. Reproduced 2 failures and 4 passes. JobManager reads the cap through jobs_lease_max_seconds, so patching os.getenv missed the lookup. Set the real environment value and count calls through the live resolver. Retain the 60-second case, add a 15-second cap, and make both empty-batch tests fail on any cap read. The initial default run skipped PostgreSQL by design. With RUN_JOBS=1, all 68 routing, settings, PostgreSQL and SQLite renewal cases passed. Independent review found no blockers. Production leases and workflow checks are unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
