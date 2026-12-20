@@ -2244,7 +2244,7 @@ class WatchlistsDatabase:
         tags_map = self._fetch_tags_for_source_ids([int(row.get("id")) for row in rows])
         for row in rows:
             sid = int(row.get("id"))
-            out.append(SourceRow(tags=tags_map.get(sid, []), **row))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **row))
         return out, total
 
     def get_watchlist_summaries(self, watchlist_ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -2264,7 +2264,7 @@ class WatchlistsDatabase:
         if not ids:
             return summaries
         placeholders = ",".join("?" for _ in ids)
-        params = tuple([self.user_id, *ids])
+        params = (self.user_id, *ids)
         for sql in (
             """
             SELECT sj.watchlist_id, COUNT(*) AS unread
@@ -2468,7 +2468,7 @@ class WatchlistsDatabase:
         # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
         rows = self.backend.execute(
             f"SELECT id FROM groups WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([self.user_id, *clean_ids]),
+            (self.user_id, *clean_ids),
         ).rows
         found_ids: set[int] = set()
         for row in rows:
@@ -2555,6 +2555,61 @@ class WatchlistsDatabase:
         row.was_attached = membership.rowcount > 0
         return row
 
+    def create_collection_feed_source(
+        self,
+        *,
+        name: str,
+        url: str,
+        source_type: str,
+        active: bool,
+        tags: list[str],
+        watchlist_id: int,
+        connection: Any,
+    ) -> SourceRow:
+        """Reserve a URL inside the feed transaction without modifying an existing source."""
+        self.get_watchlist(watchlist_id, connection=connection)
+        now = _utcnow_iso()
+        id_sql = next_watchlist_id_sql(self.backend, "source")
+        result = self._execute_insert(
+            f"""
+            INSERT INTO sources (id, user_id, name, url, source_type, active, created_at, updated_at)
+            VALUES ({id_sql}, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, url) DO NOTHING
+            """,  # nosec B608 - id_sql contains only fixed backend allocation expressions
+            (self.user_id, name, url, source_type, int(active), now, now),
+            connection=connection,
+        )
+        if not result.rowcount:
+            row = self.backend.execute(
+                "SELECT id FROM sources WHERE user_id = ? AND url = ?",
+                (self.user_id, url),
+                connection=connection,
+            ).first
+            if not row:
+                raise RuntimeError("feed_source_disappeared")
+            existing = self.get_source(row["id"], connection=connection)
+            if existing.source_type != source_type:
+                raise WatchlistSourceConflictError()
+            return existing
+
+        source_id = self._extract_lastrowid(result)
+        if not source_id:
+            raise RuntimeError("failed_to_create_feed_source")
+        self.backend.execute(
+            "INSERT INTO watchlist_sources (watchlist_id, source_id, created_at) VALUES (?, ?, ?)",
+            (watchlist_id, source_id, now),
+            connection=connection,
+        )
+        for tag_id in self._ensure_tag_ids_with_connection(tags, connection):
+            self.backend.execute(
+                "INSERT INTO source_tags (source_id, tag_id) VALUES (?, ?)",
+                (source_id, tag_id),
+                connection=connection,
+            )
+        source = self.get_source(source_id, connection=connection)
+        source.was_created = True
+        source.was_attached = True
+        return source
+
     def get_source_by_url(self, url: str) -> SourceRow | None:
         row = self.backend.execute(
             """
@@ -2573,8 +2628,8 @@ class WatchlistsDatabase:
             "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
             (sid,),
         ).rows
-        tags = [r.get("name") for r in trows if r.get("name")]
-        return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
+        tags = [r["name"] for r in trows if r.get("name")]
+        return SourceRow(tags=tags, **row)
 
     def _fetch_tags_for_source_ids(
         self, source_ids: Iterable[int], *, connection: Any | None = None,
@@ -2634,7 +2689,7 @@ class WatchlistsDatabase:
             raise KeyError("source_not_found")
         sid = int(row["id"])
         tags = self._fetch_tags_for_source_ids([sid], connection=connection)[sid]
-        return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
+        return SourceRow(tags=tags, **row)
 
     def get_sources_by_ids(self, source_ids: Iterable[int]) -> dict[int, SourceRow]:
         """Batch-fetch sources by ID: ``{source_id: SourceRow}``.
@@ -2671,7 +2726,7 @@ class WatchlistsDatabase:
                 FROM sources
                 WHERE user_id = ? AND id IN ({placeholders})
                 """,  # nosec B608
-                tuple([self.user_id, *chunk]),
+                (self.user_id, *chunk),
             ).rows
             for row in rows:
                 if row.get("id") is not None:
@@ -2680,7 +2735,7 @@ class WatchlistsDatabase:
             return {}
         tags_map = self._fetch_tags_for_source_ids(list(rows_by_id))
         return {
-            sid: SourceRow(tags=tags_map.get(sid, []), **row)  # type: ignore[arg-type]
+            sid: SourceRow(tags=tags_map.get(sid, []), **row)
             for sid, row in rows_by_id.items()
         }
 
@@ -2829,6 +2884,39 @@ class WatchlistsDatabase:
                 params.extend(ids)
         return " AND ".join(where), params
 
+    def list_collection_feeds(self, *, q: str | None, limit: int, offset: int) -> tuple[list[SourceRow], int]:
+        """Count and page the owner's top-level and legacy nested feed markers."""
+        where, params = self._source_selection(q, None, None)
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            with self.transaction() as conn:
+                if conn.info.server_version >= 160000:
+                    marker = """CASE WHEN pg_input_is_valid(settings_json, 'jsonb') THEN
+                        (settings_json::jsonb ->> 'collections_origin' = 'feed'
+                         OR settings_json::jsonb #>> '{collections,origin}' = 'feed') END"""
+                else:
+                    # Older PostgreSQL cannot validate JSON without casting. Keep
+                    # the exception boundary local to this pooled session.
+                    self.backend.execute(
+                        """
+                        CREATE OR REPLACE FUNCTION pg_temp.watchlists_is_feed(settings TEXT)
+                        RETURNS BOOLEAN LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+                        DECLARE parsed JSONB;
+                        BEGIN
+                            parsed := settings::jsonb;
+                            RETURN parsed ->> 'collections_origin' = 'feed'
+                                OR parsed #>> '{collections,origin}' = 'feed';
+                        EXCEPTION WHEN data_exception THEN RETURN FALSE;
+                        END; $$
+                        """,
+                        connection=conn,
+                    )
+                    marker = "pg_temp.watchlists_is_feed(settings_json)"
+                return self._source_page(f"{where} AND {marker}", params, limit, offset, connection=conn)
+        marker = """CASE WHEN json_valid(settings_json) THEN
+            (json_extract(settings_json, '$.collections_origin') = 'feed'
+             OR json_extract(settings_json, '$.collections.origin') = 'feed') END"""
+        return self._source_page(f"{where} AND {marker}", params, limit, offset)
+
     def list_sources(
         self,
         q: str | None,
@@ -2842,16 +2930,32 @@ class WatchlistsDatabase:
         where_sql, params = self._source_selection(
             q, tag_names, group_ids, watchlist_id, source_type=source_type
         )
-        total = int(self.backend.execute(f"SELECT COUNT(*) AS cnt FROM sources WHERE {where_sql}", tuple(params)).scalar or 0)  # nosec B608
+        return self._source_page(where_sql, params, limit, offset)
+
+    def _source_page(
+        self, where_sql: str, params: list[Any], limit: int, offset: int, *, connection: Any | None = None
+    ) -> tuple[list[SourceRow], int]:
+        """Use the same internally constructed predicates for both page and total."""
+        count = self.backend.execute(
+            f"SELECT COUNT(*) AS cnt FROM sources WHERE {where_sql}",  # nosec B608
+            tuple(params),
+            connection=connection,
+        )
+        total = int(count.scalar or 0)
         rows = self.backend.execute(
-            f"SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at, created_at, updated_at FROM sources WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",  # nosec B608
+            f"""SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at,
+                       etag, last_modified, defer_until, status, consec_not_modified, consec_errors,
+                       last_success_at, created_at, updated_at
+                FROM sources WHERE {where_sql}
+                ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?""",  # nosec B608
             tuple(params + [limit, offset]),
+            connection=connection,
         ).rows
         out: list[SourceRow] = []
-        tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
+        tags_map = self._fetch_tags_for_source_ids([int(r["id"]) for r in rows], connection=connection)
         for r in rows:
             sid = int(r.get("id"))
-            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))
         return out, total
 
     def list_source_urls(self, watchlist_id: int | None = None) -> list[str]:
@@ -3061,7 +3165,7 @@ class WatchlistsDatabase:
         # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
         owned_rows = self.backend.execute(
             f"SELECT id FROM sources WHERE user_id = ? AND id IN ({placeholders})",  # nosec B608
-            tuple([self.user_id, *clean_source_ids]),
+            (self.user_id, *clean_source_ids),
         ).rows
         owned_ids: set[int] = set()
         for row in owned_rows:
@@ -3365,7 +3469,7 @@ class WatchlistsDatabase:
             ORDER BY s.created_at DESC, s.id DESC
             LIMIT ? OFFSET ?
             """.format_map(locals()),  # nosec B608
-            tuple([self.user_id, *group_ids, int(limit), int(offset)]),
+            (self.user_id, *group_ids, int(limit), int(offset)),
         ).rows
         out: list[SourceRow] = []
         tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
@@ -3462,16 +3566,17 @@ class WatchlistsDatabase:
         job_filters_json: str | None = None,
         watchlist_id: int | None = None,
         collections_feed: SourceRow | None = None,
+        connection: Any | None = None,
     ) -> JobRow:
         now = _utcnow_iso()
         binding = None
         if collections_feed is not None:
-            owner_source = self.get_source(collections_feed.id)
+            owner_source = self.get_source(collections_feed.id, connection=connection)
             if collections_feed.user_id != self.user_id or owner_source.created_at != collections_feed.created_at:
                 raise WatchlistJobChangedError("Collections feed source changed")
             binding = _collections_feed_binding(owner_source)
         target_watchlist_id = int(watchlist_id) if watchlist_id is not None else int(self.ensure_default_watchlist().id)
-        self.get_watchlist(target_watchlist_id)
+        self.get_watchlist(target_watchlist_id, connection=connection)
         id_sql = next_watchlist_id_sql(self.backend, "job")
         res = self._execute_insert(
             f"""
@@ -3498,11 +3603,12 @@ class WatchlistsDatabase:
                 now,
                 binding,
             ),
+            connection=connection,
         )
         new_id = self._extract_lastrowid(res)
         if not new_id:
             raise RuntimeError("failed_to_create_job")
-        return self.get_job(new_id)
+        return self.get_job(new_id, connection=connection)
 
     def get_job(self, job_id: int, *, connection: Any | None = None) -> JobRow:
         row = self.backend.execute(
@@ -3519,6 +3625,24 @@ class WatchlistsDatabase:
         if not row:
             raise KeyError("job_not_found")
         return JobRow(**row)
+
+    def get_jobs_by_ids(self, job_ids: Iterable[int]) -> dict[int, JobRow]:
+        """Hydrate existing owner-scoped bindings in batches within parameter limits."""
+        ids = list(dict.fromkeys(job_id for job_id in job_ids if 0 < job_id < 2**63))
+        jobs: dict[int, JobRow] = {}
+        for start in range(0, len(ids), _SOURCE_TAG_BATCH_CHUNK):
+            chunk = ids[start : start + _SOURCE_TAG_BATCH_CHUNK]
+            marks = ",".join("?" for _ in chunk)
+            rows = self.backend.execute(
+                f"""SELECT id, user_id, name, description, scope_json, schedule_expr, schedule_timezone, active,
+                           max_concurrency, per_host_delay_ms, retry_policy_json, output_prefs_json, job_filters_json,
+                           created_at, updated_at, last_run_at, next_run_at, wf_schedule_id, watchlist_id,
+                           collections_feed_binding_json
+                    FROM scrape_jobs WHERE user_id = ? AND id IN ({marks})""",  # nosec B608 - bound values only
+                (self.user_id, *chunk),
+            ).rows
+            jobs.update((row["id"], JobRow(**row)) for row in rows)
+        return jobs
 
     def list_jobs(
         self,
@@ -3608,7 +3732,7 @@ class WatchlistsDatabase:
     ) -> JobRow:
         if not patch:
             return self.get_job(job_id, connection=connection)
-        fields = []
+        fields: list[str] = []
         params: list[Any] = []
         for key in (
             "name",
@@ -4186,33 +4310,8 @@ class WatchlistsDatabase:
                 )
         return self._count_source_error_runs_batched(run_where_sql, run_params)
 
-    def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
-        """Return server-aggregated source, job, run, alert, and unread-item counts."""
-        wl_id = int(watchlist_id) if watchlist_id is not None else None
-
-        # 1. Sources grouped by (active, status, has_errors, is_deferred) — ADR-116 checks paused before inactive.
-        now_iso = _utcnow_iso()
-        src_where = ["s.user_id = ?"]
-        src_params: list[Any] = [self.user_id]
-        if wl_id is not None:
-            src_where.append(
-                "EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = s.id AND ws.watchlist_id = ?)"
-            )
-            src_params.append(wl_id)
-        src_where_sql = " AND ".join(src_where)
-        src_rows = self.backend.execute(
-            f"""
-            SELECT s.active,
-                   s.status,
-                   CASE WHEN COALESCE(s.consec_errors, 0) > 0 THEN 1 ELSE 0 END AS has_errors,
-                   CASE WHEN s.defer_until IS NOT NULL AND s.defer_until > ? THEN 1 ELSE 0 END AS is_deferred,
-                   COUNT(*) AS cnt
-            FROM sources s
-            WHERE {src_where_sql}
-            GROUP BY s.active, s.status, has_errors, is_deferred
-            """,  # nosec B608
-            tuple([now_iso, *src_params]),
-        ).rows
+    @staticmethod
+    def _summarize_source_health(src_rows: list[dict[str, Any]]) -> dict[str, int]:
         sources_summary = {
             "total": 0,
             "active": 0,
@@ -4253,6 +4352,36 @@ class WatchlistsDatabase:
                 sources_summary["healthy"] += cnt
             else:
                 sources_summary["unknown"] += cnt
+        return sources_summary
+
+    def get_overview_summary(self, watchlist_id: int | None = None) -> dict[str, Any]:
+        """Return server-aggregated source, job, run, alert, and unread-item counts."""
+        wl_id = int(watchlist_id) if watchlist_id is not None else None
+
+        # 1. Sources grouped by (active, status, has_errors, is_deferred) — ADR-116 checks paused before inactive.
+        now_iso = _utcnow_iso()
+        src_where = ["s.user_id = ?"]
+        src_params: list[Any] = [self.user_id]
+        if wl_id is not None:
+            src_where.append(
+                "EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = s.id AND ws.watchlist_id = ?)"
+            )
+            src_params.append(wl_id)
+        src_where_sql = " AND ".join(src_where)
+        src_rows = self.backend.execute(
+            f"""
+            SELECT s.active,
+                   s.status,
+                   CASE WHEN COALESCE(s.consec_errors, 0) > 0 THEN 1 ELSE 0 END AS has_errors,
+                   CASE WHEN s.defer_until IS NOT NULL AND s.defer_until > ? THEN 1 ELSE 0 END AS is_deferred,
+                   COUNT(*) AS cnt
+            FROM sources s
+            WHERE {src_where_sql}
+            GROUP BY s.active, s.status, has_errors, is_deferred
+            """,  # nosec B608
+            (now_iso, *src_params),
+        ).rows
+        sources_summary = self._summarize_source_health(src_rows)
 
         paused_source_rows = self.backend.execute(
             f"""
@@ -5911,6 +6040,42 @@ class WatchlistsDatabase:
             preset_output_prefs=preset_output_prefs if isinstance(preset_output_prefs, dict) else {},
         )
 
+    def report_exclusions(
+        self, *, run_id: int, included_ids: list[int], explicit: bool, limit: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Count exclusions and preview them from one snapshot, even for a zero-size preview."""
+        backend = self.backend
+        # Bind the whole selection once, including runs larger than SQLite's variable limit.
+        selected = (
+            "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text(CAST(? AS JSONB))"
+            if backend.backend_type == BackendType.POSTGRESQL
+            else "SELECT value FROM json_each(?)"
+        )
+        # The default report never treats older ingested rows beyond its own cap as exclusions.
+        status_filter = "" if explicit else "AND si.status <> 'ingested'"
+        rows = backend.execute(
+            f"""
+            WITH excluded AS (
+                SELECT si.id, si.created_at
+                FROM scraped_items si JOIN scrape_jobs sj ON sj.id = si.job_id
+                WHERE sj.user_id = ? AND si.run_id = ?
+                  AND si.id NOT IN ({selected}) {status_filter}
+            ), preview AS (
+                SELECT id, created_at FROM excluded ORDER BY created_at DESC, id DESC LIMIT ?
+            )
+            SELECT totals.total, si.id, si.title, si.url, si.status, si.queued_for_briefing
+            FROM (SELECT COUNT(*) AS total FROM excluded) totals
+            LEFT JOIN preview p ON TRUE
+            LEFT JOIN scraped_items si ON si.id = p.id
+            ORDER BY p.created_at DESC, p.id DESC
+            """,  # nosec B608 - fixed backend and selection clauses
+            (self.user_id, run_id, json.dumps(included_ids), max(0, limit)),
+        ).rows
+        total = int(rows[0]["total"])
+        return [
+            {key: value for key, value in row.items() if key != "total"} for row in rows if row["id"] is not None
+        ], total
+
     def list_items(
         self,
         *,
@@ -6481,7 +6646,7 @@ class WatchlistsDatabase:
             ORDER BY item_id ASC, created_at ASC, id ASC
             LIMIT ?
             """,  # nosec B608
-            tuple([self.user_id, int(watchlist_id), *unique_ids, max(1, int(limit))]),
+            (self.user_id, int(watchlist_id), *unique_ids, max(1, int(limit))),
         ).rows
         grouped: dict[int, list[WatchlistContentAlertRow]] = {}
         for row in rows:
@@ -6637,7 +6802,7 @@ class WatchlistsDatabase:
               ) scoped
             ) counted
             """,  # nosec B608
-            tuple([today_cutoff, today_cutoff, queue_run_id, *params]),
+            (today_cutoff, today_cutoff, queue_run_id, *params),
         ).first
         return {
             "all": int((row or {}).get("all_count") or 0),
@@ -7105,7 +7270,7 @@ class WatchlistsDatabase:
         counts: dict[int, int] = {}
         for row in rows or []:
             try:
-                cluster_id = int(row.get("cluster_id"))
+                cluster_id = int(row["cluster_id"])
                 counts[cluster_id] = int(row.get("cnt") or 0)
             except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
                 continue
@@ -7364,7 +7529,7 @@ class WatchlistsDatabase:
         run_ids: list[int] = []
         for row in rows or []:
             try:
-                run_ids.append(int(row.get("run_id")))
+                run_ids.append(int(row["run_id"]))
             except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
                 continue
         return run_ids

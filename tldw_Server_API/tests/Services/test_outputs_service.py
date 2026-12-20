@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as summarization
 from tldw_Server_API.app.services import outputs_service
 
@@ -370,6 +373,28 @@ def test_custom_exact_tag_rules_match_tag_identities() -> None:
     groups = {group["name"]: [item["id"] for item in group["items"]] for group in outputs_service.group_items(items, group_by="custom", custom_rules=rules)}
 
     assert groups == {"AI": [1], "Streets": [2], "Uncategorized": [3]}
+
+
+@pytest.mark.unit
+def test_output_paths_are_confined_to_each_owner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
+
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", lambda owner: tmp_path / str(owner))
+    first, second = tmp_path / "11", tmp_path / "22"
+    first.mkdir()
+    second.mkdir()
+    report = first / "report.md"
+    report.write_text("first owner's report", encoding="utf-8")
+    (second / "linked.md").symlink_to(report)
+
+    assert resolve_output_path_for_user(11, "report.md") == report.resolve()
+    assert outputs_service._resolve_output_path_for_user(22, Path("report.md")) == second.resolve() / "report.md"
+    for name in (report, second / "report.md", "../11/report.md", "nested/report.md", "report..md", "linked.md"):
+        with pytest.raises(InvalidStoragePathError):
+            resolve_output_path_for_user(22, name)
+        with pytest.raises(HTTPException) as error:
+            outputs_service._resolve_output_path_for_user(22, name)
+        assert (error.value.status_code, error.value.detail) == (400, "invalid_path")
 
 
 @pytest.fixture

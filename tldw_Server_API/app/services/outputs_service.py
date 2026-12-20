@@ -16,16 +16,21 @@ from jinja2 import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from loguru import logger
 
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
 )
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, LLMPolicyRefusal, LLMQuotaExceededError
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
+from tldw_Server_API.app.core.exceptions import (
+    InvalidStoragePathError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    StorageUnavailableError,
+)
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -157,64 +162,13 @@ def _outputs_dir_for_user(user_id: int) -> PathlibPath:
 
 
 def _resolve_output_path_for_user(user_id: int, path_value: str | PathlibPath) -> PathlibPath:
-    """
-    Resolve a path for a user's output, ensuring it stays within the user's outputs directory.
-
-    The caller may pass either a string or a Path. Regardless of input, this function:
-      * Disallows absolute paths and home-expansion.
-      * Uses only the final path component (filename) to avoid directory traversal.
-      * Resolves the final path under the per-user outputs directory.
-    """
-    base_dir = _outputs_dir_for_user(user_id)
+    """Keep the output service's HTTP error contract for existing callers."""
     try:
-        base_resolved = base_dir.resolve(strict=False)
-    except Exception as e:
-        logger.error(f"outputs: failed to resolve outputs base dir for user {user_id}: {e}")
-        raise HTTPException(status_code=500, detail="storage_unavailable") from e
-
-    # Defense-in-depth: treat path_value as untrusted and reduce to a safe filename under base_dir.
-    # Normalize the candidate to a single relative filename component.
-    candidate = path_value if isinstance(path_value, PathlibPath) else PathlibPath(path_value)
-    if candidate.is_absolute():
-        logger.warning(f"outputs: absolute paths are not allowed for outputs: {candidate}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-    if len(candidate.parts) != 1:
-        logger.warning(f"outputs: nested output paths are not allowed: {candidate}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Restrict to the final component to prevent directory traversal such as "../".
-    candidate_name = candidate.name
-    if not candidate_name or candidate_name in (".", ".."):
-        logger.warning(f"outputs: empty output path component from {path_value!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Reject any path separators to ensure this remains a simple filename.
-    if os.sep in candidate_name or (os.altsep and os.altsep in candidate_name):
-        logger.warning(f"outputs: path separator detected in output filename: {candidate_name!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    # Enforce a conservative filename pattern (alphanumeric, underscore, dash, dot).
-    if not re.match(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$", candidate_name):
-        logger.warning(f"outputs: invalid characters in output filename: {candidate_name!r}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-
-    try:
-        resolved_str = safe_join(
-            str(base_resolved),
-            candidate_name,
-            error_factory=lambda _exc: HTTPException(status_code=400, detail="invalid_path"),
-        )
-    except Exception as e:
-        logger.warning(f"outputs: invalid output path {path_value}: {e}")
-        raise HTTPException(status_code=400, detail="invalid_path") from e
-    if resolved_str is None:
-        raise HTTPException(status_code=400, detail="invalid_path")
-    resolved = PathlibPath(resolved_str)
-
-    if not resolved.is_relative_to(base_resolved):
-        logger.warning(f"outputs: output path outside base dir: {resolved}")
-        raise HTTPException(status_code=400, detail="invalid_path")
-    return resolved
+        return resolve_output_path_for_user(user_id, path_value)
+    except InvalidStoragePathError as exc:
+        raise HTTPException(status_code=400, detail="invalid_path") from exc
+    except StorageUnavailableError as exc:
+        raise HTTPException(status_code=500, detail="storage_unavailable") from exc
 
 
 def _sanitize_title_for_filename(title: str) -> str:
