@@ -4444,7 +4444,7 @@ async def _claim_watchlist_operation(
     """Reserve a keyed write only after resolving the authorized target resource."""
     if key is None:
         return None
-    claim = await run_in_threadpool(
+    claim: OperationClaim = await run_in_threadpool(
         claim_operation,
         db,
         actor_id=int(user.id),
