@@ -677,3 +677,67 @@ async def test_default_batch_charges_one_page_per_actual_attempt_and_keeps_input
         assert snapshot.transfer_bytes > 0
     finally:
         await batch.scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_public_web_scraping_service_does_not_eagerly_split_urls(monkeypatch):
+    """Public process_web_scraping_task must determine priority lazily without .split()."""
+    from tldw_Server_API.app.services import web_scraping_service
+
+    class Lines(str):
+        def split(self, *args, **kwargs):
+            pytest.fail("web_scraping_service eagerly expanded url_input")
+
+    captured: dict[str, object] = {}
+
+    class _StubService:
+        async def process_web_scraping_task(self, **kwargs):
+            captured.update(kwargs)
+            return {"status": "ok"}
+
+    monkeypatch.setattr(web_scraping_service, "get_web_scraping_service", lambda: _StubService())
+    urls = Lines("".join(f"{BASE}p{i}\n" for i in range(15)))
+    await web_scraping_service.process_web_scraping_task(
+        scrape_method="Individual URLs",
+        url_input=urls,
+        url_level=1,
+        max_pages=10,
+        max_depth=1,
+        summarize_checkbox=False,
+        custom_prompt=None,
+        api_name=None,
+        api_key=None,
+        keywords="",
+        custom_titles=None,
+        system_prompt=None,
+        temperature=0.0,
+        custom_cookies=None,
+        mode="ephemeral",
+    )
+    assert captured["priority"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_beautifulsoup_fallback_runs_off_event_loop_thread(batch, monkeypatch):
+    """When pipeline extraction returns extraction_successful=False, BS4 fallback runs off-loop."""
+    import threading
+
+    loop_thread = threading.get_ident()
+    bs_threads: list[int] = []
+    orig_bs = batch.scraper._extract_beautifulsoup_html
+
+    def fail_pipeline(*args, **kwargs):
+        return {"extraction_successful": False, "content": "", "extraction_trace": []}
+
+    def record_bs(html, url, pipeline_trace=None):
+        bs_threads.append(threading.get_ident())
+        return orig_bs(html, url, pipeline_trace)
+
+    monkeypatch.setattr(batch.scraper, "_extract_from_html_with_pipeline", fail_pipeline)
+    monkeypatch.setattr(batch.scraper, "_extract_beautifulsoup_html", record_bs)
+    try:
+        report = await batch.scraper._batch_report([BASE + "one"], method="beautifulsoup")
+        assert report.articles[0]["extraction_successful"]
+        assert bs_threads and all(tid != loop_thread for tid in bs_threads)
+    finally:
+        await batch.scraper.stop()

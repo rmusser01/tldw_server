@@ -161,8 +161,10 @@ async def process_web_scraping_task(
     # Determine priority based on number of URLs or max_pages
     priority = "normal"
     if scrape_method == "Individual URLs":
-        url_count = len([u for u in url_input.split("\n") if u.strip()])
-        if url_count > 10:
+        from itertools import islice
+        from tldw_Server_API.app.services.enhanced_web_scraping_service import _input_lines
+
+        if len(list(islice((u for u in _input_lines(url_input) if u.strip()), 11))) > 10:
             priority = "high"
     elif (max_pages or 0) > 50:
         priority = "high"
