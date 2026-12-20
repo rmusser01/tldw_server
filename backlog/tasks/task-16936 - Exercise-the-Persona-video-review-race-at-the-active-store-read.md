@@ -1,5 +1,5 @@
 ---
-id: TASK-16935
+id: TASK-16936
 title: Exercise the Persona video review race at the active store read
 status: Done
 labels:
@@ -24,6 +24,7 @@ The worker now reads the current review through persona_state_store. Inject a co
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment. ADR-149 governs reviewed Persona video packs. No new decision is needed for a test-only change. Plan to reproduce on dev, patch the active lookup and verify the interruption cases and API suite.
 Verified on dev at 2d889eb3534. The old fixture failed to inject the newer review. All three interruption cases and all 93 Persona visuals API tests passed with the store read patched. The existing assertions still require the stale job to fail, the newer review to survive and cancellation to leave no review. No documentation changes or skips.
+Renumbered for #5933 because the Research Workspace task in #5934 was committed first with the same number. The Persona regression test is unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
