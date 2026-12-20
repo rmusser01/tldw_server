@@ -7701,8 +7701,13 @@ async def persona_stream(
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
             # Finalize last: the owned turn tasks, which also write summaries, are done.
-            for session_id in list(st.active_sessions):
-                await st._retire_live_session(session_id)
+            remaining_sessions = set(st.active_sessions)
+            remaining_sessions.update(st.persona_live_stt_state_by_session)
+            remaining_sessions.update(st.persona_live_summary_sessions_seen)
+            remaining_sessions.update(st.persona_live_wake_state_by_session)
+            remaining_sessions.update(st.persona_live_processing_notice_tasks_by_session)
+            for session_id in list(remaining_sessions):
+                await st._retire_live_session(session_id, force=True)
             if st.auth_watchdog_stop is not None:
                 st.auth_watchdog_stop.set()
             if st.auth_watchdog_task is not None:

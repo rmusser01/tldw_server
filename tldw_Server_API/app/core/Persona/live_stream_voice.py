@@ -50,28 +50,31 @@ async def _touch_live_session(st: PersonaLiveStream, session_id: str) -> None:
     active[session_id] = now
 
 
-async def _retire_live_session(st: PersonaLiveStream, session_id: str) -> None:
+async def _retire_live_session(st: PersonaLiveStream, session_id: str, *, force: bool = False) -> None:
     """Release only this connection's resources, never another socket's turn or readiness."""
-    if st.active_sessions.pop(session_id, None) is None:
+    was_active = st.active_sessions.pop(session_id, None) is not None
+    if not was_active and not force:
         return
-    if session_id in st.observed_live_control_session_ids:
-        st.observed_live_control_session_ids.remove(session_id)
-        key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
-        persona_live_voice_registry.clear(**key)
-        persona_live_stream_registry.mark_disconnected(**key)
-    turns = [task for task, sid in st.owned_turn_tasks.items() if sid == session_id]
-    for task in turns:
-        task.cancel()
-    if turns:
-        await asyncio.gather(*turns, return_exceptions=True)
-    st._cleanup_persona_live_stt_state(session_id)
-    st._clear_persona_live_wake_state(session_id)
-    for mapping in (
-        st.persona_live_voice_configs, st.audio_rate_windows, st.transcript_seq_by_session,
-        st.tts_seq_by_session, st.tts_in_flight_by_session, st.ws_event_seq_by_session,
-        st.turn_locks, st.preference_locks,
-    ):
-        mapping.pop(session_id, None)
+    try:
+        if session_id in st.observed_live_control_session_ids:
+            st.observed_live_control_session_ids.remove(session_id)
+            key = {"user_id": st.authenticated_user_id, "session_id": session_id, "connection_id": st.voice_connection_id}
+            persona_live_voice_registry.clear(**key)
+            persona_live_stream_registry.mark_disconnected(**key)
+        turns = [task for task, sid in st.owned_turn_tasks.items() if sid == session_id]
+        for task in turns:
+            task.cancel()
+        if turns:
+            await asyncio.gather(*turns, return_exceptions=True)
+    finally:
+        st._cleanup_persona_live_stt_state(session_id)
+        st._clear_persona_live_wake_state(session_id)
+        for mapping in (
+            st.persona_live_voice_configs, st.audio_rate_windows, st.transcript_seq_by_session,
+            st.tts_seq_by_session, st.tts_in_flight_by_session, st.ws_event_seq_by_session,
+            st.turn_locks, st.preference_locks,
+        ):
+            mapping.pop(session_id, None)
     if session_id in st.persona_live_summary_sessions_seen:
         await st._upsert_persona_live_session_summary_safe(session_id=session_id, voice_runtime=None, finalize=True)
         st.persona_live_summary_sessions_seen.discard(session_id)

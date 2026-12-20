@@ -210,3 +210,52 @@ def test_disconnect_during_detector_creation_cleans_late_result(sockets, monkeyp
     assert cleaned.wait(2)
     detector.reset.assert_called_once()
     models[0].cleanup.assert_called_once()
+
+
+def test_disconnect_while_stop_retirement_awaits_turn_still_cleans_and_finalizes(sockets, monkeypatch):
+    import asyncio
+
+    client, models, states = sockets
+    turn_cancelling = threading.Event()
+    release_turn = threading.Event()
+    finalized: list[str] = []
+
+    async def record_summary(self, *, session_id, voice_runtime=None, finalize=False):
+        if finalize:
+            finalized.append(session_id)
+
+    monkeypatch.setattr(PersonaLiveStream, "_upsert_persona_live_session_summary_safe", record_summary)
+    try:
+        with client.websocket_connect("/stream") as ws:
+            ws.receive_json()
+            configure(ws, "a")
+            assert prepare(ws, "a")["ready"]
+            state = states[0]
+
+            async def _install_turn_and_stop():
+                state.persona_live_summary_sessions_seen.add("a")
+                state.persona_live_wake_state_by_session["a"] = {"expires_at_monotonic": 1e9}
+
+                async def blocking_turn():
+                    try:
+                        await asyncio.sleep(60)
+                    except asyncio.CancelledError:
+                        turn_cancelling.set()
+                        await asyncio.to_thread(release_turn.wait, 5)
+                        raise
+
+                turn = asyncio.create_task(blocking_turn())
+                state.owned_turn_tasks[turn] = "a"
+                await asyncio.sleep(0)
+                links.stop(user_id="1", session_id="a")
+
+            ws.portal.call(_install_turn_and_stop)
+            assert turn_cancelling.wait(3)
+            threading.Timer(0.05, release_turn.set).start()
+    finally:
+        release_turn.set()
+    models[0].cleanup.assert_called_once()
+    assert finalized == ["a"]
+    assert not state.persona_live_stt_state_by_session
+    assert not state.persona_live_wake_state_by_session
+    assert not state.persona_live_summary_sessions_seen
