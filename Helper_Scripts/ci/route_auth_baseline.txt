@@ -1,14 +1,10 @@
 # Routes whose dependency tree reaches no authenticator.
 #
-# Three kinds live here:
-#   1. Public by design -- login/register/reset, health, signed
-#      webhooks, token-bearer share links.
-#   2. Guarded by something that is not authentication -- the
-#      /setup/* routes authorize by network locality (loopback
-#      client, local Host header), so any anonymous caller that can
-#      reach loopback passes. Defensible for first-run setup, but it
-#      is not identity, so it is listed rather than hidden.
-#   3. Not yet fixed.
+# See Docs/Operations/Phase_3_access_review.md for the reviewed inventory.
+#   1. Public UI, authentication flows, probes and discovery.
+#   2. Setup uses conditional access. Production and remote writes require
+#      administrator credentials. Local development bootstrap can be anonymous.
+#   3. Inline capabilities, integration callbacks and pending review.
 #   4. WebSocket routes ("WS <path>"). They authenticate inside
 #      the handler, which a dependency walk cannot see, so each is a
 #      reviewed entry; tests/AuthNZ/test_websocket_route_auth_matrix.py
