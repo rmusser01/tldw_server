@@ -890,6 +890,8 @@ class MessageStore:
             self._require_history_tip(fresh, parent, history_branch)
             data.update(conversation_id=conversation_id, parent_message_id=parent, client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             scope = dict(
@@ -983,7 +985,7 @@ class MessageStore:
             )
             parent = body["messages"][-1]["id"] if body["messages"] else None
             self._require_history_tip(fresh, parent, history_branch)
-            chain = []
+            chain: list[dict[str, str]] = []
             for message in messages:
                 data = dict(message)
                 if "parent_message_id" in data and data["parent_message_id"] != parent:
@@ -995,6 +997,8 @@ class MessageStore:
                     client_id=owner_client_id,
                 )
                 mid = self.add_message(data, conn=active)
+                if mid is None:
+                    raise HistorySelectionError("message_not_found")
                 if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                     self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
                 self._write_history_authority(
@@ -1267,6 +1271,8 @@ class MessageStore:
                 conversation_id=conversation_id, parent_message_id=binding["input_message_id"], client_id=owner_client_id
             )
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             result_authority = {
@@ -1365,6 +1371,8 @@ class MessageStore:
             data.update(conversation_id=conversation_id, parent_message_id=question_id,
                         client_id=owner_client_id)
             mid = self.add_message(data, conn=active)
+            if mid is None:
+                raise HistorySelectionError("message_not_found")
             if data.get("tool_calls") is not None or data.get("extra_metadata") is not None:
                 self._add_message_metadata_with_conn(mid, data.get("tool_calls"), data.get("extra_metadata"), active)
             authority = {
@@ -2119,7 +2127,7 @@ class MessageStore:
                     if isinstance(img_bytes, memoryview):
                         record["image_data"] = img_bytes.tobytes()
                     images_by_message.setdefault(str(record.get("message_id")), []).append(record)
-            return images_by_message  # noqa: TRY300
+            return images_by_message
         except CharactersRAGDBError as e:
             logger.error(f"Failed to fetch images for message batch: {e}")
             return images_by_message
@@ -4054,6 +4062,57 @@ class MessageStore:
         except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"get_message_rag_context failed for {message_id}: {e}")
             return None
+
+    def get_conversation_citations(self, conversation_id: str) -> list[dict[str, Any]]:
+        """Read the active conversation's bibliography in message order in one snapshot."""
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = """
+                SELECT m.id, m.timestamp,
+                       CAST(CAST(mm.extra_json AS JSON) -> 'rag_context' -> 'retrieved_documents' AS TEXT) AS documents
+            """
+        else:
+            query = """
+                SELECT m.id, m.timestamp,
+                       json_extract(mm.extra_json, '$.rag_context.retrieved_documents') AS documents
+            """
+        query += """
+            FROM messages m
+            JOIN conversations c ON c.id = m.conversation_id
+            JOIN message_metadata mm ON mm.message_id = m.id
+            WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+              AND mm.extra_json IS NOT NULL
+        """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter + " ORDER BY m.timestamp, m.last_modified, m.id"
+        citations: dict[Any, dict[str, Any]] = {}
+        try:
+            self._ctx.db.ensure_message_metadata_table()
+            cursor = self._ctx.execute_query(
+                query, (conversation_id, *owner_params), read_only=True, log_params=False, log_errors=False
+            )
+            while rows := cursor.fetchmany(256):
+                for row in rows:
+                    documents = self._metadata_json_value(self._row_value(row, "documents", 2))
+                    if not isinstance(documents, list):
+                        continue
+                    message_id = self._row_value(row, "id")
+                    for doc in documents:
+                        if not isinstance(doc, dict):
+                            continue
+                        # Unidentified documents are independent, even alongside a real "anon_0" ID.
+                        key = doc.get("id") or doc.get("chunk_id") or object()
+                        if key not in citations:
+                            citations[key] = {
+                                **doc,
+                                "message_ids": [message_id],
+                                "first_cited_at": self._row_value(row, "timestamp", 1),
+                            }
+                        elif citations[key]["message_ids"][-1] != message_id:
+                            # Every message contributes exactly one row, so repeats are contiguous.
+                            citations[key]["message_ids"].append(message_id)
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Conversation citations could not be read completely.") from exc
+        return list(citations.values())
 
     def get_messages_with_rag_context(
         self,

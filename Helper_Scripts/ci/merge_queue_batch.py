@@ -1047,7 +1047,7 @@ def _decision(number: int, action: BatchAction) -> tuple[int, mq.Action]:
 
 
 def _writer(gh: mq.GhApi) -> BatchApi:
-    return gh if hasattr(gh, "rest_json") else BatchGh()  # type: ignore[return-value]
+    return gh if hasattr(gh, "rest_json") else BatchGh()  # type: ignore[return-value]  # batch-capable adapters provide the REST writer at runtime
 
 
 def _rebuild_members(gh: mq.GhApi, manifest: Manifest, action: BatchAction, line: list[mq.PrState],
