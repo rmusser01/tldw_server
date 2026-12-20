@@ -4238,10 +4238,16 @@ jobs:
               tldw_Server_API/tests/Utils
               tldw_Server_API/tests/helpers
               tldw_Server_API/tests/http_client
-              tldw_Server_API/tests/lint
               tldw_Server_API/tests/sanity_tests
               tldw_Server_API/tests/schemas
               tldw_Server_API/tests/unit
+          # Keep repository-wide source scans out of the native utility test budget.
+          - name: core-lint-a-l
+            paths: >-
+              tldw_Server_API/tests/lint/test_[a-l]*.py
+          - name: core-lint-m-z
+            paths: >-
+              tldw_Server_API/tests/lint/test_[m-z]*.py
           - name: admin-a-api
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_a*.py

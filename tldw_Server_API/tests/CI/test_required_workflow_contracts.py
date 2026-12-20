@@ -1525,6 +1525,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "core-setup-usage",
             "core-utils-tooling",
         }
+        if not job_name.startswith("full-suite-linux-"):
+            # The Windows 3.13 run reached only 71% with these scans in core-utils-tooling.
+            # Keep two independent budgets for the lint scans on the shared native matrix.
+            for group in ("a-l", "m-z"):
+                name = f"core-lint-{group}"
+                core_shards.add(name)
+                expected = f"tldw_Server_API/tests/lint/test_[{group}]*.py"
+                if shard_path_sets.get(name) != {expected}:
+                    pytest.fail(f"{job_name} must assign {expected} exclusively to {name}")
         core_dirs = (
             "Audit",
             "Config",
@@ -1545,14 +1554,16 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "unit",
         )
         core_files = {
-            str(path)
+            path.as_posix()
             for path in Path("tldw_Server_API/tests").glob("test*.py")
         }
         for dirname in core_dirs:
             core_files.update(
-                str(path)
+                path.as_posix()
                 for path in Path("tldw_Server_API/tests", dirname).glob("**/test*.py")
             )
+        # Pytest also collects suffix-named modules. Linux still selects the entire directory.
+        core_files.update(path.as_posix() for path in Path("tldw_Server_API/tests/lint").rglob("*_test.py"))
 
         covered_core_files: dict[str, str] = {}
         for shard_name in core_shards:
@@ -1565,11 +1576,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
                         if filename.startswith(prefix)
                     }
                 else:
-                    matches = {
-                        filename
-                        for filename in core_files
-                        if fnmatch.fnmatch(filename, pattern)
-                    }
+                    # Match shell path components: a star cannot reach into a subdirectory.
+                    matches = {path.as_posix() for path in Path().glob(pattern)} & core_files
                 assert matches, f"{shard_name} pattern matched no files: {pattern}"
                 for filename in matches:
                     assert filename not in covered_core_files, (
