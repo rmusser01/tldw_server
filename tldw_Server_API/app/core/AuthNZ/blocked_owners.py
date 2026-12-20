@@ -219,7 +219,10 @@ def _snapshot() -> tuple[frozenset[int], tuple[str, ...], float | None]:
         # What is left of the read's deadline and of this caller's own; none for a read that is already hung.
         wait = READ_DEADLINE_SECONDS - max(now - target[0], now - called_at)
         with cond:
-            finished = cond.wait_for(lambda t=target: _state.refreshing is not t, max(wait, 0.0))
+            def read_finished(observed: _Token | None = target) -> bool:
+                return _state.refreshing is not observed
+
+            finished = cond.wait_for(read_finished, max(wait, 0.0))
             timed_out = not finished and _state.first_read_started_at is not None  # and still no read finished
             ids, keys = _state.ids, _state.keys
         waited_on = target

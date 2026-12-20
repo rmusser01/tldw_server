@@ -61,6 +61,9 @@ def test_pytest_args_preserve_quoted_expressions(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(run_local_ci, "phase_compileall", _phase("compileall"))
     monkeypatch.setattr(run_local_ci, "phase_ruff", _phase("ruff"))
     monkeypatch.setattr(run_local_ci, "phase_guards", _phase("guards"))
+    monkeypatch.setattr(run_local_ci, "phase_mypy", _phase("mypy"))
+    monkeypatch.setattr(run_local_ci, "phase_bandit", _phase("bandit"))
+    monkeypatch.setattr(run_local_ci, "phase_static_lint_suite", _phase("static lint suite"))
     monkeypatch.setattr(run_local_ci, "phase_pytest", fake_phase_pytest)
 
     rc = run_local_ci.main(["--pytest-args", "-k 'alpha and beta'"])
@@ -76,9 +79,9 @@ def test_changed_python_filters_git_output_in_python(monkeypatch: pytest.MonkeyP
     def fake_capture(cmd: list[str], _cwd: Path) -> tuple[int, str]:
         seen_commands.append(cmd)
         if cmd[1] == "diff":
-            return 0, "nested/changed.py\nREADME.md\nscripts/tool.py\n"
+            return 0, "nested/changed.py\0README.md\0scripts/tool.py\0"
         if cmd[1] == "ls-files":
-            return 0, "notes.txt\nuntracked/new_test.py\n"
+            return 0, "notes.txt\0untracked/new_test.py\0"
         return 1, ""
 
     for rel_path in ("nested/changed.py", "scripts/tool.py", "untracked/new_test.py"):
@@ -91,7 +94,7 @@ def test_changed_python_filters_git_output_in_python(monkeypatch: pytest.MonkeyP
     changed = run_local_ci._changed_python(tmp_path, "base-ref")
 
     assert changed == ["nested/changed.py", "scripts/tool.py", "untracked/new_test.py"]
-    assert all("--" not in cmd for cmd in seen_commands)
+    assert all("--" not in cmd and "-z" in cmd for cmd in seen_commands)
 
 
 def test_changed_python_detects_nested_committed_files(tmp_path: Path) -> None:
@@ -309,3 +312,28 @@ def test_runner_classes_and_functions_have_docstrings() -> None:
     missing = [name for name in names if not getattr(run_local_ci, name).__doc__]
 
     assert missing == []
+
+
+def test_local_checks_include_staged_and_non_ascii_python_files(tmp_path: Path) -> None:
+    """Staging a Python change must not remove it from the changed-file scan."""
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "core.quotePath", "true")
+    for name in ("staged.py", "café.py", "résumé.py"):
+        (tmp_path / name).write_text("n = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "staged.py", "café.py")
+    assert run_local_ci._changed_python(tmp_path, None) == ["café.py", "résumé.py", "staged.py"]
+
+
+def test_bandit_unavailable_blocks_changed_code_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A missing scanner is a failed check when there is production code to scan."""
+    target = tmp_path / "Helper_Scripts" / "sample.py"
+    target.parent.mkdir()
+    target.write_text("n = 1\n", encoding="utf-8")
+    monkeypatch.setattr(run_local_ci, "_capture", lambda *_: (1, ""))
+    monkeypatch.setattr(run_local_ci, "_run", lambda *_: 1)
+    ctx = run_local_ci.Context(repo_root=tmp_path, base=None)
+    assert run_local_ci.phase_bandit(ctx).skipped
+    ctx.changed_py = ["Helper_Scripts/sample.py"]
+    result = run_local_ci.phase_bandit(ctx)
+    assert not result.ok
+    assert not result.skipped

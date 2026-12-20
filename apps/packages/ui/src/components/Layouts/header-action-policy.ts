@@ -1,3 +1,5 @@
+import { CHAT_PATH, CHAT_WORKSPACE_PATH, isChatWorkspaceMode } from "@/routes/route-paths"
+
 export type HeaderActionPolicy = {
   showChatSessionActions: boolean
   showChatTitle: boolean
@@ -12,11 +14,21 @@ const normalizePathname = (pathname: string): string => {
   return withoutTrailingSlashes || "/"
 }
 
-export const isMainChatRoute = (pathname: string): boolean =>
-  normalizePathname(pathname) === "/chat"
+export const isChatWorkspaceRoute = (pathname: string, search: string): boolean =>
+  normalizePathname(pathname) === CHAT_PATH && isChatWorkspaceMode(search)
 
-export const getHeaderActionPolicy = (pathname: string): HeaderActionPolicy => {
-  const chatRoute = isMainChatRoute(pathname)
+export const getChatWorkspaceRouteKey = (pathname: string, search: string): string | null => {
+  if (!isChatWorkspaceRoute(pathname, search)) return null
+  const targets = new URLSearchParams(search).getAll("workspace")
+  const target = targets.length === 1 ? targets[0].trim() : ""
+  return target ? `${CHAT_WORKSPACE_PATH}:${target}` : CHAT_WORKSPACE_PATH
+}
+
+export const isMainChatRoute = (pathname: string, search = ""): boolean =>
+  normalizePathname(pathname) === CHAT_PATH && !isChatWorkspaceMode(search)
+
+export const getHeaderActionPolicy = (pathname: string, search = ""): HeaderActionPolicy => {
+  const chatRoute = isMainChatRoute(pathname, search)
   return {
     showChatSessionActions: chatRoute,
     showChatTitle: chatRoute,
