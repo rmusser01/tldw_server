@@ -2054,7 +2054,7 @@ from tldw_Server_API.app.api.v1.utils.exception_handlers import (  # noqa: E402,
     global_unhandled_exception_handler as _global_handler,
     tts_public_http_exception_handler as _tts_public_http_handler,
 )
-from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException  # noqa: E402
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, TTSPublicHTTPException
 
 
 def _run_startup_config_validation() -> None:

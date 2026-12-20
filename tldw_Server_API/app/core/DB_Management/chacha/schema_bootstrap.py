@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable
 
 from loguru import logger
@@ -68,6 +70,77 @@ def postgres_schema_migration(backend: DatabaseBackend, lock_timeout: str) -> It
         raise
     else:
         pool.return_connection(connection)
+
+
+# Change the marker name if a compatibility repair changes without a main
+# schema migration. SQLite increments the schema cookie on every DDL change.
+_SQLITE_REPAIR_MARKER = "chacha_sqlite_repairs_v1"
+_sqlite_maintenance = threading.local()
+
+
+def _sqlite_repairs_current(ctx: Any, path: Path) -> bool:
+    """Validate installed histories before a normal connection can switch to WAL."""
+    from .migrations.sync_history import preflight_sqlite_file
+
+    if not path.is_file():
+        return False
+    preflight_sqlite_file(ctx, path, ctx.code_schema_version)
+    conn = ctx.get_connection()
+    if sqlite_schema._get_db_version(ctx, conn) != ctx.code_schema_version:
+        return False
+    marker = conn.execute(
+        "SELECT 1 FROM db_schema_version WHERE schema_name = ? "
+        "AND version = (SELECT schema_version FROM pragma_schema_version)",
+        (_SQLITE_REPAIR_MARKER,),
+    ).fetchone()
+    return marker is not None
+
+
+@contextmanager
+def sqlite_schema_maintenance(ctx: Any, path: Path | None) -> Iterator[bool]:
+    """Run file repairs once, publishing the catalog cookie only after success.
+
+    Several legacy scripts commit implicitly. A SQLite transaction alone cannot
+    cover them all, so serialize repairers across processes and recheck after
+    waiting. Ordinary opens never take a writer or create a lock file.
+    """
+    if path is None or ctx.code_schema_version < 102:
+        if ctx.code_schema_version >= 93 and path is not None and path.is_file():
+            from .migrations.sync_history import preflight_sqlite_file
+
+            preflight_sqlite_file(ctx, path, ctx.code_schema_version)
+        yield True
+        return
+    if _sqlite_repairs_current(ctx, path):
+        yield False
+        return
+
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+
+    # The per-path thread lock is reentrant. A compatible constructor can
+    # finish the same upgrade inside an outer probe. Let the outer owner
+    # publish once both have returned, without waiting on its own file lock.
+    held = getattr(_sqlite_maintenance, "paths", ())
+    if path in held:
+        yield True
+        return
+    with FileLock(path.with_name(path.name + ".schema.lock")):
+        if _sqlite_repairs_current(ctx, path):
+            yield False
+            return
+        _sqlite_maintenance.paths = (*held, path)
+        try:
+            yield True
+        finally:
+            _sqlite_maintenance.paths = held
+        with ctx.transaction() as conn:
+            if sqlite_schema._get_db_version(ctx, conn) != ctx.code_schema_version:
+                raise SchemaError("SQLite schema changed during maintenance.")
+            conn.execute(
+                "INSERT INTO db_schema_version(schema_name,version) VALUES (?,?) "
+                "ON CONFLICT(schema_name) DO UPDATE SET version=excluded.version",
+                (_SQLITE_REPAIR_MARKER, conn.execute("PRAGMA main.schema_version").fetchone()[0]),
+            )
 
 
 def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
@@ -143,11 +216,11 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                         conn.execute("CREATE INDEX IF NOT EXISTS idx_character_exemplars_novelty ON character_exemplars(novelty_hint)")
                     except sqlite3.Error:
                         pass
-                    # Verify core FTS tables exist to avoid silent search failures
+                    # Restore missing flashcard search storage before verifying the FTS inventory.
+                    sqlite_schema._ensure_flashcard_asset_schema_sqlite(ctx, conn)
                     sqlite_schema._verify_required_fts_tables_sqlite(ctx, conn)
                     sqlite_schema._ensure_workspace_subresource_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_workspace_migration_schema_sqlite(ctx, conn)
-                    sqlite_schema._ensure_flashcard_asset_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_template_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_scheduler_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_study_pack_schema_sqlite(ctx, conn)
@@ -171,7 +244,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                     sqlite_schema._self_heal_character_cards_fts_sqlite(ctx, conn)
                     return
             if current_db_version > target_version:
-                raise SchemaError(  # noqa: TRY003, TRY301
+                raise SchemaError(
                     f"Database schema '{ctx.schema_name}' version ({current_db_version}) is newer than supported by code ({target_version}). Aborting.")
 
             if current_db_version == 0:
@@ -689,7 +762,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                         )
                     current_db_version = fallback_version
             else: # Should not be reached due to prior checks
-                raise SchemaError(f"Unexpected schema state: current {current_initial_version}, target {target_version}")  # noqa: TRY003, TRY301
+                raise SchemaError(f"Unexpected schema state: current {current_initial_version}, target {target_version}")
 
             if target_version >= 12 and current_db_version == 11:
                 sqlite_steps._migrate_from_v11_to_v12(ctx, conn)
@@ -923,7 +996,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
 
             final_version_check = sqlite_schema._get_db_version(ctx, conn)
             if final_version_check != target_version:
-                raise SchemaError(  # noqa: TRY003, TRY301
+                raise SchemaError(
                     f"Schema migration process completed, but final DB version is {final_version_check}, expected {target_version}. Manual check required.")
             if final_version_check >= 63:
                 sqlite_schema._verify_notes_moodboard_studio_schema_sqlite(ctx, conn)
@@ -960,10 +1033,10 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
 
     except (SchemaError, sqlite3.Error) as e:
         logger.error(f"Schema initialization/migration failed for '{ctx.schema_name}': {e}", exc_info=True)
-        raise SchemaError(f"Schema initialization/migration for '{ctx.schema_name}' failed: {e}") from e  # noqa: TRY003
+        raise SchemaError(f"Schema initialization/migration for '{ctx.schema_name}' failed: {e}") from e
     except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Unexpected error during schema initialization for '{ctx.schema_name}': {e}", exc_info=True)
-        raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
+        raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e
 
 
 def _postgres_has_receipt_owner_authority(backend: Any, conn: Any) -> bool:
@@ -1101,7 +1174,7 @@ def _postgres_schema_is_current(
         return False
     current_version = postgres_schema._get_schema_version_postgres(ctx, conn)
     if current_version > ctx.postgres_schema_version:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             f"Database schema version ({current_version}) is newer than supported by code "
             f"({ctx.postgres_schema_version})."
         )
@@ -1167,7 +1240,7 @@ def _postgres_schema_is_current(
             connection=conn,
         ).scalar
         if writable_version or postgres_schema._get_schema_version_postgres(ctx, conn) != ctx.postgres_schema_version:
-            raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")  # noqa: TRY003
+            raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
     if not ctx.backend.execute(
@@ -1214,7 +1287,7 @@ def _postgres_schema_is_current(
         postgres_steps.verify_postgres_v93_catalog(ctx, conn)
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
-        register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009
+        register_fts_table: Callable[[str, str], None] = getattr(ctx.backend, "register_fts_table")  # noqa: B009 -- PostgreSQL FTS registration is absent from the shared backend interface
         register_fts_table(fts_table, ctx.map_table(source_table))
     ctx.db.runtime_schema_version = current_version
     return True
@@ -1230,6 +1303,45 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
 
         postgres_review_session_scope_ready(ctx, conn, repair=True)
+
+
+def _reconcile_legacy_history_version(ctx, conn: Any, backend: DatabaseBackend, current_version: int) -> int:
+    """Recover the migration starting point for competing history schemas under the existing lock."""
+    # H1 previously published v68 for history projections, while dev
+    # published v68 for owner-scoped character names. Inspect the actual
+    # catalog under the migration lock before replaying the missing step.
+    if current_version == 68 and backend.table_exists("conversation_history_projections", connection=conn):
+        legacy_character_names = backend.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_constraint c "
+            "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
+            "WHERE c.conrelid = 'character_cards'::regclass AND c.contype = 'u' "
+            "AND cardinality(c.conkey) = 1 AND a.attname = 'name')",
+            connection=conn,
+        ).scalar
+        if legacy_character_names:
+            postgres_schema._set_schema_version_postgres(ctx, conn, 67)
+            current_version = 67
+
+    if (
+        current_version in (73, 74)
+        and (
+            backend.table_exists("conversation_history_projections", connection=conn)
+            or (
+                current_version == 73
+                and backend.table_exists("persona_buddy_preferences", connection=conn)
+                and backend.table_exists("persona_visual_pack_reviews", connection=conn)
+                and "companion_behavior_json" in {
+                    column["name"] for column in backend.get_table_info("persona_visual_packs", connection=conn)
+                }
+            )
+        )
+        and "assistant_defaults_explicit_none" not in {
+            column["name"] for column in backend.get_table_info("workspaces", connection=conn)
+        }
+    ):
+        postgres_schema._set_schema_version_postgres(ctx, conn, 72)
+        current_version = 72
+    return current_version
 
 
 def _initialize_schema_postgres(ctx):
@@ -1284,7 +1396,7 @@ def _initialize_schema_postgres(ctx):
         current_version = postgres_schema._get_schema_version_postgres(ctx, conn, lock=True)
 
         if current_version > target_version:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
         if target_version >= 99 and 93 <= current_version <= 99:
@@ -1303,40 +1415,7 @@ def _initialize_schema_postgres(ctx):
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 
-        # H1 previously published v68 for history projections, while dev
-        # published v68 for owner-scoped character names. Inspect the actual
-        # catalog under the migration lock before replaying the missing step.
-        if current_version == 68 and backend.table_exists("conversation_history_projections", connection=conn):
-            legacy_character_names = backend.execute(
-                "SELECT EXISTS (SELECT 1 FROM pg_constraint c "
-                "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
-                "WHERE c.conrelid = 'character_cards'::regclass AND c.contype = 'u' "
-                "AND cardinality(c.conkey) = 1 AND a.attname = 'name')",
-                connection=conn,
-            ).scalar
-            if legacy_character_names:
-                postgres_schema._set_schema_version_postgres(ctx, conn, 67)
-                current_version = 67
-
-        if (
-            current_version in (73, 74)
-            and (
-                backend.table_exists("conversation_history_projections", connection=conn)
-                or (
-                    current_version == 73
-                    and backend.table_exists("persona_buddy_preferences", connection=conn)
-                    and backend.table_exists("persona_visual_pack_reviews", connection=conn)
-                    and "companion_behavior_json" in {
-                        column["name"] for column in backend.get_table_info("persona_visual_packs", connection=conn)
-                    }
-                )
-            )
-            and "assistant_defaults_explicit_none" not in {
-                column["name"] for column in backend.get_table_info("workspaces", connection=conn)
-            }
-        ):
-            postgres_schema._set_schema_version_postgres(ctx, conn, 72)
-            current_version = 72
+        current_version = _reconcile_legacy_history_version(ctx, conn, backend, current_version)
 
         if (current_version == 71 or current_version in postgres_steps.POSTGRES_STEPS) and target_version >= 72:
             # Completed dev schemas need only the new migrations, avoiding
@@ -1607,7 +1686,7 @@ def _initialize_schema_postgres(ctx):
         ctx.db.runtime_schema_version = current_version
 
         if current_version > target_version:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
 
@@ -1653,11 +1732,11 @@ def _initialize_schema_postgres(ctx):
             except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning("Failed to ensure ChaChaNotes PostgreSQL indexes: {}", exc)
         except BackendDatabaseError as exc:
-            raise SchemaError(f"Failed to ensure PostgreSQL FTS structures: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Failed to ensure PostgreSQL FTS structures: {exc}") from exc
 
         ctx.db.ensure_message_metadata_table(connection=conn)
-        ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)
-        ctx.db._ensure_conversation_settings_table(connection=conn)
+        ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
+        ctx.db.conversation_store._ensure_conversation_settings_table(connection=conn)
         if target_version >= 71 and current_version < 71:
             # v71 makes the previously unversioned reconciliation above a
             # one-time migration. Publish readiness only after all of it
@@ -1693,7 +1772,7 @@ def _initialize_schema_postgres(ctx):
 def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
     """Validate the current target on open and repair older lazy relations under the migration lock."""
     def ready(conn: Any) -> bool:
-        return ctx.backend.execute(
+        result = ctx.backend.execute(
             """SELECT NOT EXISTS (
                    SELECT 1 FROM (VALUES
                         ('conversation_settings', 'r'), ('message_metadata', 'r'),
@@ -1707,7 +1786,8 @@ def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
                    )
                )""",
             connection=conn,
-        ).scalar
+        )
+        return bool(result.scalar)
 
     with ctx.backend.transaction() as conn:
         if ready(conn):
@@ -1717,8 +1797,8 @@ def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
             return
         _require_chat_schema_owner(ctx, conn)
         ctx.db.ensure_message_metadata_table(connection=conn, force=True)
-        ctx.db._ensure_conversation_settings_table(connection=conn)
-        ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)
+        ctx.db.conversation_store._ensure_conversation_settings_table(connection=conn)
+        ctx.db.persona_state_store._ensure_persona_live_voice_session_summaries_table(connection=conn)
         # The persona store uses its facade transaction so an existing caller keeps ownership.
         with chacha_operation(independent=True, bindings=(ExternalConnection(ctx.db, conn, ctx.backend),)):
-            ctx.db._ensure_persona_setup_events_table(force=True)
+            ctx.db.persona_state_store._ensure_persona_setup_events_table(force=True)

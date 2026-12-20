@@ -159,6 +159,7 @@ export const AUDITED_ROOT_ROUTE_PATHS = [
   "/connectors",
   "/integrations",
   "/scheduled-tasks",
+  "/calendar",
   "/watchlists",
   "/workflow-editor",
   "/settings",
@@ -699,6 +700,16 @@ export const ROUTE_METADATA = [
     nav: "secondary",
     requiresBackend: true,
     rationale: "Automation schedule management route."
+  }),
+  defineRoute({
+    path: "/calendar",
+    label: "Calendar",
+    group: "workspace",
+    surface: "default_self_hosted",
+    availability: webAndExtension,
+    nav: "secondary",
+    requiresBackend: true,
+    rationale: "View and manage calendars and events in the workspace."
   }),
   defineRoute({
     path: "/watchlists",
@@ -1582,6 +1593,7 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat/agent",
+    redirectsTo: "/chat?mode=agent",
     canonicalPath: "/chat",
     label: "Agent Chat",
     group: "chat",

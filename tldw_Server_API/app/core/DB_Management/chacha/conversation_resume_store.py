@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import 
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, InputError
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.exception_types import RoleplayResumeConflictError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Character_Chat.emote_directives import CharacterEmoteEvent
@@ -504,7 +505,6 @@ class ConversationResumeStore:
         from pydantic import ValidationError
 
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
-            RoleplayResumeConflictError,
             require_roleplay_resume_fence,
             roleplay_resume_fence,
         )
@@ -582,7 +582,7 @@ class ConversationResumeStore:
                 },
                 conn=active,
             )
-            if mid != body["message_id"]:
+            if mid is None or mid != body["message_id"]:
                 raise InputError("Resume input was not inserted.")
             admitted = self.get_roleplay_resume_state(conversation_id, conn=active, owner_client_id=owner_client_id)
             if admitted["tail"] != {"message_id": mid, "message_version": 1}:
@@ -624,7 +624,6 @@ class ConversationResumeStore:
         """Capture complete ancestry rows under the owner transaction; formatting lives in Character_Chat."""
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
             MAX_ROLEPLAY_PROMPT_BYTES,
-            RoleplayResumeConflictError,
             RoleplayResumeHistory,
         )
         from tldw_Server_API.app.core.Chat.history_selection import (
@@ -694,9 +693,6 @@ class ConversationResumeStore:
         """Read only original owner authority, never infer completion from edited text."""
         from pydantic import ValidationError
 
-        from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
-            RoleplayResumeConflictError,
-        )
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import (
             CharacterChatCompletionV2Response,
             RoleplayResumeCompletionV1,
@@ -767,7 +763,6 @@ class ConversationResumeStore:
     ) -> tuple[dict[str, Any], bool]:
         """Commit one fenced reply and return its original receipt and whether it was replayed."""
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
-            RoleplayResumeConflictError,
             roleplay_resume_fence,
         )
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_schemas import (
@@ -816,6 +811,8 @@ class ConversationResumeStore:
                 },
                 conn=active,
             )
+            if message_id is None:
+                raise RoleplayResumeConflictError("persistence_unavailable")
             # Metadata belongs to the inserted revision. A second history advance would invalidate the receipt.
             if emote_events:
                 extra = {
@@ -895,7 +892,6 @@ class ConversationResumeStore:
         from pydantic import ValidationError
 
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
-            RoleplayResumeConflictError,
             require_roleplay_resume_fence,
             roleplay_resume_fence,
         )

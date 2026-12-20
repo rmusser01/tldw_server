@@ -107,51 +107,50 @@ def _collect_sse_events(response, *, max_events: int = 8) -> list[dict]:
     return events
 
 
-@pytest.mark.asyncio
-async def test_notifications_stream_sanitizes_send_timeout_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import notifications as notifications_endpoint
+@pytest.fixture
+def stream_logger(monkeypatch):
+    logger = MagicMock()
+    monkeypatch.setattr(notifications, "logger", logger)
+    return logger
 
-    fake_logger = MagicMock()
-    monkeypatch.setattr(notifications_endpoint, "logger", fake_logger)
+
+@pytest.mark.asyncio
+async def test_notifications_stream_sanitizes_send_timeout_log(monkeypatch, stream_logger):
     monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.SSEStream", _TimeoutSSEStream)
 
-    response = await notifications_endpoint.stream_notifications(
+    response = await notifications.stream_notifications(
         after=0,
         last_event_id=None,
         db=SimpleNamespace(user_id=882),
         _principal=object(),
     )
 
-    await _advance_stream(response, until=lambda: fake_logger.warning.called)
+    await _advance_stream(response, until=lambda: stream_logger.warning.called)
 
-    fake_logger.warning.assert_called_once_with("notifications stream send timeout")
+    stream_logger.warning.assert_called_once_with("notifications stream send timeout")
 
 
 @pytest.mark.asyncio
-async def test_notifications_stream_sanitizes_loop_error_log(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import notifications as notifications_endpoint
-
-    fake_logger = MagicMock()
-    monkeypatch.setattr(notifications_endpoint, "logger", fake_logger)
+async def test_notifications_stream_sanitizes_loop_error_log(monkeypatch, stream_logger):
     monkeypatch.setattr("tldw_Server_API.app.core.Streaming.streams.SSEStream", _LoopErrorSSEStream)
     monkeypatch.setattr(
-        notifications_endpoint.CollectionsDatabase,
+        CollectionsDatabase,
         "for_user",
         staticmethod(
             lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("notifications db leaked /private/notifications.db"))
         ),
     )
 
-    response = await notifications_endpoint.stream_notifications(
+    response = await notifications.stream_notifications(
         after=0,
         last_event_id=None,
         db=SimpleNamespace(user_id=882),
         _principal=object(),
     )
 
-    await _advance_stream(response, until=lambda: fake_logger.warning.called)
+    await _advance_stream(response, until=lambda: stream_logger.warning.called)
 
-    fake_logger.warning.assert_called_once_with("notifications stream loop error")
+    stream_logger.warning.assert_called_once_with("notifications stream loop error")
 
 
 @pytest.fixture()
@@ -382,13 +381,11 @@ async def test_cancelled_notification_stream_closes_after_database_work(monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["transient", "terminal", "cancel"])
 async def test_stream_producer_owns_poll_context_and_ends_the_response(
-    monkeypatch: pytest.MonkeyPatch, failure: str
+    monkeypatch: pytest.MonkeyPatch, failure: str, stream_logger: MagicMock
 ) -> None:
     monkeypatch.setenv("NOTIFICATIONS_STREAM_POLL_SEC", "0.01")
     monkeypatch.setenv("NOTIFICATIONS_STREAM_HEARTBEAT_SEC", "0.05")
     monkeypatch.setenv("NOTIFICATIONS_STREAM_MAX_DURATION_SEC", "0")
-    logger = MagicMock()
-    monkeypatch.setattr(notifications, "logger", logger)
     loop = asyncio.get_running_loop()
     polled = asyncio.Event()
     producers = []
@@ -450,7 +447,7 @@ async def test_stream_producer_owns_poll_context_and_ends_the_response(
         await asyncio.wait_for(consumer, timeout=2)
     assert consumer.done() and all(task.done() for task in producers)  # nosec B101
     assert closed == [882] * len(producers)  # nosec B101
-    assert "internal diagnostic" not in str(logger.mock_calls) + "".join(frames)  # nosec B101
+    assert "internal diagnostic" not in str(stream_logger.mock_calls) + "".join(frames)  # nosec B101
     if failure == "transient":
         assert cursors[:2] == [0, 0] and len(producers) == 2  # nosec B101
         assert "id: 81" in "".join(frames)  # nosec B101

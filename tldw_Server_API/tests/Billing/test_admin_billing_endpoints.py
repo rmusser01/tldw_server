@@ -569,3 +569,85 @@ def test_legacy_public_billing_path_removed_and_admin_mount_present() -> None:
     assert "/api/v1/admin/billing/overview" in route_paths
     assert "/api/v1/admin/billing/subscriptions" in route_paths
     assert "/api/v1/admin/billing/events" in route_paths
+
+
+async def test_oldest_subscribed_organization_is_resolved(billing_api) -> None:
+    """A filtered page can refer to an organization outside the newest 51."""
+    client, conn = billing_api
+    conn.execute("UPDATE organizations SET created_at = '2000-01-01' WHERE id = 1")
+    conn.executemany(
+        "INSERT INTO organizations (id, name, slug) VALUES (?, ?, ?)",
+        [(i, f"Company {i}", f"company-{i}") for i in range(6, 53)],
+    )
+    _seed_subscription(conn, org_id=1, status="active", created_at="2026-01-01")
+    conn.commit()
+
+    response = await client.get("/api/v1/admin/billing/subscriptions", params={"status": "AcTiVe"})
+    assert response.status_code == 200, response.text  # nosec B101 - pytest
+    page = response.json()
+    assert page["total"] == 1  # nosec B101 - pytest
+    (oldest,) = page["items"]
+    assert (oldest["org_id"], oldest["org_name"]) == (1, "Acme Corp")  # nosec B101 - pytest
+    assert oldest["plan"]["name"] == "Pro"  # nosec B101 - pytest
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+async def test_subscription_projection_matches_only_requested_organizations(
+    backend: str, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """Exercise both real drivers and record every read, including the count."""
+    from unittest.mock import Mock
+
+    async with _subscription_connection(backend, request, tmp_path) as connection:
+        driver = Mock(wraps=connection)
+
+        class ProjectionPool:
+            pool = connection if backend == "postgres" else None
+
+            @asynccontextmanager
+            async def acquire(self):
+                yield driver
+
+        repo = AuthnzBillingRepo(db_pool=ProjectionPool())  # type: ignore[arg-type]
+        rows, total = await repo.list_subscriptions(status="AcTiVe", plan_id="10")
+
+    assert total == 2  # nosec B101 - pytest
+    assert [(r["org_id"], r["org_name"]) for r in rows] == [(99, None), (1, "Oldest")]  # nosec B101 - pytest
+    projection, count = driver.method_calls
+    sql = " ".join(projection.args[0].lower().split())
+    assert "left join organizations" in sql and "lower(os.status)" in sql  # nosec B101 - pytest
+    assert "count(*)" in count.args[0].lower()  # nosec B101 - pytest
+
+
+@asynccontextmanager
+async def _subscription_connection(backend: str, request: pytest.FixtureRequest, tmp_path: Path):
+    """Provide the hosted tables, including an orphan, without requiring production billing migrations."""
+    from contextlib import AsyncExitStack
+
+    async with AsyncExitStack() as stack:
+        if backend == "postgres":
+            import asyncpg
+
+            connection = await asyncpg.connect(request.getfixturevalue("pg_temp_db")["dsn"])
+            stack.push_async_callback(connection.close)
+            execute_script = connection.execute
+        else:
+            import aiosqlite
+
+            connection = await stack.enter_async_context(aiosqlite.connect(tmp_path / "projection.sqlite"))
+            execute_script = connection.executescript
+
+        await execute_script(_BILLING_TABLES_SQL.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"))
+        await execute_script(
+            """
+            CREATE TEMP TABLE organizations (id INTEGER PRIMARY KEY, name TEXT, created_at TEXT);
+            INSERT INTO organizations VALUES (1, 'Oldest', '2000-01-01'), (2, 'Other', '2001-01-01');
+            INSERT INTO subscription_plans (id, name) VALUES (10, 'pro'), (20, 'premium');
+            INSERT INTO org_subscriptions (id, org_id, plan_id, status, created_at) VALUES
+                (10, 1, 10, 'active', '2026-01-01'),
+                (11, 2, 10, 'canceled', '2026-01-02'),
+                (12, 99, 10, 'active', '2026-01-01'),
+                (13, 3, 20, 'active', '2026-01-03');
+            """
+        )
+        yield connection

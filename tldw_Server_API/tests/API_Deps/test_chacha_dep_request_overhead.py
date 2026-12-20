@@ -65,7 +65,7 @@ async def test_ensure_default_character_runs_once_per_cached_instance(
     """Three sequential accessor calls for one warm user trigger exactly one ensure task."""
     ensure_calls: list[int] = []
 
-    def counting_ensure(db_instance):  # noqa: ARG001
+    def counting_ensure(db_instance):
         ensure_calls.append(1)
         return 1
 
@@ -93,7 +93,7 @@ async def test_health_probe_skipped_within_ttl(monkeypatch: pytest.MonkeyPatch, 
 
     probe_calls: list[int] = []
 
-    def healthy_probe(db_instance):  # noqa: ARG001
+    def healthy_probe(db_instance):
         probe_calls.append(1)
         return True
 
@@ -125,7 +125,7 @@ async def test_soft_failed_ensure_clears_marker_and_retries(
     results: list[int | None] = [None, 7]
     ensure_calls: list[int | None] = []
 
-    def soft_then_succeeding_ensure(db_instance):  # noqa: ARG001
+    def soft_then_succeeding_ensure(db_instance):
         call_result = results[len(ensure_calls)]
         ensure_calls.append(call_result)
         return call_result

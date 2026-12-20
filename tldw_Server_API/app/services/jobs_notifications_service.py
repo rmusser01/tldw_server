@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 from time import monotonic
-from typing import Any
+from typing import Any, TypedDict
 from uuid import uuid4
 
 from loguru import logger
@@ -69,6 +69,12 @@ def _parse_owner_user_id(owner_value: Any) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
+
+
+class _BridgeLease(TypedDict):
+    consumer_name: str
+    lease_owner_id: str
+    lease_seconds: int
 
 
 class JobsNotificationsService:
@@ -168,7 +174,7 @@ class JobsNotificationsService:
             event_types=("job.completed", "job.failed"),
         )
 
-    def _claim_and_fetch(self, lease: dict[str, Any]) -> tuple[int, list[dict[str, Any]]] | None:
+    def _claim_and_fetch(self, lease: _BridgeLease) -> tuple[int, list[dict[str, Any]]] | None:
         """Claim the consumer and limit the Jobs admin context to the event read."""
         with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
             state = state_db.try_claim_notification_bridge_lease(previous_lease_owner_id=self._previous_token, **lease)
@@ -181,7 +187,7 @@ class JobsNotificationsService:
             rows = self._fetch_events_after(after_id=after_id, limit=self.poll_batch_size)
         return after_id, rows
 
-    def _checkpoint(self, lease: dict[str, Any], cursor: int) -> tuple[bool, int]:
+    def _checkpoint(self, lease: _BridgeLease, cursor: int) -> tuple[bool, int]:
         """Advance the owned cursor or report the replacement owner's position."""
         with CollectionsDatabase.for_user(user_id=self.bridge_state_user_id) as state_db:
             if state_db.update_notification_bridge_state(last_event_id=cursor, **lease) is not None:
@@ -199,7 +205,7 @@ class JobsNotificationsService:
     async def _poll(self) -> dict[str, int | bool]:
         self._lease_generation += 1
         token = f"{self.lease_owner_id}:{self._lease_generation}"
-        lease = {
+        lease: _BridgeLease = {
             "consumer_name": self.consumer_name,
             "lease_owner_id": token,
             "lease_seconds": self.lease_seconds,

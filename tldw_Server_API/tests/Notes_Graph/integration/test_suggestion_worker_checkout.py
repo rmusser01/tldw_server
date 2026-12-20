@@ -46,7 +46,7 @@ def db(request, tmp_path):
 @pytest.fixture(autouse=True)
 def bare_api(monkeypatch):
     """The suggestion service does not matter here; each call only reads the database."""
-    monkeypatch.setattr(endpoint, "_api", lambda **_kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Notes_Graph.suggestion_api.build_notes_graph_suggestions_api", lambda **_kwargs: None)
 
 
 def _count_notes(db: CharactersRAGDB) -> int:
