@@ -74,12 +74,17 @@ def _git(cwd: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def _init_git_repo(repo_dir: Path) -> str:
+def _init_git_repo(repo_dir: Path, *, crlf: bool = False) -> str:
     repo_dir.mkdir(parents=True, exist_ok=True)
     _git(repo_dir, "init")
     _git(repo_dir, "config", "user.email", "test@example.com")
     _git(repo_dir, "config", "user.name", "Test User")
-    (repo_dir / "README.md").write_text("initial\n", encoding="utf-8")
+    if crlf:
+        # Keep CRLF in the Git blob even on POSIX, independently of user settings.
+        _git(repo_dir, "config", "core.autocrlf", "false")
+        (repo_dir / "README.md").write_bytes(b"initial\r\n")
+    else:
+        (repo_dir / "README.md").write_text("initial\n", encoding="utf-8")
     _git(repo_dir, "add", "README.md")
     _git(repo_dir, "commit", "-m", "init")
     return _git(repo_dir, "rev-parse", "HEAD")
@@ -263,12 +268,13 @@ async def test_persistent_pty_detach_replay_resize_and_authority_isolation(tmp_p
         assert closed["cleanup_complete"] is True
 
 
-def test_survivor_git_worktree_diff_guarded_apply_and_clean_discard(tmp_path: Path) -> None:
+@pytest.mark.parametrize("crlf", [False, True], ids=["native", "crlf"])
+def test_survivor_git_worktree_diff_guarded_apply_and_clean_discard(tmp_path: Path, crlf: bool) -> None:
     orch_dir = tmp_path / "orch"
     orch_dir.mkdir()
     orch_db = OrchestrationDB(user_id=7, db_dir=str(orch_dir))
     repo_dir = tmp_path / "repo"
-    base_commit = _init_git_repo(repo_dir)
+    base_commit = _init_git_repo(repo_dir, crlf=crlf)
     # Create an unrelated branch that MUST NOT be harmed by worktree discard
     _git(repo_dir, "branch", "keep-unrelated-branch")
 
@@ -284,8 +290,9 @@ def test_survivor_git_worktree_diff_guarded_apply_and_clean_discard(tmp_path: Pa
     assert wt_path.is_dir()
 
     # Subagent edits a file inside its worktree
-    (wt_path / "README.md").write_text("initial\nsubagent edit\n", encoding="utf-8")
-    (wt_path / "new_helper.py").write_text("def ok(): return True\n", encoding="utf-8")
+    newline = "\r\n" if crlf else None
+    (wt_path / "README.md").write_text("initial\nsubagent edit\n", encoding="utf-8", newline=newline)
+    (wt_path / "new_helper.py").write_text("def ok(): return True\n", encoding="utf-8", newline=newline)
 
     diff_preview = svc.diff_worktree(wt["worktree_id"])
     assert diff_preview["has_changes"] is True
@@ -316,6 +323,10 @@ def test_survivor_git_worktree_diff_guarded_apply_and_clean_discard(tmp_path: Pa
     assert applied["status"] == "applied"
     assert "subagent edit" in (repo_dir / "README.md").read_text(encoding="utf-8")
     assert (repo_dir / "new_helper.py").exists()
+    if crlf:
+        for name in ("README.md", "new_helper.py"):
+            if (repo_dir / name).read_bytes() != (wt_path / name).read_bytes():
+                pytest.fail(f"Worktree apply changed line endings in {name}")
 
     # Discard removes ONLY the subagent worktree & its branch, preserving unrelated branch
     discarded = svc.discard_worktree(worktree_id=wt["worktree_id"], repo_root=repo_dir)

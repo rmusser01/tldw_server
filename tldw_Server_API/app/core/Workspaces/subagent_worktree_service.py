@@ -15,12 +15,15 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _run_git(cwd: Path, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _run_git(
+    cwd: Path, args: list[str], *, check: bool = True, input_bytes: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
+    """Keep patches byte-exact. Text-mode subprocess pipes translate CRLF on read and write."""
     return subprocess.run(  # nosec B603 B607 - fixed git executable + explicit argv list
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
-        text=True,
+        input=input_bytes,
         check=check,
         timeout=30,
     )
@@ -53,7 +56,7 @@ class SubagentWorktreeService:
         head_proc = _run_git(repo, ["rev-parse", "HEAD"], check=False)
         if head_proc.returncode != 0:
             raise WorktreeConflictError("not_a_git_repo", f"Path '{repo}' is not a valid git repository with commits")
-        base_commit = head_proc.stdout.strip()
+        base_commit = head_proc.stdout.decode("ascii").strip()
 
         wt_id = f"wt_{uuid.uuid4().hex[:12]}"
         branch_name = f"tldw-subagent/{wt_id}"
@@ -67,7 +70,7 @@ class SubagentWorktreeService:
 
         add_proc = _run_git(repo, ["worktree", "add", "-b", branch_name, str(wt_path), base_commit], check=False)
         if add_proc.returncode != 0:
-            err_msg = (add_proc.stderr or add_proc.stdout or "git worktree add failed").strip()
+            err_msg = (add_proc.stderr or add_proc.stdout or b"git worktree add failed").decode(errors="replace").strip()
             conn.execute(
                 """
                 INSERT INTO subagent_worktrees (
@@ -137,8 +140,8 @@ class SubagentWorktreeService:
         # Include untracked files safely in preview via status + diff against base_commit
         status_proc = _run_git(wt_path, ["status", "--porcelain"], check=False)
         diff_proc = _run_git(wt_path, ["diff", wt["base_commit"]], check=False)
-        status_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
-        patch = diff_proc.stdout
+        status_lines = [line for line in status_proc.stdout.decode(errors="replace").splitlines() if line.strip()]
+        patch = diff_proc.stdout.decode(errors="replace")
         return {
             **wt,
             "status_lines": status_lines,
@@ -173,7 +176,7 @@ class SubagentWorktreeService:
 
         # Guard 2: primary HEAD must ALWAYS match the persisted worktree base_commit;
         # an optional caller-supplied expected_base_commit can tighten (never override) the check.
-        head_now = _run_git(repo, ["rev-parse", "HEAD"], check=True).stdout.strip()
+        head_now = _run_git(repo, ["rev-parse", "HEAD"], check=True).stdout.decode("ascii").strip()
         recorded_base = str(wt.get("base_commit") or "").strip()
         if recorded_base and head_now != recorded_base:
             raise WorktreeConflictError(
@@ -190,19 +193,11 @@ class SubagentWorktreeService:
         _run_git(wt_path, ["add", "-A"], check=True)
         patch = _run_git(wt_path, ["diff", "--cached", wt["base_commit"]], check=True).stdout
         if patch.strip():
-            apply_proc = subprocess.run(  # nosec B603 B607 - fixed git apply invocation
-                ["git", "apply", "--3way", "-"],
-                cwd=str(repo),
-                input=patch,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=30,
-            )
+            apply_proc = _run_git(repo, ["apply", "--3way", "-"], input_bytes=patch, check=False)
             if apply_proc.returncode != 0:
                 raise WorktreeConflictError(
                     "apply_failed",
-                    (apply_proc.stderr or apply_proc.stdout or "git apply failed").strip(),
+                    (apply_proc.stderr or apply_proc.stdout or b"git apply failed").decode(errors="replace").strip(),
                 )
 
         conn = self._db._get_conn()
@@ -211,7 +206,7 @@ class SubagentWorktreeService:
             (_now_iso(), worktree_id, self._user_id),
         )
         conn.commit()
-        return {"worktree_id": worktree_id, "status": "applied", "patch_bytes": len(patch.encode("utf-8"))}
+        return {"worktree_id": worktree_id, "status": "applied", "patch_bytes": len(patch)}
 
     def discard_worktree(
         self,
