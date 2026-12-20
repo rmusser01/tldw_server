@@ -51,7 +51,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, SourceRow, WatchlistsDatabase
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
@@ -681,6 +681,34 @@ def _resolve_job_sources(
     ), override_ids
 
 
+def academic_job_enabled(db: WatchlistsDatabase, job: JobRow) -> bool:
+    """Return False only for ordinary jobs, rejecting broken or inactive Radar bindings."""
+    from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
+
+    scope = json.loads(job.scope_json or "{}")
+    if not isinstance(scope, dict):
+        raise ValueError("invalid_watchlist_scope")
+    # A damaged scope may have lost the marker. Check both sides even when Radar is off.
+    monitor = RadarStore(db).for_job(job.id)
+    if monitor is None:
+        if "academic_monitor_id" in scope:
+            raise ValueError("academic_monitor_missing")
+        return False
+
+    from tldw_Server_API.app.core.Watchlists import academic_monitor
+
+    if (
+        not academic_monitor.enabled() or not job.active or not job.wf_schedule_id
+        or not isinstance(monitor["id"], str) or not monitor["id"].strip()
+        or scope != {"academic_monitor_id": monitor["id"]}
+        or monitor["job_id"] != job.id or monitor["status"] != "active"
+        or monitor["watchlist_id"] != job.watchlist_id
+        or monitor["generation"] != job.wf_schedule_id
+    ):
+        raise ValueError("academic_monitor_unavailable")
+    return True
+
+
 async def run_watchlist_job(
     user_id: int,
     job_id: int,
@@ -689,6 +717,7 @@ async def run_watchlist_job(
     source_ids_override: list[int] | None = None,
     companion_route: str | None = None,
     expected_schedule: WatchlistScheduleGeneration | None = None,
+    radar_occurrence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the watchlist fetch→ingest pipeline for this user/job.
 
@@ -706,6 +735,20 @@ async def run_watchlist_job(
         or (expected_schedule.job_revision is not None and job.updated_at != expected_schedule.job_revision)
     ):
         return {"run_id": None, "status": "skipped"}
+    try:
+        academic = academic_job_enabled(db, job)
+    except ValueError:
+        return {"run_id": None, "status": "skipped"}
+    if academic or radar_occurrence is not None:
+        if (
+            not academic or not radar_occurrence or source_ids_override is not None
+            or not expected_schedule or not expected_schedule.job_revision
+            or radar_occurrence.get("generation") != job.wf_schedule_id
+        ):
+            return {"run_id": None, "status": "skipped"}
+        from tldw_Server_API.app.core.Watchlists import academic_monitor
+
+        return await academic_monitor.execute(db, job_id, radar_occurrence)
     collections_db = CollectionsDatabase.for_user(user_id)
     is_first_run = bool(not getattr(job, "last_run_at", None))
     if expected_schedule is not None:

@@ -26,6 +26,7 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
@@ -55,7 +56,7 @@ from tldw_Server_API.app.core.Scheduler.handlers import (
     acp as _ensure_acp_handlers,  # noqa: F401 - importing the handler registers acp_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    watchlists as _ensure_watchlists,  # noqa: F401 - importing the handler registers watchlist_run
+    watchlists as watchlist_handlers,
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
     workflows as _ensure_handlers,  # noqa: F401 - importing the handler registers workflow_run
@@ -137,6 +138,20 @@ def resolve_schedule_submission_target(payload: dict[str, Any]) -> tuple[str, st
     return "workflow_run", "workflows"
 
 
+def watchlist_submission_job(owner: int, job_id: int) -> tuple[JobRow | None, bool]:
+    """Resolve a Watchlists target under its owner before selecting a worker queue."""
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+    from tldw_Server_API.app.core.Watchlists.pipeline import academic_job_enabled
+
+    with scoped_context(user_id=owner, is_admin=False):
+        db = WatchlistsDatabase.for_user(owner)
+        try:
+            job = db.get_job(job_id)
+        except KeyError:
+            return None, False
+        return job, academic_job_enabled(db, job)
+
+
 async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None:
     """Require real queue capacity without downscaling existing workers."""
     pool = core.worker_pool
@@ -164,13 +179,44 @@ def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigg
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
 
+class _RadarDailyTrigger(RecurringCronTrigger):
+    """Apply Radar's first-valid-minute and earlier-fold rules before Watchlists jitter."""
+
+    def __init__(self, cron: str, zone: str) -> None:
+        minute, hour, *calendar = cron.split()
+        if calendar != ["*", "*", "*"]:
+            raise InvalidScheduleTiming("Radar requires a daily schedule")
+        super().__init__(minute=int(minute), hour=int(hour), timezone=zone)
+        self.schedule = {"timezone": zone, "local_time": f"{int(hour):02d}:{int(minute):02d}"}
+
+    def get_next_fire_time(self, previous_fire_time: datetime | None, now: datetime) -> datetime:
+        """Include the initial instant, then advance strictly beyond the last nominal slot."""
+        from tldw_Server_API.app.core.Watchlists.academic_monitor import next_due
+
+        after = (
+            self.nominal_time(previous_fire_time) if previous_fire_time
+            else self.nominal_time(now) - dt.timedelta(microseconds=1)
+        )
+        return self.delivery_time(next_due(self.schedule, after))
+
+
+def _recurring_trigger(schedule: WorkflowSchedule) -> RecurringCronTrigger:
+    """Use the daily clock only for managed Radar jobs, never generic workflow inputs."""
+    if (
+        schedule.managed_watchlist_job_id is not None and env_flag_enabled("RESEARCH_RADAR_ENABLED")
+        and build_schedule_payload(schedule)["inputs"].get("radar_daily_v1") is True
+    ):
+        return _RadarDailyTrigger(schedule.cron, schedule.timezone or "UTC")
+    return schedule_cron_trigger(schedule.cron, schedule.timezone or None)
+
+
 def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None = None) -> str | None:
     """Use the registered fire time, including jitter, or estimate for a direct run."""
     try:
         job = scheduler.get_job(schedule.id) if scheduler is not None else None
         if job is not None:
             return job.next_run_time.isoformat() if job.next_run_time else None
-        trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
+        trigger = _recurring_trigger(schedule)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
@@ -581,7 +627,7 @@ class _WFRecurringScheduler:
             return
         try:
             try:
-                trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
+                trigger = _recurring_trigger(schedule)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -931,16 +977,21 @@ class _WFRecurringScheduler:
                 logger.warning("Core Scheduler not initialized; skipping schedule run")
                 return False
             handler_name, queue_name = resolve_schedule_submission_target(payload)
-            if handler_name == "watchlist_run" and expected_cron is not None and s.workflow_id is None:
+            if handler_name == "watchlist_run":
                 target_id = payload["inputs"]["watchlist_job_id"]
-                from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+                try:
+                    job, academic = watchlist_submission_job(owner_user_id, int(target_id))
+                except ValueError:
+                    return None
+                if academic and (
+                    expected_cron is None or s.workflow_id is not None or s.managed_watchlist_job_id != target_id
+                    or scheduled_for is None or scheduled_for.tzinfo is None
+                ):
+                    return None
+            if handler_name == "watchlist_run" and expected_cron is not None and s.workflow_id is None:
                 from tldw_Server_API.app.core.Watchlists.pipeline import _normalize_tz
 
                 managed_name = (s.name or "").startswith(f"watchlist:{target_id}:")
-                try:
-                    job = WatchlistsDatabase.for_user(owner_user_id).get_job(int(target_id))
-                except KeyError:
-                    job = None
                 if s.managed_watchlist_job_id is not None or managed_name or (job is not None and job.wf_schedule_id == s.id):
                     if (
                         s.user_id != str(owner_user_id)
@@ -952,6 +1003,14 @@ class _WFRecurringScheduler:
                     payload["watchlist_schedule_id"] = s.id
                     payload["watchlist_schedule_cron"] = s.cron
                     payload["watchlist_job_revision"] = job.updated_at
+                    if academic and scheduled_for is not None:
+                        # RecurringCronExecutor already stripped delivery jitter. Never use worker time.
+                        local = scheduled_for.astimezone(ZoneInfo(s.timezone or "UTC"))
+                        payload["radar_occurrence"] = {
+                            "trigger": "scheduled", "slot": local.date().isoformat(), "generation": s.id,
+                        }
+                        handler_name = watchlist_handlers.RADAR_HANDLER
+                        queue_name = watchlist_handlers.RADAR_QUEUE
                 else:
                     # Rotation can mark or delete a legacy row after the first read.
                     latest = db.get_schedule(s.id)
@@ -1281,6 +1340,10 @@ def register_watchlist_schedule(
         inputs = build_schedule_payload(previous)["inputs"]
         if isinstance(inputs, dict):
             definition["inputs"] = {**inputs, "watchlist_job_id": job.id}
+    # This hint chooses calendar semantics only. Admission always verifies the live owner binding.
+    scope = json.loads(job.scope_json or "{}")
+    if isinstance(scope, dict) and "academic_monitor_id" in scope:
+        definition["inputs"]["radar_daily_v1"] = True
     try:
         scheduler = get_workflows_scheduler()
         scheduler.create(schedule_id=sid, **definition)

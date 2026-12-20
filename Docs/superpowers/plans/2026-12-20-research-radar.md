@@ -105,6 +105,12 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 **Goal:** Capture each work once per Watchlist, survive interruptions and surface missed coverage without needing an LLM.
 
+**Implementation decisions.** The [private deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) documents activation, requests and recovery. Confirm exact IDs with an owner-bound proof. Preserve unmerged records to count provider observations. Use a durable worker continuation with separate authentication scope from the expiring interactive cursor. A position from a rotated key forces bounded replay. Serialize database mutations per owner and keep provider reads outside transactions. A replacement run carries forward committed page counts and match links.
+
+The managed schedule ID pins the daily time and zone. The producer freezes its nominal local date, trigger, owner and generation before admission. The worker resolves the same UTC instant from that generation and persists it with the receipt's run. A separate handler and queue prevent legacy consumers from claiming academic tasks. Catch up in order, one due date at a time. Cancelled or exhausted attempts leave a missed-slot record and preserve provider progress.
+
+**Boundary with Stage 3.** When enabled, analysis creates durable intents. Stage 3 owns submitting and reconciling card Jobs, enforcing daily model spend, and publishing eligible work to briefings. This stage sends no notifications or model requests.
+
 **2.1 · Store identity and progress**
 
 - [x] Record the ADR decision above. Write `T/Watchlists/test_radar_store.py` against both supported content backends. Cover migration reruns, races, conflicting aliases, owner separation, revisions, archived jobs, restore and purge.
@@ -114,10 +120,10 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 **2.2 · Execute one monitor**
 
-- [ ] Write `T/Watchlists/test_radar_runs.py`. Crash before and after page commit, retry the same occurrence, change the schedule mid-page, exhaust the budget, lose one source, lose both and recover. Simulate two local clock transitions and concurrent check-now requests.
-- [ ] Add `API/core/Watchlists/academic_monitor.py`. Integrate `pipeline.py`, `API/core/Scheduler/handlers/watchlists.py` and `API/services/workflows_scheduler.py`. Reuse the owner-bound job, existing recurrence and cancellation semantics. No additional recurring schedule per provider.
-- [ ] Before queue admission freeze the intended local date and time, zone, resolved UTC instant and stable occurrence ID. Propagate these with the trigger kind (scheduled, manual or catch-up), owner and schedule generation through the handler, run record and retries. Test a worker that starts after midnight and a retry that receives a different run ID. Neither may change the delivery slot or convert a manual check into a scheduled send.
-- [ ] Apply the following transaction sequence per provider page. Do network I/O outside the transaction. Recheck the revision before delivery as well as before persistence.
+- [x] Write `T/Watchlists/test_radar_runs.py`. Crash before and after page commit, retry the same occurrence, change the schedule mid-page, exhaust the budget, lose one source, lose both and recover. Simulate two local clock transitions and concurrent check-now requests.
+- [x] Add `API/core/Watchlists/academic_monitor.py`. Integrate `pipeline.py`, `API/core/Scheduler/handlers/watchlists.py` and `API/services/workflows_scheduler.py`. Reuse the owner-bound job, existing recurrence and cancellation semantics. No additional recurring schedule per provider.
+- [x] Before queue admission freeze the intended local date and time, zone, resolved UTC instant and stable occurrence ID. Propagate these with the trigger kind (scheduled, manual or catch-up), owner and schedule generation through the handler, run record and retries. Test a worker that starts after midnight and a retry that receives a different run ID. Neither may change the delivery slot or convert a manual check into a scheduled send.
+- [x] Apply the following transaction sequence per provider page. Do network I/O outside the transaction. Recheck the revision before delivery as well as before persistence.
 
 ```text
 freeze window end and load provider continuation
@@ -132,7 +138,7 @@ commit
 dispatch pending work from durable intents and reconcile unacknowledged work
 ```
 
-- [ ] A first run records baseline membership without notification. A resumed page keeps its original window and baseline flag. Leave the watermark unchanged on failed fetch or rollback. Store a within-page offset or replay the same page when a cap splits it. Verify A2 and the collection portion of A3 before committing.
+- [x] A first run records baseline membership without notification. A resumed page keeps its original window and baseline flag. Leave the watermark unchanged on failed fetch or rollback. Store a within-page offset or replay the same page when a cap splits it. Verify A2 and the collection portion of A3 before committing.
 
 **2.3 · Expose lifecycle and health**
 

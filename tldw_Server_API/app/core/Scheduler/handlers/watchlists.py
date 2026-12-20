@@ -3,6 +3,7 @@ Scheduler task handler for Watchlists runs.
 
 Task names:
 - 'watchlist_run'
+- 'watchlist_radar_run'
 - 'watchlists_enrich_output'
 - 'watchlists_deliver_briefing'
 Inputs expected in payload:
@@ -20,7 +21,7 @@ real scraping is implemented, this stub can be replaced with the actual pipeline
 from __future__ import annotations
 
 from contextlib import AbstractContextManager, nullcontext
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
@@ -49,8 +50,38 @@ def _compute_next_run(cron: str | None, timezone_str: str | None) -> str | None:
         return None
 
 
+RADAR_HANDLER = "watchlist_radar_run"
+RADAR_QUEUE = "watchlists_radar_v1"
+
+
 @task(name="watchlist_run", max_retries=0, timeout=3600, queue="watchlists")
 async def watchlist_run(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep unversioned workers and generic schedules on the feed path."""
+    if "radar_occurrence" in payload:
+        return {"status": "skipped", "run_id": None}
+    return await _run_job(payload)
+
+
+@task(name=RADAR_HANDLER, max_retries=0, timeout=3600, queue=RADAR_QUEUE)
+async def watchlist_radar_run(payload: dict[str, Any]) -> dict[str, Any]:
+    """Accept only scheduled and catch-up slots frozen by a Radar-capable producer."""
+    occurrence = payload.get("radar_occurrence")
+    if (
+        not isinstance(occurrence, dict)
+        or occurrence.get("trigger") not in ("scheduled", "catchup")
+        or not isinstance(occurrence.get("slot"), str)
+        or not occurrence.get("generation")
+        or occurrence["generation"] != payload.get("watchlist_schedule_id")
+        or not payload.get("watchlist_job_revision")
+    ):
+        raise ValueError("invalid_radar_occurrence")
+    if date.fromisoformat(occurrence["slot"]).isoformat() != occurrence["slot"]:
+        raise ValueError("invalid_radar_slot")
+    return await _run_job(payload, occurrence)
+
+
+async def _run_job(payload: dict[str, Any], occurrence: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate ownership and the recurring generation for either Watchlists queue."""
     inputs = payload.get("inputs") or {}
     if not isinstance(inputs, dict):
         raise ValueError("watchlist_run: inputs must be a dict")
@@ -72,6 +103,8 @@ async def watchlist_run(payload: dict[str, Any]) -> dict[str, Any]:
     if tenant_id is not None:
         tenant_id = str(tenant_id)
     options: dict[str, Any] = {}
+    if occurrence is not None:
+        options["radar_occurrence"] = occurrence
     if any(key in payload for key in ("watchlist_schedule_id", "watchlist_schedule_cron", "watchlist_job_revision")):
         schedule_id = payload.get("watchlist_schedule_id")
         cron = payload.get("watchlist_schedule_cron")
