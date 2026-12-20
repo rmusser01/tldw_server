@@ -235,7 +235,7 @@ class JobsQueueStatsRepository:
             recent = "completed_at >= NOW() - ? * INTERVAL '1 hour'"
             latency = "EXTRACT(EPOCH FROM (j.acquired_at - j.created_at))"
             duration = "EXTRACT(EPOCH FROM (j.completed_at - COALESCE(j.started_at, j.acquired_at)))"
-            window = window_hours
+            window: int | str = window_hours
         else:
             recent = "julianday(completed_at) >= julianday('now', ?)"
             latency = "strftime('%s', j.acquired_at) - strftime('%s', j.created_at)"

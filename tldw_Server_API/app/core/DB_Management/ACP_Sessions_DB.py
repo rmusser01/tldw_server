@@ -2091,7 +2091,9 @@ class ACPSessionsDB:
                 "INSERT INTO admin_agent_configs (settings, created_at) VALUES (?, ?)",
                 (json.dumps(settings), created_at),
             )
-            return int(cursor.lastrowid)
+            if cursor.lastrowid is None:
+                raise sqlite3.DatabaseError("Insert did not return a row ID")
+            return cursor.lastrowid
 
     def get_admin_agent_config(self, config_id: int) -> dict[str, Any] | None:
         """Fetch one editor configuration with its original settings."""

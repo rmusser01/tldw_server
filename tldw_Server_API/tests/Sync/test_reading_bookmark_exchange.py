@@ -452,7 +452,7 @@ def test_concurrent_canonical_product_approvals_keep_each_selection(tmp_path, sa
 
 def test_bookmark_only_bootstrap_preserves_an_existing_device_notes_and_attachment(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-    from tldw_Server_API.app.core.Notes.legacy_attachment_source import legacy_attachment_note_directory
+    from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import legacy_attachment_note_directory
     from tldw_Server_API.app.core.Sync.v2 import factory, server_origin
     from tldw_Server_API.app.core.Sync.v2.notes_attachment_bootstrap import NotesAttachmentBootstrapper
     from tldw_Server_API.app.core.Sync_Contracts.models import M1_SYNC_DOMAINS

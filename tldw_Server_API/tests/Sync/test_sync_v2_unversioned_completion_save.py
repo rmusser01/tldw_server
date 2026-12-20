@@ -659,7 +659,7 @@ def test_a_drain_the_test_left_running_ends_before_its_database_closes(
         closing_order.append("the database closed")
         close()
 
-    chat_db.close_all_connections = closing  # type: ignore[method-assign]
+    chat_db.close_all_connections = closing  # type: ignore[method-assign]  # Record when the test database closes relative to the background drain.
     assert try_claim_owner_drain(OWNER)
 
     def late_drain() -> None:

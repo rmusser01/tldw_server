@@ -265,8 +265,8 @@ def _persona_names_for_rows(db: CharactersRAGDB, *, user_id: str, rows: list[dic
 def _resolve_live_control_persona_id(db: CharactersRAGDB, *, user_id: str, persona_id: str | None) -> str:
     requested_persona_id = str(persona_id or "").strip()
     if not requested_persona_id:
-        profile = ensure_default_persona_profile(db, user_id=user_id)
-        return str((profile or {}).get("id") or DEFAULT_PERSONA_ID).strip() or DEFAULT_PERSONA_ID
+        default_profile = ensure_default_persona_profile(db, user_id=user_id)
+        return str((default_profile or {}).get("id") or DEFAULT_PERSONA_ID).strip() or DEFAULT_PERSONA_ID
     profile = db.get_persona_profile(requested_persona_id, user_id=user_id, include_deleted=False)
     if profile is None and requested_persona_id == DEFAULT_PERSONA_ID:
         profile = ensure_default_persona_profile(db, user_id=user_id)

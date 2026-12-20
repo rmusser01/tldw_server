@@ -174,7 +174,8 @@ def test_completion_checks_current_sync_enrollment_after_capture(history_api, mo
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: None)
+    active_service = None
+    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: active_service)
     view = capture(client, cid, headers).json()["view"]
     captured = client.post(
         f"/api/v1/chat/conversations/{cid}/history/selection?include_native_completion=true",

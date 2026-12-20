@@ -373,7 +373,7 @@ def test_native_admission_with_missing_input_id_rolls_back(
     monkeypatch.setattr(chat_db.message_store, "add_message", lose_id)
     response = _complete(client, **native_request)
     assert response.status_code == 409, response.text
-    assert response.json()["detail"]["code"] == "invalid_input"
+    assert response.json()["detail"]["code"] == "message_not_found"
     assert _server_turn(chat_db, native_request["conversation_id"]) == []
     assert _outbox(chat_db) == []
 
