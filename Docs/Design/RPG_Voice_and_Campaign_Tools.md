@@ -1,0 +1,35 @@
+# Voice and campaign tools
+
+TASK-16928.17–.22 extend the [adventure tools](RPG_Adventure_Tools.md). The owner can play entirely in text. Audio capture, illustration, narration and NPC generation start only after an explicit action. Use the signed-in server and its allowed models. Keep source review, error recovery and stop controls close to the action. Changing accounts or sessions must invalidate pending work.
+
+## 17. Voice play
+
+Hold to talk in the linked character chat. Show the transcript for correction before it can be sent. Support keyboard operation, cancellation during capture or recognition, explicit playback of visible narration and an optional NPC voice. Stop speech on demand. Speech failures leave the text intact. Do not store microphone recordings or include unrelated prompt data in speech requests.
+
+## 18. Inventory
+
+Add validated owner commands to existing session history. Keep stable item identifiers and preserve existing starter gear. Transfers move a single stack or split it into a new stack. An actor can have one item per equipment slot. An equipped modifier affects a matching sheet check while equipped. Consumables restore a compatible resource up to its maximum. Reject invalid quantities, foreign owners, duplicate identifiers and invalid slots or effects before commit. Replay and branch the result through the existing snapshot.
+
+## 19. Illustrated memories
+
+Build a text card first from a disclosed scene or reviewed milestone. Preview the exact source and proposed illustration prompt. Require the owner to choose an available image backend and approve generation. Allow one request per confirmation. Provide a downloadable keepsake. A canceled or unavailable provider leaves a usable text card.
+
+## 20. Campaign editions
+
+Let the owner select and preview a range of committed history. Use an allowlist and current disclosure checks. Include event and source attribution. Omit private notes, raw chat, undiscovered data and internal payloads. Offer readable journal and book downloads, a structured archive, and a narrated recording. A canceled or failed audio export leaves the selection available for retry. Local copies already saved by the user cannot be recalled.
+
+## 21. NPC decisions
+
+Give a discovered NPC bounded goals, memories and a voice. Send only permitted facts and the owner's explicit direction to a selected model. Accept a bounded set of structured intentions, enforce actor scope and request limits, and require a separate GM review before any proposed change can affect history. Invalid replies and stale state must fail safely.
+
+## 22. Model and usage controls
+
+Keep campaign choices separate from account defaults. Identify the models used for narration, extraction, illustration and audio. Count actual requests with explicit units and optional spending controls. Keep provider authorization and pricing on the existing services. Distinguish estimated spending from billed cost. Leave budgets disabled by default and keep non-generating actions available at the limit.
+
+## ADR assessment
+
+Use [ADR 011](../ADR/011-audio-api-semantics.md), [047](../ADR/047-per-user-audio-preset-ownership.md) and [309](../ADR/309-browser-tts-selection-ownership.md) for authenticated audio and account boundaries. [ADR 345](../ADR/345-rpg-session-continuation.md), [346](../ADR/346-rpg-roleplay-link.md), [347](../ADR/347-rpg-explicit-party-projection.md) and [348](../ADR/348-rpg-historical-branches.md) govern persistence, explicit chat context and disclosure. No change to the existing account-level admission or quota rules. Assess the campaign generation policy with TASK-16928.22 before adding durable settings.
+
+## Verification
+
+Test real reducers and API transactions, including rejection and exact replay. Exercise WebUI controls with deterministic provider responses and cancellation, and check local speech paths without recording anyone. Run the RPG suites and compare static diagnostics with the parent.
