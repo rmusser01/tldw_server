@@ -147,6 +147,54 @@ def test_seed_watchlists_templates_preserves_concurrent_owner_insert(seeded_db, 
     assert reopened.get_output_template_by_name("seeded") == inserted[0]  # nosec B101
 
 
+def test_multi_user_seeding_quarantines_historic_catalog_copies(seeded_db, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    db = CollectionsDatabase.for_user(user_id=901)
+    old = db.get_output_template_by_name("seeded")
+    db.create_output_template("owned", "summary", "md", "original", None, False)
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    other = CollectionsDatabase.for_user(user_id=902)
+    assert other.get_output_template_by_name("briefing_markdown").body
+    with pytest.raises(KeyError):
+        other.get_output_template_by_name("seeded")
+    with pytest.raises(KeyError):
+        db.get_output_template(old.id)
+    with pytest.raises(KeyError):
+        db.get_output_template_by_name("seeded")
+    assert db.list_output_templates(q="seeded", limit=5, offset=0) == ([], 0)
+    assert db.get_output_template_by_name("owned").body == "original"
+    with pytest.raises(KeyError):
+        db.update_output_template(old.id, {"body": "changed"})
+    assert not db.delete_output_template(old.id)
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    assert db.get_output_template(old.id) == old
+
+
+def test_multi_user_quarantine_checks_only_the_seed_source(seeded_db, monkeypatch):
+    """Unrelated local metadata must not turn a user's own default into a hidden legacy import."""
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "single_user")
+    db = CollectionsDatabase.for_user(user_id=907)
+    owned = db.create_output_template(
+        "owned", "summary", "md", "user content", None, True,
+        metadata_json=json.dumps({"seeded_from": "personal", "label": "watchlists_templates"}),
+    )
+    old = db.create_output_template(
+        "legacy", "summary", "md", "legacy", None, True,
+        metadata_json=json.dumps({"seeded_from": "watchlists_templates"}, separators=(",", ":")),
+    )
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "multi_user")
+    monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "false")
+    reopened = CollectionsDatabase.for_user(user_id=907)
+    assert reopened.get_default_output_template_by_type("summary") == owned
+    with pytest.raises(KeyError):
+        reopened.get_output_template(old.id)
+
+
 def test_warm_sqlite_requests_skip_ddl_and_template_reads(seeded_db):
     """The very next request should need only catalog and owner version checks."""
     for index in range(20):
@@ -254,3 +302,19 @@ def test_transient_seed_read_error_is_retried_on_next_open(seeded_db):
             db.get_output_template_by_name("seeded")
     with CollectionsDatabase.for_user(910) as db:
         assert db.get_output_template_by_name("seeded").body == "Seeded {{ title }}"
+
+
+def test_seed_cache_respects_mode_change_without_local_discovery(seeded_db, monkeypatch):
+    """A warm local owner must switch to built-ins without opening private files."""
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    with CollectionsDatabase.for_user(917) as db:
+        assert db.get_output_template_by_name("seeded").body
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    with patch.object(template_store, "_resolved_dir", side_effect=AssertionError("private catalog touched")):
+        with CollectionsDatabase.for_user(917) as db:
+            assert db.get_output_template_by_name("briefing_markdown").body
+            with pytest.raises(KeyError):
+                db.get_output_template_by_name("seeded")

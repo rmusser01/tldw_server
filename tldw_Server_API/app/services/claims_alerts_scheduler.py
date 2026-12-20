@@ -113,33 +113,32 @@ async def run_claims_alerts_once(
             )
             return 0
     else:
-        user_ids = _enumerate_sqlite_user_ids()
-        for user_id in user_ids:
-            if blocked_owners.is_blocked(blocked, user_id):
-                logger.debug("claims_alerts: skipped user {}: {}", user_id, blocked_owners.OWNER_BLOCKED_REASON)
+        for sqlite_user_id in _enumerate_sqlite_user_ids():
+            if blocked_owners.is_blocked(blocked, sqlite_user_id):
+                logger.debug("claims_alerts: skipped user {}: {}", sqlite_user_id, blocked_owners.OWNER_BLOCKED_REASON)
                 continue
             try:
                 with managed_media_database(
                     client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
-                    db_path=str(DatabasePaths.get_media_db_path(int(user_id))),
+                    db_path=str(DatabasePaths.get_media_db_path(sqlite_user_id)),
                     suppress_init_exceptions=_CLAIMS_ALERTS_NONCRITICAL_EXCEPTIONS,
                     suppress_close_exceptions=_CLAIMS_ALERTS_NONCRITICAL_EXCEPTIONS,
                 ) as user_db:
                     await asyncio.to_thread(
                         eval_fn,
-                        target_user_id=str(user_id),
+                        target_user_id=str(sqlite_user_id),
                         window_sec=window_val,
                         baseline_sec=baseline_val,
                         db=user_db,
                     )
                     await send_claims_alert_email_digest_for_scheduler(
-                        target_user_id=str(user_id),
+                        target_user_id=str(sqlite_user_id),
                         db=user_db,
                     )
                     processed += 1
             except _CLAIMS_ALERTS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.bind(error_type=type(exc).__name__).warning(
-                    f"claims_alerts: evaluation failed for user {user_id}"
+                    f"claims_alerts: evaluation failed for user {sqlite_user_id}"
                 )
     return processed
 

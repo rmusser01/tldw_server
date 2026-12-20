@@ -7,8 +7,9 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, RequireRole, User
 
+import tldw_Server_API.app.api.v1.utils.chatops.discord_support as _discord_support
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
 from tldw_Server_API.app.api.v1.utils.chatops import ingress as _chatops_ingress
 from tldw_Server_API.app.api.v1.utils.chatops import policy as _chatops_policy
 from tldw_Server_API.app.api.v1.utils.chatops.discord_oauth_admin import (
@@ -25,7 +26,6 @@ from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
     _RATE_LIMITER,
     _coerce_nonempty_string,
     _dedupe_ttl_seconds,
-    _discord_oauth_token_exchange,
     _discord_policy_error_response,
     _discord_policy_for_guild,
     _discord_response_mode,
@@ -46,11 +46,16 @@ from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
     _parse_discord_interaction_command,
     _public_installation_record,
     _rate_limit_key,
-    _reset_discord_state_for_tests,
     _resolve_discord_actor_id,
     _safe_int,
     _set_discord_policy,
     _verify_discord_signature,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _discord_oauth_token_exchange as _discord_oauth_token_exchange,
+)
+from tldw_Server_API.app.api.v1.utils.chatops.discord_support import (
+    _reset_discord_state_for_tests as _reset_discord_state_for_tests,
 )
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_org_memberships_for_user
 from tldw_Server_API.app.core.AuthNZ.repos import (
@@ -58,7 +63,6 @@ from tldw_Server_API.app.core.AuthNZ.repos import (
 )
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter
-import tldw_Server_API.app.api.v1.utils.chatops.discord_support as _discord_support
 
 router = APIRouter(prefix="/discord", tags=["discord"])
 
