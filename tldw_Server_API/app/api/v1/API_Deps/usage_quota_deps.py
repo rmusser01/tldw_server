@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     USER_KEY_SOURCE,
     billed_credential_source,
+    bind_llm_call_user,
     mark_llm_quota_prechecked,
 )
 from tldw_Server_API.app.core.Usage.quota_checks import (
@@ -169,6 +170,9 @@ async def enforce_llm_quota(
     ``users_own_key_serves`` answer for a single provider, when it already has
     one; None looks it up, and so does a collection, whatever ``own_key`` says.
     """
+    # Preserve the authenticated identity for provider reservations, including
+    # streamed and native calls without an ambient content database scope.
+    bind_llm_call_user(as_quota_user_id(user_id))
     refusal = await llm_quota_refusal(user_id, estimated_tokens)
     if refusal is None:
         mark_llm_quota_prechecked()

@@ -1,6 +1,6 @@
 # Usage Quotas
 
-Usage quotas are per-user budgets: audio minutes, LLM tokens, RAG queries, storage, and so on. They are **off by default**. A stock install, single-user or multi-user, returns no usage-quota 402, 403, 413 or 429, and no number ships as a default.
+Usage quotas are per-user budgets: audio minutes, LLM tokens, RAG queries, storage, and so on. They are **off by default** in the application. The production Compose profile enables admin-assigned quotas unless explicitly disabled. A stock install, single-user or multi-user, returns no usage-quota 402, 403, 413 or 429, and no number ships as a default.
 
 This page is for operators. Decision record: `Docs/ADR/064-usage-quotas-per-user-limits.md`. Design: `Docs/Design/2026-10-02-usage-quota-posture-design.md`. Request rate limits are a separate system (Resource Governor, ADR-056); `Docs/Operations/Rate_Limits_Troubleshooting.md` helps tell the two apart.
 
@@ -13,7 +13,7 @@ This page is for operators. Decision record: `Docs/ADR/064-usage-quotas-per-user
 3. `config.txt` `[Usage-Quotas] enabled`
 4. otherwise `false`
 
-The switch gates the checks, never the counters: usage is recorded whether the switch is on or off, so turning it on mid-day or mid-month counts correctly. The switch does not depend on `RG_ENABLED`.
+Usage counters continue to run when the switch is off, except for daily provider reservations. Those start when a daily limit is active. The switch does not depend on `RG_ENABLED`.
 
 With the switch on, a quota applies only to a user who has a value. Nothing is set by default, so turning the switch on alone limits no one.
 
@@ -65,6 +65,7 @@ Days and months are calendar UTC. With the switch on and the key unset, nothing 
 | `limits.audio_daily_minutes` | Audio transcription minutes per day (HTTP, WebSocket streaming, realtime, workers) | Resource ledger `user/minutes` (stored in seconds) | HTTP 402 `{"status":"quota_exceeded","message":"Transcription quota exceeded (daily minutes)"}` |
 | `limits.transcription_minutes_per_month` | Transcription minutes per month | The same ledger rows summed over the month | HTTP 402 `{"status":"quota_exceeded","message":"Transcription quota exceeded (monthly minutes)"}` |
 | `limits.audio_concurrent_jobs` | Audio jobs processing at once per user | The audio Jobs worker's count of `processing` rows for the owner | The job waits until the owner is under the cap. With `0` the job fails with `audio job quota is 0 for this user (limits.audio_concurrent_jobs)` |
+| `limits.llm_calls_per_day` | Server-funded LLM provider attempts per UTC day | Atomic admission in `resource_daily_ledger` while assigned | HTTP 402 `llm_calls_day` |
 | `limits.llm_tokens_per_month` | LLM tokens per calendar month (UTC), checked before every LLM call (see below) | `llm_usage_log` summed per user over the month | HTTP 402 `{"error":"limit_exceeded","category":"llm_tokens_month",...}` |
 | `limits.llm_cost_per_day_usd` | LLM spend per UTC day, in US dollars | `llm_usage_log` costs summed per user over the day | HTTP 402 `{"error":"limit_exceeded","category":"llm_cost_day",...}` |
 | `limits.llm_cost_per_month_usd` | LLM spend per calendar month, in US dollars | `llm_usage_log` costs summed per user over the month | HTTP 402 `{"error":"limit_exceeded","category":"llm_cost_month",...}` |
@@ -80,6 +81,16 @@ Days and months are calendar UTC. With the switch on and the key unset, nothing 
 | `limits.media_concurrent_jobs` | Media ingest requests running at once: `/media/add`, including its research-discovery handoff. Queued ingest jobs (`/media/ingest/jobs`) and `/media/process-*` are not counted | One lease per running request (see "Concurrency limits" below) | HTTP 429 `Media ingestion concurrency limit reached.`, with `RateLimit-*`, `X-RateLimit-*` and `Retry-After` headers |
 | `limits.audio_concurrent_streams` | Audio streaming sessions open at once: `/audio/stream/transcribe`, `/audio/chat/stream`, `/audio/stream/tts`, `/audio/stream/tts/realtime`, the realtime speech sockets, and `POST /audio/chat` | The same leases | Refused when the stream starts. `/audio/stream/transcribe`: an error frame `Concurrent streams limit reached (N)`, then close code 1000. `/audio/chat/stream`, `/audio/stream/tts` and `/audio/stream/tts/realtime`: the same message in an error frame, then close code 4003 (1008 with `AUDIO_WS_QUOTA_CLOSE_1008`). The realtime speech sockets: close code 4003 before the socket is accepted, with no error frame. `POST /audio/chat`: HTTP 429 with the same message |
 | `limits.audio_concurrent_transcriptions` | Direct transcriptions running at once (`/audio/transcriptions`, `/audio/translations`) | The same leases | HTTP 429 `Concurrent transcription limit reached (N)`, with `RateLimit-*`, `X-RateLimit-*` and `Retry-After` headers |
+
+### Daily LLM call admission
+
+The production Compose profile sets `USAGE_QUOTAS_ENABLED=true` by default. Other deployments must enable the switch explicitly. It activates all configured usage quotas. No daily call allowance is assigned automatically. A platform admin can set `limits.llm_calls_per_day` using the profile routes above. Zero blocks all server-funded calls. Removing the override restores inheritance and a user without any assignment has unlimited calls.
+
+The HTTP precheck reads the counter. Each outer chat provider attempt reserves a slot before dispatch, including streaming, native Messages and native MCP model completions. A request can make several provider attempts. Failed or cancelled attempts can use a slot. Nested implementations share a reservation. Verified user-funded credentials, exempt setup checks, unattributed work, embeddings, image generation and audio providers are outside this counter.
+
+Each server and worker must use the same AuthNZ database. Slots reset at UTC midnight and remain consumed if an assignment is removed and restored that day. Calls made while unassigned or disabled are excluded. Usage logging can be disabled independently. Daily admission refuses dispatch if profile resolution or counter storage is unavailable. The chat gate reports HTTP 503 for that failure. Native MCP uses its own quota and accounting error responses.
+
+### Token and cost quotas
 
 What `limits.llm_tokens_per_month`, `limits.llm_cost_per_day_usd` and `limits.llm_cost_per_month_usd` count:
 

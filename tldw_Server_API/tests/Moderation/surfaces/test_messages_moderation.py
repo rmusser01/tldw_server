@@ -379,3 +379,21 @@ def test_anthropic_functions_return_the_same_objects_when_off(make_service):
     assert hooks_mod.moderate_anthropic_response(resp, surface="messages", user_id=1) is resp
     frames = _stream_frames("forbidden")
     assert list(hooks_mod.wrap_anthropic_stream(iter(frames), surface="messages", user_id=1)) == frames
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_daily_call_refusal_before_native_transport(client_user_only, moderation_hooks, native, monkeypatch, stream):
+    """A slot lost after preflight stops both native Messages transports."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Usage import llm_quota_gate, quota_checks, quota_resolver
+
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
+    monkeypatch.setattr(quota_resolver, "_cache", {})
+    monkeypatch.setattr(quota_checks, "user_quota", AsyncMock(return_value=None))
+    deny = AsyncMock(return_value=quota_checks.LLMQuotaRefusal("llm_calls_day", 1, 1, "Denied", 30))
+    monkeypatch.setattr(llm_quota_gate, "consume_daily_llm_call", deny)
+    response = client_user_only.post("/api/v1/messages", json={**native["body"], "stream": stream})
+    assert response.status_code == 402
+    deny.assert_awaited_once_with(1)
+    assert native["posts"] == []

@@ -140,6 +140,12 @@ Headers on success/deny:
 - Deny (429): `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining=0`, `X-RateLimit-Reset` (seconds until retry).
 - Success: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` computed via peek for the `requests` category.
 
+## Email verification resends
+
+The resend handler requires both `authnz.resend_verification` (global and IP) and `authnz.resend_verification.email` (one request per minute per normalized recipient). Keep both definitions when overriding the policy store. The endpoint returns the generic response without sending mail if it cannot obtain admission, including when RG is disabled.
+
+For a multi-worker deployment, configure the shared Redis governor and supply the same private `TLDW_LOG_HASH_SECRET` on each worker. A memory governor or process-local hash fallback cannot enforce a shared recipient bucket across workers. Keep the specific resend route mapping and the fail-closed settings in the shipped policy file.
+
 ## Diagnostics
 
 - Capability probe (admin): `GET /api/v1/resource-governor/diag/capabilities`

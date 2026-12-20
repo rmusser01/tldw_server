@@ -1124,10 +1124,15 @@ def _auth_rg_policy_defined(request: Request, policy_id: str, governor: Any, fai
     try:
         policy = loader.get_policy(policy_id)
         if not fail_open:
+            if not policy:
+                return False
+            scopes = policy.get("scopes", ())
+            request_policy = policy.get("requests", {})
             return (
-                bool(policy)
-                and "entity" in policy.get("scopes", ())
-                and float(policy.get("requests", {}).get("rpm", 0)) > 0
+                "entity" in scopes
+                and (policy_id != "authnz.resend_verification" or "global" in scopes)
+                and float(request_policy.get("rpm", 0)) > 0
+                and request_policy.get("fail_mode", policy.get("fail_mode")) == "fail_closed"
             )
     except _AUTH_NONCRITICAL_EXCEPTIONS:
         return fail_open
@@ -1214,6 +1219,12 @@ async def _reserve_auth_rg_requests(
     governor = await _get_auth_endpoint_rg_governor(request)
     if governor is None:
         return unavailable("governor_unavailable")
+    if (
+        not fail_open
+        and _testing.is_production_like_env()
+        and governor is getattr(request.app.state, "auth_endpoint_rg_governor", None)
+    ):
+        return unavailable("local_fallback")
     if not _auth_rg_policy_defined(request, policy_id, governor, fail_open):
         return unavailable("policy_missing")
     if charged:
@@ -1237,11 +1248,11 @@ async def _reserve_auth_rg_requests(
             ),
             op_id=op_id,
         )
+        if not decision.allowed:
+            return False, int(decision.retry_after or 1)
         if handle_id:
             await governor.commit(handle_id, actuals={"requests": 1}, op_id=op_id)
-        if decision.allowed:
-            return True, None
-        return False, int(decision.retry_after or 1)
+        return True, None
     except _AUTH_NONCRITICAL_EXCEPTIONS:
         return unavailable("rg_reserve_failed")
 

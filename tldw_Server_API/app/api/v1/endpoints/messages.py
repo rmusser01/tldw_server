@@ -77,7 +77,7 @@ from tldw_Server_API.app.core.Moderation.gateway_hooks import (
     wrap_anthropic_stream,
 )
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id
-from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async
+from tldw_Server_API.app.core.Usage.llm_quota_gate import check_llm_call_async, daily_call_user, reserve_daily_async
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.LLM_Calls.adapter_utils as _adapter_utils
 import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
@@ -2131,7 +2131,9 @@ async def _handle_messages(
             payload = _moderate_native_request(payload, current_user)
             stream = _extract_stream_flag(request_data.stream)
             # No ChatProvider on this path, so it gets the adapters' check at the call (a no-op once admitted).
-            await check_llm_call_async(getattr(credentials, "credential_source", None))
+            source = getattr(credentials, "credential_source", None)
+            await check_llm_call_async(source)
+            await reserve_daily_async(daily_call_user(source))
             started = time.monotonic()
             if stream:
                 stream_iter = await _prepare_native_stream_iterator(

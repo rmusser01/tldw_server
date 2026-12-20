@@ -35,6 +35,7 @@ _BOOTSTRAP_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
 NEW_KEYS = {
     "limits.transcription_minutes_per_month",
     "limits.llm_tokens_per_month",
+    "limits.llm_calls_per_day",
     "limits.llm_cost_per_day_usd",
     "limits.llm_cost_per_month_usd",
     "limits.rag_queries_per_day",
@@ -113,10 +114,17 @@ def test_generic_limit_write_and_null_delete(auth_headers: dict, monkeypatch: py
             resp = client.patch(
                 f"/api/v1/admin/users/{user_id}/profile",
                 headers=auth_headers,
-                json={"updates": [{"key": "limits.rag_queries_per_day", "value": 5}, {"key": "limits.evaluations_per_day", "value": 9}]},
+                json={"updates": [
+                    {"key": "limits.rag_queries_per_day", "value": 5},
+                    {"key": "limits.evaluations_per_day", "value": 9},
+                    {"key": "limits.llm_calls_per_day", "value": 0},
+                ]},
             )
             assert resp.status_code == 200
-            assert set(resp.json()["applied"]) == {"limits.rag_queries_per_day", "limits.evaluations_per_day"}
+            assert set(resp.json()["applied"]) == {
+                "limits.rag_queries_per_day", "limits.evaluations_per_day", "limits.llm_calls_per_day"
+            }
+            assert asyncio.run(quota_resolver.user_quota(user_id, "limits.llm_calls_per_day")) == 0
             assert asyncio.run(quota_resolver.user_quota(user_id, "limits.rag_queries_per_day")) == 5
             assert asyncio.run(quota_resolver.user_quota(user_id, "limits.evaluations_per_day")) == 9
             assert flips == []  # writing an evaluations limit no longer flips the user to the CUSTOM tier
@@ -130,13 +138,16 @@ def test_generic_limit_write_and_null_delete(auth_headers: dict, monkeypatch: py
             assert "limits.rag_queries_per_day" in resp.json()["applied"]
             assert asyncio.run(quota_resolver.user_quota(user_id, "limits.rag_queries_per_day")) is None
         finally:
-            # limits.evaluations_per_day was never nulled above; clear it through the
-            # same PATCH path so it doesn't leak a 9/day cap into a later test.
+            # Clear both remaining assignments through the same admin path.
             client.patch(
                 f"/api/v1/admin/users/{user_id}/profile",
                 headers=auth_headers,
-                json={"updates": [{"key": "limits.evaluations_per_day", "value": None}]},
+                json={"updates": [
+                    {"key": "limits.evaluations_per_day", "value": None},
+                    {"key": "limits.llm_calls_per_day", "value": None},
+                ]},
             )
+            assert asyncio.run(quota_resolver.user_quota(user_id, "limits.llm_calls_per_day")) is None
 
 
 def test_profile_view_shows_most_generous_team_value(auth_headers: dict) -> None:
