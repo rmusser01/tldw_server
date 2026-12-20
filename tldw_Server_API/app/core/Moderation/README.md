@@ -54,7 +54,18 @@ allowed.
 ### State And Data
 
 - Runtime policy can come from config, managed blocklists, user overrides, and family-wizard materialized records.
-- Managed blocklist updates use version/ETag-style concurrency checks in the API path.
+- Workers editing user overrides or the managed blocklist must share the files
+  and a filesystem supporting native advisory locks and atomic replacement.
+  Each edit uses a persistent sibling `.lock` file to serialize the read, merge
+  or ETag comparison, and replacement. Leave lock files in place while workers
+  run. External editors must coordinate with the same lock.
+- Effective-policy reads refresh changed blocklists and user overrides. Existing
+  evaluations keep their original snapshot. Memory-only user overrides stay local.
+- Admin policy operations queue before thread offload. Cancelling a queued
+  operation drops it. Once a write starts, the server waits for storage and
+  the corresponding audit attempt before propagating cancellation. Check current
+  policy before retrying a disconnected write. Managed edits require `If-Match`
+  (428 if absent, 412 for a stale version).
 - Review storage owns review item lifecycle and idempotent event capture.
 - Category taxonomy names and supervised policy schedules are shared with adjacent governance and monitoring helpers.
 

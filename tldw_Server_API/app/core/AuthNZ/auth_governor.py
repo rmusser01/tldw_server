@@ -50,6 +50,7 @@ class AuthGovernor:
         api_key_id: int,
         *,
         fail_open: bool | None = None,
+        limits: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         Check LLM budget state for a given API key and principal.
@@ -63,7 +64,10 @@ class AuthGovernor:
             env_val = os.getenv("AUTH_BUDGET_FAIL_OPEN", "0").lower()
             fail_open = is_truthy(env_val)
         try:
-            result = await is_key_over_budget(api_key_id)
+            if limits is None:
+                result = await is_key_over_budget(api_key_id)
+            else:
+                result = await is_key_over_budget(api_key_id, limits=limits)
         except _AUTH_GOVERNOR_NONCRITICAL_EXCEPTIONS:
             logger.error("AuthGovernor budget check failed")
             if not fail_open:

@@ -3,6 +3,7 @@
 import contextlib
 import json
 from collections.abc import Iterator, Sequence
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from loguru import logger
@@ -177,7 +178,7 @@ def get_media_repository(db: MediaDbLike | MediaWriterLike) -> MediaRepository |
 
 
 def get_media_by_id(
-    db: MediaDbLike | MediaDbReadLike,
+    db: MediaDbLike | MediaDbReadLike | MediaDbSession,
     media_id: int,
     *,
     include_deleted: bool = False,
@@ -636,6 +637,18 @@ def create_document_version(
     )
 
 
+def patch_keywords_for_media(
+    db: MediaDbLike,
+    media_id: int,
+    keywords: list[str],
+    *,
+    mode: str,
+) -> list[str]:
+    """Atomically add, remove, or replace links and return the resulting keywords."""
+    repo = KeywordsRepository.from_legacy_db(unwrap_media_database_like(db))
+    return repo.patch_keywords(media_id, keywords, mode=mode)
+
+
 def update_keywords_for_media(
     db: MediaDbLike,
     media_id: int,
@@ -716,6 +729,34 @@ def get_paginated_files(
         error_message="db must expose the Media DB list contract.",
     )
     return reader.get_paginated_files(page=page, results_per_page=results_per_page)
+
+
+def list_media_vector_tombstones(
+    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int
+) -> list[int]:
+    """Page ordinary tombstones for the owner-specific vector maintenance job."""
+    if owner_id <= 0 or limit <= 0:
+        raise ValueError("Expected a positive owner and page size")
+    if db.backend_type == BackendType.POSTGRESQL:
+        # Ordinary RLS hides tombstones. Limit the privileged scope to this
+        # explicit owner predicate. client_id changes on deletion and cannot
+        # establish ownership of historical rows in a shared database.
+        from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+        with scoped_context(user_id=owner_id, is_admin=True):
+            rows = db.execute_query(
+                "SELECT id FROM Media WHERE deleted IS TRUE AND owner_user_id = ? "
+                "AND system_operation_id IS NULL AND id > ? ORDER BY id LIMIT ?",
+                (owner_id, after_id, limit),
+            ).fetchall()
+    else:
+        # The caller has confined SQLite to this owner's directory.
+        rows = db.execute_query(
+            "SELECT id FROM Media WHERE deleted = 1 AND (owner_user_id = ? OR owner_user_id IS NULL) "
+            "AND system_operation_id IS NULL AND id > ? ORDER BY id LIMIT ?",
+            (owner_id, after_id, limit),
+        ).fetchall()
+    return [int(row["id"]) for row in rows]
 
 
 def list_trashed_media_ids(db: MediaDbLike) -> list[int]:
@@ -963,6 +1004,61 @@ def get_unvectorized_max_chunk_index(
         error_message="db must expose the Media DB read contract.",
     )
     return reader.get_unvectorized_max_chunk_index(media_id)
+
+
+def get_unvectorized_anchor_indices_for_offsets(
+    db: MediaDbLike | MediaDbReadLike,
+    offsets: Sequence[tuple[int, int]],
+) -> dict[tuple[int, int], int]:
+    """Resolve (media ID, character offset) pairs to the first active covering chunk."""
+    db_instance = unwrap_media_database_like(db)
+    anchors: dict[tuple[int, int], int] = {}
+    pairs = list(dict.fromkeys(offsets))
+    if not pairs:
+        return anchors
+    if not is_media_database_like(db_instance):
+        read_batch = getattr(db_instance, "get_unvectorized_anchor_indices_for_offsets", None)
+        if callable(read_batch):
+            anchors = read_batch(pairs)
+            return anchors
+        # Older read adapters only expose the single-offset operation.
+        read_one = getattr(db_instance, "get_unvectorized_anchor_index_for_offset", None)
+        if callable(read_one):
+            for pair in pairs:
+                try:
+                    index = read_one(*pair)
+                except (DatabaseError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    logger.debug("Chunk anchor lookup failed for media {}: {}", pair[0], exc)
+                    continue
+                if index is not None:
+                    anchors[pair] = index
+        return anchors
+
+    try:
+        # One page per statement, with a fixed number of bound values per hit.
+        for batch in batched(pairs, 100):
+            values = ", ".join(["(CAST(? AS BIGINT), CAST(? AS BIGINT))"] * len(batch))
+            params = tuple(value for pair in batch for value in pair)
+            # SQLite's execute_query collects rows only for statements starting with SELECT.
+            query_template = """
+                SELECT r.media_id, r.approx_offset, MIN(c.chunk_index) AS chunk_index
+                FROM (
+                    WITH requested(media_id, approx_offset) AS (VALUES {values})
+                    SELECT * FROM requested
+                ) r
+                JOIN Media m ON m.id = r.media_id AND m.system_operation_id IS NULL
+                JOIN UnvectorizedMediaChunks c ON c.media_id = r.media_id
+                WHERE c.deleted = ? AND c.start_char <= r.approx_offset AND c.end_char > r.approx_offset
+                GROUP BY r.media_id, r.approx_offset
+            """
+            cursor = db_instance.execute_query(
+                query_template.format(values=values), (*params, _deleted_false_value(db_instance)),
+            )
+            for row in cursor.fetchall():
+                anchors[(int(row["media_id"]), int(row["approx_offset"]))] = int(row["chunk_index"])
+    except Exception as exc:
+        _raise_read_error("get_unvectorized_anchor_indices_for_offsets", exc)
+    return anchors
 
 
 def get_unvectorized_anchor_index_for_offset(
@@ -1496,7 +1592,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
         if postgres and "\x00" in normalized_query:
             return []  # PostgreSQL text cannot contain NUL.
         with media_read_transaction(db_instance) if postgres else contextlib.nullcontext() as conn:
-            binary_display = postgres and conn.info.encoding != "utf-8"
+            binary_display = postgres and conn is not None and conn.info.encoding != "utf-8"
             # A bytea projection carries every display spelling through a limited client
             # codec. The ORDER BY still names the original text column and collation.
             select = (
@@ -1506,7 +1602,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
             predicates: tuple[str, ...] = ("",)
             search_params: tuple[str, ...] = ()
             if normalized_query:
-                if postgres:
+                if postgres and conn is not None:
                     unicode_text = conn.info.parameter_status("server_encoding") == "UTF8" and not binary_display
                     position, search_params = postgres_lowered_position(normalized_query, unicode_text=unicode_text)
                 else:
@@ -1515,7 +1611,7 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
                 # Position 1 is a prefix; any later position is an infix-only match.
                 predicates = (f" AND {position} = 1", f" AND {position} > 1")
 
-            results = []
+            results: list[str] = []
             for predicate in predicates:
                 sql = f"{select}{predicate} {order_limit}"
                 cursor = db_instance.execute_query(sql, (False, *search_params, limit - len(results)))
@@ -1532,7 +1628,8 @@ def search_keywords(db: MediaDbLike | MediaDbReadLike, query: str, limit: int = 
     fetch_all_keywords = getattr(db_instance, "fetch_all_keywords", None)
     if callable(fetch_all_keywords) and not callable(getattr(db_instance, "search_keywords", None)):
         if not normalized_query:
-            return fetch_all_keywords()[:limit]
+            keywords: list[str] = fetch_all_keywords()
+            return keywords[:limit]
         needle = normalize_keyword_identity(normalized_query)
         matches = [
             (keyword, normalize_keyword_identity(str(keyword)))
@@ -1592,6 +1689,7 @@ __all__ = [
     "get_media_by_url",
     "has_unvectorized_chunks",
     "get_unvectorized_anchor_index_for_offset",
+    "get_unvectorized_anchor_indices_for_offsets",
     "get_unvectorized_chunk_by_index",
     "get_unvectorized_chunk_count",
     "get_unvectorized_chunk_index_by_uuid",
@@ -1600,6 +1698,7 @@ __all__ = [
     "get_paginated_files",
     "get_paginated_trash_files",
     "list_chunking_templates",
+    "list_media_vector_tombstones",
     "seed_builtin_templates",
     "lookup_section_for_offset",
     "lookup_section_by_heading",
@@ -1626,5 +1725,6 @@ __all__ = [
     "search_media",
     "soft_delete_document_version",
     "soft_delete_keyword",
+    "patch_keywords_for_media",
     "update_keywords_for_media",
 ]

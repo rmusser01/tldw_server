@@ -217,18 +217,19 @@ class GoogleAdapter(ChatProvider):
             # Gemini handles system via systemInstruction; skip system messages here.
             if role == "system":
                 continue
-            if role == "tool" and (name := tool_names.get(m.get("tool_call_id"))):
+            tool_call_id = m.get("tool_call_id")
+            if role == "tool" and isinstance(tool_call_id, str) and (name := tool_names.get(tool_call_id)):
                 output = m.get("content")
                 try:
                     result = json.loads(output) if isinstance(output, str) else output
                 except ValueError:
                     result = output
                 response = result if isinstance(result, dict) else {"output": result}
-                part = {"functionResponse": {"name": name, "response": response}}
+                response_part = {"functionResponse": {"name": name, "response": response}}
                 if contents and "functionResponse" in contents[-1]["parts"][-1]:
-                    contents[-1]["parts"].append(part)
+                    contents[-1]["parts"].append(response_part)
                 else:
-                    contents.append({"role": "user", "parts": [part]})
+                    contents.append({"role": "user", "parts": [response_part]})
                 continue
             # Gemini uses "model" instead of "assistant"
             if role == "assistant":
@@ -319,13 +320,13 @@ class GoogleAdapter(ChatProvider):
                             args = json.loads(args)
                         except ValueError:
                             args = {}
-                    part = {"functionCall": {"name": name, "args": args if isinstance(args, dict) else {}}}
+                    call_part: dict[str, object] = {"functionCall": {"name": name, "args": args if isinstance(args, dict) else {}}}
                     extra = call.get("extra_content")
                     google = extra.get("google") if isinstance(extra, dict) else None
                     signature = google.get("thought_signature") if isinstance(google, dict) else None
                     if isinstance(signature, str) and signature:
-                        part["thoughtSignature"] = signature
-                    parts.append(part)
+                        call_part["thoughtSignature"] = signature
+                    parts.append(call_part)
                     tool_names[call_id] = name
             contents.append({"role": role, "parts": parts or [{"text": ""}]})
         return contents

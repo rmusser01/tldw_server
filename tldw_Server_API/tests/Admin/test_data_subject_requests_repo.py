@@ -71,6 +71,10 @@ async def test_repo_create_request_is_idempotent(tmp_path, fresh_services):
     assert len(rows) == 1
     assert rows[0]["id"] == first["id"]
 
+    from tldw_Server_API.tests.helpers.dsr_intake_cases import check_intake_replay
+
+    await check_intake_replay(repo, admin_id, subject_id)
+
 
 @pytest.mark.asyncio
 async def test_repo_ensure_schema_surfaces_sqlite_failures(tmp_path, monkeypatch, fresh_services):
