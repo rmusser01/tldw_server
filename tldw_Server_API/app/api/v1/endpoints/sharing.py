@@ -74,7 +74,9 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     IdempotentOperationDisposition,
     IdempotentOperationUnavailableError,
 )
-from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import resolve_byok_credentials
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    resolve_byok_credentials as resolve_byok_credentials,
+)
 from tldw_Server_API.app.core.Sharing.shared_workspace_chat_service import (
     SharedWorkspaceChatService,
     SharedWorkspaceChatServiceError,
@@ -117,14 +119,15 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
         SharedWorkspaceAccessContext,
     )
+import tldw_Server_API.app.core.Chat.chat_target_resolution as _chat_target_resolution
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+
 from ..utils.prototype_error_contract import (
     PROTOTYPE_LINK_ERROR_RESPONSES,
     prototype_http_error,
 )
-import tldw_Server_API.app.core.Chat.chat_target_resolution as _chat_target_resolution
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/sharing", tags=["sharing"])
 recipient_router = APIRouter(
@@ -540,6 +543,20 @@ async def _resolve_recipient_clone_access(
         raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
 
 
+async def _load_recipient_workspace_source(context: Any, source_id: str) -> dict[str, Any] | None:
+    """Look up the canonical source link only in the authorized owner's workspace."""
+    from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
+
+    try:
+        owner_db = await get_chacha_db_for_owner(context.owner_user_id)
+        source: dict[str, Any] | None = await run_in_threadpool(
+            owner_db.workspace_store.get_workspace_source_for_preview, context.workspace_id, source_id
+        )
+        return source
+    except Exception as exc:
+        raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
+
+
 async def _load_recipient_workspace_sources(context: Any) -> list[dict[str, Any]]:
     """Open the authorized owner's workspace DB only after access resolution."""
     from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner
@@ -928,6 +945,11 @@ async def _mark_shared_chat_failure(
     )
 
 
+def _shared_chat_error_code(detail: object) -> str:
+    code = detail.get("code") if isinstance(detail, dict) else None
+    return str(code or "shared_workspace_unavailable")
+
+
 async def _audit_shared_chat(
     audit: Any,
     *,
@@ -1154,7 +1176,7 @@ async def _orchestrate_shared_workspace_chat(
         )
         return response
 
-    code = str((error.detail if isinstance(error.detail, dict) else {}).get("code") or "shared_workspace_unavailable")
+    code = _shared_chat_error_code(error.detail)
     transition = await _mark_shared_chat_failure(store, claim, code)
     if transition.completed_response is not None:
         completed = transition.completed_response
@@ -1171,7 +1193,7 @@ async def _orchestrate_shared_workspace_chat(
         return completed
     if transition.replacement_error is not None:
         error = transition.replacement_error
-        code = str((error.detail if isinstance(error.detail, dict) else {}).get("code") or "shared_workspace_unavailable")
+        code = _shared_chat_error_code(error.detail)
     await _audit_shared_chat(
         audit,
         context=context,
@@ -1418,7 +1440,7 @@ def _recipient_preview_text_projection(
     }
 
 
-async def _build_recipient_source_preview(
+def _build_recipient_source_preview(
     context: Any,
     source: dict[str, Any],
     *,
@@ -1784,7 +1806,9 @@ async def shared_with_me(
                 if store is None:
                     continue
                 try:
-                    batch_reader = getattr(store, "get_workspaces_by_ids", None)
+                    batch_reader = getattr(store, "get_workspace_inbox_entries", None)
+                    if not callable(batch_reader):
+                        batch_reader = getattr(store, "get_workspaces_by_ids", None)
                     if callable(batch_reader):
                         rows = await run_in_threadpool(batch_reader, ids)
                     else:
@@ -2311,14 +2335,11 @@ async def preview_shared_workspace_source(
         share_id=share_id,
         recipient_user_id=user.id,
     )
-    sources = await _load_recipient_workspace_sources(context)
-    source = next(
-        (candidate for candidate in sources if str(candidate.get("id") or "") == source_id),
-        None,
-    )
+    source = await _load_recipient_workspace_source(context, source_id)
     if source is None:
         raise _recipient_http_error(404, "shared_workspace_not_found")
-    payload = await _build_recipient_source_preview(
+    payload = await run_in_threadpool(
+        _build_recipient_source_preview,
         context,
         source,
         max_chars=max_chars,

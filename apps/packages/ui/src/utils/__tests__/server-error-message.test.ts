@@ -4,6 +4,7 @@ import {
   buildServerLogHint,
   describeChatHistoryLoadError,
   describeChatMetadataRequestError,
+  describeChatRequestError,
   describeChatOrganizationRequestErrors,
   describeChatRestoreRequestErrors,
   describeClipPlaybackError,
@@ -95,6 +96,21 @@ describe("local audio recovery", () => {
     expect(describeClipPlaybackError(error, translate)).toBe(
       "Could not play this clip. Download it and open it in another audio player."
     )
+  })
+})
+
+describe("describeChatRequestError", () => {
+  const translate = (_key: string, { defaultValue }: { defaultValue: string }) => defaultValue
+
+  it.each([
+    ["chat_creation_unconfirmed", "Server save unconfirmed"],
+    ["chat_creation_recovery_unavailable", "Creation recovery could not be read"]
+  ])("gives safe recovery for %s without encouraging duplicate sends", (code, expected) => {
+    const failure = Object.assign(new Error("private attempted message"), { code })
+    const copy = describeChatRequestError(failure, translate)
+    expect(copy).toContain(expected)
+    expect(copy).not.toContain("private attempted message")
+    expect(copy).not.toContain("Try again.")
   })
 })
 

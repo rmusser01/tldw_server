@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from tldw_Server_API.app.services.outputs_service import _resolve_output_path_for_user
+from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 
 _AUDIO_STAGES = (
     "compose_audio_script",
@@ -216,7 +216,7 @@ def _output(collections_db: Any, occurrence: Any) -> tuple[dict[str, Any] | None
     if not storage_path:
         return None, "briefing_text_artifact_missing"
     try:
-        if not _resolve_output_path_for_user(int(occurrence.user_id), storage_path).is_file():
+        if not resolve_output_path_for_user(int(occurrence.user_id), storage_path).is_file():
             return None, "briefing_text_artifact_missing"
     except (OSError, RuntimeError, TypeError, ValueError):
         return None, "briefing_text_artifact_missing"

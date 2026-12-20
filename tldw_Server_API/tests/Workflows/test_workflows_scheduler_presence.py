@@ -170,9 +170,11 @@ async def test_known_presence_controls_submission(request, monkeypatch, recurrin
     row = service.get(schedule_id)
     assert row is not None
     if online:
-        mint.assert_called_once()
+        mint.assert_not_called()
         [(_, submission)] = core.submissions
         assert submission["payload"]["user_id"] == str(user_id)
+        assert submission["payload"]["virtual_key_schedule_id"] == schedule_id
+        assert "secrets" not in submission["payload"]
         assert submission["handler"] == "workflow_run"
         assert row.last_status == "queued"
     else:
@@ -192,8 +194,11 @@ async def test_ungated_schedule_skips_presence_initialization(monkeypatch, recur
     await service._run_schedule(schedule_id, user_id=7)
 
     read_presence.assert_not_awaited()
-    mint.assert_called_once()
-    assert len(core.submissions) == 1
+    mint.assert_not_called()
+    [(_, submission)] = core.submissions
+    assert submission["payload"]["virtual_key_schedule_id"] == schedule_id
+    assert "secrets" not in submission["payload"]
+
 
 @pytest.mark.asyncio
 async def test_offline_schedule_does_not_dispatch_when_history_write_fails(monkeypatch, recurring_workflow, saved_schedule_target):

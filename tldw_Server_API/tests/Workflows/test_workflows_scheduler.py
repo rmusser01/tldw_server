@@ -866,11 +866,13 @@ async def test_run_schedule_mints_virtual_key_when_enabled_with_y(saved_schedule
 
         await svc._run_schedule(sid)  # type: ignore[attr-defined]
 
-        assert captured.get("vk_kwargs") is not None
+        assert captured == {}
         _args, kwargs = core_scheduler.submissions[-1]
         payload = kwargs.get("payload")
         assert isinstance(payload, dict)
-        assert payload.get("secrets", {}).get("jwt") == "vk-token-y"
+        # The request queues the intent. Only the admitted worker may mint a key.
+        assert payload["virtual_key_schedule_id"] == sid
+        assert "secrets" not in payload
     finally:
         await svc.stop()
 
