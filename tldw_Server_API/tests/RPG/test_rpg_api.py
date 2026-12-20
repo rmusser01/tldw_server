@@ -1053,6 +1053,21 @@ def test_continue_session_from_specific_checkpoint() -> None:
     assert snapshot["snapshot"]["actors"]["leader"]["name"] == "Ari"
 
 
+def test_oracle_http_validates_the_die_and_replays_one_recorded_answer():
+    client = TestClient(app)
+    _, sid = _create_campaign_and_session(client, "oracle-roll")
+    path = f"/api/v1/rpg/sessions/{sid}/rolls"
+    headers = _headers(**{"Idempotency-Key": "ask-oracle"})
+    body = {"expected_last_event_sequence": 0, "expression": "1d2",
+            "oracle": {"kind": "table", "entries": ["North", "South"]}}
+    assert client.post(path, headers=headers, json=dict(body, expression="2d6")).status_code == 400
+    response = client.post(path, headers=headers, json=body)
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["answer"] == ["North", "South"][result["total"] - 1]
+    assert client.post(path, headers=headers, json=body).json() == response.json()
+
+
 def test_rpg_roll_and_check_routes() -> None:
     """REST rolls return stable identities and reject invalid dice and wrong-system fields."""
     client = TestClient(app)

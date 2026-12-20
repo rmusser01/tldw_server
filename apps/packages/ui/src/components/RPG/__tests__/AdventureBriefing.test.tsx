@@ -18,7 +18,7 @@ vi.mock("@/services/tldw/rpg", () => ({
     }))
   }
 }))
-function view(state: object, cursor = 0) {
+function view(state: Record<string, unknown>, cursor = 0) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <AdventureBriefing

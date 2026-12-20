@@ -1,6 +1,7 @@
 import { actionChoices } from "./gm-turn"
 import { AdventureBriefing } from "./AdventureBriefing"
 import { CampaignJournal } from "./CampaignJournal"
+import { SoloOracle } from "./SoloOracle"
 import { SoloDashboard } from "./SoloDashboard"
 import { QuickPlay } from "./QuickPlay"
 import { TabletopScene } from "./TabletopScene"
@@ -506,6 +507,13 @@ function OwnerTable({
           suppressChoices={stale || !!session.pending_proposal_count}
           session={session}
           readOnly={readOnly}
+        />
+      )}
+      {!hosting && state && (
+        <SoloOracle
+          session={session}
+          rolls={state.rolls}
+          readOnly={readOnly || stale}
         />
       )}
       {state && (

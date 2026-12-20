@@ -16,7 +16,7 @@ Track the 24 ordered enhancements from the LoneQuest product review. Implement 1
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Record each of the 24 enhancements separately with testable criteria before implementation.
-- [ ] #2 Verify Quick Play through the solo oracle on the dedicated branch.
+- [x] #2 Verify Quick Play through the solo oracle on the dedicated branch.
 - [ ] #3 Track the remaining 17 enhancements through their own follow-ups.
 <!-- AC:END -->
 
@@ -25,6 +25,7 @@ Track the 24 ordered enhancements from the LoneQuest product review. Implement 1
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 User-approved sequence. Keep PR #5832 and its queue-managed branch untouched. ADR assessment for the first seven follows the gameplay contracts in Docs/ADR/345-rpg-session-continuation.md, Docs/ADR/346-rpg-roleplay-link.md and Docs/ADR/347-rpg-explicit-party-projection.md.
 All 24 tasks recorded before implementation. Design and staged checks in Docs/Design/RPG_Solo_Adventures.md. No new ADR needed. Retain existing event, continuation, chat and participant contracts.
+Tasks .1–.7 complete. .8–.24 remain in To Do. Final verification in .7. Full UI type check retains the parent diagnostics. No queued branch changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
