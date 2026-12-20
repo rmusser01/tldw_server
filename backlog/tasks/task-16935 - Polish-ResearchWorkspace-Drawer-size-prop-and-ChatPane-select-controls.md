@@ -26,6 +26,7 @@ Remove deprecated Ant Design Drawer width prop in EvidenceDrawer (and any remain
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Live visual UAT in Chromium/Electron webview revealed native <select> still renders its native arrow alongside @tailwindcss/forms' SVG background-image chevron even with appearance-none. Updated Response style and Answer length selects to appearance-auto bg-none pl-2.5 pr-2 py-1.5 so every browser renders exactly one native dropdown caret, updated ChatPane.stage3.test.tsx assertions, re-verified 2/2 Vitest files (55/55 tests) pass, and visually confirmed single clean caret in live browser screenshot.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
