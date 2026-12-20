@@ -69,7 +69,12 @@ if args[:2] == ["-m", "uvicorn"]:
     mode = os.environ.get("FAKE_API_MODE", "")
     if mode == "crash":
         sys.exit(3)
-    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import TCPServer
+    # HTTPServer looks up the host name before listening. The real API and
+    # this loopback-only health handler need no reverse DNS.
+    class LoopbackServer(TCPServer):
+        allow_reuse_address = True
     class Health(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(503 if mode == "unhealthy" else 200)
@@ -77,7 +82,7 @@ if args[:2] == ["-m", "uvicorn"]:
         def log_message(self, *_):
             pass
     port = int(args[args.index("--port") + 1])
-    HTTPServer(("127.0.0.1", port), Health).serve_forever()
+    LoopbackServer(("127.0.0.1", port), Health).serve_forever()
 elif args[:2] == ["-m", "tldw_Server_API.cli.wizard.cli"]:
     sys.exit(0)
 else:

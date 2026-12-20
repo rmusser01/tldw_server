@@ -1,6 +1,7 @@
 """Synchronous response byte limits through the real central HTTP transport."""
 
 import asyncio
+import math
 import socket
 import threading
 import time
@@ -47,7 +48,11 @@ def test_sync_deadline_bounds_certificate_pinning(
 
     def sleep_for_socket_timeout(timeout: float) -> None:
         before = time.monotonic()
-        time.sleep(min(timeout, UNCUT_SECONDS))
+        # The simulated I/O must actually exhaust its socket budget even
+        # when sleep and the monotonic clock tick at different resolutions.
+        end = before + min(timeout, UNCUT_SECONDS)
+        while (remaining := end - time.monotonic()) > 0:
+            time.sleep(remaining)
         after = time.monotonic()
         waits.append((timeout, after - before, deadline - after))
 
@@ -70,7 +75,8 @@ def test_sync_deadline_bounds_certificate_pinning(
         lambda **_kwargs: types.SimpleNamespace(minimum_version=None, wrap_socket=handshake),
     )
     started = time.monotonic()
-    deadline = started + 0.1
+    # Round inward so subtraction cannot produce a budget above 100 ms.
+    deadline = math.nextafter(started + 0.1, started)
     try:
         with pytest.raises(hc.NetworkError, match="^TimeoutError$"):
             hc.fetch(
