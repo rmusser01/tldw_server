@@ -26,6 +26,15 @@ class ControlledEngine(WorkflowEngine):
         self.release = threading.Event()
         self.finished = threading.Event()
         self.started_ids = []
+        self.submitted_ids = []
+        self.finished_ids = []
+        self._done_cv = threading.Condition()
+
+    def submit(self, run_id, *args, **kwargs):
+        result = super().submit(run_id, *args, **kwargs)
+        with self._done_cv:
+            self.submitted_ids.append(run_id)
+        return result
 
     async def start_run(self, run_id, *args, **kwargs):
         self.started_ids.append(run_id)
@@ -34,7 +43,17 @@ class ControlledEngine(WorkflowEngine):
                 raise TimeoutError("Test did not release the scheduled workflow")
             await super().start_run(run_id, *args, **kwargs)
         finally:
-            self.finished.set()
+            with self._done_cv:
+                self.finished_ids.append(run_id)
+                self.finished.set()
+                self._done_cv.notify_all()
+
+    def wait_all_submitted(self, timeout: float = 5.0) -> bool:
+        with self._done_cv:
+            return self._done_cv.wait_for(
+                lambda: len(self.finished_ids) >= len(self.submitted_ids),
+                timeout=timeout,
+            )
 
 
 @pytest.fixture
@@ -47,8 +66,8 @@ def handler(workflows_dual_backend_db):
     voice._engine = engine
     yield voice
     engine.release.set()
-    if engine.started_ids:
-        assert engine.finished.wait(5)
+    if engine.submitted_ids or engine.started_ids:
+        assert engine.wait_all_submitted(5)
 
 
 @pytest.fixture
