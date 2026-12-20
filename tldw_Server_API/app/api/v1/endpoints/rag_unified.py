@@ -182,6 +182,8 @@ def _public_search_response(result: Any) -> UnifiedRAGResponse:
             for key, value in mapped.metadata.items()
             if key in {"source_status", "derived_from_document_ids", "strategy", "web_fallback_used", "web_fallback"}
         }
+    elif isinstance(mapped.metadata, dict):
+        mapped.metadata = _sanitize_rag_stream_value(mapped.metadata)
     return _response_mapping.rag_result_to_response(mapped)
 
 

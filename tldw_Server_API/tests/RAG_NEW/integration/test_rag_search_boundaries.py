@@ -245,3 +245,57 @@ def test_downstream_http_error_hides_private_detail(
             response = client.get(f"{_BASE}/{route}", params={"query": _QUERY, "with_answer": False})
     assert response.status_code == 502
     assert _DETAIL not in response.text
+
+
+def test_public_search_response_sanitizes_metadata_errors_without_top_level_errors(
+    search_app: FastAPI,
+) -> None:
+    """Nested error strings in metadata must be sanitized even when result.errors is empty."""
+    search_app.dependency_overrides[_search_guard()] = lambda: None
+    search_app.state.pipeline.return_value = rag.UnifiedSearchResult(
+        query=_QUERY,
+        documents=[],
+        errors=[],
+        metadata={
+            "query_rewrite_loop": {
+                "rewrite_attempts": [{"attempt": 1, "error": _DETAIL}],
+            }
+        },
+    )
+    with TestClient(search_app) as client:
+        response = client.post(
+            f"{_BASE}/search",
+            json={"query": _QUERY, "enable_generation": False},
+        )
+    assert response.status_code == 200
+    assert _DETAIL not in response.text
+
+
+@pytest.mark.asyncio
+async def test_finalize_run_debug_mode_omits_raw_timings_and_errors() -> None:
+    """finalize_run must log only bounded counts when debug_mode=True, never raw timings or errors."""
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.post_processing import finalize_run
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.prepare import init_run, prepare_request
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import RagRunConfig
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_state import PipelineState
+
+    cfg = RagRunConfig.from_kwargs(query=_QUERY, sources=["media_db"], debug_mode=True)
+    state = PipelineState(cfg)
+    prepare_request(cfg, state)
+    init_run(cfg, state)
+    state.result.timings = {_DETAIL: 0.42}
+    state.result.errors = [f"Provider exception: {_DETAIL}"]
+
+    records: list[str] = []
+    sink = logger.add(records.append, level="DEBUG", format="{level} {message} {extra}")
+    try:
+        await finalize_run(cfg, state)
+    finally:
+        logger.remove(sink)
+
+    joined = "".join(records)
+    assert _QUERY not in joined
+    assert _DETAIL not in joined
+    assert f"Timing entries: {len(state.result.timings)}" in joined
+    assert "Error count: 1" in joined
+
