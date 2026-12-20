@@ -127,3 +127,29 @@ async def test_file_database_persists_after_close(tmp_path: Path):
         assert await pool.fetchval("SELECT count(*) FROM sqlite_master WHERE name='persistent'") == 1
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_migration_only_first_open_accounts_for_retained_media(tmp_path, monkeypatch):
+    """A file-backed home without packaged SQL must accept originals on first use."""
+    from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
+    from tldw_Server_API.app.core.DB_Management.media_original_usage import original_usage, set_original_usage
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+    from tldw_Server_API.tests.UserProfile._storage_quota_helpers import new_quota_user
+
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda path: path.name != "sqlite_users.sql" and exists(path))
+    pool = make_pool(f"sqlite:///{tmp_path / 'auth.db'}")
+    try:
+        await pool.initialize()
+        user_id = await new_quota_user(pool)
+        assert await original_usage(pool, user_id) == (0, 0)
+        async with StorageQuotaService(pool)._accounting_transaction() as bound:
+            await set_original_usage(
+                bound.db_pool, user_id, gateway=VersionedUserWriteGateway("sqlite"), total_bytes=22, original_bytes=22,
+            )
+        await pool.close()
+        await pool.initialize()
+        assert await original_usage(pool, user_id) == (22, 22)
+    finally:
+        await pool.close()
