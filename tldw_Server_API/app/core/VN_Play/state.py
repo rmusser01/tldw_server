@@ -7,6 +7,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from tldw_Server_API.app.core.VN_Play.constants import (
+    EVENT_AUDIO_DIRECTIVE_APPLIED,
+    EVENT_AUDIO_DIRECTIVE_REJECTED,
     EVENT_CHOICE_PRESENTED,
     EVENT_CHOICE_SELECTED,
     EVENT_MODEL_TURN_PARSE_FAILED,
@@ -50,10 +52,23 @@ def derive_scene_state(
             _apply_scene_version(state, payload)
         elif event_type == EVENT_VISUAL_DIRECTIVE_APPLIED:
             _apply_visual_directive_applied(state, payload)
-        elif event_type == EVENT_VISUAL_DIRECTIVE_REJECTED:
-            state.warnings.append(_warning_from_payload("visual_directive_rejected", payload))
+        elif event_type == EVENT_AUDIO_DIRECTIVE_APPLIED:
+            directive = payload.get("directive")
+            if isinstance(directive, Mapping):
+                if directive.get("op") == "play_bgm":
+                    state.current_bgm = {
+                        "media_ref": directive["media_ref"],
+                        "generated_file_id": directive["generated_file_id"],
+                    }
+                elif directive.get("op") == "stop_bgm":
+                    state.current_bgm = None
             _apply_scene_version(state, payload)
-        elif event_type in {EVENT_TURN_FAILED, EVENT_MODEL_TURN_PARSE_FAILED}:
+        elif event_type in {
+            EVENT_VISUAL_DIRECTIVE_REJECTED,
+            EVENT_AUDIO_DIRECTIVE_REJECTED,
+            EVENT_TURN_FAILED,
+            EVENT_MODEL_TURN_PARSE_FAILED,
+        }:
             state.warnings.append(_warning_from_payload(event_type, payload))
             _apply_scene_version(state, payload)
 
@@ -117,6 +132,22 @@ def _apply_choice_presented(state: SceneState, payload: Mapping[str, Any]) -> No
 
 
 def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any]) -> None:
+    directive = payload.get("directive")
+    if payload.get("scripted") and isinstance(directive, Mapping):
+        op = directive.get("op")
+        if op == "clear_visuals":
+            state.current_background_item_id = None
+            state.current_depth_item_id = None
+            state.active_sprite_items = []
+        elif op == "hide_sprite" or (
+            op == "show_sprite" and not (
+                isinstance(payload.get("item"), Mapping) and payload["item"].get("member_key") in ("lead", "guest")
+            )
+        ):
+            slot = directive.get("slot_key")
+            state.active_sprite_items = [
+                sprite for sprite in state.active_sprite_items if slot is not None and sprite.get("slot_key") != slot
+            ]
     item = payload.get("item")
     if not isinstance(item, Mapping):
         _apply_scene_version(state, payload)
@@ -125,20 +156,31 @@ def _apply_visual_directive_applied(state: SceneState, payload: Mapping[str, Any
     item_payload = dict(item)
     item_id = item_payload.get("item_id")
     asset_type = _asset_type_from_payload(payload, item_payload)
-    if asset_type == "background" and isinstance(item_id, int):
+    if (asset_type == "background" or (asset_type == "cg" and payload.get("scripted"))) and isinstance(item_id, int):
         state.current_background_item_id = item_id
         companion = item_payload.get("depth_companion_item_id")
         state.current_depth_item_id = companion if isinstance(companion, int) else None
     elif asset_type == "depth_companion" and isinstance(item_id, int):
         state.current_depth_item_id = item_id
     elif asset_type == "sprite":
-        state.active_sprite_items.append(item_payload)
+        member = item_payload.get("member_key")
+        if member in ("lead", "guest"):
+            for index, current in enumerate(state.active_sprite_items):
+                if current.get("member_key") == member:
+                    state.active_sprite_items[index] = item_payload
+                    break
+            else:
+                state.active_sprite_items.append(item_payload)
+        else:
+            state.active_sprite_items.append(item_payload)
 
     _apply_scene_version(state, payload)
 
 
 def _apply_scene_snapshot(state: SceneState, snapshot: Mapping[str, Any]) -> None:
     _apply_backdrop(state, snapshot)
+    bgm = snapshot.get("current_bgm")
+    state.current_bgm = dict(bgm) if isinstance(bgm, Mapping) else None
     _apply_list_field(state, "active_sprite_items", snapshot, "active_sprite_items")
     _apply_text_field(state, "location_key", snapshot)
     _apply_text_field(state, "mood", snapshot)

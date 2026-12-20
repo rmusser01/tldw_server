@@ -88,7 +88,9 @@ async def _resolve_embeddings_byok(
     user_id_int = getattr(current_user, "id_int", None) if current_user else None
     if user_id_int is None and current_user is not None:
         try:
-            user_id_int = int(getattr(current_user, "id", None))
+            raw_id = getattr(current_user, "id", None)
+            if raw_id is not None:
+                user_id_int = int(raw_id)
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             user_id_int = None
     try:
@@ -270,8 +272,7 @@ def _resolve_embeddings_adapter_base_url(
     if default_endpoint is None:
         return None
     if provider_key == "huggingface" and not (
-        isinstance(getattr(credentials, "api_key", None), str)
-        and credentials.api_key.strip()
+        isinstance(api_key := getattr(credentials, "api_key", None), str) and api_key.strip()
     ):
         return None
     return default_endpoint

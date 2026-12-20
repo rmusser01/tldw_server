@@ -258,7 +258,7 @@ from .jobs.models import JobPriority, ScrapingJob
 from .jobs.models import JobStatus as JobStatus
 from .jobs.queue import ProcessLocalJobQueue
 from .orchestration.crawl import execute_crawl
-from .runtime.controls import PhysicalWork, WorkHandle, owned_to_thread, physical_work
+from .runtime.controls import PhysicalWork, WorkHandle, observe_physical, owned_to_thread, physical_work
 
 _WEB_SCRAPING_DEPRECATION_WARNED = False
 
@@ -694,7 +694,7 @@ class ScrapingJobQueue(ProcessLocalJobQueue):
                 await limiter.acquire()
                 parent.check()
                 handle = execute(payload, parent)
-                physical_work.get().observe(handle.drained)
+                observe_physical(handle.drained)
                 try:
                     return await asyncio.shield(handle.result)
                 except BaseException:
@@ -1885,7 +1885,7 @@ class EnhancedWebScraper:
                 transform=self._apply_dedup,
                 method_intent=method,
             )
-            physical_work.get().observe(handle.drained)
+            observe_physical(handle.drained)
             handle.result.add_done_callback(lambda done: None if done.cancelled() else done.exception())
             try:
                 await asyncio.wait({handle.result})
@@ -1980,7 +1980,9 @@ class EnhancedWebScraper:
             )
         finally:
             # Only admitted handles retain private capabilities through actual drain.
-            self = urls = options = metadata = stored = job = None
+            metadata = {}
+            stored = {}
+            del self, urls, options, job
 
     async def scrape_multiple(
         self,
@@ -2105,8 +2107,8 @@ class EnhancedWebScraper:
                 page_dependencies=self._controlled_dependencies,
             )
         except asyncio.CancelledError as error:
-            report = getattr(error, "report", None)
-            updates = {"crawl_outcome": public_crawl_outcome(report.outcome)} if report is not None else {}
+            cancelled_report = getattr(error, "report", None)
+            updates = {"crawl_outcome": public_crawl_outcome(cancelled_report.outcome)} if cancelled_report is not None else {}
             self._set_progress(task_id, status="cancelled", **updates)
             raise
         self._set_progress(task_id, status=report.outcome.state, crawl_outcome=public_crawl_outcome(report.outcome))

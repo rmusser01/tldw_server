@@ -291,6 +291,8 @@ async def test_activation_authnz_pool_is_read_only_and_does_not_create_missing_d
 
     await pool.initialize()
     try:
+        with pytest.raises(PermissionError, match="read-only"):
+            pool.transaction()
         async with pool.acquire() as connection:
             row = await (await connection.execute("SELECT value FROM readiness_marker")).fetchone()
     finally:

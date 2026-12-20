@@ -42,16 +42,22 @@ def _assert_sanitized_error_log(logger_stub: _LoggerStub, expected_message: str)
         assert marker not in rendered_records
 
 
+def _capture_endpoint_log(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
+    """Collect endpoint log calls in an isolated recorder for this test."""
+    captured = _LoggerStub()
+    monkeypatch.setattr(config_admin, "logger", captured)
+    return captured
+
+
 @pytest.mark.asyncio
 async def test_get_effective_config_sanitizes_resolution_failure_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    logger_stub = _LoggerStub()
 
     def _raise_config_root() -> None:
         raise FileNotFoundError("config root leaked /private/config.txt")
 
-    monkeypatch.setattr(config_admin, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr(config_admin, "resolve_config_root", _raise_config_root)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -63,13 +69,12 @@ async def test_get_effective_config_sanitizes_resolution_failure_log(
 
 
 def test_build_config_txt_values_sanitizes_section_read_log(monkeypatch: pytest.MonkeyPatch) -> None:
-    logger_stub = _LoggerStub()
 
     class _Parser:
         def sections(self) -> list[str]:
             raise configparser.Error("config backend leaked /private/config.txt")
 
-    monkeypatch.setattr(config_admin, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", lambda: _Parser())
 
     assert config_admin._build_config_txt_values() == {}
@@ -78,7 +83,6 @@ def test_build_config_txt_values_sanitizes_section_read_log(monkeypatch: pytest.
 
 
 def test_build_config_txt_values_sanitizes_item_read_log(monkeypatch: pytest.MonkeyPatch) -> None:
-    logger_stub = _LoggerStub()
 
     class _Parser:
         def sections(self) -> list[str]:
@@ -88,7 +92,7 @@ def test_build_config_txt_values_sanitizes_item_read_log(monkeypatch: pytest.Mon
             assert section == "secret-section"
             raise configparser.Error("config backend leaked /private/config.txt")
 
-    monkeypatch.setattr(config_admin, "logger", logger_stub)
+    logger_stub = _capture_endpoint_log(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", lambda: _Parser())
 
     assert config_admin._build_config_txt_values() == {}
