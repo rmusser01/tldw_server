@@ -203,7 +203,7 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
           return
         }
         retryWatch.current = null
-        if (sameFailure) showError("The retry didn't start, so the run is still failed. Check the failure below before trying again.")
+        if (sameFailure) showError("The retry didn't start, so the run is still failed. Check the failure before trying again.")
         let definition: SavedWorkflowDefinition | null = null
         let definitionFailed = false
         if (run.status === "waiting_human" || run.status === "waiting_approval") {
@@ -399,6 +399,8 @@ export const useWorkflowEditorApi = (validateInputs?: WorkflowInputValidator) =>
     catch (failure) { retryWatch.current = null; throw failure }
     if (!isCurrent() || !currentRun(binding)) return
     if (result === "applied" || result === "already_applied") {
+      // The window starts when the server accepted the retry, not when the POST was sent.
+      if (retryWatch.current) retryWatch.current.until = Date.now() + 15_000
       useWorkflowEditorStore.setState({ status: "queued", runInvestigation: null, runInvestigationError: null, error: null, completedAt: undefined })
       await refresh(binding)
       return

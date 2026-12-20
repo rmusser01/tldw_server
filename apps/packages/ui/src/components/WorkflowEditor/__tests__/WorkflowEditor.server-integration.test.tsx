@@ -677,10 +677,29 @@ describe("workflow editor server integration", () => {
       const retry = await screen.findByRole("button", { name: "Retry failed step" })
       await waitFor(() => expect(retry).toBeEnabled())
       fireEvent.click(retry)
-      expect(await screen.findByText("The retry didn't start, so the run is still failed. Check the failure below before trying again.", undefined, { timeout: 5000 })).toBeInTheDocument()
+      expect(await screen.findByText("The retry didn't start, so the run is still failed. Check the failure before trying again.", undefined, { timeout: 5000 })).toBeInTheDocument()
       expect(await screen.findByRole("button", { name: "Retry failed step" })).toBeInTheDocument()
       now.mockRestore()
     }, 15_000)
+
+    it("a slow retry POST does not use up the watch window", async () => {
+      seedFailed()
+      const realNow = Date.now.bind(Date)
+      let offset = 0
+      const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset)
+      serve({ category: "runtime", retry_recommendation: "safe" }, ({ method }) => {
+        if (method === "POST") { offset = 16_000; return { ok: true, result: "applied" } }
+        return undefined
+      })
+      render(<WorkflowEditor validateInputs={validateInputs} />)
+      const retry = await screen.findByRole("button", { name: "Retry failed step" })
+      await waitFor(() => expect(retry).toBeEnabled())
+      fireEvent.click(retry)
+      await waitFor(() => expect(posts()).toHaveLength(1))
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
+      expect(screen.queryByText(/The retry didn't start/)).not.toBeInTheDocument()
+      now.mockRestore()
+    })
 
     it("a not_found refusal does not re-read the run", async () => {
       seedFailed()
