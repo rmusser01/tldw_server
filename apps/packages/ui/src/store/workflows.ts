@@ -433,6 +433,6 @@ export const useWorkflowsStore = createWithEqualityFn<WorkflowsState>()((set, ge
 
 // Expose for debugging
 if (typeof window !== "undefined") {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useWorkflowsStore = useWorkflowsStore
 }

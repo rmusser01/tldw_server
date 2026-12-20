@@ -367,12 +367,18 @@ async def get_feedback(
         raise map_db_error_to_http(exc, default_detail="Failed to get feedback") from exc
 
 
+def _require_feedback_store(store: UserFeedbackStore | None) -> UserFeedbackStore:
+    if store is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
+    return store
+
+
 async def _visible_feedback(store: UserFeedbackStore | None, feedback_id: str, db: CharactersRAGDB, user: User) -> dict:
     record = await store.get_feedback_by_id(feedback_id) if store else None
     conversation = (
         db.get_conversation_by_id(record["conversation_id"]) if record and record.get("conversation_id") else None
     )
-    if not conversation or conversation.get("deleted"):
+    if record is None or not conversation or conversation.get("deleted"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback record not found")
     _ensure_conversation_owner(conversation, user)
     return record
@@ -399,8 +405,9 @@ async def delete_feedback(
 ) -> FeedbackDeleteResponse:
     try:
         store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-        await _visible_feedback(store.user_feedback, feedback_id, db, current_user)
-        deleted = await store.user_feedback.delete_feedback(feedback_id, owner_id=str(current_user.id))
+        feedback = _require_feedback_store(store.user_feedback)
+        await _visible_feedback(feedback, feedback_id, db, current_user)
+        deleted = await feedback.delete_feedback(feedback_id, owner_id=str(current_user.id))
         if not deleted:
             raise HTTPException(status_code=404, detail="Feedback record not found")
         return FeedbackDeleteResponse(ok=True, deleted=deleted)
@@ -434,8 +441,9 @@ async def update_feedback(
 ) -> ExplicitFeedbackResponse:
     try:
         store = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
-        await _visible_feedback(store.user_feedback, feedback_id, db, current_user)
-        updated = await store.user_feedback.merge_feedback_update(
+        feedback = _require_feedback_store(store.user_feedback)
+        await _visible_feedback(feedback, feedback_id, db, current_user)
+        updated = await feedback.merge_feedback_update(
             feedback_id,
             issues=payload.issues,
             user_notes=payload.user_notes,

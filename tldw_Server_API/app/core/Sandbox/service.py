@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
     UnifiedAuditService,
 )
 from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.config_sections.sandbox import docker_endpoint_identity
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Metrics import increment_counter, observe_histogram
 from tldw_Server_API.app.core.testing import is_truthy
@@ -168,7 +169,7 @@ def _acquire_workspace_file_lock(lock_path: str) -> tuple[str, Any]:
 
     if _SANDBOX_SERVICE_HAS_MSVCRT:
         handle = open(lock_path, "a+b")
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             handle.seek(0)
         msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
         return ("msvcrt", handle)
@@ -186,7 +187,7 @@ def _release_workspace_file_lock(lock_handle: tuple[str, Any]) -> None:
         return
 
     if kind == "msvcrt":
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             handle.seek(0)
         msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         handle.close()
@@ -498,7 +499,7 @@ class SandboxService:
             t = self._maintenance_thread
             self._maintenance_stop.set()
         if t is not None:
-            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 t.join(timeout=1.0)
         with self._maintenance_lock:
             self._maintenance_thread = None
@@ -512,11 +513,11 @@ class SandboxService:
             self._bg_executor_workers = 0
             self._background_pending_run_ids.clear()
         if executor is not None:
-            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 executor.shutdown(wait=False, cancel_futures=True)
 
     def __del__(self) -> None:  # pragma: no cover - best-effort process teardown
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             self.shutdown()
 
     def run_artifact_maintenance_once(self, *, trigger: str = "manual") -> dict[str, int]:
@@ -542,7 +543,7 @@ class SandboxService:
         if should_reconcile:
             reconcile_summary = self._orch.reconcile_artifact_usage()
             self._last_reconcile_monotonic = now_mono
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             snapshot_summary = self._snapshots.enforce_quota_all_sessions(
                 max_snapshots=self._effective_snapshot_max_count(),
                 max_size_mb=self._effective_snapshot_max_size_mb(),
@@ -550,7 +551,7 @@ class SandboxService:
             )
 
         duration_ms = max(0.0, (time.monotonic() - start) * 1000.0)
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             increment_counter("sandbox_artifact_maintenance_cycles_total", labels={"trigger": str(trigger)})
             observe_histogram("sandbox_artifact_maintenance_cycle_duration_ms", value=duration_ms, labels={"trigger": str(trigger)})
 
@@ -591,7 +592,7 @@ class SandboxService:
                 self._orch.prune_queue_ttl()
             except Exception as exc:  # noqa: BLE001 - transient DB errors must not stop maintenance
                 logger.warning(f"Sandbox background queue TTL prune failed ({type(exc).__name__})")
-            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 self.run_artifact_maintenance_once(trigger="background")
             interval = self._effective_artifact_janitor_interval_sec()
             if self._maintenance_stop.wait(timeout=float(interval)):
@@ -691,7 +692,7 @@ class SandboxService:
             )
             self._bg_executor_workers = workers
             if old is not None:
-                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                     old.shutdown(wait=False, cancel_futures=False)
             return self._bg_executor
 
@@ -742,7 +743,7 @@ class SandboxService:
                 return None
             now_monotonic = time.monotonic()
             if now_monotonic >= next_renew:
-                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                     self._orch.renew_run_claim(
                         run_id,
                         worker_id=self._claim_worker_id,
@@ -819,13 +820,14 @@ class SandboxService:
             if spec is not None:
                 spec.on_backend_started = None
             stop.set()
-            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 hb.join(timeout=0.1)
 
     @staticmethod
     def _backend_host_identity() -> str:
         """Identify the host and configured Docker endpoint without exposing it."""
-        value = f"{socket.gethostname()}:{os.getenv('DOCKER_HOST', '')}:{os.getenv('DOCKER_CONTEXT', '')}"
+        host, context = docker_endpoint_identity()
+        value = f"{socket.gethostname()}:{host}:{context}"
         return hashlib.sha256(value.encode()).hexdigest()
 
     def _mark_run_failed(
@@ -845,7 +847,7 @@ class SandboxService:
             self._orch.update_run(status.id, status)
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
             pass
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             get_hub().publish_event(status.id, "end", {"exit_code": None, "reason": reason})
 
     def _execute_single_runtime_scaffold(
@@ -1545,7 +1547,7 @@ class SandboxService:
         helper_status = probe_helper()
         report = collect_vz_reconciliation(
             self._orch,
-            active_session_checker=lambda sid: self._active_session_run_count(sid) > 0,
+            include_active_runs=True,
         )
         reasons = [str(reason) for reason in list(report.get("reasons") or [])]
         blocking_reasons = {
@@ -1679,28 +1681,18 @@ class SandboxService:
             if not should_delete or not session_id:
                 continue
 
-            if self._active_session_run_count(session_id) > 0:
-                summary["skipped_active_sessions"] += 1
-                action = {
-                    "type": "delete_session_control",
-                    "session_id": session_id,
-                    "vm_id": vm_id or None,
-                    "status": "skipped",
-                    "reason": "active_session",
-                    **_action_context(item),
-                }
-                logger.info("Skipping VZ reconciliation repair action: {}", action)
-                actions.append(action)
-                continue
-
             action_status = "planned"
             if not dry_run:
                 try:
-                    deleted = bool(self._orch.delete_vz_session_control(session_id))
+                    deleted = self._orch.delete_idle_vz_session_control(session_id, vm_id)
                 except Exception as exc:
                     logger.exception("VZ reconciliation repair delete failed for session_id={}", session_id)
                     raise SandboxReconciliationRepairError("vz_session_control_delete_failed", 503) from exc
-                if deleted:
+                if deleted is None:
+                    summary["skipped_active_sessions"] += 1
+                    action_status = "skipped"
+                    reason = "active_session"
+                elif deleted:
                     summary["deleted_session_controls"] += 1
                     action_status = "deleted"
                 else:
@@ -1880,7 +1872,7 @@ class SandboxService:
                         break
                     offset += page_size
             for rid in sorted(set(active_run_ids)):
-                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                     self.cancel_run(rid)
 
             deadline = time.time() + timeout_sec
@@ -2134,7 +2126,7 @@ class SandboxService:
                             if admitted is None or admitted.phase != RunPhase.starting:
                                 return
                             self._apply_admitted_status(status, admitted)
-                            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 get_hub().publish_event(status.id, "start", {"bg": True})
                             dr = DockerRunner()
                             ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
@@ -2162,7 +2154,7 @@ class SandboxService:
                             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as _e:
                                 logger.debug(f"sandbox: update_run(completed) skipped: {_e}")
                             if status.phase in (RunPhase.completed, RunPhase.failed, RunPhase.killed, RunPhase.timed_out):
-                                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                     get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code})
                             # Ensure policy hash is present (compute if missing)
                             if not status.policy_hash:
@@ -2212,7 +2204,7 @@ class SandboxService:
                         self._orch.store_artifacts(status.id, real.artifacts)
                     self._orch.update_run(status.id, status)
                     # Audit completion (sync path)
-                    with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Docker execution failed; marking run failed. Error: {e}")
@@ -2231,7 +2223,7 @@ class SandboxService:
                             if admitted is None or admitted.phase != RunPhase.starting:
                                 return
                             self._apply_admitted_status(status, admitted)
-                            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 get_hub().publish_event(status.id, "start", {"bg": True})
                             fr = FirecrackerRunner()
                             ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
@@ -2254,7 +2246,7 @@ class SandboxService:
                             if real.artifacts:
                                 self._orch.store_artifacts(status.id, real.artifacts)
                             self._orch.update_run(status.id, status)
-                            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
                         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                             logger.warning(f"Firecracker background execution failed: {e}")
@@ -2291,7 +2283,7 @@ class SandboxService:
                     if real.artifacts:
                         self._orch.store_artifacts(status.id, real.artifacts)
                     self._orch.update_run(status.id, status)
-                    with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Firecracker execution failed; marking run failed. Error: {e}")
@@ -2300,7 +2292,7 @@ class SandboxService:
                     status.message = "firecracker_failed"
                     status.finished_at = datetime.utcnow()
                     self._orch.update_run(status.id, status)
-                    with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "firecracker_failed"})
                 except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -2318,7 +2310,7 @@ class SandboxService:
                             if admitted is None or admitted.phase != RunPhase.starting:
                                 return
                             self._apply_admitted_status(status, admitted)
-                            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 get_hub().publish_event(status.id, "start", {"bg": True})
                             ws = self._orch.get_session_workspace_path(spec.session_id) if spec.session_id else None
                             real = self._run_with_claim_lease(
@@ -2341,7 +2333,7 @@ class SandboxService:
                             if real.artifacts:
                                 self._orch.store_artifacts(status.id, real.artifacts)
                             self._orch.update_run(status.id, status)
-                            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                 self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
                         except (SandboxPolicy.RuntimeUnavailable, SandboxPolicy.PolicyUnsupported) as e:
                             logger.warning(f"Lima execution preflight rejected run: {e}")
@@ -2350,7 +2342,7 @@ class SandboxService:
                                 status.message = "lima_policy_failed"
                                 status.finished_at = datetime.utcnow()
                                 self._orch.update_run(status.id, status)
-                                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                                     get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "lima_policy_failed"})
                             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
                                 pass
@@ -2380,7 +2372,7 @@ class SandboxService:
                         status.message = "lima_policy_failed"
                         status.finished_at = datetime.utcnow()
                         self._orch.update_run(status.id, status)
-                        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                             get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "lima_policy_failed"})
                         return status
                     real.id = status.id
@@ -2399,7 +2391,7 @@ class SandboxService:
                     if real.artifacts:
                         self._orch.store_artifacts(status.id, real.artifacts)
                     self._orch.update_run(status.id, status)
-                    with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         self._audit_run_completion(user_id=user_id, run_id=status.id, status=status, spec_version=spec_version, session_id=spec.session_id, spec=spec)
             except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Lima execution failed; marking run failed. Error: {e}")
@@ -2408,7 +2400,7 @@ class SandboxService:
                     status.message = "lima_failed"
                     status.finished_at = datetime.utcnow()
                     self._orch.update_run(status.id, status)
-                    with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                         get_hub().publish_event(status.id, "end", {"exit_code": status.exit_code, "reason": "lima_failed"})
                 except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -2551,7 +2543,7 @@ class SandboxService:
             return False
         # Atomically fence queued dispatch; observing queued alone races admission.
         if st.phase == RunPhase.queued and self._orch.cancel_queued_run(run_id):
-            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 get_hub().publish_event(run_id, "end", {"exit_code": None, "canceled": True})
             return True
         st = self._orch.get_run(run_id)
@@ -2559,7 +2551,7 @@ class SandboxService:
             return False
         if st.backend_owner and st.backend_owner != self._backend_host_identity():
             return False
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             get_hub().publish_event(run_id, "cancellation_requested", {})
         cancelled = False
         try:
@@ -2601,7 +2593,7 @@ class SandboxService:
         except _SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS:
             return False
         # Ensure WS end event is sent even if runner didn't publish
-        with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
             get_hub().publish_event(run_id, "end", {"exit_code": None, "canceled": True})
         return bool(cancelled)
 
@@ -2761,7 +2753,7 @@ class SandboxService:
             self._cleanup_vz_session_control(session_id)
             destroyed = bool(self._orch.destroy_session(session_id))
             if destroyed:
-                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                     with self._snapshot_lock(session_id):
                         self._snapshots.cleanup_session_snapshots(session_id)
             return destroyed
@@ -2771,10 +2763,10 @@ class SandboxService:
             self._cleanup_vz_session_control(session_id)
             destroyed = bool(self._orch.destroy_session(session_id, remove_workspace_tree=False))
             if destroyed:
-                with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                     self._snapshots.cleanup_session_snapshots(session_id)
         if destroyed:
-            with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 self._remove_session_workspace_tree(ws)
         return destroyed
 
