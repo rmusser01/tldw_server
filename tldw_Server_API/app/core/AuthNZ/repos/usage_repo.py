@@ -25,7 +25,6 @@ from tldw_Server_API.app.core.AuthNZ.repos.provider_usage_reservations_repo impo
     ProviderUsageReservation,
     ReservationActuals,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY, usage_day_filter
 
 ROLLUP_STORAGE_ERRORS = (sqlite3.Error, asyncpg.PostgresError, asyncpg.InterfaceError, DatabaseError, OSError)
 _CLOSED_ROLLUP_BATCH = 7
@@ -501,6 +500,8 @@ class AuthnzUsageRepo:
     async def _summarize_day(self, day: date | None, owner_id: int, *, by_key: bool) -> dict[str, Any]:
         """Read both aggregates from a single indexed selection and snapshot."""
         owner = "key_id" if by_key else "user_id"
+        from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import usage_day_filter
+
         _, predicate, params = usage_day_filter(day, postgres=self._is_postgres_backend())
         try:
             row = await self.db_pool.fetchone(
@@ -1042,6 +1043,8 @@ class AuthnzUsageRepo:
             columns = await report_columns(self.db_pool, self._is_postgres_backend(), "usage_daily")
             if "latency_samples" in columns:
                 repair_samples = " OR (src.requests = daily.requests AND daily.latency_samples IS NULL)"
+        from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY
+
         utc_day = "DATE(ts)" if self._is_postgres_backend() else SQLITE_UTC_DAY
         # All SQL fragments select between the two fixed usage schemas.
         rows = await self.db_pool.fetchall(
@@ -1076,6 +1079,8 @@ class AuthnzUsageRepo:
         """Rebuild available groups, protecting earlier snapshots on partially retained days."""
         pg = self._is_postgres_backend()
         raw = "llm_usage_log" if llm else "usage_log"
+        from tldw_Server_API.app.core.AuthNZ.repos.usage_day_ranges import SQLITE_UTC_DAY
+
         utc_day = "DATE(ts)" if pg else SQLITE_UTC_DAY
         params = (*self._rollup_window(start, end), preserve_larger_counts, raw)
 

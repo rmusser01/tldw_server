@@ -23,7 +23,6 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_auth_principal, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Import unified schemas
 from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
@@ -45,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     ResponseQualityRequest,
     ResponseQualityResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_READ
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     SYNC_ADAPTER_CALL_POOL,
@@ -726,7 +726,7 @@ async def delete_embeddings_abtest(
         response.headers["X-Idempotent-Replay"] = "true"
         response.headers["Idempotency-Key"] = idempotency_key
     elif result["abtests_deleted"]:
-        _audit_adapter.log_evaluation_deleted(user_id=identity.user_scope, eval_id=test_id)
+        await _audit_adapter.log_evaluation_deleted_async(user_id=identity.user_scope, eval_id=test_id)
     else:
         raise HTTPException(status_code=404, detail="A/B test not found")
     return {"status": "deleted", "test_id": test_id}
@@ -808,7 +808,7 @@ async def export_embeddings_abtest(
                 svc.db.record_idempotency("emb_abtest_export_json", idempotency_key, f"{test_id}:json", identity.created_by)
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
-        _audit_adapter.log_evaluation_exported(
+        await _audit_adapter.log_evaluation_exported_async(
             user_id=identity.user_scope,
             eval_id=test_id,
             eval_type="embeddings_abtest",
@@ -833,7 +833,7 @@ async def export_embeddings_abtest(
             svc.db.record_idempotency("emb_abtest_export_csv", idempotency_key, f"{test_id}:csv", identity.created_by)
     except _EVALS_NONCRITICAL_EXCEPTIONS:
         pass
-    _audit_adapter.log_evaluation_exported(
+    await _audit_adapter.log_evaluation_exported_async(
         user_id=identity.user_scope,
         eval_id=test_id,
         eval_type="embeddings_abtest",
@@ -1134,30 +1134,7 @@ async def evaluate_geval(
                     explanation=explanations_fallback.get(metric_name, ""),
                 )
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "geval",
-                    "average_score": result["results"].get("average_score", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "geval",
-                    "average_score": result["results"].get("average_score", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
+        # The service emits completion after storing the evaluation.
         resp_payload = GEvalResponse(
             metrics=formatted_metrics,
             average_score=fmean(metric.score for metric in formatted_metrics.values()) if formatted_metrics else 0.0,
@@ -1337,30 +1314,7 @@ async def evaluate_rag(
                     explanation=""
                 )
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score"),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "rag",
-                    "overall_score": result["results"].get("overall_score"),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
+        # The service emits completion after storing the evaluation.
         resp_payload = RAGEvaluationResponse(
             metrics=formatted_metrics,
             overall_score=result["results"].get("overall_score"),
@@ -1545,30 +1499,7 @@ async def evaluate_response_quality(
             else:
                 format_compliance = None
 
-        # Send webhook: evaluation completed (await in TEST_MODE)
-        if _testing.is_test_context():
-            await wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "response_quality",
-                    "overall_quality": result["results"].get("overall_quality", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            )
-        else:
-            _asyncio.create_task(wm.send_webhook(
-                user_id=webhook_user_id,
-                event=WebhookEvent.EVALUATION_COMPLETED,
-                evaluation_id=result["evaluation_id"],
-                data={
-                    "evaluation_type": "response_quality",
-                    "overall_quality": result["results"].get("overall_quality", 0.0),
-                    "processing_time": result.get("evaluation_time", 0.0)
-                }
-            ))
-
+        # The service emits completion after storing the evaluation.
         resp_payload = ResponseQualityResponse(
             metrics=metrics,
             overall_quality=result["results"].get("overall_quality", 0.0),
@@ -2250,16 +2181,16 @@ async def batch_evaluate(
 
 # ============= OCR Evaluation Endpoint =============
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
-    OCREvaluationRequest,
-    OCREvaluationResponse,
-)
 import tldw_Server_API.app.core.Evaluations.audit_adapter as _audit_adapter
 import tldw_Server_API.app.core.Evaluations.unified_evaluation_service as _unified_evaluation_service
 import tldw_Server_API.app.core.Evaluations.user_rate_limiter as _user_rate_limiter
 import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
+    OCREvaluationRequest,
+    OCREvaluationResponse,
+)
 
 
 @router.post("/ocr", response_model=OCREvaluationResponse, dependencies=[Depends(check_evaluation_rate_limit)])

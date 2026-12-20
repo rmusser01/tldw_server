@@ -1055,7 +1055,7 @@ class PromptsDatabase:
                         payload: Optional[dict] = None) -> int | None:
         if not entity or not entity_uuid or not operation:
             logging.error("Sync log attempt with missing entity, uuid, or operation.")
-            return
+            return None
         current_time = self._get_current_utc_timestamp_str()
         client_id = self.client_id
         payload_json = json.dumps(payload, separators=(',', ':')) if payload else None
@@ -1717,6 +1717,8 @@ class PromptsDatabase:
                     update_data["keywords"] = trash["keywords"]
                 existing_definition = existing_prompt_state["prompt_definition_json"]
                 existing_native = self._deserialize_prompt_record(dict(existing_prompt_state))
+                if existing_native is None:
+                    raise DatabaseError("Stored prompt could not be decoded")
                 body_fields = PROMPT_BODY_FIELDS.intersection(update_data)
                 if existing_native.get("compatibility_only"):
                     if any(update_data[field] != existing_native.get(field) for field in body_fields):
@@ -1831,6 +1833,8 @@ class PromptsDatabase:
                 # Fetch the full updated row for payload
                 cursor.execute("SELECT * FROM Prompts WHERE id = ?", (prompt_id,))
                 updated_payload = self._deserialize_prompt_record(dict(cursor.fetchone()))
+                if updated_payload is None:
+                    raise DatabaseError("Updated prompt could not be decoded")
                 change_id = self._log_sync_event(conn, 'Prompts', original_uuid, 'update', new_version)
 
                 # Update FTS
@@ -2353,7 +2357,7 @@ class PromptsDatabase:
             DatabaseError: If a database error occurs during deletion.
         """
         if not isinstance(collection_id, int) or collection_id <= 0:
-            raise InputError("Collection ID must be a positive integer.")  # noqa: TRY003
+            raise InputError("Collection ID must be a positive integer.")
 
         try:
             with self.transaction() as conn:
@@ -2377,7 +2381,7 @@ class PromptsDatabase:
             logger.error(f"Error deleting prompt collection {collection_id}: {e}", exc_info=True)
             if isinstance(e, (InputError, DatabaseError)):
                 raise
-            raise DatabaseError(f"Failed to delete prompt collection: {e}") from e  # noqa: TRY003
+            raise DatabaseError(f"Failed to delete prompt collection: {e}") from e
 
     # --- Read Methods ---
     def get_prompt_by_id(self, prompt_id: int, include_deleted: bool = False) -> Optional[dict]:
@@ -2494,7 +2498,7 @@ class PromptsDatabase:
                     results_data = [dict(row) for row in cursor.fetchall()]
                     # Normalize author formatting only (do not mutate other fields)
                     for it in results_data:
-                        with suppress(_PROMPTS_NONCRITICAL_EXCEPTIONS):
+                        with suppress(*_PROMPTS_NONCRITICAL_EXCEPTIONS):
                             it['author'] = (it.get('author') or '').strip()
 
                 # Enrich each prompt with keywords for downstream filtering/searching that rely on list output
@@ -2660,7 +2664,7 @@ class PromptsDatabase:
                     keywords_by_prompt_id.setdefault(int(row['prompt_id']), []).append(row['keyword'])
             except (DatabaseError, sqlite3.Error) as e:
                 logger.error(f"Error batch-fetching keywords for {len(chunk)} prompts: {e}")
-                raise DatabaseError("Failed to batch-fetch prompt keywords") from e  # noqa: TRY003
+                raise DatabaseError("Failed to batch-fetch prompt keywords") from e
         return keywords_by_prompt_id
 
     def fetch_existing_prompt_ids(self, prompt_ids: list[int], include_deleted: bool = False) -> set[int]:
@@ -2684,7 +2688,7 @@ class PromptsDatabase:
                 existing.update(int(row['id']) for row in cursor.fetchall())
             except (DatabaseError, sqlite3.Error) as e:
                 logger.error(f"Error checking {len(chunk)} prompt ids: {e}")
-                raise DatabaseError("Failed to check prompt ids") from e  # noqa: TRY003
+                raise DatabaseError("Failed to check prompt ids") from e
         return existing
 
     def search_prompts(self,
@@ -2928,10 +2932,10 @@ class PromptsDatabase:
                             for res in results_list:
                                 if res.get('id') is not None:
                                     res['keywords'] = keywords_map.get(int(res['id']), [])
-                    return results_list, total_matches  # noqa: TRY300
+                    return results_list, total_matches
                 except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
                     logging.warning(f"Bounded naive listing search failed: {fe}")
-                return [], 0  # noqa: TRY300
+                return [], 0
 
             # Get total count
             count_sql = f"{count_select} {from_clause} {where_clause}"

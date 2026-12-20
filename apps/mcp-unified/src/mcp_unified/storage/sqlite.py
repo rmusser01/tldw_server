@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Mapping
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar, ParamSpec, TypeVar, cast
 
@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy import (
     URL,
     Column,
+    Connection,
     Engine,
     ForeignKey,
     Index,
@@ -137,6 +138,10 @@ class SQLiteMCPStore:
     async def get_assignment(self, assignment_id: str) -> ProfileAssignment | None:
         """Return a profile assignment by id."""
         return await self._run_db(self._get_assignment_sync, assignment_id)
+
+    async def get_gateway_default_assignment(self) -> ProfileAssignment | None:
+        """Fetch only the latest active global default, with ties broken by id."""
+        return await self._run_db(self._get_gateway_default_assignment_sync)
 
     async def list_assignments(
         self,
@@ -408,6 +413,23 @@ class SQLiteMCPStore:
             ProfileAssignment,
         )
 
+    def _get_gateway_default_assignment_sync(self) -> ProfileAssignment | None:
+        table = self._table("mcp_profile_assignments")
+        statement = (
+            select(table.c.payload)
+            .where(
+                table.c.principal_id.is_(None),
+                table.c.workspace_id.is_(None),
+                table.c.is_default == 1,
+                table.c.enabled == 1,
+            )
+            .order_by(table.c.updated_at.desc(), table.c.id.asc())
+            .limit(1)
+        )
+        with self._engine.connect() as connection:
+            payload = connection.scalar(statement)
+        return self._load_model(payload, ProfileAssignment) if payload is not None else None
+
     def _list_assignments_sync(
         self,
         *,
@@ -439,7 +461,7 @@ class SQLiteMCPStore:
                 "workspace_id": assignment.workspace_id,
                 "is_default": int(assignment.is_default),
                 "enabled": int(assignment.enabled),
-                "updated_at": assignment.updated_at.isoformat(),
+                "updated_at": assignment.updated_at.astimezone(timezone.utc).isoformat(),
                 "payload": payload,
             },
             update_columns=(
@@ -690,7 +712,32 @@ class SQLiteMCPStore:
         with self._engine.begin() as connection:
             meta_table.create(connection, checkfirst=True)
             self._ensure_compatible_schema_version(connection)
-        self._metadata.create_all(self._engine)
+            self._metadata.create_all(connection)
+            self._ensure_gateway_default_index(connection)
+
+    def _ensure_gateway_default_index(self, connection: Connection) -> None:
+        """Index existing v1 stores and normalize legacy sort keys without changing payloads."""
+        table = self._table("mcp_profile_assignments")
+        unscoped = table.c.principal_id.is_(None) & table.c.workspace_id.is_(None)
+        # create_all skips indexes on existing tables. This partial index also
+        # keeps scoped rows out of the legacy timestamp check on each open.
+        index = Index(
+            "idx_mcp_assignments_gateway_default",
+            table.c.is_default,
+            table.c.enabled,
+            table.c.updated_at.desc(),
+            table.c.id.asc(),
+            sqlite_where=unscoped,
+        )
+        index.create(connection, checkfirst=True)
+        legacy = select(table.c.id, table.c.updated_at).where(
+            unscoped, table.c.is_default == 1, table.c.enabled == 1, table.c.updated_at.not_like("%+00:00")
+        )
+        for assignment_id, timestamp in connection.execute(legacy).all():
+            # Preserve microseconds. SQLite date functions round to milliseconds.
+            instant = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            utc_key = instant.astimezone(timezone.utc).isoformat()
+            connection.execute(table.update().where(table.c.id == assignment_id).values(updated_at=utc_key))
 
     def _ensure_compatible_schema_version(self, connection: Any) -> None:
         meta_table = self._tables["mcp_storage_meta"]
