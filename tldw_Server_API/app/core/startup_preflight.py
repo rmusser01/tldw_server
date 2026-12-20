@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,42 +70,69 @@ def check_ffmpeg_available() -> dict[str, Any]:
     return {"name": name, "status": "fail", "message": "ffmpeg not found on $PATH"}
 
 
+def _database_directories() -> tuple[Path, ...]:
+    """Resolve local content and AuthNZ storage independently, without opening a pool."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.AuthNZ.startup_integrity import _resolve_authnz_sqlite_path
+    from tldw_Server_API.app.core.config import config_without_storage_initialization, load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.content_backend import load_content_db_settings
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    with config_without_storage_initialization():
+        roots = []
+        content = load_content_db_settings(load_comprehensive_config())
+        if content.backend_type == BackendType.SQLITE:
+            roots.append(DatabasePaths.resolve_user_db_base_dir())
+        settings = get_settings()
+        if DatabasePool(settings).backend_type == "sqlite":
+            path = _resolve_authnz_sqlite_path(database_url=settings.DATABASE_URL, auth_mode=settings.AUTH_MODE)
+            if path is not None and path.parent not in roots:
+                roots.append(path.parent)
+    return tuple(roots)
+
+
 def check_disk_space(min_mb: int = 500, path: str | None = None) -> dict[str, Any]:
-    """Warn if free disk space at *path* is below *min_mb* megabytes."""
-    name = "disk_space"
-    check_path = path or os.getcwd()
-    try:
-        usage = shutil.disk_usage(check_path)
-        free_mb = usage.free // (1024 * 1024)
-        if free_mb < min_mb:
-            return {
-                "name": name,
-                "status": "warn",
-                "message": f"only {free_mb} MB free (minimum recommended: {min_mb} MB)",
-            }
-        return {"name": name, "status": "ok", "message": f"{free_mb} MB free"}
-    except OSError as exc:
-        return {"name": name, "status": "warn", "message": str(exc)}
+    """Check each configured local volume, or just the explicit probe path."""
+    roots = (Path(path),) if path is not None else _database_directories()
+    messages = []
+    status = "ok"
+    for root in roots:
+        try:
+            # Before the first boot, the closest existing parent owns the new directory.
+            probe = root
+            while not probe.exists() and probe.parent != probe:
+                probe = probe.parent
+            free_mb = shutil.disk_usage(probe).free // (1024 * 1024)
+            if free_mb < min_mb:
+                status = "warn"
+                messages.append(f"{root} has only {free_mb} MB free (minimum recommended: {min_mb} MB)")
+            else:
+                messages.append(f"{root} has {free_mb} MB free")
+        except OSError as exc:
+            status = "warn"
+            messages.append(f"Cannot check free space at {root} ({type(exc).__name__})")
+    return {"name": "disk_space", "status": status, "message": "; ".join(messages) or "No local database"}
 
 
 def check_database_directories(base_dir: str | Path | None = None) -> dict[str, Any]:
-    """Verify the ``Databases`` directory exists and is writable, creating it if needed."""
-    name = "database_directories"
-    if base_dir is not None:
-        db_dir = Path(base_dir)
-    else:
-        # Default: <repo_root>/Databases
-        db_dir = Path(__file__).resolve().parent.parent.parent / "Databases"
-
-    try:
-        db_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return {"name": name, "status": "fail", "message": f"cannot create {db_dir}: {exc}"}
-
-    if not os.access(db_dir, os.W_OK):
-        return {"name": name, "status": "fail", "message": f"{db_dir} is not writable"}
-
-    return {"name": name, "status": "ok", "message": str(db_dir)}
+    """Create and verify the actual SQLite directories, leaving no probe files."""
+    roots = (Path(base_dir),) if base_dir is not None else _database_directories()
+    failures = []
+    for root in roots:
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=root, prefix=".preflight-") as probe:
+                probe.write(b"1")
+                probe.flush()
+        except OSError as exc:
+            failures.append(f"Cannot write to {root} ({type(exc).__name__})")
+    return {
+        "name": "database_directories",
+        "status": "fail" if failures else "ok",
+        "message": "; ".join(failures or map(str, roots)) or "No local database",
+    }
 
 
 def check_python_dependencies() -> dict[str, Any]:
@@ -177,8 +205,8 @@ def run_preflight_checks() -> PreflightResult:
 
     for check_fn in (
         check_ffmpeg_available,
-        check_disk_space,
         check_database_directories,
+        check_disk_space,
         check_python_dependencies,
         check_database_connectivity,
     ):
@@ -188,7 +216,7 @@ def run_preflight_checks() -> PreflightResult:
             result.checks.append({
                 "name": check_fn.__name__,
                 "status": "fail",
-                "message": f"unexpected error: {exc}",
+                "message": f"unexpected error ({type(exc).__name__})",
             })
 
     # Log individual results

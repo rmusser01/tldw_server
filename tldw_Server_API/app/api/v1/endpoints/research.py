@@ -456,13 +456,18 @@ async def websearch_endpoint(
                     logger.debug("Research request disconnect monitor failed; stopping monitor task", exc_info=monitor_error)
 
             monitor = asyncio.create_task(_watch_disconnect())
-            aggregated = await analyze_and_aggregate(
-                phase1["web_search_results_dict"],
-                phase1["sub_query_dict"],
-                search_params,
-                cancel_event=cancel_event,
-            )
-            monitor.cancel()
+            try:
+                aggregated = await analyze_and_aggregate(
+                    phase1["web_search_results_dict"],
+                    phase1["sub_query_dict"],
+                    search_params,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                cancel_event.set()
+                monitor.cancel()
+                # Drain the watcher without masking the caller's result or cancellation.
+                await asyncio.gather(monitor, return_exceptions=True)
             # Merge in sub_query_dict for completeness
             aggregated["sub_query_dict"] = phase1["sub_query_dict"]
             return aggregated

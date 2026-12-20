@@ -69,6 +69,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
     - `rate_limit_subject` for limiter keys
     - `webhook_user_id` for webhook manager ownership
   - Never use the raw `verify_api_key` return value as an ownership, limiter, or storage-routing subject; it is an auth artifact, not the canonical evaluations identity.
+  - RAG judge credentials stay with the selected provider. The API uses the judge for answer similarity when it resolves a credential handle. Direct callers can set `judge_provider` and pass an independent OpenAI `embedding_api_key` to `RAGEvaluator`. Without an embedding key, probes use only the configured server model. A legacy raw key can still score a pair when both providers are OpenAI and no authoritative judge configuration was supplied.
   - Endpoint access policy:
     - `GET /api/v1/evaluations/health` is public.
     - `GET /api/v1/evaluations/metrics` requires authenticated `EVALS_READ`.
@@ -85,9 +86,15 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
   - Batch endpoint parallel mode honors strict fail-fast when `continue_on_error=false` (cancel remaining work and stop scheduling new items)
   - Connection pooling and circuit breakers; streaming where supported
 
+- Advanced Prometheus metrics
+  - `evaluation_error_rate_sli{time_window="1m"}` reports the fraction of tracked requests that failed. Each scrape counts completions in the current second and the preceding 59 seconds for this process.
+  - `evaluation_error_budget_remaining_percentage{slo_type="availability"}` projects the monthly budget remaining if this failure rate continues. At a 99.9% target, one failure per 1,000 completions consumes the full budget.
+  - An empty minute reports a zero failure rate and 100% remaining budget. Latency compliance uses the latest 1,000 completions independently of this window.
+
 - Error Handling & Security
   - Standardized error responses via `create_error_response`; input sanitization in schemas
-  - Webhook delivery tracking, retries, and stats; safe URL handling and secrets
+  - Webhook probes, test sends and deliveries resolve the destination once per operation under the platform webhook policy. They use only approved addresses and keep the original HTTP host and verified TLS name. Registration can warn about unavailable DNS or connectivity. Sending requires an approved target.
+  - Only 2xx responses acknowledge an event. Redirects are never followed. History retains at most 1,000 characters of the response, and test sends return at most 500. The client requests uncompressed UTF-8 and omits previews for encoded responses.
   - Persona dialogue-tree traces/reports are redacted before persistence. Red-team fixtures are isolated evaluation inputs and must never be written into persona memory, exemplar stores, state docs, or chat history.
   - LLM judges for persona dialogue-tree work are offline-only by default. They can score or soft-prune candidates, but deterministic policy/safety checks remain the only hard blockers and judges cannot authorize actions.
 
@@ -564,6 +571,22 @@ git push origin feature/new-benchmark
 ```
 
 ## 📊 Performance
+
+### Local CLI batch execution
+
+Run `tldw-evals eval batch items.jsonl --parallel 3 --output results.json`.
+The default is one worker. Choose 1–32 to bound simultaneous evaluations.
+Use one JSON object per line for large inputs. JSON arrays and formatted JSON
+documents are loaded in full. JSONL input and ordered replies share a window
+of at most one record per worker. A slow earlier record can delay more work.
+
+The output file and `--format json` each contain one array in input order.
+The CLI writes the file incrementally and replaces the destination after
+the complete array is written. A failed or unscored row retains its one-based
+position, and the batch exits nonzero after the remaining rows finish. Blank
+lines are ignored. Empty input fails without replacing an existing report.
+G-Eval updates its legacy `geval_results.json` file in input order for rows
+with saving enabled. Set `"save": false` on a row to skip this side effect.
 
 ### Optimization Tips
 - Use `--parallel` for faster processing
