@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path as PathlibPath
 
@@ -10,11 +11,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from fastapi import Path as FastAPIPath
 from loguru import logger
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse
 
+import tldw_Server_API.app.services.outputs_service as _outputs_service
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, resolve_user_id_for_request
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.outputs_templates import (
     _build_items_context_from_media_ids,
     _select_media_ids_for_run,
@@ -25,23 +28,23 @@ from tldw_Server_API.app.api.v1.schemas.outputs_schemas import (
     OutputListResponse,
     OutputUpdateRequest,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, resolve_user_id_for_request, User
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
+from tldw_Server_API.app.services.output_cleanup import purge_candidates
 from tldw_Server_API.app.services.outputs_service import (
     _build_output_filename,
     _ingest_output_to_media_db,
     _outputs_dir_for_user,
-    _resolve_output_path_for_user,
     _sanitize_title_for_filename,
     _strip_html_for_tts,
     build_items_context_from_content_items,
 )
-import tldw_Server_API.app.services.outputs_service as _outputs_service
-from starlette.concurrency import run_in_threadpool
-from tldw_Server_API.app.services.output_cleanup import purge_candidates
+from tldw_Server_API.app.services.outputs_service import (
+    _resolve_output_path_for_user as _resolve_output_path_for_user,
+)
 
 router = APIRouter(prefix="/outputs", tags=["outputs"])
 
@@ -53,7 +56,7 @@ _OUTPUT_MEDIA_TYPES = {
     "webm": "video/webm",
 }
 _DEFAULT_MEDIA_TYPE = "application/octet-stream"
-_DOWNLOAD_RESPONSES = {
+_DOWNLOAD_RESPONSES: dict[int | str, dict[str, object]] = {
     200: {
         "description": "Output artifact file",
         "content": {media_type: {} for media_type in (_DEFAULT_MEDIA_TYPE, *_OUTPUT_MEDIA_TYPES.values())},
@@ -875,7 +878,7 @@ async def purge_outputs(
         raise HTTPException(status_code=403, detail="invalid user_id")
     now = utc_now_iso()
     try:
-        paths = await run_in_threadpool(
+        paths: Iterator[tuple[int, str]] | dict[int, str] = await run_in_threadpool(
             _outputs_service.iter_outputs_to_purge, cdb=cdb, now_iso=now, soft_deleted_grace_days=payload.soft_deleted_grace_days,
             include_retention=payload.include_retention,
         )
