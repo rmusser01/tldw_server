@@ -11,6 +11,7 @@ run httpx over a MockTransport, aiohttp over a fake session, and record
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import threading
@@ -465,13 +466,16 @@ def _ipv6_loopback_available() -> bool:
 @pytest.fixture
 def ipv4_only_server() -> Iterator[tuple[int, list[bytes]]]:
     """An HTTP server on 127.0.0.1 only; yields its port and every POST body it received."""
-    if not _ipv6_loopback_available():
-        pytest.skip("IPv6 loopback is unavailable, so ::1 cannot be the refused first answer")
     bodies: list[bytes] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             bodies.append(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/hold":
+                # Wait for client timeout and disconnect after receiving the POST.
+                self.connection.settimeout(3.0)
+                self.rfile.read(1)
+                return
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
@@ -491,8 +495,72 @@ def ipv4_only_server() -> Iterator[tuple[int, list[bytes]]]:
         thread.join(timeout=5)
 
 
+def test_aiohttp_fallback_preserves_stricter_connect_and_read_limits():
+    original = aiohttp.ClientTimeout(total=2, connect=0.15, sock_connect=0.12, sock_read=0.5, ceil_threshold=12)
+    assert http_client._aiohttp_fallback_timeout(original) == original
+
+
+@pytest.mark.parametrize("disabled", [0, -1])
+@pytest.mark.parametrize("configured", [0, 5])
+def test_aiohttp_nonfinal_connect_remains_bounded_when_phase_timeouts_are_disabled(disabled, configured, monkeypatch):
+    monkeypatch.setattr(http_client, "DEFAULT_CONNECT_TIMEOUT", configured)
+    original = aiohttp.ClientTimeout(total=2, connect=disabled, sock_connect=disabled)
+    capped = http_client._aiohttp_fallback_timeout(original)
+    assert 0 < capped.connect < original.total
+    assert 0 < capped.sock_connect < original.total
+    assert capped.total == original.total
+
+
+@pytest.mark.asyncio
+async def test_aiohttp_post_received_before_timeout_is_never_replayed(dns, ipv4_only_server):
+    port, bodies = ipv4_only_server
+    dns["localhost"] = ["127.0.0.1", "::1"]
+    url = f"http://localhost:{port}/hold"
+    attempts = []
+    trace = aiohttp.TraceConfig()
+
+    async def record_start(_session, _context, params):
+        attempts.append(params.url.host)
+
+    trace.on_request_start.append(record_start)
+    async with aiohttp.ClientSession(trace_configs=[trace]) as session:
+        with pytest.raises(NetworkError, match="TimeoutError"):
+            await http_client.afetch(
+                client=session, method="POST", url=url, json={"via": "first"},
+                configured_endpoint=ConfiguredEndpointScope.from_url(url), retry=_ONE_ATTEMPT, timeout=1.0,
+            )
+    assert attempts == ["127.0.0.1"]
+    assert [json.loads(body) for body in bodies] == [{"via": "first"}]
+
+
+@pytest.mark.asyncio
+async def test_aiohttp_stalled_first_connect_reaches_ipv4_before_any_post_is_sent(dns, ipv4_only_server):
+    port, bodies = ipv4_only_server
+    url = f"http://localhost:{port}/echo"
+    attempts = []
+
+    class StalledIPv6(aiohttp.TCPConnector):
+        async def _create_connection(self, req, traces, timeout):
+            attempts.append(req.url.host)
+            if req.url.host == "::1":
+                # Model a stack where the refusal arrives after the request timeout.
+                await asyncio.Event().wait()
+            return await super()._create_connection(req, traces, timeout)
+
+    async with aiohttp.ClientSession(connector=StalledIPv6()) as session:
+        response = await http_client.afetch(
+            client=session, method="POST", url=url, json={"via": "fallback"},
+            configured_endpoint=ConfiguredEndpointScope.from_url(url), retry=_ONE_ATTEMPT, timeout=2.0,
+        )
+    assert response.status_code == 200
+    assert attempts == ["::1", "127.0.0.1"]
+    assert [json.loads(body) for body in bodies] == [{"via": "fallback"}]
+
+
 @pytest.mark.asyncio
 async def test_localhost_answering_ipv6_first_reaches_an_ipv4_only_server_once(dns, ipv4_only_server):
+    if not _ipv6_loopback_available():
+        pytest.skip("IPv6 loopback is unavailable, so ::1 cannot be the refused first answer")
     port, bodies = ipv4_only_server
     url = f"http://localhost:{port}/echo"
     scope = ConfiguredEndpointScope.from_url(url)

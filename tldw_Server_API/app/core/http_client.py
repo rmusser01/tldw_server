@@ -2011,11 +2011,21 @@ def _aiohttp_fallback_timeout(timeout: Any) -> Any:
     """An aiohttp ``ClientTimeout`` with its connect phases capped."""
     if aiohttp is None or not isinstance(timeout, aiohttp.ClientTimeout):
         return timeout
+    # A total timeout is ambiguous after a POST and cannot trigger replay.
+    # Let the connect timer expire first while another vetted address remains.
+    def phase_limit(seconds: float | None) -> float:
+        # Nonpositive phase timeouts disable that timer in aiohttp.
+        limits = [value for value in (DEFAULT_CONNECT_TIMEOUT, seconds) if value is not None and value > 0]
+        if timeout.total is not None and timeout.total > 0:
+            limits.append(timeout.total / 2)
+        return min(limits, default=DEFAULT_CONNECT_TIMEOUT)
+
     return aiohttp.ClientTimeout(
         total=timeout.total,
-        connect=_capped_connect(timeout.connect),
+        connect=phase_limit(timeout.connect),
         sock_read=timeout.sock_read,
-        sock_connect=_capped_connect(timeout.sock_connect),
+        sock_connect=phase_limit(timeout.sock_connect),
+        ceil_threshold=timeout.ceil_threshold,
     )
 
 
