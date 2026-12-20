@@ -18,7 +18,13 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
-from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.exceptions import (
+    AdapterError,
+    ChatAuthenticationError,
+    ChatConfigurationError,
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
@@ -39,6 +45,18 @@ _WORKFLOW_COMMON_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
     UnicodeDecodeError,
+)
+
+
+# A step that hits one of these must fail, not return fallback output: the user's quota or a
+# moderation refusal, or a provider the step can't use as configured, such as a missing or
+# rejected key (the engine reports that as provider_credential_error). A transient provider
+# failure (ChatProviderError) is not here, so it keeps each adapter's fallback (TASK-16535.29).
+STEP_FAILING_LLM_ERRORS: tuple[type[BaseException], ...] = (
+    LLMQuotaExceededError,
+    LLMPolicyRefusal,
+    ChatAuthenticationError,
+    ChatConfigurationError,
 )
 
 

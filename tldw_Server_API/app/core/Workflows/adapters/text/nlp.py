@@ -17,11 +17,10 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
     resolve_tiktoken_encoding_or_default,
 )
-from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
+from tldw_Server_API.app.core.Workflows.adapters._common import STEP_FAILING_LLM_ERRORS, extract_openai_content
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.text._config import (
     EntityExtractConfig,
@@ -123,7 +122,7 @@ Text:
 
         return {"keywords": keywords, "scored_keywords": scored_keywords, "method": "llm"}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except Exception:
         logger.exception("Keyword extract error")
@@ -202,7 +201,7 @@ Text: {text[:3000]}"""
                 return {"sentiment": "negative", "score": -0.7, "confidence": 0.6}
             return {"sentiment": "neutral", "score": 0.0, "confidence": 0.5}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except Exception:
         logger.exception("Sentiment analyze error")
@@ -345,7 +344,7 @@ Text:
         topics = [{"label": line.strip(), "keywords": []} for line in result_text.split("\n") if line.strip()]
         return {"topics": topics[:num_topics]}
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except Exception:
         logger.exception("Topic model error")
@@ -448,7 +447,7 @@ Example:
             "text_length": len(text),
         }
 
-    except (LLMQuotaExceededError, LLMPolicyRefusal):
+    except STEP_FAILING_LLM_ERRORS:
         raise
     except Exception:
         logger.exception("Entity extract adapter error")

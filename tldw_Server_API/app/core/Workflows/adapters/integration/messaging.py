@@ -38,12 +38,12 @@ from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     KanbanDBError,
     NotFoundError,
 )
-from tldw_Server_API.app.core.exceptions import AdapterError, ChatAPIError, LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import AdapterError, ChatAPIError
 from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
+from tldw_Server_API.app.core.Workflows.adapters._common import STEP_FAILING_LLM_ERRORS, resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.integration._config import (
     CharacterChatConfig,
@@ -983,7 +983,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
                     temp=temperature,
                     max_tokens=max_tokens,
                 )
-            except (LLMPolicyRefusal, LLMQuotaExceededError):
+            except STEP_FAILING_LLM_ERRORS:
                 raise
             except (ChatAPIError, HTTPException, OSError, RuntimeError, ValueError):
                 return {"error": "character_provider_failed", "conversation_id": conversation_id}
