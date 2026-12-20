@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -163,3 +165,72 @@ async def test_combined_quota_does_not_convert_transaction_failure_to_denial(
     with pytest.raises(TransactionError) as exc:
         await svc.check_combined_quota(42, 20 * 1024 * 1024, raise_on_exceed=True)
     assert exc.value is failure
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_lazy_storage_bindings_preserve_quota_lifetimes(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app import core
+    from tldw_Server_API.app.services import storage_quota_service as storage
+
+    monkeypatch.setattr(storage, "_storage_service", None)
+    monkeypatch.setattr(storage, "_quota_service", None)
+    factory = Mock(side_effect=lambda: Mock(initialize=AsyncMock(), shutdown=AsyncMock()))
+    monkeypatch.setattr(storage, "StorageQuotaService", factory)
+
+    shared = await core.get_storage_service()
+    assert shared is await core.get_storage_service()
+    assert shared is await storage.get_storage_service()
+    shared.initialize.assert_awaited_once_with()
+    factory.assert_called_once_with()
+
+    legacy = storage.get_storage_quota_service()
+    fresh = core.new_storage_quota_service()
+    assert fresh is not shared and fresh is not legacy
+    assert core.new_storage_quota_service() is not fresh
+    fresh.initialize.assert_not_awaited()
+    assert storage.get_storage_quota_service() is legacy
+    assert await core.get_storage_service() is shared
+
+    await storage.reset_storage_service()
+    await storage.reset_storage_service()
+    shared.shutdown.assert_awaited_once_with()
+    legacy.shutdown.assert_awaited_once_with()
+    fresh.shutdown.assert_not_awaited()
+    replacement = await core.get_storage_service()
+    assert replacement is not shared
+    replacement.initialize.assert_awaited_once_with()
+    await storage.reset_storage_service()
+    replacement.shutdown.assert_awaited_once_with()
+
+
+@pytest.mark.unit
+def test_quota_consumers_defer_storage_service_import() -> None:
+    """Exercise transitive imports before any test fixture can preload the service."""
+    script = """
+import importlib
+import sys
+
+for consumer in (
+    "Storage.generated_file_helpers",
+    "VN_Assets.worker",
+    "File_Artifacts.file_artifacts_service",
+    "File_Artifacts.export_job_storage",
+    "Audio_Studio.ready_export_worker",
+    "Audio_Studio.section_audio_storage",
+    "Sync.v2.media_originals",
+):
+    importlib.import_module(f"tldw_Server_API.app.core.{consumer}")
+    if "tldw_Server_API.app.services.storage_quota_service" in sys.modules:
+        raise AssertionError(f"{consumer} eagerly loaded the storage quota service")
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=Path(__file__).resolve().parents[3],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stderr

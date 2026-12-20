@@ -138,7 +138,7 @@ async def execute_batch(
     """
     children: dict[int, _Child] = {}
     articles: dict[int, dict[str, Any]] = {}
-    source = None
+    handle: WorkHandle[PageData] | None = None
     next_job = None
     next_url = None
     index = 0
@@ -173,6 +173,8 @@ async def execute_batch(
                             exhausted = True
                             break
                     next_job = make_job(next_url)
+                if next_url is None:
+                    raise RuntimeError("Missing URL for queued page")
                 try:
                     handle = await queue.submit_page(next_job, controls=context, execute=execute)
                 except QueueRejected as error:
@@ -224,7 +226,8 @@ async def execute_batch(
         _collect(children, articles, None)
         # Retained cancellation tracebacks must not own execution capabilities.
         children.clear()
-        source = next_job = next_url = execute = make_job = urls = queue = handle = None
+        del next_job, next_url, execute, make_job, urls, queue, handle
+        source = iter(())
     values = tuple(articles[key] for key in sorted(articles))
     normal = reason == "frontier_exhausted"
     outcome = context.publish(
@@ -234,6 +237,6 @@ async def execute_batch(
     if outcome.state == "cancelled" and cancellation is None:
         cancellation = asyncio.CancelledError()
     if cancellation is not None:
-        cancellation.report = report
+        report.attach_to_cancellation(cancellation)
         raise cancellation
     return report

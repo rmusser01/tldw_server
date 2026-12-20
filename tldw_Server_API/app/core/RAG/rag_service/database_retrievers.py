@@ -88,7 +88,7 @@ def _get_late_chunker():
     global _LATE_CHUNKER
     with _LATE_CHUNKER_LOCK:
         if _LATE_CHUNKER is None:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker
 
             _LATE_CHUNKER = Chunker()
         return _LATE_CHUNKER
@@ -610,6 +610,12 @@ def _get_metadata_value(metadata: dict[str, Any], *keys: str) -> Any:
         if dotted_key in metadata and metadata.get(dotted_key) is not None:
             return metadata.get(dotted_key)
     return None
+
+
+def _finalize_vector_documents(documents: list[Document]) -> list[Document]:
+    for doc in documents:
+        _apply_location_metadata(doc)
+    return documents
 
 
 def _apply_location_metadata(document: Document) -> None:
@@ -1634,12 +1640,6 @@ class MediaDBRetriever(BaseRetriever):
         if not media_documents:
             return []
 
-        try:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
-        except ImportError:
-            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
-            return []
-
         chunk_method = str(kwargs.get("chunk_method") or getattr(self.config, "chunk_method", None) or "sentences")
         chunk_size = (
             _coerce_int(kwargs.get("chunk_size") or kwargs.get("max_chunk_size"))
@@ -1654,6 +1654,9 @@ class MediaDBRetriever(BaseRetriever):
 
         try:
             chunker = _get_late_chunker()
+        except ImportError:
+            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
+            return []
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
@@ -2417,14 +2420,12 @@ class MediaDBRetriever(BaseRetriever):
         return embeddings
 
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
-        """
-        Retrieve documents using vector search.
+        """Retrieve documents using vector search without changing shared defaults.
 
         Args:
             query: Search query text
             media_type: Optional media type filter
             query_max_results: Per-call limit, also forwarded to FTS fallback.
-                Shared retrievers keep their configured default across awaits.
 
         Returns:
             List of documents from vector search
@@ -2434,11 +2435,6 @@ class MediaDBRetriever(BaseRetriever):
         if vector_store is None:
             logger.warning("Vector store not initialized, falling back to FTS")
             return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
-
-        def _finalize_docs(documents: list[Document]) -> list[Document]:
-            for doc in documents:
-                _apply_location_metadata(doc)
-            return documents
 
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
@@ -2679,7 +2675,7 @@ class MediaDBRetriever(BaseRetriever):
                         )
                     )
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (baseline)")
-                return _finalize_docs(documents)
+                return _finalize_vector_documents(documents)
 
             # 2) HYDE search on question vectors
             k_hyde = max(1, int(k * hyde_k_frac))
@@ -2751,7 +2747,7 @@ class MediaDBRetriever(BaseRetriever):
                 merged.sort(key=lambda d: d.score, reverse=True)
                 documents = merged[:k]
                 logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, media-level)")
-                return _finalize_docs(documents)
+                return _finalize_vector_documents(documents)
 
             # Chunk-level merge (by parent_chunk_id)
             # Build best-per-parent maps for base and HYDE
@@ -2809,7 +2805,7 @@ class MediaDBRetriever(BaseRetriever):
             chunk_docs.sort(key=lambda d: d.score, reverse=True)
             documents = chunk_docs[:k]
             logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, chunk-level)")
-            return _finalize_docs(documents)
+            return _finalize_vector_documents(documents)
 
         except (ByokResolutionError, ChatAPIError):
             if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
@@ -3606,7 +3602,7 @@ class KanbanDBRetriever(BaseRetriever):
         )
         if not results:
             return []
-        card_ids = [r.get("card_id") for r in results if r.get("card_id")]
+        card_ids = [r["card_id"] for r in results if r.get("card_id")]
         score_map = {r["card_id"]: r.get("relevance_score", 0.0) for r in results if r.get("card_id")}
         cards = db.get_cards_by_ids(
             card_ids=card_ids,
