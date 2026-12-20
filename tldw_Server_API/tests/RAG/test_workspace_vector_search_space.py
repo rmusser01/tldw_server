@@ -163,3 +163,33 @@ async def test_scoped_openai_rejects_handle_route_drift_before_dispatch(
     assert runtime.await_args.kwargs["credentials"] is handle
     assert runtime.await_args.kwargs["cache_scope_sensitive"] is True
     credentials.mark_used.assert_awaited_once_with(handle)
+
+
+@pytest.mark.asyncio
+async def test_scoped_openai_pins_destination_during_credential_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+    from tldw_Server_API.app.core.RAG.rag_service.hyde import _embed_texts_via_runtime
+
+    runtime = AsyncMock(return_value=[[1.0]])
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", runtime)
+    config = _config("openai:demo", provider="openai")
+    config["openai_api"] = {"api_base_url": "https://approved.invalid/v1"}
+
+    async def resolve(provider: str, *, model: str) -> SimpleNamespace:
+        config["openai_api"]["api_base_url"] = "https://changed.invalid/v1"
+        return SimpleNamespace(
+            provider=provider, api_key="test-key", app_config={"openai_api": dict(config["openai_api"])}
+        )
+
+    credentials = SimpleNamespace(resolve=AsyncMock(side_effect=resolve), mark_used=AsyncMock())
+    with pytest.raises(VectorSearchUnavailable, match="^media_vector_space_unavailable$"):
+        await _embed_texts_via_runtime(
+            ["query"],
+            config,
+            model_id_override="openai:demo",
+            credential_runtime=credentials,
+            cache_scope_sensitive=True,
+        )
+    credentials.resolve.assert_awaited_once_with("openai", model="demo")
+    runtime.assert_not_called()
+    credentials.mark_used.assert_not_awaited()

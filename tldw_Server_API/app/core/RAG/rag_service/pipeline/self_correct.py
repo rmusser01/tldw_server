@@ -192,6 +192,7 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             allowed_note_ids=rcfg.scope.include_note_ids,
                         )
 
+                        new_docs = state.filter_vector_selection(new_docs)
                         if new_docs:
                             # Re-grade the new documents
                             if rcfg.self_correct.enable_document_grading and up.DocumentGrader:
@@ -258,6 +259,9 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     ) as ret_err:
                         up.logger.warning(f"Retrieval with rewritten query failed: {ret_err}")
                         rewrite_attempts[-1]["error"] = str(ret_err)
+                    finally:
+                        state.result.documents = state.filter_vector_selection(state.result.documents)
+                        best_docs = state.filter_vector_selection(best_docs)
 
             # Update result with best documents found
             if best_docs:

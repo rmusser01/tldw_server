@@ -70,6 +70,7 @@ class EarlyReturn(Exception):
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
 
+    documents: list[up.Document]
     vector_selection: "VectorSelection | None"
     hyde_query: str | None
 
@@ -284,6 +285,27 @@ class PipelineState:
                 min_score=float(self.retrieval_min_score),
                 index_namespace=self.retrieval_index_namespace,
             )
+
+    def filter_vector_selection(self, documents: list[up.Document]) -> list[up.Document]:
+        """Recheck buffered evidence after a pass may have invalidated the request pin."""
+        selection = self.vector_selection
+        if selection is None:
+            return documents
+        if selection.diagnostic is not None:
+            self.result.metadata["media_vector_search"] = selection.diagnostic
+        return selection.filter_documents(documents)
+
+    def prefer_variant(self, candidate: up.Document, current: up.Document | None) -> bool:
+        """Keep independent Media text on same-ID collisions across scoped passes."""
+        if current is None:
+            return True
+        if self.vector_selection is not None and candidate.source == current.source == up.DataSource.MEDIA_DB:
+            modes = (candidate.metadata.get("retrieval_mode"), current.metadata.get("retrieval_mode"))
+            if modes == ("fts", "vector"):
+                return True
+            if modes == ("vector", "fts"):
+                return False
+        return float(getattr(candidate, "score", 0.0)) > float(getattr(current, "score", 0.0))
 
     def retrieval_plan_for(self, query_text: str) -> Optional[up.RetrievalPlan]:
         if self.retrieval_plan is None:

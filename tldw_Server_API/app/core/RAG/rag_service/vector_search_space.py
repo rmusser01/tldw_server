@@ -19,16 +19,16 @@ def model_override(space: VectorSpace) -> str:
     return f"{space.provider}:{space.model}"
 
 
-def _openai_destination(config: dict[str, Any] | None) -> str:
+def openai_destination(config: dict[str, Any] | None) -> str:
     """Mirror the explicit OpenAI engine path, including credential-bound endpoints."""
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import _EXPLICIT_OPENAI_API_BASE
 
     return openai_credential_base_url(config) or _EXPLICIT_OPENAI_API_BASE
 
 
-def check_openai_destination(config: dict[str, Any], handle: Any) -> None:
-    """An asynchronously resolved handle must not redirect a scoped embedding."""
-    if _openai_destination(config) != _openai_destination(getattr(handle, "app_config", None)):
+def check_openai_destination(approved_destination: str, handle: Any) -> None:
+    """Compare the resolved handle with the destination pinned before resolution."""
+    if approved_destination != openai_destination(getattr(handle, "app_config", None)):
         raise VectorSearchUnavailable(_UNAVAILABLE)
 
 
@@ -92,7 +92,7 @@ def resolve_vector_space(user_app_config: dict[str, Any], provider: str, model: 
             engine_revision = _engine_revision(provider, model)
         else:
             if provider == "openai":
-                endpoint = _openai_destination(user_app_config)
+                endpoint = openai_destination(user_app_config)
                 if _field(spec, "api_url") not in (None, endpoint):
                     raise VectorSearchUnavailable(_UNAVAILABLE)
             url = urlsplit(endpoint or "")

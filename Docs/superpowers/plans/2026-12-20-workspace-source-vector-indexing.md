@@ -157,8 +157,8 @@ with replace_media=False, checking both affected and sibling proof.
 
 ### Task 3: Bind query embedding to search (finding 5)
 
-**Files:** A/core/RAG/rag_service/{database_retrievers,vector_stores/chromadb_adapter,hyde,vector_search_space}.py,
-pipeline/{scope,query_prep,retrieval,run_state,self_correct,processing}.py,
+**Files:** A/core/RAG/rag_service/{database_retrievers,vector_stores/chromadb_adapter,hyde,vector_search_space,evidence_accumulator}.py,
+pipeline/{scope,query_prep,retrieval,run_state,self_correct,processing,augment}.py,
 A/core/DB_Management/media_vector_{proof,publication}.py and corresponding
 Embeddings tests; T/RAG/test_workspace_vector_{generation_search,search_space,search_pipeline}.py.
 T/RAG_NEW/unit/test_rag_pipeline_types.py: preserve the existing evaluation query

@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Awaitable, Iterator
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -680,11 +681,38 @@ class VectorSelection:
     """Request-local generation pin shared by all query variants."""
 
     snapshot: VectorSearchSnapshot | None = None
+    invalidated: bool = False
+    diagnostic: dict[str, Any] | None = None
+    _text_scores: dict[tuple[str, float], float] = dataclass_field(default_factory=dict, init=False, repr=False)
+
+    def invalidate(self) -> None:
+        """Withdraw all hits from a pin which no longer certifies the request."""
+        if self.snapshot is not None:
+            self.invalidated = True
+            self.diagnostic = {
+                "code": "media_vector_selection_changed",
+                "media_ids": list(self.snapshot.allowed_ids),
+            }
 
     def check(self, current: VectorSearchSnapshot) -> None:
         """Reject a different generation even if its route is compatible."""
-        if self.snapshot is not None and self.snapshot != current:
+        if self.invalidated or (self.snapshot is not None and self.snapshot != current):
+            self.invalidate()
             raise VectorSearchUnavailable("media_vector_selection_changed")
+
+    def filter_documents(self, docs: list[Document]) -> list[Document]:
+        """Remove stale Media vectors even after copying, retaining independent evidence."""
+        if not self.invalidated:
+            return docs
+        kept = []
+        for doc in docs:
+            if doc.source == DataSource.MEDIA_DB:
+                if doc.metadata.get("retrieval_mode") == "vector":
+                    continue
+                # Restore only the hybrid score we produced, not a later independent rerank.
+                doc.score = self._text_scores.get((doc.id, doc.score), doc.score)
+            kept.append(doc)
+        return kept
 
 
 @dataclass
@@ -2503,19 +2531,26 @@ class MediaDBRetriever(BaseRetriever):
         allow_fts_fallback = kwargs.pop("allow_fts_fallback", True)
         vector_store = self.vector_store
         selected = self._uses_selected_chroma(kwargs.get("allowed_media_ids"))
+        selection = self.config.vector_selection if selected else None
+        if selection is not None and selection.invalidated:
+            return []
         if vector_store is None:
             if selected:
+                if selection is not None:
+                    selection.invalidate()
                 return []
             logger.warning("Vector store not initialized, falling back to FTS")
             return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
         scoped_store = vector_store if selected and isinstance(vector_store, ChromaDBAdapter) else None
         snapshot: VectorSearchSnapshot | None = None
-        selection = self.config.vector_selection
+        ids: tuple[int, ...] = ()
 
         def _finalize_docs(documents: list[Document]) -> list[Document]:
             for doc in documents:
                 _apply_location_metadata(doc)
+                if snapshot is not None:
+                    doc.metadata["retrieval_mode"] = "vector"
             if snapshot is not None and selection is not None:
                 # Check and pin without yielding: a concurrent variant may have finished first.
                 selection.check(snapshot)
@@ -2535,7 +2570,7 @@ class MediaDBRetriever(BaseRetriever):
                 kwargs["allowed_media_ids"] = ids
                 snapshot = await scoped_store.vector_search_snapshot(ids)
                 if snapshot.owner != str(self.user_id) or snapshot.allowed_ids != ids:
-                    return []
+                    raise VectorSearchUnavailable("media_vector_scope_invalid")
                 if selection is not None:
                     selection.check(snapshot)
             elif not vector_store._initialized:
@@ -2608,7 +2643,7 @@ class MediaDBRetriever(BaseRetriever):
                     if hasattr(query_vector, "tolist"):
                         query_vector = query_vector.tolist()
                 except VectorSearchUnavailable:
-                    return []
+                    raise
                 except (ByokResolutionError, ChatAPIError):
                     if scoped_store is not None or self.config.require_existing_index or self.credential_runtime is not None:
                         raise
@@ -2727,6 +2762,8 @@ class MediaDBRetriever(BaseRetriever):
 
                 if snapshot is not None and scoped_store is not None:
                     # Re-resolve after embedding and between reads, including the retry.
+                    if selection is not None:
+                        selection.check(snapshot)
                     self._selected_vector_model(snapshot)
                     return await scoped_store.search(
                         collection_name=f"user_{snapshot.owner}_media_embeddings",
@@ -2777,12 +2814,14 @@ class MediaDBRetriever(BaseRetriever):
                 # Discard every pass. Only the same route may reuse the query, once.
                 if snapshot is None or scoped_store is None:
                     raise
+                if selection is not None and selection.snapshot is not None:
+                    raise
                 current = await scoped_store.vector_search_snapshot(snapshot.allowed_ids)
                 if (
                     current.owner != snapshot.owner or current.allowed_ids != snapshot.allowed_ids
                     or current.space != snapshot.space
                 ):
-                    return []
+                    raise VectorSearchUnavailable("media_vector_selection_changed") from None
                 if selection is not None:
                     selection.check(current)
                 snapshot = current
@@ -2939,7 +2978,12 @@ class MediaDBRetriever(BaseRetriever):
             logger.debug(f"Retrieved {len(documents)} documents from vector search (HYDE merged, chunk-level)")
             return _finalize_docs(documents)
 
-        except VectorSearchUnavailable:
+        except VectorSearchUnavailable as exc:
+            if selection is not None:
+                if selection.snapshot is not None:
+                    selection.invalidate()
+                elif ids and exc.args == ("media_vector_space_mixed",):
+                    selection.diagnostic = {"code": "media_vector_space_mixed", "media_ids": list(ids)}
             return []
         except (ByokResolutionError, ChatAPIError):
             if scoped_store is not None or self.config.require_existing_index or self.credential_runtime is not None:
@@ -2971,10 +3015,14 @@ class MediaDBRetriever(BaseRetriever):
             Merged and re-ranked documents
         """
         def _merge(fts: list[Document], vectors: list[Document]) -> list[Document]:
-            if not vectors and self._uses_selected_chroma(kwargs.get("allowed_media_ids")):
+            selection = None
+            if self._uses_selected_chroma(kwargs.get("allowed_media_ids")):
+                selection = self.config.vector_selection
+                if selection is not None and selection.invalidated:
+                    vectors = []
                 for doc in fts:
                     doc.metadata.setdefault("retrieval_mode", "fts")
-            return self._reciprocal_rank_fusion(fts, vectors, alpha)
+            return self._reciprocal_rank_fusion(fts, vectors, alpha, selection=selection)
 
         if alpha == 0:
             return _merge(await self._retrieve_fts(query, media_type, **kwargs), [])
@@ -3014,7 +3062,8 @@ class MediaDBRetriever(BaseRetriever):
         return _merge(fts_docs, vector_docs)
 
     def _reciprocal_rank_fusion(
-        self, fts_docs: list[Document], vector_docs: list[Document], alpha: float = 0.7, k: int = 60
+        self, fts_docs: list[Document], vector_docs: list[Document], alpha: float = 0.7, k: int = 60,
+        *, selection: VectorSelection | None = None,
     ) -> list[Document]:
         """
         Merge FTS and vector results using reciprocal rank fusion.
@@ -3052,8 +3101,10 @@ class MediaDBRetriever(BaseRetriever):
         for doc_id in doc_map:
             fts_score = fts_scores.get(doc_id, 0)
             vector_score = vector_scores.get(doc_id, 0)
-            # Weighted combination
-            final_scores[doc_id] = (1 - alpha) * fts_score + alpha * vector_score
+            text_score = (1 - alpha) * fts_score
+            final_scores[doc_id] = text_score + alpha * vector_score
+            if selection is not None and fts_score and vector_score:
+                selection._text_scores[doc_id, final_scores[doc_id]] = text_score
 
         # Sort by final score
         sorted_ids = sorted(final_scores.keys(), key=lambda x: final_scores[x], reverse=True)

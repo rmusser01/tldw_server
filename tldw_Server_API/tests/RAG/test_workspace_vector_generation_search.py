@@ -106,7 +106,10 @@ async def test_equal_width_model_swap_during_embedding_discards_query(media):
 async def test_selected_space_ignores_sibling_but_rejects_mixed_or_partial_selection(media):
     publish(media, 1)
     publish(media, 2, mid=2, model="beta")
-    assert await media._retrieve_vector("mixed", allowed_media_ids=[2, 1]) == []
+    media.config.vector_selection = retrieval.VectorSelection()
+    assert await media._retrieve_vector("mixed", allowed_media_ids=["2", 1, 2]) == []
+    assert media.config.vector_selection.diagnostic == {"code": "media_vector_space_mixed", "media_ids": [1, 2]}
+    media.config.vector_selection = None
     assert await media._retrieve_vector("partial", allowed_media_ids=[1, 3]) == []
     retrieval._embed_texts_via_runtime.assert_not_awaited()
     docs = await media._retrieve_vector("selected", allowed_media_ids=["1", 1])
@@ -276,3 +279,64 @@ async def test_variant_cannot_return_old_hit_after_another_variant_pins_new_snap
 
     monkeypatch.setattr(media.vector_store, "search", finish_other_variant)
     assert await media._retrieve_vector("first", allowed_media_ids=[1]) == []
+
+
+@pytest.mark.parametrize("change", ["replace", "delete", "route", "store"])
+async def test_invalidation_removes_earlier_vector_clones_and_blocks_future_passes(media, change):
+    publish(media, 1)
+    selection = media.config.vector_selection = retrieval.VectorSelection()
+    first = await media._retrieve_vector("baseline", allowed_media_ids=[1])
+    assert first[0].metadata["retrieval_mode"] == "vector"
+    clone = replace(first[0], metadata=dict(first[0].metadata))
+    note = replace(clone, source=retrieval.DataSource.NOTES, content="independent")
+    assert len(selection.filter_documents([clone, note])) == 2
+
+    store = media.vector_store
+    spec = Embeddings_Create.get_embedding_config()["embedding_config"]["models"]["local_api:alpha"]
+    endpoint = spec["api_url"]
+    if change == "replace":
+        publish(media, 2)
+    elif change == "delete":
+        journal.delete_media_generation(store.manager, 1)
+    elif change == "route":
+        spec["api_url"] += "/changed"
+    else:
+        media.vector_store = None
+
+    assert await media._retrieve_vector("variant", allowed_media_ids=[1]) == []
+    assert selection.invalidated
+    assert selection.diagnostic == {"code": "media_vector_selection_changed", "media_ids": [1]}
+    assert [doc.content for doc in selection.filter_documents([clone, note])] == ["independent"]
+    spec["api_url"] = endpoint
+    media.vector_store = store
+    assert await media._retrieve_vector("later", allowed_media_ids=[1]) == []
+    retrieval._embed_texts_via_runtime.assert_awaited_once()
+
+
+async def test_hybrid_invalidation_keeps_text_and_removes_vector_score(media, monkeypatch):
+    publish(media, 1)
+    publish(media, 2, mid=2)
+    selection = media.config.vector_selection = retrieval.VectorSelection()
+    text = retrieval.Document(id="1", content="text match", metadata={})
+    monkeypatch.setattr(media, "_retrieve_fts", AsyncMock(return_value=[text]))
+    docs = await media.retrieve_hybrid("baseline", allowed_media_ids=[1, 2], alpha=0.7)
+    assert {doc.metadata["retrieval_mode"] for doc in docs} == {"fts", "vector"}
+    assert text.score > 0.3 / 61
+    clones = [replace(doc, metadata=dict(doc.metadata)) for doc in docs]
+    journal.delete_media_generation(media.vector_store.manager, 2)
+    assert await media._retrieve_vector("hypothesis", allowed_media_ids=[1, 2]) == []
+    kept = selection.filter_documents(clones)
+    assert [doc.content for doc in kept] == ["text match"]
+    assert kept[0].score == pytest.approx(0.3 / 61)
+
+
+async def test_private_snapshot_error_is_not_a_diagnostic(media, monkeypatch):
+    selection = media.config.vector_selection = retrieval.VectorSelection()
+    monkeypatch.setattr(
+        media.vector_store,
+        "vector_search_snapshot",
+        AsyncMock(side_effect=retrieval.VectorSearchUnavailable("media_vector_space_mixed: private data")),
+    )
+    assert await media._retrieve_vector("query", allowed_media_ids=[1]) == []
+    assert selection.diagnostic is None
+    assert not selection.invalidated

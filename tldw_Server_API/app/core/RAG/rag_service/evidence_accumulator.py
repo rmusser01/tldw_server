@@ -15,7 +15,7 @@ import asyncio
 import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from loguru import logger
 
@@ -131,6 +131,7 @@ class EvidenceAccumulator:
         initial_results: list[Document],
         retrieval_fn,
         time_budget_sec: Optional[float] = None,
+        should_stop: Optional[Callable[[], bool]] = None,
     ) -> AccumulationResult:
         """
         Accumulate evidence through iterative retrieval.
@@ -142,10 +143,13 @@ class EvidenceAccumulator:
                          Signature: async (query: str, exclude_ids: Set[str]) -> List[Document]
             time_budget_sec: Shared budget in seconds, including the first assessment.
                 None means unlimited. A nonpositive value admits no evidence.
+            should_stop: Check for vector selection invalidation after each retrieval,
+                before another follow-up or assessment consumes buffered evidence.
 
         Returns:
             Unique documents in retrieval order. When a limit stops accumulation,
-            metadata['stop_reason'] is 'time_budget' or 'max_docs_total'.
+            metadata['stop_reason'] is 'time_budget', 'max_docs_total' or
+            'media_vector_selection_changed'.
         """
         clock = asyncio.get_running_loop().time
         start_time = clock()
@@ -157,6 +161,7 @@ class EvidenceAccumulator:
         is_sufficient = False
         reason = ""
         gap_queries: list[str] = []
+        stop_reason: Optional[str] = None
 
         def limit_reached() -> Optional[str]:
             if len(documents) >= self.max_docs_total:
@@ -199,20 +204,25 @@ class EvidenceAccumulator:
                                 admit(await retrieval_fn(gap_query, {doc.id for doc in documents}))
                             except Exception:
                                 logger.warning("Retrieval error during evidence accumulation round")
+                            if should_stop is not None and should_stop():
+                                stop_reason = "media_vector_selection_changed"
+                                break
                     finally:
                         current.duration_sec = clock() - started
-                    if len(current.documents) < self.min_docs_per_round:
+                    if stop_reason or len(current.documents) < self.min_docs_per_round:
                         break
         except TimeoutError:
             if not budget.expired():
                 raise
 
-        stop_reason = limit_reached() or ("time_budget" if budget.expired() else None)
+        stop_reason = stop_reason or limit_reached() or ("time_budget" if budget.expired() else None)
         if stop_reason:
             is_sufficient = False
-            reason = (
-                "Document limit reached" if stop_reason == "max_docs_total" else "Time budget exhausted"
-            )
+            reason = {
+                "max_docs_total": "Document limit reached",
+                "time_budget": "Time budget exhausted",
+                "media_vector_selection_changed": "Media vector selection changed",
+            }[stop_reason]
         return AccumulationResult(
             query=query,
             documents=documents,

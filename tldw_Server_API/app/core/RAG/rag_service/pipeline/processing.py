@@ -212,6 +212,7 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                     else {}
                 ),
             )
+            selection = state.vector_selection
 
             # Create retrieval function for additional rounds
             async def _additional_retrieval(gap_query: str, exclude_ids: set):
@@ -254,7 +255,7 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                         allowed_note_ids=rcfg.scope.include_note_ids,
                     )
                     # Filter out already-seen documents
-                    return [d for d in new_docs if d.id not in exclude_ids]
+                    return [d for d in state.filter_vector_selection(new_docs) if d.id not in exclude_ids]
                 except up._RAG_PROVIDER_FAILURES as exc:
                     if rcfg.runtime.credential_runtime is None:
                         raise
@@ -277,16 +278,17 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                 initial_results=state.result.documents,
                 retrieval_fn=_additional_retrieval,
                 time_budget_sec=rcfg.retrieval.accumulation_time_budget_sec,
+                **({"should_stop": lambda: selection.invalidated} if selection is not None else {}),
             )
 
             # Update documents with accumulated results
-            state.result.documents = accumulation_result.documents
+            state.result.documents = state.filter_vector_selection(accumulation_result.documents)
             state.result.metadata["evidence_accumulation"] = {
                 "total_rounds": accumulation_result.total_rounds,
                 "is_sufficient": accumulation_result.is_sufficient,
                 "sufficiency_reason": accumulation_result.sufficiency_reason,
                 "initial_docs": accumulation_result.metadata.get("initial_docs", 0),
-                "final_docs": len(accumulation_result.documents),
+                "final_docs": len(state.result.documents),
                 "docs_added": accumulation_result.metadata.get("docs_added", 0),
                 **(
                     {
@@ -309,3 +311,4 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
         ) as e:
             state.result.errors.append(f"Evidence accumulation failed: {e}")
             up.logger.warning(f"Evidence accumulation error: {e}")
+            state.result.documents = state.filter_vector_selection(state.result.documents)
