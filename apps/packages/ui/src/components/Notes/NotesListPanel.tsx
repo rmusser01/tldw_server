@@ -18,7 +18,7 @@ const LazyNotesListPanelEmptyStates = React.lazy(() => import('./NotesListPanelE
 const MAX_TITLE_LENGTH = 80
 const MAX_PREVIEW_LENGTH = 140
 const RECENT_EDIT_WINDOW_MS = 24 * 60 * 60 * 1000
-/** Row control targets: 24x24 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
+/** Row checkbox and pin targets: 24x24 px, 44x44 px on touch screens (WCAG 2.5.8, AX-16). */
 const ROW_CONTROL_TARGET_CLASS =
   'inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 
@@ -650,15 +650,15 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               (() => {
                 const itemIdText = String(item.id)
                 const noteTitle = item.title || `Note ${item.id}`
+                const isBulkSelected = bulkSelectedIdSet.has(itemIdText)
+                const isSelectedNote =
+                  selectedId != null && String(selectedId) === itemIdText
+                const isPinned = pinnedNoteIdSet.has(itemIdText)
                 const rowLink = isTrashView ? null : noteRowWikilink(itemIdText, item.title)
                 const copyLabel = rowLink ? t('option:notesSearch.copyNoteLink', {
                   defaultValue: 'Copy note link for {{title}}',
                   title: noteTitle
                 }).replace('{{title}}', () => noteTitle) : undefined
-                const isBulkSelected = bulkSelectedIdSet.has(itemIdText)
-                const isSelectedNote =
-                  selectedId != null && String(selectedId) === itemIdText
-                const isPinned = pinnedNoteIdSet.has(itemIdText)
                 const rowDomId = `${listDomId}-row-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`
                 const previewText = previewTextById.get(itemIdText) ?? ''
                 const hasRowKeywords = Array.isArray(item.keywords) && item.keywords.length > 0
@@ -714,44 +714,44 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       />
                     </label>
                     <div className="flex shrink-0 flex-col items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={
+                        isPinned
+                          ? t('option:notesSearch.unpinNoteAria', {
+                              defaultValue: 'Unpin note {{title}}',
+                              title: noteTitle
+                            })
+                          : t('option:notesSearch.pinNoteAria', {
+                              defaultValue: 'Pin note {{title}}',
+                              title: noteTitle
+                            })
+                      }
+                      className={`${ROW_CONTROL_TARGET_CLASS} rounded-lg text-text-muted hover:bg-surface2 hover:text-text`}
+                      data-testid={`notes-pin-toggle-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`}
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        onTogglePinned?.(item.id)
+                      }}
+                    >
+                      <StarIcon
+                        className={`h-4 w-4 ${isPinned ? 'fill-current text-warn' : ''}`}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    {rowLink && (
                       <button
                         type="button"
-                        aria-label={
-                          isPinned
-                            ? t('option:notesSearch.unpinNoteAria', {
-                                defaultValue: 'Unpin note {{title}}',
-                                title: item.title || `Note ${item.id}`
-                              })
-                            : t('option:notesSearch.pinNoteAria', {
-                                defaultValue: 'Pin note {{title}}',
-                                title: item.title || `Note ${item.id}`
-                              })
-                        }
-                        className={`${ROW_CONTROL_TARGET_CLASS} rounded text-text-muted hover:bg-surface2 hover:text-text`}
-                        data-testid={`notes-pin-toggle-${itemIdText.replace(/[^a-z0-9_-]/gi, '_')}`}
+                        aria-label={copyLabel}
+                        title={copyLabel}
                         tabIndex={-1}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          onTogglePinned?.(item.id)
-                        }}
+                        className={`${ROW_CONTROL_TARGET_CLASS} rounded-lg text-text-muted hover:bg-surface2 hover:text-text`}
+                        onClick={() => { void linkCopy.copy(rowLink) }}
                       >
-                        <StarIcon
-                          className={`h-4 w-4 ${isPinned ? 'fill-current text-warn' : ''}`}
-                          aria-hidden="true"
-                        />
+                        <CopyIcon className="h-4 w-4" aria-hidden="true" />
                       </button>
-                      {rowLink && (
-                        <button
-                          type="button"
-                          aria-label={copyLabel}
-                          title={copyLabel}
-                          tabIndex={-1}
-                          className={`${ROW_CONTROL_TARGET_CLASS} rounded text-text-muted hover:bg-surface2 hover:text-text`}
-                          onClick={() => { void linkCopy.copy(rowLink) }}
-                        >
-                          <CopyIcon className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      )}
+                    )}
                     </div>
                     <div className="min-w-0 flex-1">
                     <button
