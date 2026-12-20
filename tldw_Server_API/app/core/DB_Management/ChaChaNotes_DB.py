@@ -1085,6 +1085,10 @@ class CharactersRAGDB:
             include_studio_summary: bool = False,
         ) -> dict[str, Any] | None: ...
 
+        def get_notes_by_ids(
+            self, note_ids: list[str], include_deleted: bool = False
+        ) -> list[dict[str, Any]]: ...
+
         def update_note(
             self,
             note_id: str,
@@ -1584,6 +1588,7 @@ class CharactersRAGDB:
         config: ConfigParser | None = None,
         owner_user_id: str | None = None,
         require_existing_sqlite: bool = False,
+        sqlite_preflight: Callable[[Path], None] | None = None,
     ) -> None:
         """
         Initializes the CharactersRAGDB instance.
@@ -1599,6 +1604,7 @@ class CharactersRAGDB:
             owner_user_id: Canonical owner supplied by trusted dependency construction,
                            never request metadata. Defaults to the initial client_id
                            for standalone callers that already use it as their owner.
+            sqlite_preflight: Optional read-only check before opening the resolved SQLite file.
             require_existing_sqlite: Open file-backed SQLite with ``mode=rw`` so
                                      construction cannot create a missing database.
 
@@ -1645,6 +1651,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import (
             ConversationStore,
         )
+        from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
         from tldw_Server_API.app.core.DB_Management.chacha.flashcard_store import FlashcardStore
         from tldw_Server_API.app.core.DB_Management.chacha.keyword_store import (
             KeywordStore,
@@ -1686,6 +1693,7 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.chacha.writing_store import WritingStore
 
         ctx = self.ctx  # one context, built before the stores that share it
+        self.default_character_state = DefaultCharacterState()
         self.character_store = CharacterStore(self)
         self.conversation_store = ConversationStore(ctx)
         self.native_forks = NativeForkStore(self)
@@ -1730,6 +1738,8 @@ class CharactersRAGDB:
                 raise CharactersRAGDBError(  # noqa: TRY003
                     f"Rejected SQLite directory outside approved roots: {db_parent}"
                 )
+            if sqlite_preflight is not None:
+                sqlite_preflight(self.db_path)
             try:
                 db_parent.mkdir(parents=True, exist_ok=True)
             except OSError as e:
@@ -3212,6 +3222,7 @@ class CharactersRAGDB:
                 )
 
             # If we reach here the core table is missing; attempt to re-initialize.
+            self.default_character_state.invalidate()
             self.close_connection()
             try:
                 self._initialize_schema()
@@ -3516,56 +3527,8 @@ class CharactersRAGDB:
     # Message metadata extra / RAG helpers are delegated to MessageStore at module bottom.
 
     def get_conversation_citations(self, conversation_id: str) -> list[dict[str, Any]]:
-        """
-        Retrieve all citations from a conversation's messages.
-
-        This aggregates all retrieved_documents from rag_context across
-        all messages in a conversation, useful for export and citation
-        bibliography generation.
-
-        Returns:
-            List of unique retrieved documents with their source message IDs
-        """
-        try:
-            messages = self.get_messages_for_conversation(conversation_id, limit=1000)
-            citations_by_id: dict[str, dict[str, Any]] = {}
-
-            # One batched metadata query instead of a round-trip per message.
-            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
-            metadata_map = self.get_message_metadata_map(message_ids) if message_ids else {}
-
-            for msg in messages:
-                msg_id = msg.get('id')
-                if not msg_id:
-                    continue
-
-                metadata = metadata_map.get(msg_id)
-                if not metadata:
-                    continue
-                extra = metadata.get('extra')
-                if not isinstance(extra, dict):
-                    continue
-                rag_context = extra.get('rag_context')
-                if not rag_context:
-                    continue
-
-                retrieved_docs = rag_context.get('retrieved_documents', [])
-                for doc in retrieved_docs:
-                    doc_id = doc.get('id') or doc.get('chunk_id') or f"anon_{len(citations_by_id)}"
-                    if doc_id not in citations_by_id:
-                        citations_by_id[doc_id] = {
-                            **doc,
-                            'message_ids': [msg_id],
-                            'first_cited_at': msg.get('timestamp')
-                        }
-                    else:
-                        if msg_id not in citations_by_id[doc_id]['message_ids']:
-                            citations_by_id[doc_id]['message_ids'].append(msg_id)
-
-            return list(citations_by_id.values())
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"get_conversation_citations failed for conversation {conversation_id}: {e}")
-            return []
+        """Return unique retrieved documents and their source messages in citation order."""
+        return self.message_store.get_conversation_citations(conversation_id)
 
     def backfill_tool_calls_from_inline(self, strip_inline: bool = False, limit: int | None = None) -> dict[str, int]:
         """Scan assistant messages for an inline "[tool_calls]: <json>" suffix and backfill message_metadata.
@@ -4037,6 +4000,7 @@ class CharactersRAGDB:
         order: str = "asc",
         limit: int | None = 100,
         offset: int = 0,
+        after_name: str | None = None,
     ) -> list[dict[str, Any]]:
         """List skill registry entries with optional filters."""
         self._ensure_skill_registry_table()
@@ -4049,6 +4013,11 @@ class CharactersRAGDB:
             has_tools=has_tools,
             model=model,
         )
+        if after_name is not None:
+            if sort != "name" or order != "asc" or offset:
+                raise InputError("A skill name cursor requires ascending name order and zero offset")
+            clauses.append("name > ?")
+            params.append(after_name)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         order_sql = self._skill_registry_sort_clause(sort, order)
         query = (

@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 #
 # 3rd-party imports
@@ -331,6 +331,31 @@ class RegistrationService:
             (user_id, role_row[0]),
         )
 
+    async def registered_user_id(
+        self, reserved_user_uuid: str, *, username: str, email: str, password: str,
+    ) -> str | None:
+        """Recover only the reserved, active account after an interrupted invite registration."""
+        from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+
+        if not self.db_pool:
+            await self.initialize()
+        if self.db_pool is None:
+            raise RegistrationError("Registration database is unavailable")
+        user = await AuthnzUsersRepo(self.db_pool).get_user_by_uuid(reserved_user_uuid)
+        if not user:
+            return None
+        if (
+            not user.get("is_active") or user.get("security_locked_at")
+            or user.get("username") != username or user.get("email") != email
+        ):
+            raise RegistrationError("Cannot resume registration")
+        matches, _ = await asyncio.to_thread(
+            self.password_service.verify_password, password, user["password_hash"]
+        )
+        if not matches:
+            raise RegistrationError("Cannot resume registration")
+        return str(user["id"])
+
     async def register_user(
         self,
         username: str,
@@ -344,6 +369,8 @@ class RegistrationService:
         storage_quota_override: Optional[int] = None,
         system_provisioning: bool = False,
         source_request_id: str | None = None,
+        *,
+        reserved_user_uuid: str | None = None,
     ) -> dict[str, Any]:
         """
         Register a new user with full transaction safety
@@ -359,6 +386,7 @@ class RegistrationService:
             is_verified_override: Optional admin override for verification status
             storage_quota_override: Optional admin override for storage quota
             system_provisioning: Internal provisioning bypass for IdP/JIT-created users
+            reserved_user_uuid: Server-issued recovery UUID for a household invite
 
         Returns:
             Dictionary with user information
@@ -459,7 +487,7 @@ class RegistrationService:
                 )
 
                 # Generate UUID
-                user_uuid = str(uuid4())
+                user_uuid = str(UUID(reserved_user_uuid)) if reserved_user_uuid else str(uuid4())
 
                 # Create user
                 is_active = True
