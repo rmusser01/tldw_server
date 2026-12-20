@@ -1048,6 +1048,27 @@ def test_upload_rejects_oversized_asset_before_service_call(persona_db: Characte
     assert response.json()["detail"]["code"] == "upload_too_large"
 
 
+def test_activation_rejects_malformed_nested_manifest_in_stored_draft(persona_db: CharactersRAGDB) -> None:
+    """A saved malformed fallback is an ordinary field error and never activates the draft."""
+    with _client_for_user(1, persona_db) as client:
+        persona_id = _create_persona(client, name="Invalid Fallback Persona")
+        pack = _create_visual_pack(client, persona_id)
+        asset = _upload_png(client, persona_id, pack["id"])
+        manifest = _valid_manifest(asset["id"])
+        manifest["fallbacks"] = {"idle": [[]]}
+        url = f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
+        saved = client.patch(f"{url}/manifest", json={"manifest": manifest, "expected_version": pack["version"]})
+        assert saved.status_code == 200, saved.text
+        response = client.post(
+            f"{url}/activate",
+            json={"expected_version": saved.json()["version"], "reviewed_fingerprint": "a" * 64},
+        )
+        assert response.status_code == 400, response.text
+        assert response.json()["detail"]["code"] == "invalid_manifest"
+        assert "Fallback idle" in response.json()["detail"]["message"]
+        assert client.get(url).json()["status"] == "draft"
+
+
 def test_activation_rejects_manifest_without_required_states(persona_db: CharactersRAGDB) -> None:
     with _client_for_user(1, persona_db) as client:
         persona_id = _create_persona(client, name="Invalid Manifest Persona")

@@ -36,7 +36,7 @@ def test_postgres_candidate_acceptance_rolls_back_a_losing_decision(pg_database_
         decision = {**scope, "candidate_id": candidate["id"]}
         with db.transaction():
             db.update_persona_visual_candidate_status(**decision, status="rejected", expected_statuses={"review"})
-            assert db.accept_persona_visual_candidate(
+            assert db.persona_state_store.accept_persona_visual_candidate(
                 **decision, expected_pack_version=pack["version"], expected_statuses={"review"}, manifest={},
             ) is None
         assert db.get_persona_visual_pack(**scope) == pack

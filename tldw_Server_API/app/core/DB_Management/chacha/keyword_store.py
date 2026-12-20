@@ -1272,7 +1272,7 @@ class KeywordStore:
         """
         order_by_clean = (order_by_col or "").strip()
         if not _ORDER_BY_EXPR_RE.match(order_by_clean):
-            raise InputError(f"Invalid order-by expression: {order_by_col!r}")  # noqa: TRY003
+            raise InputError(f"Invalid order-by expression: {order_by_col!r}")
         order_expression = order_by_clean
         collate_match = re.search(r"\s+COLLATE\s+NOCASE", order_by_clean, flags=re.IGNORECASE)
         if collate_match:

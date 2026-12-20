@@ -74,7 +74,7 @@ def test_registered_incarnation_upgrade_preserves_rows_and_reopen(backend_name, 
             try:
                 upgraded = [dict(row) for row in db.execute_query("SELECT * FROM conversations ORDER BY id").fetchall()]
                 identities = [row.pop("source_incarnation_id") for row in upgraded]
-                assert upgraded == rows
+                assert upgraded == [row | {"pinned_at": None, "scope_epoch": 0} for row in rows]
                 assert len(set(identities)) == 2 and all(identities)
                 if original is not None:
                     assert identities == original
@@ -133,9 +133,9 @@ def test_interrupted_incarnation_migration_rolls_back_rows_schema_and_triggers(
             with pytest.raises(Exception, match="incarnation migration interrupted"):
                 CharactersRAGDB(**kwargs)
         assert dict(old.execute_query("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone()) == before
-        assert old.execute_query("SELECT version FROM db_schema_version").fetchone()["version"] == (
-            84 if backend_name == "postgres" else 80
-        )
+        assert old.execute_query(
+            "SELECT version FROM db_schema_version WHERE schema_name = ?", (CharactersRAGDB._SCHEMA_NAME,)
+        ).fetchone()["version"] == (84 if backend_name == "postgres" else 80)
         if backend_name == "sqlite":
             assert (
                 old.execute_query(

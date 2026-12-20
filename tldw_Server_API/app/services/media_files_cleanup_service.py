@@ -27,6 +27,7 @@ import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
+from typing import TypedDict
 
 from loguru import logger
 
@@ -148,7 +149,21 @@ def _find_orphaned_files(
     return candidates
 
 
-def _cleanup_owner(root: int, owner: int, shared: bool, known: set[str], cutoff: float, stats: dict) -> None:
+class _CleanupProgress(TypedDict, total=False):
+    reason: str
+
+
+class _CleanupStats(_CleanupProgress):
+    status: str
+    dry_run: bool
+    files_selected: int
+    files_removed: int
+    bytes_freed: int
+    owners_skipped: int
+    errors: list[str]
+
+
+def _cleanup_owner(root: int, owner: int, shared: bool, known: set[str], cutoff: float, stats: _CleanupStats) -> None:
     with _directory(str(owner), parent=root) as owner_dir:
         try:
             media_dir = os.stat("media", dir_fd=owner_dir, follow_symlinks=False)
@@ -191,10 +206,11 @@ def _cleanup_owner(root: int, owner: int, shared: bool, known: set[str], cutoff:
 
 
 def _cleanup_files(dry_run: bool) -> dict:
-    stats = {
+    stats: _CleanupStats = {
         "status": "completed", "dry_run": dry_run, "files_selected": 0, "files_removed": 0,
         "bytes_freed": 0, "owners_skipped": 0, "errors": [],
     }
+    base = None
     try:
         base = _get_storage_base_path()
         if base is None:
@@ -244,10 +260,11 @@ def _cleanup_files(dry_run: bool) -> dict:
                 stats["status"] = "degraded"
     except _MEDIA_CLEANUP_NONCRITICAL_EXCEPTIONS as exc:  # A storage, platform or database discovery failure is never an empty inventory.
         logger.bind(error_type=type(exc).__name__).warning("media_files_cleanup: inventory unavailable")
-        stats.update(status="degraded", reason="inventory_unavailable")
-    if stats["errors"]:
+        stats["status"] = "degraded"
+        stats["reason"] = "inventory_unavailable"
+    if base is not None and stats["errors"]:
         stats["errors"] = [str(base / key) for key in stats["errors"]]
-    return stats
+    return dict(stats)
 
 
 async def cleanup_orphaned_files(*, dry_run: bool = False) -> dict:

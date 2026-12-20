@@ -33,7 +33,7 @@ const ContextChipsBase: React.FC<ContextChipsProps> = ({
       {items.map((item) => (
         <div
           key={item.id}
-          className="inline-flex items-center gap-2 rounded-full border border-border bg-surface2 px-2.5 py-0.5 text-[11px] text-text"
+          className="inline-flex items-center gap-2 rounded-full border border-border bg-surface2 px-2.5 py-0.5 text-caption text-text"
         >
           {item.previewSrc ? (
             <img
