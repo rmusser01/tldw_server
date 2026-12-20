@@ -1188,9 +1188,18 @@ class AuthnzApiKeysRepo:
                     """
                     INSERT INTO api_keys (
                         user_id, key_hash, key_id, key_prefix, name, description,
-                        scope, expires_at, rate_limit, allowed_ips, metadata
+                        scope, expires_at, rate_limit, allowed_ips, metadata,
+                        is_virtual, parent_key_id, org_id, team_id,
+                        llm_budget_day_tokens, llm_budget_month_tokens,
+                        llm_budget_day_usd, llm_budget_month_usd,
+                        llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                        is_virtual, parent_key_id, org_id, team_id,
+                        llm_budget_day_tokens, llm_budget_month_tokens,
+                        llm_budget_day_usd, llm_budget_month_usd,
+                        llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
+                    FROM api_keys WHERE id = $12 AND user_id = $1
                     RETURNING id
                     """,
                     user_id,
@@ -1204,6 +1213,7 @@ class AuthnzApiKeysRepo:
                     new_rate_limit,
                     json.dumps(new_allowed_ips) if new_allowed_ips else None,
                     json.dumps(new_metadata) if new_metadata else None,
+                    old_key_id,
                 )
 
                 norm_revoked_at = revoked_at
@@ -1215,7 +1225,7 @@ class AuthnzApiKeysRepo:
                     UPDATE api_keys
                     SET status = $1, rotated_to = $2, revoked_at = $3,
                         revoke_reason = $4
-                    WHERE id = $5 AND user_id = $6 AND status = $7
+                    WHERE id = $5 AND user_id = $6 AND status = $7 AND suspended_at IS NULL
                     """,
                     rotated_status,
                     new_key_id,
@@ -1237,9 +1247,18 @@ class AuthnzApiKeysRepo:
                     """
                     INSERT INTO api_keys (
                         user_id, key_hash, key_id, key_prefix, name, description,
-                        scope, expires_at, rate_limit, allowed_ips, metadata
+                        scope, expires_at, rate_limit, allowed_ips, metadata,
+                        is_virtual, parent_key_id, org_id, team_id,
+                        llm_budget_day_tokens, llm_budget_month_tokens,
+                        llm_budget_day_usd, llm_budget_month_usd,
+                        llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        is_virtual, parent_key_id, org_id, team_id,
+                        llm_budget_day_tokens, llm_budget_month_tokens,
+                        llm_budget_day_usd, llm_budget_month_usd,
+                        llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
+                    FROM api_keys WHERE id = ? AND user_id = ?
                     """,
                     (
                         user_id,
@@ -1253,6 +1272,8 @@ class AuthnzApiKeysRepo:
                         new_rate_limit,
                         json.dumps(new_allowed_ips) if new_allowed_ips else None,
                         json.dumps(new_metadata) if new_metadata else None,
+                        old_key_id,
+                        user_id,
                     ),
                 )
                 new_key_id = getattr(cursor, "lastrowid", None)
@@ -1262,7 +1283,7 @@ class AuthnzApiKeysRepo:
                     UPDATE api_keys
                     SET status = ?, rotated_to = ?, revoked_at = ?,
                         revoke_reason = ?
-                    WHERE id = ? AND user_id = ? AND status = ?
+                    WHERE id = ? AND user_id = ? AND status = ? AND suspended_at IS NULL
                     """,
                     (
                         rotated_status,

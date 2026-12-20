@@ -1093,6 +1093,13 @@ class APIKeyManager:
                 if expires_in_days is not None:
                     expires_at = datetime.now(timezone.utc) + timedelta(days=expires_in_days)
 
+                # Rotation must not extend the lifetime of a delegated key.
+                if old_key.get("is_virtual") and old_key.get("expires_at") is not None:
+                    deadline = self._parse_expires_at(old_key["expires_at"])
+                    if deadline is None or deadline <= datetime.now(timezone.utc):
+                        raise APIKeyRotationRejected()
+                    expires_at = min(expires_at, deadline) if expires_at else deadline
+
                 new_name = f"{old_key['name']} (rotated)" if old_key['name'] else "Rotated key"
                 new_metadata = self._coerce_json_field(old_key.get('metadata'))
 
@@ -1177,6 +1184,8 @@ class APIKeyManager:
         actor_subject: Optional[str] = None,
         actor_kind: Optional[str] = None,
         actor_roles: Optional[list[str]] = None,
+        *,
+        virtual_only: bool = False,
     ) -> bool:
         """
         Revoke an API key
@@ -1185,6 +1194,7 @@ class APIKeyManager:
             key_id: ID of the key to revoke
             user_id: User requesting revocation
             reason: Reason for revocation
+            virtual_only: Restrict the admin virtual-key route to virtual keys.
 
         Returns:
             True if successful
@@ -1196,6 +1206,10 @@ class APIKeyManager:
         reason_text = reason or "Manual revocation"
         try:
             async with self.db_pool.transaction() as conn:
+                if virtual_only:
+                    target = await repo.fetch_key_for_user(key_id=key_id, user_id=user_id, conn=conn)
+                    if not target or not target.get("is_virtual"):
+                        return False
                 success = await repo.revoke_api_key_for_user(
                     key_id=key_id,
                     user_id=user_id,

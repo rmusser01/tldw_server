@@ -392,6 +392,12 @@ async def update_team_member_role(
     )
 
 
+async def active_admin_scope_roles(user_id: int) -> tuple[dict[int, str], dict[int, str]]:
+    """Return organization and team roles that can participate in admin checks."""
+    repo = await _get_orgs_teams_repo()
+    return await repo.active_admin_scope_roles(user_id)
+
+
 async def list_org_memberships_for_user(user_id: int) -> list[dict[str, Any]]:
     """
     List organization memberships for a given user.

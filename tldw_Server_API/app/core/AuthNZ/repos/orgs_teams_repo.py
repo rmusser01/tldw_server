@@ -2149,6 +2149,40 @@ class AuthnzOrgsTeamsRepo:
             )
             raise
 
+    async def active_admin_scope_roles(self, user_id: int) -> tuple[dict[int, str], dict[int, str]]:
+        """Read current organization and team roles for delegated administration.
+
+        Keep the organization even when there is no active team. Historical
+        membership lists include suspended rows and cannot authorize actions.
+        """
+        query = (
+            """
+            SELECT om.org_id, om.role AS org_role, t.id AS team_id, tm.role AS team_role
+            FROM public.org_members om
+            JOIN public.organizations o ON o.id = om.org_id AND o.is_active
+            LEFT JOIN (
+                public.team_members tm
+                JOIN public.teams t ON t.id = tm.team_id AND t.is_active
+            ) ON t.org_id = om.org_id AND tm.user_id = om.user_id AND tm.status = 'active'
+            WHERE om.user_id = $1 AND om.status = 'active'
+            """
+            if self._is_postgres()
+            else """
+            SELECT om.org_id, om.role AS org_role, t.id AS team_id, tm.role AS team_role
+            FROM main.org_members om
+            JOIN main.organizations o ON o.id = om.org_id AND o.is_active = 1
+            LEFT JOIN (
+                main.team_members tm
+                JOIN main.teams t ON t.id = tm.team_id AND t.is_active = 1
+            ) ON t.org_id = om.org_id AND tm.user_id = om.user_id AND tm.status = 'active'
+            WHERE om.user_id = ? AND om.status = 'active'
+            """
+        )
+        rows = await self.db_pool.fetchall(query, user_id)
+        orgs = {int(row["org_id"]): str(row["org_role"]) for row in rows}
+        teams = {int(row["team_id"]): str(row["team_role"]) for row in rows if row["team_role"] is not None}
+        return orgs, teams
+
     async def list_org_memberships_for_user(
         self,
         user_id: int,

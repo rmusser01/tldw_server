@@ -1439,6 +1439,7 @@ async def delete_single_user_cookie_session(
             await session_manager.revoke_session(
                 session_id=identity.session_id,
                 revoked_by=identity.user_id,
+                expected_user_id=identity.user_id,
                 reason="Single-user cookie logout",
             )
     except SessionError as exc:
@@ -2197,6 +2198,7 @@ async def logout(
                 await session_manager.revoke_session(
                     session_id=session_id,
                     revoked_by=user_id,
+                    expected_user_id=user_id,
                     reason="User logout",
                 )
             except _AUTH_NONCRITICAL_EXCEPTIONS as cleanup_exc:

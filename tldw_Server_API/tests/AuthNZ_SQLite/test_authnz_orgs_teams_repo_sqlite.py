@@ -11,6 +11,8 @@ from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_tes
 @pytest.mark.asyncio
 async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, fresh_services):
     """AuthnzOrgsTeamsRepo membership helpers should work on SQLite."""
+    from fastapi import HTTPException
+
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.exceptions import DuplicateOrganizationError
     from tldw_Server_API.app.core.AuthNZ.membership_writer import (
@@ -22,6 +24,7 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
         TrustedMembershipWriteContext,
     )
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
     from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import (
         _execute_membership_scope_sql,
     )
@@ -36,6 +39,7 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
     from tldw_Server_API.app.core.UserProfiles.version_gateway import (
         ProfileVersionGateway,
     )
+    from tldw_Server_API.app.services import admin_scope_service as scope
 
     db_path = tmp_path / "users.db"
     monkeypatch.setenv("AUTH_MODE", "single_user")
@@ -380,6 +384,8 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
     assert remove_owner.get("error") == "owner_required"
     assert touch_calls == []
 
+    # Exercise delegated scope even for the fixture's fixed single-user ID.
+    monkeypatch.setenv("ADMIN_UI_ENTERPRISE_MODE", "true")
     for owner_status in ("inactive", None):
         status_label = owner_status or "null"
         inactive_owner_org = await repo.create_organization_with_owner_membership(
@@ -400,6 +406,10 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
             role="admin",
             context=bootstrap_context,
         )
+        delegated = AuthPrincipal(kind="user", user_id=outsider_id, roles=["user"])
+        target = AuthPrincipal(kind="user", user_id=owner_id, roles=["user"])
+        assert inactive_owner_org_id in await scope.get_admin_org_ids(delegated)
+        await scope.enforce_admin_user_scope(delegated, owner_id, require_hierarchy=True)
         async with pool.transaction() as conn:
             await _execute_membership_scope_sql(
                 conn,
@@ -410,6 +420,17 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
             )
 
         touch_calls.clear()
+        assert inactive_owner_org_id not in await scope.get_admin_org_ids(delegated)
+        with pytest.raises(HTTPException) as org_denied:
+            await scope.enforce_admin_org_access(delegated, inactive_owner_org_id)
+        assert org_denied.value.status_code == 403
+        with pytest.raises(HTTPException) as actor_denied:
+            await scope.enforce_admin_user_scope(delegated, owner_id, require_hierarchy=True)
+        assert actor_denied.value.status_code == 403
+        with pytest.raises(HTTPException) as target_denied:
+            await scope.enforce_admin_user_scope(target, outsider_id, require_hierarchy=False)
+        assert target_denied.value.status_code == 403
+
         removed_inactive_owner = await repo.remove_org_member(
             org_id=inactive_owner_org_id,
             user_id=outsider_id,
