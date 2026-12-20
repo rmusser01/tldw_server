@@ -555,3 +555,50 @@ def test_unrelated_database_constraint_is_not_a_version_conflict(note_db, promot
     monkeypatch.setattr(note_db.workspace_store, "add_workspace_artifact", fail_before_add)
     result = _promote(note_db, promotion_context, [_brief_artifact()])
     assert result.errors == [{"artifact_id": "brief-1", "reason": "promotion_failed"}]
+
+
+def test_postgres_constraint_or_backend_db_error_isolates_per_artifact(note_db, promotion_context, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import (
+        ConstraintViolationError,
+        UniqueConstraintError,
+    )
+    from tldw_Server_API.app.core.DB_Management.backends.base import (
+        DatabaseError as BackendDatabaseError,
+    )
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+
+    original_add = note_db.workspace_store.add_workspace_artifact
+    original_prov = note_db.workspace_store.get_workspace_artifact_provenance
+
+    def fail_selected(workspace_id, payload):
+        if payload["id"] == "pg-fk":
+            raise ConstraintViolationError("fk violation")
+        if payload["id"] == "chacha-err":
+            raise CharactersRAGDBError("db error")
+        if payload["id"] == "reread-fail":
+            raise UniqueConstraintError("duplicate key")
+        return original_add(workspace_id, payload)
+
+    def fail_conflict_reread(workspace_id, artifact_ids):
+        if artifact_ids == ["reread-fail"]:
+            raise BackendDatabaseError("transient read error")
+        return original_prov(workspace_id, artifact_ids)
+
+    monkeypatch.setattr(note_db.workspace_store, "add_workspace_artifact", fail_selected)
+    monkeypatch.setattr(note_db.workspace_store, "get_workspace_artifact_provenance", fail_conflict_reread)
+    result = _promote(
+        note_db,
+        promotion_context,
+        [
+            _brief_artifact(id="pg-fk"),
+            _brief_artifact(id="chacha-err"),
+            _brief_artifact(id="reread-fail"),
+            _brief_artifact(id="survivor"),
+        ],
+    )
+    assert result.created_artifact_ids == ["survivor"]
+    assert result.errors == [
+        {"artifact_id": "pg-fk", "reason": "promotion_failed"},
+        {"artifact_id": "chacha-err", "reason": "promotion_failed"},
+        {"artifact_id": "reread-fail", "reason": "promotion_failed"},
+    ]

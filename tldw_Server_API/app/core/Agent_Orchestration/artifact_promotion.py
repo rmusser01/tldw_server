@@ -22,8 +22,15 @@ from tldw_Server_API.app.core.Agent_Orchestration.models import (
     AgentTask,
     TaskStatus,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+)
 from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+)
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     CANONICAL_WORKSPACE_ID_METADATA_KEY,
 )
@@ -174,12 +181,17 @@ def promote_acp_completion_artifacts(
                 _record_error(result, artifact_id, "promotion_failed")
                 continue
             # A concurrent create or replacement may have claimed this ID after the batch read.
-            current = note_db.workspace_store.get_workspace_artifact_provenance(
-                str(target_workspace_id), [artifact_id]
-            ).get(artifact_id)
+            try:
+                current = note_db.workspace_store.get_workspace_artifact_provenance(
+                    str(target_workspace_id), [artifact_id]
+                ).get(artifact_id)
+            except (RuntimeError, TypeError, ValueError, sqlite3.Error, BackendDatabaseError, CharactersRAGDBError):
+                logger.exception("ACP artifact promotion failed to inspect conflict for artifact {}", artifact_id)
+                _record_error(result, artifact_id, "promotion_failed")
+                continue
             reason = "artifact_id_collision" if current and not _same_producer(current, payload) else "version_conflict"
             _record_error(result, artifact_id, reason)
-        except (RuntimeError, TypeError, ValueError, sqlite3.Error):
+        except (RuntimeError, TypeError, ValueError, sqlite3.Error, BackendDatabaseError, CharactersRAGDBError):
             logger.exception("ACP artifact promotion failed for artifact {}", artifact_id)
             _record_error(result, artifact_id, "promotion_failed")
 
