@@ -4,6 +4,34 @@ Tracking: TASK-12020.50. The current matrix below supersedes the historical
 runs for the five clone criteria only. It does not certify all owned-workspace
 editing features or a one-click transition from the copy receipt.
 
+## Open copy follow-up (TASK-16901)
+
+This follow-up tests the button on the sharing row, not a manually entered URL.
+Use a fresh recipient session in Chrome over CDP, a different owner, and an
+unrelated account on a multi-user SQLite server. Share a workspace containing
+one Markdown source and one note. Start the clone worker after observing HTTP
+202 so that the queued state is visible.
+
+- The sharing row had no Open copy action before cloning or at 0%, 1% or 99%.
+  Once publication was confirmed it had exactly one enabled Open copy alongside
+  the original Open action.
+- The recipient could read the copied note and selected source. Scoped FTS
+  returned the copied passage and citation. The owner and unrelated account
+  received 404 for the recipient target and operation. No vector search was run.
+- Clicking Open copy and reloading both opened the exact published recipient
+  UUID via `/research-workspace?workspace=<receipt target>`. Both showed
+  Harbor Study (Copy), Synced, and one selected source. The workspace GETs
+  targeted the copy, not the original. The reloaded Sources and Studio panes
+  showed Harbor and the New presentation action. The first click screenshot
+  caught pending side panes; the reload screenshot shows them populated.
+- Reproduction artifacts (private, ephemeral): `/tmp/task16901`, including
+  `progress.json`, `navigation.json`, `03-ready.png` and `05-reload.png`.
+  This is a functional check, not a development-server latency benchmark.
+- Separate finding for TASK-12020.45: the receipt said vector search was not
+  configured. The target status returned `job: null` but `vector_index_pending`
+  at 75%, and the footer claimed one processing source. This run does not
+  establish vector readiness or active indexing.
+
 ## PR #3020 integration acceptance
 
 Runtime: PR head `b1109590681` integrated with dev `5c79c5e4dd4`, including the

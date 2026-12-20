@@ -108,6 +108,13 @@ export const SharedWithMe: React.FC = () => {
           {shareIds.map((shareId) => {
             const share = shares.find((item) => item.share_id === shareId)
             const row = operations.get(shareId)
+            const operation = row?.operation
+            const copyId =
+              !error &&
+              operation?.share_id === shareId &&
+              operation.status === "succeeded"
+                ? operation.result.workspace_id
+                : null
             const label = share
               ? share.workspace_name?.trim() || share.workspace_id
               : t(
@@ -179,6 +186,22 @@ export const SharedWithMe: React.FC = () => {
                       >
                         {t("sharedWithMe.open", "Open")}
                       </Button>
+                      {copyId && (
+                        <Button
+                          icon={<ExportOutlined />}
+                          aria-label={t("sharedWithMe.clone.openLabel", {
+                            defaultValue: "Open copy of {{name}}",
+                            name: label
+                          })}
+                          onClick={() =>
+                            navigate(
+                              `/research-workspace?workspace=${encodeURIComponent(copyId)}`
+                            )
+                          }
+                        >
+                          {t("sharedWithMe.clone.open", "Open copy")}
+                        </Button>
+                      )}
                       {(!row?.operation ||
                         row.operation.status === "queued" ||
                         row.operation.status === "running") && (

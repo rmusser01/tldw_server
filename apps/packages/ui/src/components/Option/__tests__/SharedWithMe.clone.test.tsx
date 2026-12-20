@@ -6,7 +6,10 @@ import { SharedWithMe } from "../SharedWithMe"
 import type { CloneRowState } from "@/services/shared-clone-manager"
 import { TldwApiError } from "@/services/tldw/api-error"
 import { sharedCloneOperationSchema } from "@/types/shared-workspace-clone"
-import { clonePayload } from "@/services/tldw/domains/__tests__/shared-workspace-clone.fixture"
+import {
+  clonePayload,
+  workspaceId
+} from "@/services/tldw/domains/__tests__/shared-workspace-clone.fixture"
 
 const mocks = vi.hoisted(() => ({
   shares: vi.fn(),
@@ -92,15 +95,21 @@ describe("Shared With Me durable copy UI", () => {
       ).not.toBeInTheDocument()
     }
   )
-  it("shows readiness without offering the unsupported owned workspace route", () => {
+  it("opens the published copy without replacing the original share action", () => {
     setRows([row("succeeded")])
     render(<SharedWithMe />)
     expect(screen.getByText("Copy ready.")).toBeInTheDocument()
     expect(
       screen.getByText("Vector search needs indexing.")
     ).toBeInTheDocument()
-    expect(screen.queryByText(/^Open copy$/)).not.toBeInTheDocument()
     expect(mocks.navigate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Open copy of Research" }))
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      `/research-workspace?workspace=${workspaceId}`
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Open Research" }))
+    expect(mocks.navigate).toHaveBeenLastCalledWith("/research-workspace?shared=42")
+    expect(mocks.begin).not.toHaveBeenCalled()
   })
   it("shows partial results and bounded warnings without raw server copy", () => {
     const state = row("succeeded")
@@ -115,7 +124,10 @@ describe("Shared With Me durable copy UI", () => {
     setRows([state])
     render(<SharedWithMe />)
     expect(screen.getByText("Copy ready with omissions.")).toBeInTheDocument()
-    expect(screen.queryByText(/^Open copy$/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Open copy of Research" }))
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      `/research-workspace?workspace=${workspaceId}`
+    )
     expect(screen.getByText(/1 of 2 sources copied/)).toBeInTheDocument()
     expect(
       screen.getByText("Some items need attention (1).")
@@ -138,6 +150,13 @@ describe("Shared With Me durable copy UI", () => {
       ).toBe(retryable)
     }
   )
+  it("does not offer another share's receipt as the current copy", () => {
+    const state = row("succeeded")
+    state.operation = sharedCloneOperationSchema.parse(clonePayload("succeeded", 43))
+    setRows([state])
+    render(<SharedWithMe />)
+    expect(screen.queryByRole("button", { name: /^Open copy/ })).not.toBeInTheDocument()
+  })
   it("keeps terminal feedback when the share disappears without granting source access", () => {
     mocks.shares.mockReturnValue({
       data: { items: [] },
@@ -156,6 +175,18 @@ describe("Shared With Me durable copy UI", () => {
     ).not.toBeInTheDocument()
     expect(
       within(item).queryByRole("button", { name: /^Open copy/ })
+    ).not.toBeInTheDocument()
+  })
+  it("withholds copy navigation when a share refresh fails with cached data", () => {
+    mocks.shares.mockReturnValue({
+      data: { items: [share] },
+      error: new Error("Network unavailable")
+    })
+    setRows([row("succeeded")])
+    render(<SharedWithMe />)
+    expect(screen.getByText("Copy ready.")).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: /^Open copy/ })
     ).not.toBeInTheDocument()
   })
   it("retains copy feedback without navigation after sharing permission is lost", () => {
