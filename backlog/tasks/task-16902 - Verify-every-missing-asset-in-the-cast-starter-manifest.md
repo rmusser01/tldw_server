@@ -25,12 +25,13 @@ The authenticated cast API test expects only neutral sprites. The starter matrix
 Reproduced the same three additional missing assets on dev 0b704a9b4eb and the #5666 trial. Plan to verify the starter dimensions, check exact entries using the fixture character ID and verify both revisions. ADR required? No. This is a test-only correction for the existing v2 manifest.
 Verified 93 API and cast cases on dev 0b704a9b4eb and 97 cases including linked previews on the #5666 integration. Bandit found only test assertions. Ruff found no new issues. No runtime or documentation changes and no skipped cases in these runs.
 Tracking #5908. The earlier Watchlists parent in #5906 and Notes Graph #5907 concurrently allocated the original number. Renumbered to keep the test repair distinct.
+Verified all five entries by key independent of list order. All 97 API, cast and task format checks passed. With #5666 and #5910, 100 API, cast and linked preview checks passed, including both appended diagnostics tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Assert both backgrounds and the opening image alongside both neutral sprites. Compare the full entries in slot order to catch duplicates, wrong reasons and misplaced actor keys.
+Check the five required slots independently of ordering, including exact fields, missing reasons and actor keys. Preserve the closing line so the operations tests on #5910 can be appended without a conflict.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
