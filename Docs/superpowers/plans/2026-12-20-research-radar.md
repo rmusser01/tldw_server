@@ -192,7 +192,9 @@ An ADR is required for daily publication identity and frozen evidence. See [prop
 
 ### Stage 4 · Workspace handoff and first release
 
-**Status:** Not Started
+**Status:** In Progress · TASK-16935
+
+**ADR check.** A new ADR is required for the durable cross-database recovery contract. [Proposed ADR-345](../../ADR/345-research-radar-workspace-handoff.md) follows ADR-145, ADR-026, ADR-343 and ADR-344. Phase 3 review found a 100-observation live detail window, separate frozen and current versions and no retained PDF candidates. Resolve the exact pair directly from durable evidence, recheck permission and refresh candidate policy on explicit download only.
 
 **Goal:** Confirm selected work reaches a private Workspace, including when the original preview has expired.
 
