@@ -888,15 +888,33 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   // RN-TSK-01: a Preview checkbox toggles the line it was rendered from, by the
   // checklist list's rule. The task-token rewrite keeps every line in place.
   const taskByLine = React.useMemo(() => buildTaskLineMap(noteTasks), [noteTasks])
-  const togglePreviewTask = React.useCallback(
+  const checklistByLine = React.useMemo(
+    () => new Map(parseChecklistItems(content).map((item) => [item.lineNumber, item])),
+    [content]
+  )
+  const resolvePreviewTask = React.useCallback(
     (sourceLine: number) => {
-      const item = parseChecklistItems(content).find((entry) => entry.lineNumber === sourceLine)
-      if (!item) return
-      const { payload, target } = resolveTaskToggle(item, taskByLine.get(item.lineNumber), isDirty)
-      if (target === 'local') toggleTaskCheckboxLocal(payload)
-      else if (target === 'status') toggleTaskCheckboxStatus(payload)
+      const item = checklistByLine.get(sourceLine)
+      return item ? resolveTaskToggle(item, taskByLine.get(sourceLine), isDirty) : null
     },
-    [content, isDirty, taskByLine, toggleTaskCheckboxLocal, toggleTaskCheckboxStatus]
+    [checklistByLine, isDirty, taskByLine]
+  )
+  // Disabled where the checklist list disables the row, or the line is not
+  // one of its items (ordered, quoted or CRLF lines).
+  const isPreviewTaskEnabled = React.useCallback(
+    (sourceLine: number) => Boolean(resolvePreviewTask(sourceLine)?.target),
+    [resolvePreviewTask]
+  )
+  const togglePreviewTask = React.useCallback(
+    (sourceLine: number, checked: boolean) => {
+      const toggle = resolvePreviewTask(sourceLine)
+      // Already in the state the user asked for (the server changed it and the
+      // Markdown catches up on reconcile): toggling would invert their click.
+      if (!toggle || toggle.payload.checked === checked) return
+      if (toggle.target === 'local') toggleTaskCheckboxLocal(toggle.payload)
+      else if (toggle.target === 'status') toggleTaskCheckboxStatus(toggle.payload)
+    },
+    [resolvePreviewTask, toggleTaskCheckboxLocal, toggleTaskCheckboxStatus]
   )
   const taskPreviewContent = React.useMemo(
     () => formatTaskTokensForPreview(previewContent),
@@ -917,6 +935,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           size="sm"
           variant="document"
           onTaskToggle={editorDisabled ? undefined : togglePreviewTask}
+          isTaskToggleEnabled={isPreviewTaskEnabled}
         />
       </React.Suspense>
     </div>

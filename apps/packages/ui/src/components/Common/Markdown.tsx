@@ -227,6 +227,7 @@ function MarkdownContent({
   enableMermaidArtifactActions = false,
   artifactContextId,
   onTaskToggle,
+  isTaskToggleEnabled,
 }: {
   variant?: MarkdownVariant
   message: string
@@ -244,6 +245,8 @@ function MarkdownContent({
   artifactContextId?: string
   /** Enables task checkboxes; called with the item's 1-based source line. */
   onTaskToggle?: (sourceLine: number, checked: boolean) => void
+  /** Whether a click can change the task at this line; absent, every task can. */
+  isTaskToggleEnabled?: (sourceLine: number) => boolean
 }) {
   const inheritedHeadingOffset = React.useContext(MarkdownHeadingOffsetContext)
   const resolvedHeadingOffset = Math.max(
@@ -430,6 +433,7 @@ function MarkdownContent({
       headingAnchorIds,
       headingIndexRef,
       headingOffset: resolvedHeadingOffset,
+      isTaskToggleEnabled,
       onTaskToggle: taskToggle,
       searchQuery
     }),
@@ -443,6 +447,7 @@ function MarkdownContent({
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
       headingAnchorIds,
+      isTaskToggleEnabled,
       resolvedAllowExternalImages,
       resolvedHeadingOffset,
       searchQuery,
@@ -511,6 +516,7 @@ type MarkdownRenderContextValue = {
   headingAnchorIds?: string[]
   headingIndexRef: React.MutableRefObject<number>
   headingOffset: number
+  isTaskToggleEnabled?: (sourceLine: number) => boolean
   onTaskToggle?: (sourceLine: number, checked: boolean) => void
   searchQuery?: string
 }
@@ -798,11 +804,14 @@ const MARKDOWN_COMPONENTS: Components = {
     return <TableBlock>{children}</TableBlock>
   },
   // remark-gfm disables task checkboxes. With onTaskToggle, a checkbox that
-  // rehypeTaskSourceLines tagged is enabled and reports its source line.
+  // rehypeTaskSourceLines tagged is enabled and reports its source line,
+  // unless isTaskToggleEnabled says a click there cannot change the task.
   input: function MarkdownInput({ node, ...props }) {
-    const { onTaskToggle } = useMarkdownRenderContext()
+    const { onTaskToggle, isTaskToggleEnabled } = useMarkdownRenderContext()
     const sourceLine = Number(node?.properties.dataSourceLine)
-    if (!onTaskToggle || !sourceLine) return <input {...props} />
+    if (!onTaskToggle || !sourceLine || isTaskToggleEnabled?.(sourceLine) === false) {
+      return <input {...props} />
+    }
     const { disabled: _disabled, ...enabledProps } = props
     return (
       <input

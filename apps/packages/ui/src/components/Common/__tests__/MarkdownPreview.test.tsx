@@ -163,6 +163,31 @@ describe("MarkdownPreview task toggles (RN-TSK-01)", () => {
     ])
   })
 
+  // The checklist list's label format, from the item's own text only.
+  it("names each task box from its own text, leaving out nested items", async () => {
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n  - [x] b\n- [ ] ![](https://example.com/x.png)"}
+        onTaskToggle={vi.fn()}
+      />
+    )
+    expect(await screen.findByRole("checkbox", { name: "Task: a" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Task: b" })).toBeChecked()
+    expect(screen.getByRole("checkbox", { name: "Task on line 3" })).toBeEnabled()
+  })
+
+  it("disables a box the caller says a click cannot change", async () => {
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n- [ ] b"}
+        onTaskToggle={vi.fn()}
+        isTaskToggleEnabled={(sourceLine) => sourceLine === 1}
+      />
+    )
+    expect(await screen.findByRole("checkbox", { name: "Task: a" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Task: b" })).toBeDisabled()
+  })
+
   // A literal LaTeX placeholder makes preprocessLaTeX add lines, and remark
   // counts a lone "\r" as a line: either would report the wrong line.
   it.each([
