@@ -1318,8 +1318,10 @@ def test_adventure_publication_only_accepts_a_reviewed_source(monkeypatch):
     base = f"/api/v1/rpg/sessions/{sid}"
 
     class Source:
+        content = "Scene: Jetty\nNPC: Fin"
+
         def get_media_by_id(self, mid, **kwargs):
-            return {"id": mid, "content": "Scene: Jetty\nNPC: Fin"}
+            return {"id": mid, "content": self.content} if self.content else None
 
     monkeypatch.setitem(app.dependency_overrides, rpg_endpoint.get_media_db_for_user, Source)
     data = client.get(base + "/adventure/preview?media_id=9", headers=_headers())
@@ -1332,9 +1334,17 @@ def test_adventure_publication_only_accepts_a_reviewed_source(monkeypatch):
         "expected_last_event_sequence": 0,
         "sections": [{"index": 0, "visibility": "table"}],
     }
-    for _ in range(2):
-        response = client.post(base + "/adventure", headers=headers, json=body)
-        assert response.status_code == 200, response.text
+    response = client.post(base + "/adventure", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    for text, expected in [("Scene: Edited", 409), ("", 404)]:
+        Source.content = text
+        retry = client.post(base + "/adventure", headers=headers, json=body)
+        assert retry.status_code == 200, retry.text
+        assert retry.json() == response.json()
+        changed = {**body, "sections": [{"index": 0, "visibility": "private"}]}
+        assert client.post(base + "/adventure", headers=headers, json=changed).status_code == 409
+        fresh = _headers(**{"Idempotency-Key": "new-import"})
+        assert client.post(base + "/adventure", headers=fresh, json=body).status_code == expected
     saved = client.get(base + "/snapshot", headers=_headers()).json()
     assert len(saved["snapshot"]["adventure"]) == 1
     assert saved["last_event_sequence"] == 1

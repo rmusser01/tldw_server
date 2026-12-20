@@ -1217,10 +1217,10 @@ class RPGRepository:
                     SET last_event_sequence = CASE WHEN last_event_sequence < ? THEN ? ELSE last_event_sequence END,
                         current_snapshot_version = ?,
                         version = version + 1, updated_at = ?
-                    WHERE id = ? AND owner_user_id = ? AND current_snapshot_version = ?
+                    WHERE id = ? AND owner_user_id = ? AND current_snapshot_version = ? AND version = ?
                     """,
                     (last_sequence, last_sequence, next_version, now, session_id, owner_user_id,
-                     session.current_snapshot_version),
+                     session.current_snapshot_version, session.version),
                 )
                 if cursor.rowcount != 1:
                     raise RPGConflictError("stale_session_cursor")
@@ -1354,6 +1354,20 @@ class RPGRepository:
                 event_ids=[result["event_id"]] if result["event_id"] is not None else [],
             )
             return result
+
+    def committed_user_events(
+        self, owner_user_id: int, session_id: int, idempotency_key: str,
+    ) -> list[RPGSessionEvent] | None:
+        """Read an owner write receipt before resolving mutable command inputs."""
+        with self.db.transaction() as conn:
+            receipt = self._find_idempotency_record(
+                conn, owner_user_id=owner_user_id, session_id=session_id, source_type="user",
+                operation_scope=f"session:{session_id}:events", idempotency_key=idempotency_key,
+            )
+            if receipt is None:
+                return None
+            ids = self._from_json(self._row_value(receipt, "event_ids_json"))
+            return self._events_by_ids(conn, owner_user_id, [int(event_id) for event_id in ids])
 
     def commit_events_and_snapshot(
         self,

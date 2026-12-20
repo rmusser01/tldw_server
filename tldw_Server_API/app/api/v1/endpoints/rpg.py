@@ -1087,16 +1087,7 @@ def publish_adventure(
 ) -> RPGRecordEventsResponse:
     """Publish reviewed passages from the same source edition in one transaction."""
     try:
-        service.get_session_detail(session_id)
-        event = adventure.publish(media_db, service.owner_user_id, request)
-        result = service.record_events(
-            session_id,
-            [event],
-            "user",
-            request.expected_last_event_sequence,
-            idempotency_key,
-            internal_command="adventure.published",
-        )
+        result = service.publish_adventure(session_id, media_db, request, idempotency_key)
         return RPGRecordEventsResponse(
             committed_events=[_event_payload(e) for e in result.committed_events], proposal=None
         )

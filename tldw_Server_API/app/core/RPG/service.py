@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.DB_Management.RPG_DB import (
     SessionUpdateResult,
     SnapshotRebuildResult,
 )
+from tldw_Server_API.app.core.RPG import adventure
 from tldw_Server_API.app.core.RPG.authority import decide_authority
 from tldw_Server_API.app.core.RPG.combat import CombatAction, resolve_action
 from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
@@ -271,6 +272,36 @@ class RPGService:
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
             source_type=source_type,
+        )
+
+    def publish_adventure(
+        self, session_id: int, media_db: Any, review: adventure.Review, idempotency_key: str,
+    ) -> RecordEventsResult:
+        """Recover an exact retry from its immutable edition, even after Media changes."""
+        self._require_idempotency_key(idempotency_key)
+        self.get_session_detail(session_id)
+        prior = self.repo.committed_user_events(self.owner_user_id, session_id, idempotency_key)
+        if prior is not None:
+            if len(prior) != 1 or prior[0].event_type != "adventure.published":
+                raise RPGConflictError("idempotency_key_conflict")
+            event = prior[0]
+            sections = event.event_payload["sections"]
+            expected = {
+                f"{review.media_id}-{choice.index}": (review.revision, choice.visibility)
+                for choice in review.sections
+            }
+            recorded = {key: (row["revision"], row["visibility"]) for key, row in sections.items()}
+            if (
+                event.sequence_number != review.expected_last_event_sequence + 1
+                or len(expected) != len(review.sections)
+                or expected != recorded
+            ):
+                raise RPGConflictError("idempotency_key_conflict")
+            return RecordEventsResult(committed_events=prior, proposal=None)
+
+        return self.record_events(
+            session_id, [adventure.publish(media_db, self.owner_user_id, review)], "user",
+            review.expected_last_event_sequence, idempotency_key, internal_command="adventure.published",
         )
 
     def resolve_combat(

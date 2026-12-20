@@ -24,7 +24,7 @@ Keep current-head continuation unchanged. A distinct owner command selects a his
 
 In Adventure library enter a Media ID, choose Preview adventure and classify each excerpt as omitted, GM only, hidden, players or table. Use clear headings such as `## NPCs`, `Map`, `Encounter`, `Treasure`, `Objective` or `Scene`. Plain prose defaults to a scene. Map references use text supplied by ingestion, including captions. This parser does not extract image pixels. The limit is 750,000 text characters, 500 preview sections and 100 published sections within the existing 64 KiB event limit. Publishing again replaces the selected document's previous edition.
 
-Both `GET /sessions/{id}/adventure/preview?media_id=…` and `POST /sessions/{id}/adventure` live under `/api/v1/rpg`. The write accepts a revision, media ID, expected event sequence and reviewed section indexes and visibility. Re-read after a source conflict. Contract artifacts follow [ADR 069](../ADR/069-frontend-api-contract-package.md).
+Both `GET /sessions/{id}/adventure/preview?media_id=…` and `POST /sessions/{id}/adventure` live under `/api/v1/rpg`. The write accepts a revision, media ID, expected event sequence and reviewed section indexes and visibility. An exact retry with the original key recovers the committed sections even after the Media source changes. Re-read after a source conflict. If another tab has changed the session, start a fresh review or reopen the waypoint before saving. Contract artifacts follow [ADR 069](../ADR/069-frontend-api-contract-package.md).
 
 ### Discovery and search
 
@@ -36,7 +36,7 @@ Create one 2–20 by 2–20 region per timeline with an open northwest corner. C
 
 ### Tactical actions
 
-On an active encounter, place combatants on the tactical board and give each a character sheet. In Tactical actions the GM controls the current actor, including enemies. The first resolved action locks free board edits and movement until the encounter ends. Manual turn management remains available for passing, ending combat and adjudication. A move travels one open orthogonal square. Strike reaches one square. Shoot reaches four on an unobstructed row or column and consumes one `ammo` even on a miss. Stunned, incapacitated or unconscious actors cannot act. Rooted, restrained and immobilized actors cannot move.
+On an active encounter, place combatants on the tactical board and give each a character sheet. In Tactical actions the GM controls the current actor, including enemies. The first resolved action locks free board edits and movement until the encounter ends. Manual turn management remains available for passing, ending combat and adjudication. A move travels one open orthogonal square. Strike reaches one square. Shoot reaches four on an unobstructed row or column and consumes one `ammo` even on a miss. Add a resource named `ammo` on a built-in sheet, or set Current ammo and Maximum ammo on a homebrew sheet. The target and attack attribute reset when the turn changes. Stunned, incapacitated or unconscious actors cannot act. Rooted, restrained and immobilized actors cannot move.
 
 This is a lightweight combat profile using each adapter's existing checks. Choose a sheet attribute. The server uses DC 12 on either d20 adapter, target 2 on Fate, or the floor of the expected unmodified dice total for the pinned homebrew comparison. A hit spends one HP, Fate point or custom point. An exhausted target becomes unavailable. This profile omits full rulebook damage, armor, critical and stress mechanics.
 

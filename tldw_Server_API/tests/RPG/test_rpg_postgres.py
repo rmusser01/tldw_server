@@ -110,10 +110,29 @@ def test_postgres_party_actions_and_continuation(
             roller=DiceRoller(injected_values=[5]),
         )
         linked = gm.get_snapshot(sid)
-        gm.update_session(
-            sid, expected_version=gm.get_session_detail(sid)[0].version, change_chat=True,
-            linked_chat_id=None, idempotency_key="unlink",
-        )
+        from tldw_Server_API.app.core.RPG import service as service_module
+
+        def unlink_during_rebuild() -> None:
+            with _owner(pg_restricted_backend) as other:
+                other.update_session(
+                    sid, expected_version=other.get_session_detail(sid)[0].version, change_chat=True,
+                    linked_chat_id=None, idempotency_key="unlink",
+                )
+
+        reduce = service_module.reduce_events
+
+        def interleave(state: Any, events: Any) -> Any:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(unlink_during_rebuild).result(timeout=60)
+            return reduce(state, events)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service_module, "reduce_events", interleave)
+            with pytest.raises(RPGConflictError, match="stale_session_cursor"):
+                gm.rebuild_snapshot(sid, idempotency_key="rebuild-linked")
+        assert gm.get_snapshot(sid).snapshot_version == linked.snapshot_version
+        retry = gm.rebuild_snapshot(sid, idempotency_key="rebuild-linked")
+        assert retry.snapshot.diagnostics_json["linked_chat_id_at_checkpoint"] is None
         gm.resolve_roll(
             sid, RollRequest(expression="1d6", expected_last_event_sequence=5), "user", "other-roll"
         )
