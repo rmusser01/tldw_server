@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as characters_endpoint_module
 from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarIn, CharacterExemplarUpdate
-from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings as embeddings
+from tldw_Server_API.app.core.Character_Chat.modules import persona_exemplar_embeddings
 
 pytestmark = pytest.mark.integration
 
@@ -45,10 +45,9 @@ async def test_exemplar_delete_orders_after_pending_vector_publication(character
         for vector_id in ids:
             vectors.pop(vector_id, None)
 
-    embeddings = characters_endpoint_module._persona_exemplar_embeddings
     index = SimpleNamespace(store_in_chroma=store, delete_from_collection=delete)
-    monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
-    monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: index)
+    monkeypatch.setattr(persona_exemplar_embeddings, "_load_embedding_helpers", lambda: (embed, dict))
+    monkeypatch.setattr(persona_exemplar_embeddings, "_create_chroma_manager", lambda **_kwargs: index)
 
     async def delete_exemplar():
         delete_entered.set()
@@ -105,9 +104,8 @@ async def test_exemplar_create_can_publish_while_another_collection_is_embedding
     def store(*, texts, **_kwargs):
         published.extend(texts)
 
-    embeddings = characters_endpoint_module._persona_exemplar_embeddings
-    monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: (embed, dict))
-    monkeypatch.setattr(embeddings, "_create_chroma_manager", lambda **_kwargs: SimpleNamespace(store_in_chroma=store))
+    monkeypatch.setattr(persona_exemplar_embeddings, "_load_embedding_helpers", lambda: (embed, dict))
+    monkeypatch.setattr(persona_exemplar_embeddings, "_create_chroma_manager", lambda **_kwargs: SimpleNamespace(store_in_chroma=store))
 
     async def create_exemplar(character_id, text):
         return await characters_endpoint_module.create_character_exemplars_endpoint(
@@ -644,7 +642,7 @@ class TestCharacterExemplarEndpoints:
             raise RuntimeError("Embedding service offline")
 
         monkeypatch.setattr(
-            characters_endpoint_module._persona_exemplar_embeddings,
+            persona_exemplar_embeddings,
             "upsert_character_exemplar_embeddings",
             sync_after_commit,
         )
@@ -686,7 +684,7 @@ class TestCharacterExemplarEndpoints:
                     },
                 )
         if fallback == "no-owner":
-            monkeypatch.setattr(characters_endpoint_module, "_resolve_exemplar_embedding_user_id", lambda db: None)
+            monkeypatch.setattr(persona_exemplar_embeddings, "resolve_exemplar_embedding_user_id", lambda db: None)
         else:
 
             def score(*args, **kwargs):
@@ -695,7 +693,7 @@ class TestCharacterExemplarEndpoints:
                 return {}
 
             monkeypatch.setattr(
-                characters_endpoint_module._persona_exemplar_embeddings, "score_exemplars_with_embeddings", score
+                persona_exemplar_embeddings, "score_exemplars_with_embeddings", score
             )
 
         path = f"/api/v1/characters/{char_id}/exemplars/search"
@@ -720,7 +718,7 @@ class TestCharacterExemplarEndpoints:
         loop = test_client.portal.call(asyncio.get_running_loop)
         character = self._create_character(test_client, auth_headers, f"Search {mode}")
         path = f"/api/v1/characters/{character}/exemplars"
-        monkeypatch.setattr(embeddings, "upsert_character_exemplar_embeddings", lambda **kwargs: 0)
+        monkeypatch.setattr(persona_exemplar_embeddings, "upsert_character_exemplar_embeddings", lambda **kwargs: 0)
         rows = [{"text": "Boardroom advice"}, {"text": "A semantic answer"}]
         created = test_client.post(path, json=rows, headers=auth_headers)
         assert created.status_code == 201
@@ -737,9 +735,9 @@ class TestCharacterExemplarEndpoints:
             beats.append(_heartbeat(loop))
             return [[-1.0, 0.0] if text == rows[0]["text"] else [1.0, 0.0] for text in texts]
 
-        monkeypatch.setattr(embeddings, "score_exemplars_with_vector_index", index)
+        monkeypatch.setattr(persona_exemplar_embeddings, "score_exemplars_with_vector_index", index)
         helpers = (None, None) if mode == "unavailable" else (embed, lambda: {})
-        monkeypatch.setattr(embeddings, "_load_embedding_helpers", lambda: helpers)
+        monkeypatch.setattr(persona_exemplar_embeddings, "_load_embedding_helpers", lambda: helpers)
         response = test_client.post(
             path + "/search", json={"query": "Boardroom", "use_embedding_scores": True}, headers=auth_headers
         )
@@ -776,7 +774,7 @@ async def test_cancelled_search_drains_worker_before_releasing_capacity(characte
         finished.set()
         return {row["id"]: 1.0}
 
-    monkeypatch.setattr(embeddings, "score_exemplars_with_embeddings", slow)
+    monkeypatch.setattr(persona_exemplar_embeddings, "score_exemplars_with_embeddings", slow)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         payload = {"query": "Boardroom", "use_embedding_scores": True}
         task = asyncio.create_task(client.post(url, json=payload))

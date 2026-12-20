@@ -16,6 +16,8 @@ from uuid import UUID
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     UniqueConstraintError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
@@ -435,7 +437,7 @@ class ConversationStore:
                         "settings_version": record.get("settings_version"),
                         "last_modified": record.get("last_modified"),
                     }
-            return settings_by_conversation_id  # noqa: TRY300
+            return settings_by_conversation_id
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"get_conversation_settings_for_ids failed: {exc}")
             return settings_by_conversation_id
@@ -1632,7 +1634,7 @@ class ConversationStore:
         ``topic_label`` and ``cnt``.
         """
         if group_expr not in {"day", "week"}:
-            raise InputError("group_expr must be 'day' or 'week'")  # noqa: TRY003
+            raise InputError("group_expr must be 'day' or 'week'")
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             eff_ts = "COALESCE(c.last_modified, c.created_at)"
@@ -2767,7 +2769,7 @@ class ConversationStore:
                 if not col_name:
                     continue
                 if col_name not in _CONVERSATION_PROJECTION_COLUMNS:
-                    raise InputError(f"Unsupported conversation projection column: {col_name!r}")  # noqa: TRY003
+                    raise InputError(f"Unsupported conversation projection column: {col_name!r}")
                 validated_cols.append(f"c.{col_name}")
             select_columns = ", ".join(validated_cols) if validated_cols else "c.*"
         else:

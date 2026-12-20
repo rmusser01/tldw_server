@@ -4,7 +4,8 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, GetCoreSchemaHandler
+from pydantic_core import CoreSchema
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -24,6 +25,11 @@ class _Capture(_Selection):
 
 
 class _Write(_Selection):
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: type[BaseModel], handler: GetCoreSchemaHandler, /) -> CoreSchema:
+        # Both Sync write models share a name. Preserve their published OpenAPI component IDs.
+        return {**handler(source), "ref": "tldw_Server_API.app.api.v1.endpoints.media_original_sync._Write"}
+
     mutation_id: UUID
     expected_head: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     upload_id: str | None = Field(default=None, min_length=1, max_length=255)

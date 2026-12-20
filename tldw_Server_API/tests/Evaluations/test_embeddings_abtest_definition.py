@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_setting
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.Evaluations import audit_adapter, embeddings_abtest_jobs, unified_evaluation_service
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_jobs_worker as worker
 
 pytestmark = pytest.mark.integration
@@ -53,10 +54,10 @@ def state(tmp_path, monkeypatch, request):
         return User(id=x_owner, username=str(x_owner), is_active=True)
 
     app.dependency_overrides[api.get_eval_request_user] = user
-    monkeypatch.setattr(api._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda uid: result)
-    monkeypatch.setattr(api._audit_adapter, "log_evaluation_created_async", result.audit)
-    monkeypatch.setattr(api._audit_adapter, "log_run_started_async", AsyncMock())
-    monkeypatch.setattr(api._embeddings_abtest_jobs, "abtest_jobs_manager", lambda: result.jobs)
+    monkeypatch.setattr(unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda uid: result)
+    monkeypatch.setattr(audit_adapter, "log_evaluation_created_async", result.audit)
+    monkeypatch.setattr(audit_adapter, "log_run_started_async", AsyncMock())
+    monkeypatch.setattr(embeddings_abtest_jobs, "abtest_jobs_manager", lambda: result.jobs)
     result.jobs.create_job.return_value = {"id": 42}
     with TestClient(app, raise_server_exceptions=False) as client:
         client.headers["X-API-KEY"] = get_settings().SINGLE_USER_API_KEY

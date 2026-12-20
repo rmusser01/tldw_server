@@ -30,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError as Actual_CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError as Actual_ConflictError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError as Actual_InputError
+from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 pytestmark = pytest.mark.unit
@@ -68,6 +69,7 @@ MockConflictError = type('ConflictError', (MockCharactersRAGDBError,), {'entity'
 
 # --- Mocked DB and Dependency Override ---
 mock_chacha_db_instance = MagicMock(spec=CharactersRAGDB)
+mock_chacha_db_instance.conversation_store = MagicMock(spec=ConversationStore)
 
 
 async def override_get_chacha_db_for_user():
@@ -170,7 +172,7 @@ def reset_db_mock_calls():
     mock_chacha_db_instance.get_note_folders_for_note.return_value = []
     mock_chacha_db_instance.get_note_folders_for_notes.side_effect = None
     mock_chacha_db_instance.get_note_folders_for_notes.return_value = {}
-    mock_chacha_db_instance.get_conversation_by_id.side_effect = None
+    mock_chacha_db_instance.conversation_store.get_conversation_by_id.side_effect = None
     mock_chacha_db_instance.get_message_conversation_id.side_effect = None
     _stub_rate_limiter.reset()
     # Default: unlimited for endpoints unless test sets otherwise
@@ -360,7 +362,7 @@ def test_create_note_rejects_overlong_keyword(client: TestClient):
 
 
 def test_create_note_invalid_conversation_id_returns_404(client: TestClient):
-    mock_chacha_db_instance.get_conversation_by_id.return_value = None
+    mock_chacha_db_instance.conversation_store.get_conversation_by_id.return_value = None
     response = client.post(
         "/api/v1/notes/",
         json={"title": "New Note", "content": "Note content", "conversation_id": "missing-conv"},
@@ -1036,7 +1038,7 @@ def test_update_note_rejects_mismatched_conversation_and_existing_message(client
         },
         expected_db_client_id,
     )
-    mock_chacha_db_instance.get_conversation_by_id.return_value = {"id": "conv-2"}
+    mock_chacha_db_instance.conversation_store.get_conversation_by_id.return_value = {"id": "conv-2"}
     mock_chacha_db_instance.get_message_conversation_id.return_value = "conv-1"
 
     response = client.put(
@@ -1063,7 +1065,7 @@ def test_patch_note_rejects_mismatched_message_and_existing_conversation(client:
         },
         expected_db_client_id,
     )
-    mock_chacha_db_instance.get_conversation_by_id.return_value = {"id": "conv-1"}
+    mock_chacha_db_instance.conversation_store.get_conversation_by_id.return_value = {"id": "conv-1"}
     mock_chacha_db_instance.get_message_conversation_id.return_value = "conv-2"
 
     response = client.patch(
@@ -1253,8 +1255,8 @@ def test_search_notes_with_keyword_tokens(client: TestClient):
         match="all",
         sort_by=None,
         sort_order="desc",
-        required_tokens=[],
         pinned_first=False,
+        required_tokens=[],
     )
     mock_chacha_db_instance.count_notes_matching_keywords.assert_called_once_with(
         search_term=query_term,
