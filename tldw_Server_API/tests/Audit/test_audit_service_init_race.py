@@ -287,3 +287,57 @@ async def test_waiter_observes_winner_timeout_without_starting_a_second_factory(
             await asyncio.wait_for(task, timeout=1)
     await audit_deps.shutdown_all_audit_services()
     factory.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_handles_closed_owner_loop_and_recovers_completed_service():
+    """Closed owner loops with stale pending initializations must not crash shutdown or leak services."""
+    live_service = UnifiedAuditService()
+    live_service.stop = AsyncMock()
+    live_state = audit_deps._state_for_loop()
+    live_state.cache[10] = live_service
+
+    recovered_service = UnifiedAuditService()
+    recovered_service.stop = AsyncMock()
+
+    def _build_closed_loop_state():
+        dead_loop = asyncio.new_event_loop()
+        try:
+            async def _complete_service():
+                return recovered_service
+
+            done_task = dead_loop.create_task(_complete_service())
+            dead_loop.run_until_complete(done_task)
+
+            async def _hang():
+                await asyncio.Event().wait()
+
+            pending_task = dead_loop.create_task(_hang())
+            dead_state = audit_deps._LoopState(loop=dead_loop, cache=audit_deps._build_cache())
+            done_pending = audit_deps._Initialization(done_task)
+            stuck_pending = audit_deps._Initialization(pending_task)
+            dead_state.initializing_users[20] = done_pending
+            dead_state.initializing_users[21] = stuck_pending
+            with audit_deps._STATE_LOCK:
+                audit_deps._STATE_BY_LOOP[dead_loop] = dead_state
+            pending_task.cancel()
+            try:
+                dead_loop.run_until_complete(pending_task)
+            except asyncio.CancelledError:
+                pass
+            return dead_loop, done_pending, stuck_pending
+        finally:
+            dead_loop.close()
+
+    dead_loop, done_pending, stuck_pending = await asyncio.to_thread(_build_closed_loop_state)
+
+    summary = await audit_deps.shutdown_all_audit_services(raise_on_error=False)
+    assert summary.error_count == 0
+    assert summary.timeout_count == 0
+    assert summary.stopped == 2
+    live_service.stop.assert_awaited_once()
+    recovered_service.stop.assert_awaited_once()
+    assert done_pending.finished.done()
+    assert stuck_pending.finished.done()
+    assert dead_loop not in audit_deps._STATE_BY_LOOP
+

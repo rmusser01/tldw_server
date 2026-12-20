@@ -694,12 +694,13 @@ async def _create_default_audit_service() -> UnifiedAuditService:
 def _finish_initialization(state: _LoopState, key: _CacheKey) -> None:
     """Release the reservation only after publication or disposal."""
     with _STATE_LOCK:
-        pending = state.initializing_users.pop(key)
+        pending = state.initializing_users.pop(key, None)
         event = state.initializing_events.pop(key, None)
         if event:
             _signal_initializing_event(state, event)
         _retire_if_empty(state)
-        pending.finished.set_result(None)
+        if pending is not None and not pending.finished.done():
+            pending.finished.set_result(None)
 
 
 async def _discard_initialization(state: _LoopState, key: _CacheKey, pending: _Initialization) -> None:
@@ -896,8 +897,28 @@ def _take_for_shutdown(
             pending = state.initializing_users.get(key)
             if pending is not None:
                 pending.shutdown = True
-                completions.append(pending.finished)
-                pending.task.get_loop().call_soon_threadsafe(pending.cancel)
+                owner_loop = pending.task.get_loop()
+                scheduled = False
+                if not owner_loop.is_closed():
+                    try:
+                        owner_loop.call_soon_threadsafe(pending.cancel)
+                        scheduled = True
+                    except RuntimeError:
+                        scheduled = False
+                if scheduled:
+                    completions.append(pending.finished)
+                else:
+                    state.initializing_users.pop(key, None)
+                    if pending.task.done() and not pending.task.cancelled():
+                        try:
+                            if pending.task.exception() is None:
+                                recovered = pending.task.result()
+                                if recovered is not None:
+                                    services.append(recovered)
+                        except BaseException:
+                            pass
+                    if not pending.finished.done():
+                        pending.finished.set_result(None)
             event = state.initializing_events.pop(key, None)
             if event is not None:
                 _signal_initializing_event(state, event)
