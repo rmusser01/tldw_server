@@ -639,27 +639,27 @@ def _summary_neighbors(
             return start, end
         return lower, max(end, lower + len(section))
 
+    # A long paragraph can begin with the requested measurement. Require a real
+    # sentence boundary in the source, never one created by the character cap.
+    extended = end
+    if content.startswith("\n\n", end):
+        ceiling = min(page["end_char"], upper, end + budget, end + 640)
+        sentence = re.match(r"""[A-Z][^|\n]{1,637}?[.!?]["'”’)]*(?= [A-Z]|\n\n|\Z)""", content[end + 2:ceiling + 2])
+        if (sentence and end + 2 + sentence.end() <= ceiling
+                and len(_context_terms(sentence[0]) & terms) >= 2):
+            extended = end + 2 + sentence.end()
+
     # A sentence-level hit can stop inside the paragraph before a named total.
     # Only extend to a complete, adjacent paragraph on this page and in this section.
     limit = min(page["end_char"], upper, end + budget, end + 1000)
-    boundary = content.find("\n\n", end, limit)
-    if boundary >= 0 and "|" not in content[end:boundary] and not _SECTION_HEADING.search(content, end, boundary):
+    boundary = content.find("\n\n", extended, limit)
+    if boundary >= 0 and "|" not in content[extended:boundary] and not _SECTION_HEADING.search(content, extended, boundary):
         stop = content.find("\n\n", boundary + 2, limit + 2)
         if stop < 0 and limit == len(content):
             stop = limit
         if stop > boundary + 2 and _requested_summary_paragraph(content[boundary + 2:stop], query):
             return start, stop
-
-    # A long paragraph can begin with the requested measurement. Require a real
-    # sentence boundary in the source, never one created by the character cap.
-    if not content.startswith("\n\n", end):
-        return start, end
-    ceiling = min(page["end_char"], upper, end + budget, end + 640)
-    sentence = re.match(r"""[A-Z][^|\n]{1,637}?[.!?]["'”’)]*(?= [A-Z]|\n\n|\Z)""", content[end + 2:ceiling + 2])
-    if (sentence and end + 2 + sentence.end() <= ceiling
-            and len(_context_terms(sentence[0]) & terms) >= 2):
-        return start, end + 2 + sentence.end()
-    return start, end
+    return start, extended
 
 
 def _comparison_terms(query: str) -> set[str]:

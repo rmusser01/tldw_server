@@ -1127,3 +1127,24 @@ async def test_summary_recovers_a_requested_label_after_an_incomplete_paragraph(
     expected = end if mode in ("page_tail", "mid_page") else len(lead)
     assert hits[0].content == text[:expected]
     assert (hits[0].start_char, hits[0].end_char) == (0, expected)
+
+
+@pytest.mark.parametrize("mode", ["recover", "budget", "page", "unrelated"])
+def test_summary_follows_relevant_sentence_to_next_named_total_within_one_budget(mode):
+    """A retrieved paragraph, expanded sentence and requested label share one ceiling."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _summary_neighbors
+
+    lead = "The workshop repaired 31 chairs."
+    sentence = "A review changed the chair counts."
+    rest = " The revision used receipts."
+    total = "**All repairs** reached 210 items."
+    text = lead + "\n\n" + sentence + rest + "\n\n" + total + "\n\nNext page."
+    end = text.index(total) + len(total)
+    ceiling = end - 1 if mode == "page" else end
+    pages = [{"start_char": 0, "end_char": ceiling}]
+    budget = end - len(lead) - int(mode == "budget")
+    terms = {"permits"} if mode == "unrelated" else {"chair", "counts"}
+    start, stop = _summary_neighbors(text, 0, len(lead), 0, len(text), pages, "text",
+                                     "Summarize chair counts and all repairs.", terms, budget)
+    expected = {"recover": end, "unrelated": len(lead)}.get(mode, text.index(rest))
+    assert (start, stop) == (0, expected)
