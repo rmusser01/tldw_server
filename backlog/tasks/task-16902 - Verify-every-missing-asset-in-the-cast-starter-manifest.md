@@ -1,5 +1,5 @@
 ---
-id: TASK-16901
+id: TASK-16902
 title: Verify every missing asset in the cast starter manifest
 status: Done
 labels:
@@ -24,6 +24,7 @@ The authenticated cast API test expects only neutral sprites. The starter matrix
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Reproduced the same three additional missing assets on dev 0b704a9b4eb and the #5666 trial. Plan to verify the starter dimensions, check exact entries using the fixture character ID and verify both revisions. ADR required? No. This is a test-only correction for the existing v2 manifest.
 Verified 93 API and cast cases on dev 0b704a9b4eb and 97 cases including linked previews on the #5666 integration. Bandit found only test assertions. Ruff found no new issues. No runtime or documentation changes and no skipped cases in these runs.
+Tracking #5908. The earlier Watchlists parent in #5906 and Notes Graph #5907 concurrently allocated the original number. Renumbered to keep the test repair distinct.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
