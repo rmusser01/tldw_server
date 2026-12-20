@@ -484,7 +484,8 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           fetch-depth: 0
-          ref: ${{ needs.admission.outputs.head_sha || github.event.workflow_run.pull_requests[0].head.sha || github.sha }}
+          # Classify the exact event commit that main PRs and publishers qualify.
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Classify changed paths
         id: detect
@@ -559,7 +560,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ needs.admission.outputs.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-ffmpeg
         with:
@@ -1428,9 +1429,9 @@ jobs:
               tldw_Server_API/tests/VLM
           - name: media-core-documents
             paths: >-
+              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
               tldw_Server_API/tests/Media/test_document*.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
-              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -3255,9 +3256,9 @@ jobs:
               tldw_Server_API/tests/VLM
           - name: media-core-documents
             paths: >-
+              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
               tldw_Server_API/tests/Media/test_document*.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
-              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
@@ -4801,9 +4802,9 @@ jobs:
               tldw_Server_API/tests/VLM
           - name: media-core-documents
             paths: >-
+              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
               tldw_Server_API/tests/Media/test_document*.py
               tldw_Server_API/tests/Media/test_pdf_text_normalization.py
-              tldw_Server_API/tests/Media/test_pdf_prepared_processing.py
           - name: media-core-api
             paths: >-
               tldw_Server_API/tests/Media/test_archive_member_cap.py
