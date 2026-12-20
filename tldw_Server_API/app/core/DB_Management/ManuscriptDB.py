@@ -299,31 +299,14 @@ class ManuscriptDBHelper:
 
     def _ensure_version_schema(self) -> None:
         """Ensure manuscript manual snapshot storage exists."""
+        from .backends.base import BackendType
+        from .chacha.private_owner_rls import MANUSCRIPT_VERSION_DDL
+
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            return  # Provisioned by the schema owner before runtime access.
         with self.db.transaction() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS manuscript_versions (
-                    id TEXT PRIMARY KEY,
-                    entity_type TEXT NOT NULL CHECK(entity_type IN ('manuscript','chapter','scene')),
-                    entity_id TEXT NOT NULL,
-                    project_id TEXT NOT NULL REFERENCES manuscript_projects(id) ON DELETE CASCADE,
-                    version_number INTEGER NOT NULL,
-                    label TEXT,
-                    payload_json TEXT NOT NULL,
-                    created_at TIMESTAMP NOT NULL,
-                    client_id TEXT NOT NULL DEFAULT 'unknown',
-                    UNIQUE(entity_type, entity_id, version_number)
-                )
-                """
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_manuscript_versions_entity "
-                "ON manuscript_versions(entity_type, entity_id, version_number DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_manuscript_versions_project "
-                "ON manuscript_versions(project_id, created_at DESC)"
-            )
+            for statement in MANUSCRIPT_VERSION_DDL:
+                conn.execute(statement)
 
     @property
     def _client_id(self) -> str:

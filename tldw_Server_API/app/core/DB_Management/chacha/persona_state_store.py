@@ -467,38 +467,7 @@ class PersonaStateStore:
             return
 
         if self.backend_type == BackendType.POSTGRESQL:
-            self.backend.execute(
-                """
-                CREATE TABLE IF NOT EXISTS persona_setup_events(
-                  id BIGSERIAL PRIMARY KEY,
-                  event_id TEXT NOT NULL UNIQUE,
-                  user_id BIGINT NOT NULL,
-                  persona_id TEXT NOT NULL,
-                  run_id TEXT NOT NULL,
-                  event_type TEXT NOT NULL,
-                  event_key TEXT,
-                  step TEXT,
-                  completion_type TEXT,
-                  detour_source TEXT,
-                  action_target TEXT,
-                  metadata_json TEXT,
-                  created_at TEXT NOT NULL
-                )
-                """
-            )
-            self.backend.execute(
-                """
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_persona_setup_events_event_key
-                ON persona_setup_events(user_id, persona_id, run_id, event_key)
-                WHERE event_key IS NOT NULL
-                """
-            )
-            self.backend.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_persona_setup_events_persona_created
-                ON persona_setup_events(user_id, persona_id, created_at, id)
-                """
-            )
+            # Provisioned with its access policy during PostgreSQL bootstrap.
             return
 
         raise NotImplementedError(

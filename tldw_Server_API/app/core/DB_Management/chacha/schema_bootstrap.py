@@ -959,7 +959,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
         raise CharactersRAGDBError(f"Unexpected error applying schema for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
 
 
-def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bool = False) -> bool:
+def _postgres_schema_is_current(ctx, conn: Any, *, repair_owner_schema: bool = False) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
         This is a database check on every open, including a worker's first open;
@@ -1012,8 +1012,14 @@ def _postgres_schema_is_current(ctx, conn: Any, *, repair_flashcard_sessions: bo
         )
     if current_version >= 92:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+        from .private_owner_rls import ensure_private_scope
 
-        if not postgres_review_session_scope_ready(ctx, conn, repair=repair_flashcard_sessions):
+        if not postgres_review_session_scope_ready(ctx, conn, repair=repair_owner_schema):
+            return False
+
+        if not ensure_private_scope(ctx, conn, migrate=repair_owner_schema and has_owner_authority):
+            if not has_owner_authority:
+                raise SchemaError("Private records require PostgreSQL owner migration")
             return False
     for fts_table, source_table, _ in schema_sql._FTS_CONFIG:
         # Required PostgreSQL capability stays lazy and bound before mapping each source.
@@ -1028,8 +1034,11 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
     postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
     if current_version >= 92:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
+        from .private_owner_rls import ensure_private_scope
 
         postgres_review_session_scope_ready(ctx, conn, repair=True)
+
+        ensure_private_scope(ctx, conn, migrate=True)
 
 
 def _initialize_schema_postgres(ctx):
@@ -1048,7 +1057,7 @@ def _initialize_schema_postgres(ctx):
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True):
+        if _postgres_schema_is_current(ctx, conn, repair_owner_schema=True):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             return
@@ -1113,7 +1122,7 @@ def _initialize_schema_postgres(ctx):
                     current_version = source + 1
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
-            _postgres_schema_is_current(ctx, conn, repair_flashcard_sessions=True)
+            _postgres_schema_is_current(ctx, conn, repair_owner_schema=True)
             return
 
         if current_version == 59:

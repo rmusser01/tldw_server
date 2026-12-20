@@ -164,3 +164,19 @@ def test_no_scope_background_checkout_is_still_usable(wired: SimpleNamespace) ->
         "set_config('app.current_user_id'" in sql and params == ("", "", "", "", "0")
         for sql, params in conn.executed
     )
+
+
+@pytest.mark.parametrize("failure", ["set", "commit"])
+def test_chacha_failed_owner_binding_discards_checkout(failure):
+    """Never return a connection that might still have another user's scope."""
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+
+    conn, pool = Mock(), Mock()
+    operation = conn.commit if failure == "commit" else conn.cursor.return_value.execute
+    operation.side_effect = RuntimeError("scope unavailable")
+    with pytest.raises(CharactersRAGDBError):
+        CharactersRAGDB._apply_postgres_client_scope(SimpleNamespace(client_id="42"), conn, pool)
+    pool.discard_connection.assert_called_once_with(conn)
+    pool.get_connection.assert_not_called()

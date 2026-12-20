@@ -66,13 +66,6 @@ if TYPE_CHECKING:
     )
     from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskConnection
 
-try:  # Prefer psycopg v3 sql helper, fall back to psycopg2 if available
-    from psycopg import sql as psycopg_sql
-except ImportError:  # pragma: no cover - compatibility fallback
-    try:
-        from psycopg2 import sql as psycopg_sql  # type: ignore
-    except ImportError:  # pragma: no cover - driver not installed
-        psycopg_sql = None  # type: ignore
 #
 # Third-Party Libraries
 #
@@ -1904,82 +1897,18 @@ class CharactersRAGDB:
         conn: RawBackendConnection,
         pool,
     ) -> RawBackendConnection:
-        """Best-effort helper to set session-scoped client_id in PostgreSQL.
-
-        Ensures failed SET/COMMIT attempts do not leave pooled connections in a
-        broken transaction state by rolling back (or replacing) the connection.
-        """
-        user_value = str(self.client_id)
-
-        def _set_session(target) -> None:
-            cur = target.cursor()
-            if psycopg_sql is not None:
-                statement = psycopg_sql.SQL(
-                    "SELECT set_config('app.current_user_id', {}, false)"
-                ).format(psycopg_sql.Literal(user_value))
-                cur.execute(statement)
-            else:
-                cur.execute(
-                    "SELECT set_config('app.current_user_id', %s, false)",
-                    (user_value,),
-                )
-
-        def _replace_connection(bad_conn: RawBackendConnection) -> RawBackendConnection:
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                bad_conn.close()
-            with contextlib.suppress(*_CHACHA_NONCRITICAL_EXCEPTIONS):
-                pool.return_connection(bad_conn)
-            replacement: RawBackendConnection = pool.get_connection()
-            return replacement
-
-        def _safe_rollback(target, context: str) -> bool:
-            try:
-                target.rollback()
-                return True  # noqa: TRY300
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as rollback_exc:  # noqa: BLE001
-                logger.warning(
-                    'Rollback failed after {} while setting PostgreSQL session scope: {}',
-                    context,
-                    rollback_exc,
-                )
-                return False
-
+        """Bind a checkout to this owner or discard it before any application query."""
         try:
-            _set_session(conn)
-            try:
-                conn.commit()
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as commit_exc:  # noqa: BLE001
-                logger.warning(
-                    'Commit failed after setting PostgreSQL session scope; attempting rollback: {}',
-                    commit_exc,
+            with contextlib.closing(conn.cursor()) as cursor:
+                cursor.execute(
+                    "SELECT set_config('app.current_user_id', %s, false)",
+                    (str(self.client_id),),
                 )
-                if not _safe_rollback(conn, "commit failure"):
-                    conn = _replace_connection(conn)
-                    try:
-                        _set_session(conn)
-                        conn.commit()
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:  # noqa: BLE001
-                        logger.warning(
-                            'Retrying PostgreSQL session scope setup failed: {}',
-                            retry_exc,
-                        )
-                        _safe_rollback(conn, "retry failure")
-        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:  # noqa: BLE001
-            logger.warning(
-                'Failed to set PostgreSQL session scope; attempting rollback: {}',
-                exc,
-            )
-            if not _safe_rollback(conn, "SET failure"):
-                conn = _replace_connection(conn)
-                try:
-                    _set_session(conn)
-                    conn.commit()
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as retry_exc:  # noqa: BLE001
-                    logger.warning(
-                        'Retrying PostgreSQL session scope setup failed: {}',
-                        retry_exc,
-                    )
-                    _safe_rollback(conn, "retry failure")
+            conn.commit()
+        except Exception as exc:  # noqa: BLE001 - a failed driver operation leaves scope uncertain
+            pool.discard_connection(conn)
+            logger.error("PostgreSQL owner binding failed ({})", type(exc).__name__)
+            raise CharactersRAGDBError("PostgreSQL owner binding failed") from None
         return conn
 
     def _release_connection(
@@ -11441,30 +11370,7 @@ class CharactersRAGDB:
     def ensure_chat_grammars_table(self) -> None:
         """Ensure the user-scoped chat grammar library table exists."""
         if self.backend_type == BackendType.POSTGRESQL:
-            ddl_statements = (
-                """
-                CREATE TABLE IF NOT EXISTS chat_grammars(
-                  id                TEXT PRIMARY KEY NOT NULL,
-                  name              TEXT NOT NULL,
-                  description       TEXT,
-                  grammar_text      TEXT NOT NULL,
-                  validation_status TEXT NOT NULL DEFAULT 'unchecked',
-                  is_archived       BOOLEAN NOT NULL DEFAULT FALSE,
-                  created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                  last_modified     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                  deleted           BOOLEAN NOT NULL DEFAULT FALSE,
-                  client_id         TEXT NOT NULL DEFAULT 'unknown',
-                  version           INTEGER NOT NULL DEFAULT 1
-                )
-                """,
-                """
-                CREATE INDEX IF NOT EXISTS idx_chat_grammars_client_active_updated
-                  ON chat_grammars(client_id, deleted, is_archived, last_modified DESC)
-                """,
-            )
-            with self.transaction() as conn:
-                for statement in ddl_statements:
-                    conn.execute(statement)
+            # Provisioned with its owner policy at PostgreSQL bootstrap.
             return
 
         with self.transaction() as conn:

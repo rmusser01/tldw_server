@@ -16,7 +16,7 @@ Review the Phase 2 baseline of 343 owner-bearing table names and 130 route entri
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Account for every original table and route with source evidence and disposition
-- [ ] #2 Test and enforce confirmed ownership and access controls
+- [x] #2 Test and enforce confirmed ownership and access controls
 - [ ] #3 Verify baseline checks and record deploy steps and residual risks
 <!-- AC:END -->
 
@@ -26,6 +26,8 @@ Review the Phase 2 baseline of 343 owner-bearing table names and 130 route entri
 ADR required: no. Apply Docs/ADR/018-resource-governance-endpoint-policy-and-route-map.md and existing owner-scoped database architecture. Related TASK-13950.134 and TASK-13950.65. Plan IMPLEMENTATION_PLAN_phase3_scope_review.md.
 Linked the 343 names to DDL and the 130 original exceptions to mounted FastAPI handlers. Validate study data with the repository restricted PostgreSQL role. Separate intentional capabilities and unverified stores from proven enforcement.
 Protected MCP catalog connection tests with the catalog authentication dependency. Setup writes require administrator credentials in production and explicit proxy trust for forwarded local bootstrap. Five regression checks failed before the changes. All 37 focused setup and MCP checks passed afterwards.
+Installed and verified forced owner policies for 50 ChaCha baseline names plus flashcard_keywords. Restricted-role tests cover owner reads and writes, cross-user denial, workspace inheritance and drift repair. The workspace regression failed on the old policy set. The database guard fell to 293. Connection failures now discard their checkout. Five restricted-role tests, 82 connection and policy tests and 186 WebSocket checks passed. Updated two older migration test doubles for the owner repair flag.
+All 18 PostgreSQL migration, workspace and runtime privilege checks passed after updating the probe mocks. Ruff and Bandit found no additional issues compared with 410fc93a8e3 (excluding expected pytest assertions). The route guard reports exactly 129 entries on the clean HTTP commit. The working tree also mounts a separate pre-existing GET media stream change.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
