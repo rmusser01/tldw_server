@@ -18,7 +18,7 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. Stage 1 **In Progress**; later stages **Not Started**.
+- TASK-12020.45. Stage 1 **Complete**; later stages **Not Started**.
   Only Task 1 is authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
@@ -102,6 +102,11 @@ R/workspace-server-restore.ts.
 - [x] Run green including StudioPane.stage3, SourcesPane.stage2 and
   workspace-status-poll-scheduler. Regenerate/check API artifacts as below.
 - [x] Commit: `Report source activity independently of text readiness` (bb0143a79ea).
+
+Independent review: resolved source identity, legacy activity and nullable
+fields in cebb22ce689; resolved replacement Media fallback in 49a8caa0e51.
+Scoped re-review passed. Verification and the separate selection-write
+follow-up are recorded in TASK-12020.45.
 
 ## Stage 2: Durable Media and retrieval
 
