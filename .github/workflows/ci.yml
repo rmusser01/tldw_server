@@ -658,7 +658,25 @@ jobs:
             postgres_image: pgvector/pgvector:pg18
             pgvector_required: '1'
             paths: >-
-              tldw_Server_API/tests/Notes_Graph
+              tldw_Server_API/tests/Notes_Graph/integration/test_semantic_*.py
+          - name: gap5-notes-graph-endpoints
+            postgres_image: pgvector/pgvector:pg18
+            pgvector_required: '1'
+            paths: >-
+              tldw_Server_API/tests/Notes_Graph/integration/test_graph_*.py
+          - name: gap5-notes-graph-links
+            postgres_image: pgvector/pgvector:pg18
+            pgvector_required: '1'
+            paths: >-
+              tldw_Server_API/tests/Notes_Graph/integration/test_suggestion_*.py
+              tldw_Server_API/tests/Notes_Graph/integration/test_wikilink_*.py
+          - name: gap5-notes-graph-core
+            postgres_image: pgvector/pgvector:pg18
+            pgvector_required: '1'
+            paths: >-
+              tldw_Server_API/tests/Notes_Graph/evaluation
+              tldw_Server_API/tests/Notes_Graph/property
+              tldw_Server_API/tests/Notes_Graph/unit
           - name: gap5-slides
             postgres_image: pgvector/pgvector:pg18
             pgvector_required: '1'
@@ -2535,7 +2553,19 @@ jobs:
               tldw_Server_API/tests/scripts
           - name: gap5-notes-graph
             paths: >-
-              tldw_Server_API/tests/Notes_Graph
+              tldw_Server_API/tests/Notes_Graph/integration/test_semantic_*.py
+          - name: gap5-notes-graph-endpoints
+            paths: >-
+              tldw_Server_API/tests/Notes_Graph/integration/test_graph_*.py
+          - name: gap5-notes-graph-links
+            paths: >-
+              tldw_Server_API/tests/Notes_Graph/integration/test_suggestion_*.py
+              tldw_Server_API/tests/Notes_Graph/integration/test_wikilink_*.py
+          - name: gap5-notes-graph-core
+            paths: >-
+              tldw_Server_API/tests/Notes_Graph/evaluation
+              tldw_Server_API/tests/Notes_Graph/property
+              tldw_Server_API/tests/Notes_Graph/unit
           - name: gap5-slides
             paths: >-
               tldw_Server_API/tests/Slides

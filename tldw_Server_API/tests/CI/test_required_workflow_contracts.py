@@ -2836,7 +2836,16 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
     workflow = _load(".github/workflows/ci.yml")
     root = Path("tldw_Server_API/tests")
     groups = {
-        "gap5-notes-graph": {(root / "Notes_Graph").as_posix()},
+        "gap5-notes-graph": {(root / "Notes_Graph/integration/test_semantic_*.py").as_posix()},
+        "gap5-notes-graph-endpoints": {(root / "Notes_Graph/integration/test_graph_*.py").as_posix()},
+        "gap5-notes-graph-links": {
+            (root / "Notes_Graph/integration/test_suggestion_*.py").as_posix(),
+            (root / "Notes_Graph/integration/test_wikilink_*.py").as_posix(),
+        },
+        "gap5-notes-graph-core": {
+            (root / "Notes_Graph" / directory).as_posix()
+            for directory in ("evaluation", "property", "unit")
+        },
         "gap5-slides": {(root / "Slides").as_posix()},
         "gap5-agent-chat-text-wizard": {
             (root / directory).as_posix()
@@ -2845,8 +2854,9 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
     }
     files = {
         path.as_posix()
-        for directory in set().union(*groups.values())
-        for path in Path(directory).rglob("*.py")
+        # Enumerate the original directories independently of the new globs.
+        for directory in ("Notes_Graph", "Slides", "Agent_Orchestration", "Chat_Workflows", "Text2SQL", "wizard")
+        for path in (root / directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
     for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
@@ -2857,7 +2867,7 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
         for shard in shards:
             paths = str(shard["paths"]).split()
             if shard["name"] in groups:
-                assert set(paths) == groups[shard["name"]], (job, shard)  # nosec B101 -- Exact workload.
+                assert sorted(paths) == sorted(groups[shard["name"]]), (job, shard)  # nosec B101 -- Exact workload.
                 expected = (
                     {"postgres_image": "pgvector/pgvector:pg18", "pgvector_required": "1"}
                     if job == "full-suite-linux-312-shards" else {}
@@ -2867,7 +2877,7 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
                 if is_covered(path, paths):
                     owners[path].append(shard["name"])
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omission or duplication.
-        assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Three independent budgets.
+        assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Every partition must own tests.
 
 def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
     """Give the timed-out product families independent unchanged Linux budgets."""
