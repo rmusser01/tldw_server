@@ -7,15 +7,17 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useStoreMessageOption } from "@/store/option"
 import { isViewingNonLatestHistoryTip } from "@/utils/history-selection"
 
-// The saved_native_lore endpoint explicitly acknowledges this opt-in. Older
-// servers can accept a preview request while ignoring the new request field.
+// Only a saved-lore preview can attest to the captured revisions. A generic
+// preview or a matching row count cannot rule out a concurrent edit.
 const savedPreview = z.object({
   chat_id: z.string(),
   character_id: z.number().int().positive(),
   message_count: z.number().int().nonnegative(),
-  warnings: z.tuple([
-    z.literal("Saved native lore only; other prompt sections are not included.")
-  ]),
+  saved_native_lore_fences: z.object({
+    conversation: z.string().min(1),
+    history: z.string().min(1),
+    settings: z.string().min(1)
+  }),
   sections: z.tuple([
     z.object({
       name: z.literal("lorebook"),
@@ -97,6 +99,9 @@ export function SavedRoleplayLorePreview() {
       if (
         result.success &&
         result.data.chat_id === owner.conversation_id &&
+        result.data.saved_native_lore_fences.history === capture.snapshot.fences.history &&
+        result.data.saved_native_lore_fences.conversation === capture.snapshot.fences.conversation &&
+        result.data.saved_native_lore_fences.settings === capture.snapshot.fences.settings &&
         (characterId == null ||
           String(result.data.character_id) === String(characterId)) &&
         result.data.message_count === capture.snapshot.nodes.length

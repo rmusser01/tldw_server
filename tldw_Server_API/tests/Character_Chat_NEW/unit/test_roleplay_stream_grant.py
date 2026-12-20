@@ -25,6 +25,18 @@ def test_never_reuse_auth_material(monkeypatch):
     assert not grants.signing_keys()
 
 
+def test_jwt_rotation_secret_never_signs_or_verifies_roleplay_grants(monkeypatch):
+    """The JWT fallback is still authentication material during a key rotation."""
+    auth_secret, independent = secrets.token_hex(32), secrets.token_hex(32)
+    settings = grants.get_settings().model_copy(update={"JWT_SECONDARY_SECRET": auth_secret})
+    monkeypatch.setattr(grants, "get_settings", lambda: settings)
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", auth_secret)
+    assert not grants.signing_keys()
+    monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", independent)
+    monkeypatch.setenv("ROLEPLAY_RESUME_SECONDARY_SIGNING_SECRET", auth_secret)
+    assert grants.signing_keys() == (independent,)
+
+
 def test_grant_rotation_expiry_and_exact_binding(monkeypatch):
     key = secrets.token_hex(32)
     monkeypatch.setenv("ROLEPLAY_RESUME_SIGNING_SECRET", key)

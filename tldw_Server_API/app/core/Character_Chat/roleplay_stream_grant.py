@@ -34,6 +34,7 @@ def signing_keys() -> tuple[str, ...]:
         jwt_secret_key_env(),
         settings.SINGLE_USER_API_KEY,
         settings.JWT_SECRET_KEY,
+        settings.JWT_SECONDARY_SECRET,
         settings.JWT_PUBLIC_KEY,
         settings.JWT_SECONDARY_PUBLIC_KEY,
         settings.JWT_PRIVATE_KEY,

@@ -35,7 +35,7 @@ const source = {
   bookmarkScope: {},
   capture: {
     status: "captured",
-    snapshot: { nodes: [], fences: { history: 1 } },
+    snapshot: { nodes: [], fences: { conversation: "3", history: "1", settings: "2" } },
     view: { cursor: { kind: "empty" } }
   },
   owner: {
@@ -50,6 +50,7 @@ const response = {
   chat_id: "saved",
   character_id: 4,
   message_count: 0,
+  saved_native_lore_fences: { ...source.capture.snapshot.fences },
   warnings: ["Saved native lore only; other prompt sections are not included."],
   sections: [
     {
@@ -129,8 +130,17 @@ it("does not read a multi-user history without its principal", () => {
   expect(fixture.request).not.toHaveBeenCalled()
 })
 
+it("uses the typed snapshot evidence independently of warning wording", async () => {
+  fixture.request.mockResolvedValue({ ...response, warnings: [] })
+  show()
+  expect(await screen.findByText(/matched saved lore/i)).toBeInTheDocument()
+})
+
 it.each([
-  { warnings: [] },
+  { saved_native_lore_fences: undefined },
+  { saved_native_lore_fences: { ...response.saved_native_lore_fences, history: "4" } },
+  { saved_native_lore_fences: { ...response.saved_native_lore_fences, settings: "3" } },
+  { saved_native_lore_fences: { ...response.saved_native_lore_fences, conversation: "4" } },
   { chat_id: "other" },
   { character_id: 9 },
   { message_count: 1 },

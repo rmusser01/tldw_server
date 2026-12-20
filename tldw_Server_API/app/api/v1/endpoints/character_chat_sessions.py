@@ -6334,7 +6334,8 @@ def _saved_native_lore_preview(
                 "selection_revision": 1,
                 "cursor": {"kind": "after_message", "message_id": tail} if tail else {"kind": "empty"},
             }
-            resolved = resolve_history_selection(snapshot_to_wire(snapshot), view, "send", "")
+            captured = snapshot_to_wire(snapshot)
+            resolved = resolve_history_selection(captured, view, "send", "")
             if resolved["status"] != "ready":
                 raise HistorySelectionError(resolved["code"])
             if len(resolved["rows"]) != len(snapshot.nodes) or len(snapshot.nodes) > body.limit:
@@ -6421,6 +6422,7 @@ def _saved_native_lore_preview(
         "budget_status": "caution" if bounded != text else "ok",
         "message_tokens_estimated": sum(_estimate_tokens(message["content"]) for message in messages),
         "message_count": len(messages),
+        "saved_native_lore_fences": captured["fences"],
         "warnings": ["Saved native lore only; other prompt sections are not included."],
         "conflicts": None,
         "examples": [],
@@ -6773,6 +6775,36 @@ def _roleplay_nonstream_text(result: Any) -> str | None:
     return result if isinstance(result, str) and result.strip() else None
 
 
+def _confirmed_roleplay_receipt(
+    receipt: Any, *, chat_id: str, generation: dict[str, Any], content: str
+) -> CharacterChatCompletionV2Response:
+    """Accept only the acknowledgement for this reply and the exact next history revision."""
+    expected = generation["expected"]
+    post_fence = {
+        **expected,
+        "history_version": expected["history_version"] + 1,
+        "tail": {"message_id": generation["assistant_message_id"], "message_version": 1},
+    }
+    result = CharacterChatCompletionV2Response.model_validate(receipt, strict=True)
+    detail = result.tldw_roleplay_resume_v1
+    if (
+        not result.saved
+        or result.chat_id != chat_id
+        or result.assistant_message_id != generation["assistant_message_id"]
+        or result.user_message_id != generation["input_message_id"]
+        or result.assistant_content != content
+        or detail is None
+        or detail.model_dump(mode="json") != {
+            **generation,
+            "assistant_message_version": 1,
+            "fence": post_fence,
+            "unsaved_reason": None,
+        }
+    ):
+        raise ValueError("Unconfirmed protected completion receipt")
+    return result
+
+
 def _roleplay_stream_response(
     source: Any, *, owner: str, chat_id: str, generation: dict[str, Any],
     authority: dict[str, str], runtime: ProviderCredentialRuntime, credentials: Any,
@@ -6811,7 +6843,8 @@ def _roleplay_stream_response(
                     continue
                 data = frame.removeprefix("data:").strip()
                 if data == "[DONE]":
-                    stopped = True
+                    # Adapters synthesize this delimiter even on early EOF.
+                    # Only the provider's successful finish authorizes a save.
                     break
                 payload = json.loads(data) if isinstance(chunk, str) else chunk
                 if not isinstance(payload, dict) or normalize_provider_stream_error(payload) is not None:
@@ -6824,7 +6857,8 @@ def _roleplay_stream_response(
                 choice = choices[0]
                 delta = choice.get("delta") or {}
                 if (
-                    choice.get("finish_reason") not in (None, "stop")
+                    choice.get("index", 0) != 0
+                    or choice.get("finish_reason") not in (None, "stop")
                     or delta.get("tool_calls") or delta.get("function_call") or delta.get("refusal")
                     or delta.get("role", "assistant") != "assistant"
                 ):
@@ -7040,9 +7074,9 @@ async def _complete_roleplay_resume(
                         emote_events=completion.emote_events,
                     )
                 )
-                confirmed = CharacterChatCompletionV2Response.model_validate(receipt)
-                if not confirmed.saved or confirmed.assistant_message_id != contract["assistant_message_id"]:
-                    raise ValueError("Missing protected completion receipt")
+                confirmed = _confirmed_roleplay_receipt(
+                    receipt, chat_id=chat_id, generation=contract, content=content
+                )
             except RoleplayResumeConflictError as exc:
                 unsaved_reason = exc.code
             except HTTPException as exc:
@@ -7066,9 +7100,9 @@ async def _complete_roleplay_resume(
                         owner_client_id=str(current_user.id),
                     )
                     if "completed" in observed:
-                        recovered = CharacterChatCompletionV2Response.model_validate(observed["completed"])
-                        if recovered.assistant_content != content:
-                            raise ValueError("Different reply for the same generation")
+                        recovered = _confirmed_roleplay_receipt(
+                            observed["completed"], chat_id=chat_id, generation=contract, content=content
+                        )
                         if http_response is not None:
                             http_response.headers["Idempotency-Replayed"] = "true"
                         return recovered
@@ -9387,6 +9421,7 @@ async def _persist_roleplay_resume_stream(
                     emote_events=[CharacterEmoteEvent.model_validate(event) for event in events],
                 )
             )
+        confirmed = _confirmed_roleplay_receipt(receipt, chat_id=chat_id, generation=generation, content=content)
     except RoleplayResumeConflictError as exc:
         code = exc.code
         if code in {"history_fence_changed", "snapshot_changed", "settings_changed"}:
@@ -9400,8 +9435,8 @@ async def _persist_roleplay_resume_stream(
         logger.warning("Protected Resume persistence unavailable error_type={}", type(exc).__name__)
         raise HTTPException(status_code=503, detail={"saved": None, "code": "persistence_unknown"}) from exc
     result = CharacterChatStreamPersistResponse(
-        chat_id=chat_id, user_message_id=receipt["user_message_id"],
-        assistant_message_id=receipt["assistant_message_id"], saved=True,
+        chat_id=confirmed.chat_id, user_message_id=confirmed.user_message_id,
+        assistant_message_id=confirmed.assistant_message_id, saved=confirmed.saved,
     )
     return JSONResponse(
         content=result.model_dump(mode="json"),

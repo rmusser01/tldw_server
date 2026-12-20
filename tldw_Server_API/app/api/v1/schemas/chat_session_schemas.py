@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HistoryAdmissionReferenceV1,
     HistoryAdmissionV1,
     HistoryEditTargetV1,
+    HistoryFencesV1,
     HistoryRecoveryReadV1,
     HistorySelectionV1,
 )
@@ -764,6 +765,9 @@ class PromptPreviewResponse(BaseModel):
     budget_status: Literal["ok", "caution", "error"]
     message_tokens_estimated: int = Field(..., ge=0)
     message_count: int = Field(..., ge=0)
+    saved_native_lore_fences: HistoryFencesV1 | None = Field(
+        default=None, description="Captured revisions used to evaluate a saved-native-lore preview."
+    )
     warnings: list[str] | None = None
     conflicts: list[PromptPreviewConflict] | None = None
     examples: list[str] = Field(
@@ -898,6 +902,15 @@ class CharacterChatCompletionV2Request(BaseModel):
         ),
     )
     stream: Optional[bool] = Field(False, description="If true, stream the assistant response (SSE)")
+
+    @model_validator(mode="after")
+    def _require_persistable_stream_id(self) -> "CharacterChatCompletionV2Request":
+        """Never dispatch a protected stream whose signed ID would be rejected on save."""
+        if self.stream and self.tldw_roleplay_resume_v1 is not None:
+            assistant_id = self.tldw_roleplay_resume_v1.assistant_message_id
+            if assistant_id != assistant_id.strip():
+                raise ValueError("Protected streaming requires an assistant ID without surrounding whitespace")
+        return self
 
     @model_validator(mode="after")
     def _validate_routing_requires_auto_model(self) -> "CharacterChatCompletionV2Request":
