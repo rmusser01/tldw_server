@@ -843,7 +843,7 @@ class ShellReleaseRunner:
             raise RuntimeError(f"Expected exactly one merged main PR matching both parents of {sha}")
         return base, head, matches[0]["number"]
 
-    def _workflow_jobs(self, sha: str, event: str, workflow: str, **identity: str) -> list[dict[str, Any]]:
+    def _latest_attempt(self, sha: str, event: str, workflow: str, **identity: str) -> tuple[int, int]:
         runs = self._github_pages(f"actions/runs?head_sha={sha}&event={event}&per_page=100", "workflow_runs")
         matches = [
             run
@@ -865,6 +865,10 @@ class ShellReleaseRunner:
             or attempt < 1
         ):
             raise RuntimeError(f"Incomplete or ambiguous {workflow} run {run_id} on {sha}")
+        return run_id, attempt
+
+    def _workflow_jobs(self, sha: str, workflow: str, evidence: tuple[int, int]) -> list[dict[str, Any]]:
+        run_id, attempt = evidence
         jobs = self._github_pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
         if any(
             job.get("head_sha") != sha or job.get("run_id") != run_id or job.get("run_attempt") != attempt
@@ -887,12 +891,19 @@ class ShellReleaseRunner:
         """Require both the reviewed main PR tree and qualification on the actual merge."""
         base, head, number = self._promotion(sha)
         # GitHub can clear workflow_runs[].pull_requests when the head branch is removed.
-        jobs = self._workflow_jobs(
-            head,
-            "pull_request",
-            "required-checks.yml",
-            display_title=f"Required checks for main PR #{number} at {base}",
-        )
+        def pr_attempt() -> tuple[int, int]:
+            return self._latest_attempt(
+                head,
+                "pull_request",
+                "required-checks.yml",
+                display_title=f"Required checks for main PR #{number} at {base}",
+            )
+
+        def push_attempt() -> tuple[int, int]:
+            return self._latest_attempt(sha, "push", "publish-pypi.yml", head_branch="main")
+
+        reviewed = pr_attempt()
+        jobs = self._workflow_jobs(head, "required-checks.yml", reviewed)
         aggregate = "All required checks pass (v1)"
         self._require_job(jobs, aggregate, head)
         for name in required_checks:
@@ -900,8 +911,12 @@ class ShellReleaseRunner:
                 # Legacy reporters skip on success. Only these can be skipped.
                 self._require_job(jobs, name, head, allow_skip=name in LEGACY_REPORTERS)
 
-        push_jobs = self._workflow_jobs(sha, "push", "publish-pypi.yml", head_branch="main")
+        published = push_attempt()
+        push_jobs = self._workflow_jobs(sha, "publish-pypi.yml", published)
         self._require_job(push_jobs, "Qualify the publication commit / Full release qualification", sha)
+        # Attempt-specific pages stay green even if a newer attempt superseded them.
+        if pr_attempt() != reviewed or push_attempt() != published:
+            raise RuntimeError("Workflow evidence changed during release validation")
         remote = self._run_text(["git", "ls-remote", "--exit-code", "origin", "refs/heads/main"])
         if remote.split() != [sha, "refs/heads/main"] or self.get_origin_main_sha() != sha:
             raise RuntimeError("origin/main moved during release validation")

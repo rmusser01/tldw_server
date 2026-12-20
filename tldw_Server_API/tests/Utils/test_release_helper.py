@@ -1035,6 +1035,23 @@ def promotion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     return ShellReleaseRunner(repo_root=tmp_path, dry_run=True), evidence, legacy
 
 
+@pytest.mark.parametrize("workflow", ["pr", "push"])
+@pytest.mark.parametrize("change", [{"run_attempt": 3}, {"id": 99}, {"status": "in_progress"}])
+def test_release_rechecks_both_workflow_attempts_after_collecting_jobs(promotion, monkeypatch, workflow, change):
+    runner, evidence, legacy = promotion
+    read = ShellReleaseRunner._github_pages
+
+    def read_and_rerun(self, endpoint, key=None):
+        pages = read(self, endpoint, key)
+        if endpoint.startswith("actions/runs/12/attempts/1/jobs"):
+            evidence[workflow][0].update(change)
+        return pages
+
+    monkeypatch.setattr(ShellReleaseRunner, "_github_pages", read_and_rerun)
+    with pytest.raises(RuntimeError, match="changed|Incomplete"):
+        runner.ensure_required_checks_green(MERGE, legacy)
+
+
 def test_release_verifies_reviewed_tree_and_exact_main_push(promotion):
     runner, _, legacy = promotion
     runner.ensure_required_checks_green(MERGE, legacy)

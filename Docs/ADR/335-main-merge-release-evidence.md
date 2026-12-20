@@ -5,7 +5,7 @@
 **Backfilled from:** not backfilled
 **Decision owner:** Repository maintainer
 **Related task:** TASK-16556
-**Related plan:** [Main merge validation](../superpowers/plans/2026-12-18-main-merge-validation.md)
+**Related plan:** `Docs/superpowers/plans/2026-12-18-main-merge-validation.md`
 
 ## Decision
 

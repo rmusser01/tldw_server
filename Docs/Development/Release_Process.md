@@ -62,12 +62,18 @@ Treat main snapshots republish as a first-class side effect of the release comma
 
 ## Retry And Recovery
 
-The helper is intentionally resumable for narrow failure states.
+First record the intended version, verified SHA and any existing local and remote tags.
+The bump command computes the **next** version from the checkout. Running it from a
+checkout that already contains 0.1.48 selects 0.1.49, even if publishing 0.1.48 failed.
 
-- If the push to `origin/main` fails with non-fast-forward, stop and rerun from a fresh fetch; do not force-push around it.
-- If the release commit exists locally or the tag already exists locally, rerun the same command after confirming the worktree is clean.
-- If the remote tag exists but the GitHub Release does not, rerunning recovers by creating the missing GitHub Release instead of cutting a second release.
-- If the GitHub Release already exists, treat the release as already published and verify artifacts rather than retrying the cut.
+- If the push to `origin/main` fails with non-fast-forward, stop, fetch and reconcile with the new tip. Never force-push.
+- If the version is already committed or tagged, do not run another bump. Verify the
+  exact promotion commit and inspect `git ls-remote origin refs/tags/v0.1.48` and
+  `gh release view v0.1.48` (substitute the intended version).
+- If a remote tag exists without a GitHub Release, verify its peeled commit against
+  the approved SHA and recover the GitHub Release from that existing tag after approval.
+  Stop on any mismatch. Never move a published tag.
+- If the GitHub Release already exists, verify its artifacts and publication workflows.
 
 ## PyPI Boundary
 
