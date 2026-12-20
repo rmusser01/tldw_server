@@ -21,12 +21,17 @@ pytestmark = pytest.mark.asyncio
 
 
 class _PromptDatabase:
-    """Use packaged prompts and record which thread read them."""
+    """Use packaged prompts and record which thread read and closed them."""
 
-    thread: int | None = None
+    def __init__(self) -> None:
+        self.thread: int | None = None
+        self.closed_threads: list[int] = []
 
     def get_service_prompt_override(self, _definition_id: str) -> None:
         self.thread = threading.get_ident()
+
+    def close_connection(self) -> None:
+        self.closed_threads.append(threading.get_ident())
 
 
 @pytest.mark.integration
@@ -103,6 +108,7 @@ async def test_translation_allows_heartbeat_and_unrelated_request(monkeypatch: p
         return {"default_api": "ollama", "ollama_api": {"model": "local-model"}}
 
     def wait_for_loop(**_kwargs: Any) -> str:
+        assert db.closed_threads == [db.thread]
         loop.call_soon_threadsafe(entered.set)
         return "Bonjour" if release.wait(timeout=5) else "Error: heartbeat stalled"
 
@@ -133,6 +139,7 @@ async def test_translation_allows_heartbeat_and_unrelated_request(monkeypatch: p
     assert response.status_code == 200
     assert response.json()["model_used"] == "local-model"
     assert config_threads == [db.thread]
+    assert db.closed_threads == [db.thread]
     assert db.thread != threading.get_ident()
 
 

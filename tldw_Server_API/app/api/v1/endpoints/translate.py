@@ -149,7 +149,12 @@ def _translate_sync(
     cancelled: threading.Event,
 ) -> TranslateResponse | None:
     """Keep prompt reads, configuration and analysis in the same admitted worker."""
-    resolved = resolve_service_prompt(db, "media.text.translation")
+    try:
+        resolved = resolve_service_prompt(db, "media.text.translation")
+    finally:
+        close_connection = getattr(db, "close_connection", None)
+        if callable(close_connection):
+            close_connection()
     prompt = render_service_prompt_part(
         resolved.definition,
         "user_template",
