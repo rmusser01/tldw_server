@@ -305,6 +305,67 @@ beforeEach(() => {
 afterEach(() => notifyManager.setScheduler(defaultScheduler))
 
 describe("RPG session workspace", () => {
+  it("keeps raw adventure data out of the sidebar and journal", async () => {
+    const { mount } = setup()
+    const respond = request.getMockImplementation()!
+    const sections = {
+      "7-0": {
+        line: 1,
+        text: "GM private clue",
+        kind: "npc",
+        visibility: "private",
+        media_id: 7,
+        revision: "opaque-revision"
+      }
+    }
+    const atlas = {
+      terrain: ["..", ".."],
+      cost: 0,
+      position: { x: 0, y: 0 },
+      atlas_id: "Lost Coast",
+      marks: {},
+      route: []
+    }
+    request.mockImplementation(async (input) => {
+      if (input.path.includes("/snapshot?"))
+        return {
+          snapshot_version: 3,
+          last_event_sequence: 4,
+          snapshot: {
+            adventure: sections,
+            atlas,
+            quests: { q: { title: "Look for the ferry" } }
+          }
+        }
+      if (input.path.includes("/events?"))
+        return {
+          items: [
+            {
+              sequence_number: 4,
+              id: 4,
+              source_type: "user",
+              event_type: "adventure.published",
+              event_payload: { source_id: "7", sections }
+            }
+          ]
+        }
+      return respond(input)
+    })
+    await mount()
+    await screen.findByText(/npc · Media/)
+    expect(screen.getByText("GM private clue")).not.toBeVisible()
+    expect(screen.queryByText(/opaque-revision/)).toBeNull()
+    expect(
+      within(screen.getByLabelText("Session tools")).getByText(
+        "Look for the ferry"
+      )
+    ).toBeVisible()
+    expect(screen.getByText("Lost Coast")).toBeVisible()
+    expect(
+      await screen.findByText("Adventure published · 1 section")
+    ).toBeVisible()
+  })
+
   it("fetches only the new history after saving a note", async () => {
     const { mount, user } = setup()
     const respond = request.getMockImplementation()!

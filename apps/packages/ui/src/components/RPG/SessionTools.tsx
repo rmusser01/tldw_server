@@ -47,6 +47,24 @@ export function EventContent({
   const { event_payload: data, event_type: type } = event
   if (type === "calendar.scheduled" && data.known === false)
     return <p>Private schedule updated</p>
+  if (!review && type === "adventure.published" && record(data.sections)) {
+    const count = Object.keys(data.sections).length
+    return (
+      <p>
+        Adventure published · {count} {count === 1 ? "section" : "sections"}
+      </p>
+    )
+  }
+  if (!review && type === "atlas.marked") return <p>Waypoint updated</p>
+  if (!review && type === "atlas.set") return <p>Regional atlas created</p>
+  if (!review && type === "atlas.travel" && Array.isArray(data.route)) {
+    const steps = data.route.length
+    return (
+      <p>
+        Travelled {steps} {steps === 1 ? "step" : "steps"}
+      </p>
+    )
+  }
   if (!review && type === "note.added" && typeof data.text === "string")
     return <p className="whitespace-pre-wrap leading-relaxed">{data.text}</p>
   if (!review && type === "roll.recorded" && record(data.result))
@@ -92,6 +110,8 @@ function State({ session, readOnly, snapshot }: ToolsProps) {
         "journal",
         "quest_plans",
         "calendar",
+        "adventure",
+        "atlas",
         "board"
       ].includes(key) &&
       value &&
