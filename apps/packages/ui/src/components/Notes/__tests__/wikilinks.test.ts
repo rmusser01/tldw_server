@@ -5,6 +5,7 @@ import {
   buildWikilinkIndex,
   buildWikilinkNoteHref,
   collectWikilinkTargets,
+  noteRowWikilink,
   getActiveWikilinkQuery,
   insertWikilinkAtCursor,
   parseWikilinkHref,
@@ -18,6 +19,14 @@ const TARGET_ID = "22222222-2222-4222-8222-222222222222"
 const OTHER_ID = "33333333-3333-4333-8333-333333333333"
 
 describe("notes wikilink utilities", () => {
+  it("copies a stable ID or a complete legacy title without changing its target", () => {
+    expect(noteRowWikilink(TARGET_ID.toUpperCase(), "Shared")).toBe(`[[id:${TARGET_ID}]]`)
+    expect(noteRowWikilink("legacy", " [Draft] Plan ")).toBe("[[[Draft] Plan]]")
+    for (const title of ["", "   ", "one]] and [[two", "nested [[link", "id:" + TARGET_ID, "id:bad"]) {
+      expect(noteRowWikilink("legacy", title)).toBeNull()
+    }
+  })
+
   it("tokenizes wikilinks with positions", () => {
     const content = "See [[Alpha Note]] and [[Beta Note]]."
     const tokens = tokenizeWikilinks(content)
