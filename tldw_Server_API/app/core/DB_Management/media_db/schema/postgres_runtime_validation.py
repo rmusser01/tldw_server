@@ -354,8 +354,8 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
     ensure_postgres_media_owner_identity(db, conn, validate_only=True)
     validate_postgres_annotation_replay_index(db, conn)
 
-    for alias, table, columns in _FTS:
-        if not postgres_fts_catalog_is_current(backend, conn, alias, table, columns):
+    for alias, table, indexed_columns in _FTS:
+        if not postgres_fts_catalog_is_current(backend, conn, alias, table, list(indexed_columns)):
             raise SchemaError(f"PostgreSQL runtime FTS catalog drifted for {table}")
         backend.register_fts_table(alias, table)
 

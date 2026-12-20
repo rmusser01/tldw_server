@@ -13,7 +13,9 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("antd", () => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Image: ({ alt }: { alt?: string }) => <img alt={alt || "image"} />
+  Image: ({ alt, src }: { alt?: string; src?: string }) => (
+    <img alt={alt || "image"} src={src} />
+  )
 }))
 
 describe("AttachmentsSummary integration", () => {
@@ -29,7 +31,7 @@ describe("AttachmentsSummary integration", () => {
     expect(screen.getAllByRole("img")).toHaveLength(1)
   })
 
-  it("shows large attachment warning with actionable alternatives", async () => {
+  it("uses shared typography for attachments and keeps warning actions available", async () => {
     const user = userEvent.setup()
     const onOpenKnowledgePanel = vi.fn()
     const onClearFiles = vi.fn()
@@ -37,7 +39,9 @@ describe("AttachmentsSummary integration", () => {
     render(
       <AttachmentsSummary
         image=""
-        documents={[]}
+        documents={[
+          { id: 42, title: "Planning notes", url: "https://example.com/planning" }
+        ]}
         files={[
           {
             id: "file-1",
@@ -59,9 +63,17 @@ describe("AttachmentsSummary integration", () => {
       />
     )
 
+    expect(screen.getByText("Attachments (3)")).toHaveClass(
+      "text-label",
+      "uppercase"
+    )
     await user.click(screen.getByRole("button", { name: /Attachments/i }))
 
-    expect(screen.getByTestId("attachments-large-warning")).toBeInTheDocument()
+    expect(
+      screen.getByText("Planning notes").closest(".rounded-full")
+    ).toHaveClass("text-caption")
+    const warning = screen.getByTestId("attachments-large-warning")
+    expect(warning.closest(".text-caption")).toContainElement(warning)
     expect(
       screen.getByText(
         "Large file attachments can increase latency and context usage."

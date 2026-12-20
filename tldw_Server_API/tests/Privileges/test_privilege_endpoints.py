@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.endpoints import privileges as privileges_endpoint
 from tldw_Server_API.app.main import app as fastapi_app
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -508,14 +507,7 @@ def test_create_snapshot_org(privilege_test_client: TestClient):
     assert payload["summary"]["users"] >= 1
 
 
-def test_create_snapshot_sync_ids_are_collision_resistant(privilege_test_client: TestClient, monkeypatch):
-    class FixedDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz or timezone.utc)
-
-    monkeypatch.setattr(privileges_endpoint, "datetime", FixedDateTime)
-
+def test_create_snapshot_sync_ids_are_collision_resistant(privilege_test_client: TestClient, frozen_snapshot_clock):
     first = privilege_test_client.post(
         "/api/v1/privileges/snapshots",
         json={"target_scope": "org", "org_id": "acme"},

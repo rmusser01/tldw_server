@@ -571,7 +571,8 @@ def _provider_payload(event: Any) -> dict[str, Any]:
     """Extract sanitized provider metadata without retaining sensitive provider fields."""
     payload = _event_value(event, "provider_payload")
     if isinstance(payload, dict):
-        return sanitize_provider_metadata(payload)
+        sanitized: dict[str, Any] = sanitize_provider_metadata(payload)
+        return sanitized
     return {}
 
 

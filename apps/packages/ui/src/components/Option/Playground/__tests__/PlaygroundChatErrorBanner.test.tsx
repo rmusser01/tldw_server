@@ -25,6 +25,28 @@ const encodeError = (
   })
 
 describe("PlaygroundChatErrorBanner", () => {
+  it("shows recovery instructions for a connection change without displaying the code", () => {
+    const failure = buildFriendlyErrorMessage(new Error("request_config_scope_changed"))
+    const error = getLatestChatErrorBannerEntry([
+      { id: "failed-reply", role: "assistant", message: failure }
+    ])!
+    render(
+      <MemoryRouter>
+        <PlaygroundChatErrorBanner
+          error={error}
+          diagnosticsLabel="Health & diagnostics"
+          dismissLabel="Dismiss error"
+          onDismiss={() => undefined}
+        />
+      </MemoryRouter>
+    )
+
+    const banner = screen.getByTestId("playground-chat-error-banner")
+    expect(banner).toHaveTextContent("The chat or its connection changed.")
+    expect(banner).toHaveTextContent("Check your server and sign-in, then open the chat or draft you want to use.")
+    expect(banner).not.toHaveTextContent("request_config_scope_changed")
+  })
+
   it.each([false, true])("renders real unavailable-model guidance and opens model selection with inline Retry=%s", inline => {
     const listener = vi.fn()
     const retry = vi.fn()
