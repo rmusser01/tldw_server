@@ -154,11 +154,14 @@ def test_google_logs_item_count_without_query_or_results(monkeypatch):
         }
 
     monkeypatch.setattr(ws, "get_loaded_config", fake_config)
+    monkeypatch.setattr(dispatch, "get_loaded_config", fake_config)
     monkeypatch.setattr(google, "get_loaded_config", fake_config)
     monkeypatch.setattr(google, "_enforce_provider_outbound_policy", lambda *a, **k: None)
 
     def _fake_fetch_json(*, method, url, params, timeout):
         assert params["q"] == query
+        assert params["key"] == "test-key"
+        assert params["cx"] == "test-cx"
         return {"items": [{"title": title, "link": result_url, "snippet": snippet}]}
 
     monkeypatch.setattr(http_client_module, "fetch_json", _fake_fetch_json)
@@ -182,6 +185,7 @@ def test_google_logs_item_count_without_query_or_results(monkeypatch):
         "api_key=secret",
         "token=secret",
         "test-key",
+        "test-cx",
     ):
         assert private not in rendered
 
