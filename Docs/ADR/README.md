@@ -212,6 +212,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 | [ADR-324](324-dev-pr-backend-static-ratchets.md) | Proposed | Amend ADR-106 dev PR backend sanity checks to enforce blocking diff-gated `ruff`/`mypy` ratchets and the bare-Python pure-AST lint suite shared with `run_local_ci.py`. |
 | [ADR-325](325-frontend-hooks-monolith-and-strict-ts-ratchets.md) | Proposed | Promote React hooks and `no-explicit-any` to ratcheted ESLint errors, enforce tight auto-shrink ceilings on `frozenUiFiles`, and require `strict: true` TypeScript on newly added frontend source files. |
+| [ADR-327](327-chatbook-export-cleanup-checkpoint.md) | Proposed | Retain expired Chatbook archive paths through retryable physical cleanup. |
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
