@@ -383,18 +383,6 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
             conditions.append(row["id"])
     if not duties and not conditions:
         return ""
-    if _concise_comparison(instruction):
-        pointers = list(dict.fromkeys(duties[:12] + conditions[:12]))
-        return (
-            f"\n\nCoverage check after reading the evidence. Privately inspect {', '.join(pointers)} for relevant constraints. "
-            "Select only what answers the question. Aim for two sentences per side and at most "
-            "150 words of prose across all rows. Give each side's position and how it works. "
-            "Preserve who has authority over what, the full object of each action, and every "
-            "part of a joint condition. Group actions only with the same actor, the same support and the "
-            "same conditions. Keep all requested facts with citations. "
-            "Count once before copying rows into the summary. Cut optional examples and "
-            "supporting detail first. Do not enumerate the passages or repeat the conclusion."
-        )
     checks = ["Coverage check after reading the evidence. Inspect only clauses relevant to the question."]
     if duties:
         checks.append(
@@ -412,6 +400,16 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
         "Group related actions in one cited sentence only with the same actor, the same support and "
         "the same conditions. Keep separate verbs and objects. These pointers are not evidence."
     )
+    if _concise_comparison(instruction):
+        checks.append(
+            "Keep the answer close to 150 words by removing optional examples or a repeated rationale. "
+            "For each side retain the decision maker, scope of authority, how control is organized, "
+            "and the specific means of carrying out the decision where relevant. Check who can do "
+            "what and under which conditions. Keep each verb with its full object, including words "
+            "limiting it to policy, oversight or review. Never turn setting rules into doing the work. "
+            "Keep all parts of a joint condition or omit the optional consequence. "
+            "Use short sentences. Keep the checklist private."
+        )
     return "\n\n" + "\n".join(checks)
 
 

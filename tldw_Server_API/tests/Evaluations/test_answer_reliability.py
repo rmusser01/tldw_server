@@ -251,17 +251,16 @@ def test_compact_comparison_preserves_control_and_the_object_of_each_action(ques
 
 
 @pytest.mark.parametrize("scope", ["", " in detail", " covering all responsibilities", " in a table"])
-def test_comparison_closing_selects_evidence_instead_of_requesting_a_catalog(scope):
-    """Many source duties should not change a short comparison into a task inventory."""
+def test_dense_comparison_preserves_duties_and_respects_explicit_scope(scope):
+    """A concise default must keep authority, distinct functions and linked conditions."""
     from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
 
     passages = [{"id": f"P{i}", "text": f"The inspector must sign form {i} only if work is complete."}
                 for i in range(1, 16)]
     closing = focused_coverage_check("Compare how a pilot and an inspector reduce risk" + scope, passages)
     assert "P1" in closing and "P12" in closing and "P15" not in closing
-    assert ("distinct function" in closing) == bool(scope)
+    assert "distinct function" in closing and "who controls what" in closing
     assert ("150 words" in closing) == (not scope)
     if not scope:
-        assert "two sentences per side" in closing
+        assert "removing optional examples" in closing and "scope of authority" in closing
         assert "full object" in closing and "joint condition" in closing
-        assert "Restore omissions" not in closing
