@@ -29,9 +29,9 @@ The requester chose 2026-12-18 and 2028-12-18T12:00:00Z. The source-only manifes
 All 460 tests passed with release source verification enabled, including strict MkDocs and release record consistency. Fast CI passed including Bandit, Ruff, mypy, 117 static tests and 192 selected tests. Both 0.1.48 server distributions passed backend-only and Twine checks. Installed wheel smoke passed with existing Python 3.12 dependencies. Live platform qualification, PR and license review, and post-merge verification remain pending for the separate promotion.
 
 Current candidate
-Protected source: `5eeec112ea432a0c5d56385c1fcdcd5b6ae77c82`.
-Protected manifest SHA-256: `cfd4cd45032182120872be54c9aca7bf7801f83443fdc5c42860687fd863f1fa`.
-The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The latest record also covers the corrected Watchlists translations in all 17 non-English locales. The latest twelve shared UI changes cover navigation, sidebar defaults, media ownership and regression tests. New human review is required. TASK-16558 tracks qualification.
+Protected source: `65aca91023ffdb177ea353dd326f09c05644fea2`.
+Protected manifest SHA-256: `99664ddbdb57d0c96bcf7da72e75e4fa00d588ef0db55ee53c0968d537e3cecd`.
+The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The latest record also covers the corrected Watchlists translations in all 17 non-English locales. Earlier shared UI changes cover navigation, sidebar defaults, media ownership and regression tests. The next eleven changes cover dual prompts, strict TypeScript checks and credential-free discovery. New human review is required. TASK-16558 tracks qualification.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
