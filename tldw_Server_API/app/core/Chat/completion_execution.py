@@ -1032,9 +1032,9 @@ async def _settle_non_stream_usage(state: ChatCompletionCall, total: int, *, fai
     """Settle completed rounds once, including a reply followed by a blocked continuation."""
     try:
         gov = getattr(state.request.app.state, "rg_governor", None) if state.request is not None else None
-        if gov is not None and state._rg_handle_id:
-            await gov.commit(state._rg_handle_id, actuals={"tokens": total} if total > 0 else None)
+        if gov is not None and state._rg_handle_id and not getattr(state, "rg_finalized", False):
             state.rg_finalized = True
+            await gov.commit(state._rg_handle_id, actuals={"tokens": total} if total > 0 else None)
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug(f"RG tokens commit skipped/failed: {exc}")
     if state._billing_enforcer is not None and total > 0:
