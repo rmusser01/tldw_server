@@ -18,8 +18,8 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. All stages **Not started**. No approval to execute is
-  implied by this plan. Update using backlog-py and record each checkpoint,
+- TASK-12020.45. Stage 1 **In Progress**; later stages **Not Started**.
+  Only Task 1 is authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
 - Paths below: A = `tldw_Server_API/app`, T = `tldw_Server_API/tests`,
@@ -80,20 +80,20 @@ U/services/{workspace-server-restore,workspace-context/normalizers,tldw/domains/
 R/{index,WorkspaceStatusBar,SourcesPane/index,StudioPane/index}.tsx and
 R/workspace-server-restore.ts.
 
-- [ ] Extend T/Workspaces/test_workspace_source_status_api.py and
+- [x] Extend T/Workspaces/test_workspace_source_status_api.py and
   test_workspace_context_api.py with the live null-job fixture: FTS and
   citation true, vectors false, no 75%, spinner or processing total.
   Cover missing Jobs, failed vectors, real ingestion and identical titles.
   Add Vitest cases in R/__tests__/ResearchWorkspace.source-status-polling.test.tsx,
   WorkspaceStatusBar.test.tsx and workspace-server-restore.test.ts.
-- [ ] Run those suites red. Verify current partial-to-processing mapping
+- [x] Run those suites red. Verify current partial-to-processing mapping
   and synthetic pending reason, not an unrelated fixture failure.
-- [ ] Define optional `WorkspaceVectorIndex` and `WorkspaceVectorSummary`
+- [x] Define optional `WorkspaceVectorIndex` and `WorkspaceVectorSummary`
   in the schemas and matching TS types. Use one projector for status
   and context including action, stale and retry fields. Initially expose
   no paid action. Do not infer readiness from a media flag alone or feed
   reindex Jobs to heuristic matching. Keep ordinary ingestion independent.
-- [ ] Produce `isWorkspaceSourceActive(source: WorkspaceSource): boolean`
+- [x] Produce `isWorkspaceSourceActive(source: WorkspaceSource): boolean`
   separately from selectability. Use in hydration, footer, Studio, counts
   and the consolidated poller. Test idle, unknown, active and migration
   polling, explicit none versus implicit all, and old server responses.

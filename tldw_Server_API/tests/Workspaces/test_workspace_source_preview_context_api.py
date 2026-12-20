@@ -380,7 +380,8 @@ def test_workspace_context_combines_sources_readiness_capabilities_and_preview_r
     assert payload["partial_errors"] == []
 
     sources = {source["id"]: source for source in payload["sources"]["items"]}
-    assert sources["src-ready"]["state"] == "queryable"
+    assert sources["src-ready"]["state"] == "partially_queryable"
+    assert sources["src-ready"]["readiness"]["fts_ready"] is True
     assert sources["src-ready"]["readiness"]["citation_ready"] is True
     assert sources["src-ready"]["preview"] == {
         "available": True,

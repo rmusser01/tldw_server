@@ -442,6 +442,14 @@ const expandOutputTypesSection = () => {
   }
 }
 
+// Lazy viewer content can mount after the dialog opens and before it becomes visible.
+const waitForVisibleViewerElement = (query: () => HTMLElement) =>
+  waitFor(() => {
+    const element = query()
+    expect(element).toBeVisible()
+    return element
+  }, { timeout: 10_000 })
+
 const expandGeneratedOutputsSection = () => {
   const toggle = screen.getByRole("button", { name: /Saved outputs/i })
   if (toggle.getAttribute("aria-expanded") === "false") {
@@ -624,6 +632,16 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
 
 
 
+  it("does not claim indexing continues for idle partial text", () => {
+    Object.assign(workspaceStoreState.sources[0], {
+      status: "processing",
+      readiness: { text_extracted: true, fts_ready: true, citation_ready: true },
+      statusDetails: { lifecycleState: "partially_queryable", statusReason: "vector_index_pending" }
+    })
+    render(<StudioPane />)
+    expect(screen.queryByText(/indexing continues|still indexing/i)).not.toBeInTheDocument()
+  })
+
   it("closes saved ACP provenance when its workspace changes", async () => {
     const originalWorkspace = workspaceStoreState.workspaceId
     workspaceStoreState.generatedArtifacts = [{
@@ -688,8 +706,7 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     try {
       expandGeneratedOutputsSection()
       fireEvent.click(screen.getByRole("button", { name: "View" }))
-      const player = await screen.findByLabelText("Saved Audio Summary")
-      await waitFor(() => expect(player).toBeVisible())
+      const player = await waitForVisibleViewerElement(() => screen.getByLabelText("Saved Audio Summary"))
       expect(player).toHaveAttribute("src", "blob:saved-audio")
       expect(storedAudioRead).toHaveBeenCalledWith(audio, expect.objectContaining({ workspaceId: "workspace-a" }))
       const signal = storedAudioRead.mock.calls[0][1].signal as AbortSignal
@@ -750,8 +767,7 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
       })
       render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><StudioPane /></MemoryRouter></ConfigProvider>)
       fireEvent.click(button("Version history"))
-      const picker = await screen.findByLabelText("Saved version")
-      await waitFor(() => expect(picker).toBeVisible())
+      const picker = await waitForVisibleViewerElement(() => screen.getByLabelText("Saved version"))
       expect(button("Restore version 2")).toBeDisabled()
       fireEvent.change(picker, { target: { value: "1" } })
       expect(historyRequest).toHaveBeenCalledOnce()
@@ -882,8 +898,7 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
         readStudioProject(projectFile(), signal))
       render(tree())
       fireEvent.click(button("Edit presentation"))
-      const content = await screen.findByLabelText("Slide content")
-      await waitFor(() => expect(content).toBeVisible())
+      const content = await waitForVisibleViewerElement(() => screen.getByLabelText("Slide content"))
       expect(content).toHaveValue("Home")
       return artifact
     }
@@ -1243,8 +1258,9 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     try {
       expandGeneratedOutputsSection()
       fireEvent.click(screen.getByRole("button", { name: "View" }))
-      const dialog = await screen.findByRole("dialog")
-      await waitFor(() => expect(within(dialog).getByRole("button", { name: "Download Topic.pdf" })).toBeVisible())
+      await waitForVisibleViewerElement(() =>
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Download Topic.pdf" })
+      )
       expect(mockDownloadOutput).not.toHaveBeenCalled()
     } finally { view.unmount() }
   })
@@ -1451,29 +1467,32 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
       }
     ]
 
-    renderExpandedStudioPane()
+    const view = render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter><StudioPane /></MemoryRouter>
+      </ConfigProvider>
+    )
+    try {
+      expandGeneratedOutputsSection()
+      fireEvent.click(screen.getByRole("button", { name: "View" }))
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }))
-
-    await waitFor(() => {
+      const preview = await waitForVisibleViewerElement(() =>
+        screen.getByRole("img", { name: "Infographic" })
+      )
+      expect(preview).toHaveAttribute("src", "blob:infographic")
       expect(mockDownloadOutput).toHaveBeenCalledWith("output-file-123", "png")
-    })
-    expect(
-      await screen.findByRole("img", { name: "Infographic" })
-    ).toHaveAttribute("src", "blob:infographic")
 
-    fireEvent.click(screen.getByRole("button", { name: "Download" }))
-
-    await waitFor(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Download" }))
+      await waitFor(() => expect(anchorClickSpy).toHaveBeenCalled())
       expect(mockDownloadOutput).toHaveBeenCalledWith("output-file-123")
-    })
-    expect(createObjectUrlSpy).toHaveBeenCalled()
-    expect(anchorClickSpy).toHaveBeenCalled()
-    expect(revokeObjectUrlSpy).toHaveBeenCalled()
-
-    createObjectUrlSpy.mockRestore()
-    revokeObjectUrlSpy.mockRestore()
-    anchorClickSpy.mockRestore()
+      expect(createObjectUrlSpy).toHaveBeenCalled()
+      expect(revokeObjectUrlSpy).toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      createObjectUrlSpy.mockRestore()
+      revokeObjectUrlSpy.mockRestore()
+      anchorClickSpy.mockRestore()
+    }
   })
 
   it("groups Notebook-style outputs before advanced analysis outputs", async () => {

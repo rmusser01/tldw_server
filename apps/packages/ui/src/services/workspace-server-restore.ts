@@ -38,7 +38,7 @@ import {
 import { hydrateWorkspaceFromServer } from "@/store/workspace-api";
 import { RESEARCH_WORKSPACE_MIGRATION_TOMBSTONE_PREFIX, readResearchWorkspaceChatReference, readSavedResearchWorkspaceChatReference } from "@/store/workspace-migration";
 import { normalizeWorkspaceAssistantDefaults } from "@/types/workspace-assistant-defaults";
-import type { WorkspaceSourceStatus } from "@/types/workspace";
+import { normalizeWorkspaceSourceStatus } from "@/services/workspace-context/normalizers";
 
 type WorkspaceSnapshot = WorkspaceState["workspaceSnapshots"][string];
 const INFORMATIONAL_CONTEXT_ERRORS = new Set([
@@ -289,16 +289,7 @@ export const restoreMigratedResearchWorkspace = async (options: {
     });
     snapshot.sources = local.sources.map((source, index) => {
       const authoritative = context.sources.items[index];
-      const status: WorkspaceSourceStatus =
-        authoritative.state === "queryable" ||
-        authoritative.state === "partially_queryable"
-          ? "ready"
-          : ["failed", "missing_media", "blocked_by_permissions"].includes(
-                authoritative.state,
-              )
-            ? "error"
-            : "processing";
-      return { ...source, status, readiness: authoritative.readiness };
+      return { ...source, ...normalizeWorkspaceSourceStatus(authoritative) };
     });
     const owner = await getResearchWorkspaceOwner(scope.requestScope);
     const captureRecords = await readResearchWebCaptures(owner, workspaceId);

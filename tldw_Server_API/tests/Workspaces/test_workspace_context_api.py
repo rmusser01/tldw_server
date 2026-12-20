@@ -31,11 +31,20 @@ async def _empty_service_capabilities(
 
 
 @pytest.mark.integration
-def test_workspace_context_source_items_include_review_fields(
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+@pytest.mark.parametrize("jobs", ["empty", "absent", "error", "active"])
+def test_workspace_context_and_status_share_source_projection(
+    request: pytest.FixtureRequest,
+    backend: str,
+    jobs: str,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = CharactersRAGDB(db_path=str(tmp_path / "context.db"), client_id="user-1")
+    db = (
+        request.getfixturevalue("postgres_db")
+        if backend == "postgres"
+        else CharactersRAGDB(db_path=str(tmp_path / "context.db"), client_id="user-1")
+    )
     db.workspace_store.upsert_workspace("ws-context", "Context Workspace")
     db.workspace_store.add_workspace_source(
         "ws-context",
@@ -55,12 +64,31 @@ def test_workspace_context_source_items_include_review_fields(
     app.include_router(workspaces_endpoint.router, prefix="/api/v1/workspaces")
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id="user-1")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
-    app.dependency_overrides[try_get_media_db_for_user] = lambda: None
-    app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: None
+    def list_jobs(**kwargs: Any) -> list[dict[str, Any]]:
+        if jobs == "error":
+            raise RuntimeError("Jobs unavailable")
+        if jobs != "active":
+            return []
+        return [
+            {"id": 1, "job_type": "media_ingest_item", "status": "processing",
+             "payload": {"workspace_id": "ws-context", "media_id": 42}, "progress_percent": 52},
+            {"id": 2, "job_type": "workspace_source_reindex", "status": "processing",
+             "payload": {"workspace_id": "ws-context", "media_id": 42}},
+        ]
+
+    media = SimpleNamespace(
+        get_media_status_by_id=lambda *args, **kwargs: {
+            "id": 42, "has_content": True, "chunking_status": "completed", "vector_processing": 0,
+        }
+    )
+    manager = None if jobs == "absent" else SimpleNamespace(list_jobs=list_jobs)
+    app.dependency_overrides[try_get_media_db_for_user] = lambda: media
+    app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: manager
     app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
 
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get("/api/v1/workspaces/ws-context/context")
+        status = client.get("/api/v1/workspaces/ws-context/sources/status")
 
     assert response.status_code == 200, response.text
     source = response.json()["sources"]["items"][0]
@@ -68,3 +96,15 @@ def test_workspace_context_source_items_include_review_fields(
     assert source["review_state_updated_at"]
     assert source["reviewed_at"] is None
     assert source["reviewed_by_user_id"] is None
+    assert status.status_code == 200, status.text
+    direct = status.json()["sources"][0]
+    assert {key: source[key] for key in direct} == direct
+    assert source["readiness"]["fts_ready"] and source["readiness"]["citation_ready"]
+    assert not source["readiness"]["vector_ready"]
+    assert not source["retry_eligible"]
+    assert source["next_action"] == "ask_grounded_questions"
+    assert source["vector_index"]["activity"] == ("unknown" if jobs in {"absent", "error"} else "idle")
+    assert response.json()["sources"]["summary"] == status.json()["summary"]
+    assert status.json()["summary"]["processing"] == int(jobs == "active")
+    assert source["progress_percent"] == (52 if jobs == "active" else None)
+    assert [job["id"] for job in response.json()["active_jobs"]] == ([1] if jobs == "active" else [])

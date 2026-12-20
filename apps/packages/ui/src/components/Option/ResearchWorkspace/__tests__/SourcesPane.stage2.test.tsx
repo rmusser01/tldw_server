@@ -18,7 +18,6 @@ vi.mock("@/services/service-prompts", () => ({
     release: () => {}
   })
 }))
-vi.mock("wxt/browser", () => ({ browser: {} }))
 const { mockScheduleWorkspaceUndoAction, mockUndoWorkspaceAction } = vi.hoisted(
   () => ({
     mockScheduleWorkspaceUndoAction: vi.fn(),
@@ -522,7 +521,9 @@ describe("SourcesPane Stage 2 source highlighting", () => {
         },
         statusDetails: {
           lifecycleState: "partially_queryable",
-          statusReason: "vector_index_pending"
+          statusReason: "vector_index_pending",
+          progressPercent: 75,
+          progressMessage: "Text search is available while vector indexing continues."
         }
       }
     ]
@@ -530,8 +531,9 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     render(<SourcesPane />)
 
     expect(
-      screen.getByText("Text search is available while vector indexing continues.")
-    ).toBeInTheDocument()
+      screen.queryByText("Text search is available while vector indexing continues.")
+    ).not.toBeInTheDocument()
+    expect(screen.getByText("Text searchable")).toBeInTheDocument()
     const partialHitArea = screen.getByTestId("source-checkbox-hitarea-s-partial")
     const checkboxInput = partialHitArea.querySelector(
       "input[type='checkbox']"
@@ -541,6 +543,43 @@ describe("SourcesPane Stage 2 source highlighting", () => {
 
     fireEvent.click(checkboxInput as HTMLInputElement)
     expect(mockToggleSourceSelection).toHaveBeenCalledWith("s-partial")
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Partial Text Source" }))
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/75%|indexing continues/)
+  })
+
+  it("never describes inactive extraction as ready or running", () => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[1],
+      statusDetails: {
+        lifecycleState: "extracting", statusReason: "extraction_pending", job: null,
+        vectorIndex: { activity: "idle", availability: "not_configured", reason: "not_configured" }
+      }
+    }]
+    render(<SourcesPane />)
+    expect(screen.getByRole("checkbox")).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source Two" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent("Text unavailable")
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/ready|wait for extraction|processing/i)
+  })
+
+  it("reports failed vector activity without disabling usable text", () => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[0],
+      readiness: {
+        metadata_ready: true, text_extracted: true, fts_ready: true, vector_ready: false,
+        citation_ready: true, summary_ready: false, tool_accessible: true
+      },
+      statusDetails: {
+        lifecycleState: "partially_queryable",
+        vectorIndex: { activity: "failed", availability: "needs_indexing", reason: "index_failed" }
+      }
+    }]
+    render(<SourcesPane />)
+    expect(screen.getByRole("checkbox")).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source One" }))
+    expect(screen.getByRole("dialog")).toHaveTextContent("Vector search")
+    expect(screen.getByRole("dialog")).toHaveTextContent("Failed")
+    expect(screen.queryByRole("button", { name: /index for vector search|retry/i })).toBeNull()
   })
 
   it("surfaces backend processing detail text when available", () => {

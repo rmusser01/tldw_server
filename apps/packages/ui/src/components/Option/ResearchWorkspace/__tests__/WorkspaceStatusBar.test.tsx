@@ -104,6 +104,20 @@ describe("WorkspaceStatusBar", () => {
     }
   })
 
+  it.each([
+    ["implicit all", 2, 1, "needs_indexing", "Not indexed"],
+    ["explicit none", 0, 0, "unknown", "No sources selected"],
+    ["selected subset", 1, 1, "ready", "Ready"],
+    ["disabled", 1, 0, "not_configured", "Not configured"]
+  ] as const)("reports vector coverage without activity for %s", (_, selected, verified, availability, label) => {
+    render(<WorkspaceStatusBar vectorSearch={{ selected, verified, availability }} />)
+    const footer = screen.getByTestId("workspace-status-bar")
+    expect(footer).toHaveTextContent("Vector search for selected sources")
+    expect(footer).toHaveTextContent(`${verified}/${selected}`)
+    expect(footer).toHaveTextContent(label)
+    expect(screen.queryByTestId("workspace-statusbar-activity")).not.toBeInTheDocument()
+  })
+
   it("shows retry for retriable connection errors", () => {
     connectionStoreState.state.phase = ConnectionPhase.ERROR
     connectionStoreState.state.isConnected = false

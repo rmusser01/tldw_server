@@ -2119,7 +2119,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
   })
 
-  it("does not let media-detail fallback override a partial workspace status projection", async () => {
+  it("does not let media-detail fallback override active ingest on a partial source", async () => {
     const partialReadiness = {
       metadata_ready: true,
       text_extracted: true,
@@ -2148,6 +2148,8 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
             title: "Partially queryable source",
             state: "partially_queryable",
             status_reason: "vector_index_pending",
+            stale: false,
+            job: { status: "processing", job_type: "workspace_source_ingest", id: 17 },
             readiness: partialReadiness,
             progress_percent: 75,
             progress_message:

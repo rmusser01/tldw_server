@@ -56,6 +56,7 @@ import { canEditStudioProject } from "@/services/workspace-artifact-project"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import { canViewStudioHistory, getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
+import { isWorkspaceSourceActive } from "@/store/workspace-source-status"
 import type { AudioTtsProvider } from "@/types/workspace"
 import { OUTPUT_TYPES } from "@/types/workspace"
 import type {
@@ -369,8 +370,7 @@ const buildSelectedModelUnavailableMessage = (
 }
 
 const isStudioTextReadyProcessingSource = (source: WorkspaceSource) =>
-  getStudioWorkspaceSourceStatus(source) === "processing" &&
-  hasStudioUsableExtractedText(source)
+  isWorkspaceSourceActive(source) && isStudioWorkspaceSourceUsable(source)
 
 const getStudioEffectiveSelectedSources = (input: {
   sources: WorkspaceSource[]
@@ -980,15 +980,14 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   const hasSelectedSourceIntent = effectiveSelectedSources.length > 0
   const selectedMediaCount = selectedMediaIds.length
   const selectedReadySourceCount = effectiveSelectedSources.filter(
-    (source) => getStudioWorkspaceSourceStatus(source) === "ready"
+    (source) => !isWorkspaceSourceActive(source) && isStudioWorkspaceSourceUsable(source)
   ).length
   const selectedTextReadyProcessingSourceCount = effectiveSelectedSources.filter(
     isStudioTextReadyProcessingSource
   ).length
   const selectedBlockingProcessingSourceCount = effectiveSelectedSources.filter(
     (source) =>
-      getStudioWorkspaceSourceStatus(source) === "processing" &&
-      !isStudioTextReadyProcessingSource(source)
+      isWorkspaceSourceActive(source) && !isStudioWorkspaceSourceUsable(source)
   ).length
   const selectedErrorSourceCount = effectiveSelectedSources.filter(
     (source) => getStudioWorkspaceSourceStatus(source) === "error"

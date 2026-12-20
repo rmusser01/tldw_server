@@ -534,16 +534,16 @@ async def test_workspace_source_ingest_job_reports_existing_media_readiness(monk
     result = await worker._handle_job(job, jm, progress)
 
     assert result == {
-        "status": "ready",
+        "status": "partial",
         "workspace_id": "ws-ready",
         "workspace_source_id": "src-ready",
         "media_id": 123,
-        "state": "queryable",
+        "state": "partially_queryable",
         "readiness": {
             "metadata_ready": True,
             "text_extracted": True,
             "fts_ready": True,
-            "vector_ready": True,
+            "vector_ready": False,
             "citation_ready": True,
             "summary_ready": True,
             "tool_accessible": True,

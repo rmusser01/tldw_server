@@ -883,6 +883,28 @@ class WorkspaceSourceJobStatus(BaseModel):
     error_message: str | None = None
 
 
+WorkspaceVectorAvailability = Literal[
+    "not_configured", "unsupported", "needs_indexing", "ready", "unknown", "repair_required",
+]
+
+
+class WorkspaceVectorIndex(BaseModel):
+    """Independent vector availability and observed activity for a source."""
+
+    availability: WorkspaceVectorAvailability
+    activity: Literal["idle", "queued", "processing", "verifying", "failed", "cancelled", "unknown"]
+    reason: str
+    verified_at: str | None = None
+
+
+class WorkspaceVectorSummary(BaseModel):
+    """Coverage of the effective selection, not all attached sources."""
+
+    availability: WorkspaceVectorAvailability
+    selected: int = Field(ge=0)
+    verified: int = Field(ge=0)
+
+
 class WorkspaceSourceStatusResponse(BaseModel):
     id: str
     workspace_id: str
@@ -902,6 +924,7 @@ class WorkspaceSourceStatusResponse(BaseModel):
     progress_percent: float | None = None
     progress_message: str | None = None
     job: WorkspaceSourceJobStatus | None = None
+    vector_index: WorkspaceVectorIndex | None = None
     next_action: str | None = None
     retry_eligible: bool = False
     stale: bool = False
@@ -909,6 +932,7 @@ class WorkspaceSourceStatusResponse(BaseModel):
 
 
 class WorkspaceSourceStatusSummary(BaseModel):
+    vector_search: WorkspaceVectorSummary | None = None
     total: int = 0
     selected: int = 0
     queryable: int = 0
@@ -1254,28 +1278,10 @@ class WorkspaceSourcePreviewSummary(BaseModel):
     unavailable_reason: str | None = None
 
 
-class WorkspaceContextSource(BaseModel):
-    id: str
-    workspace_id: str
-    media_id: int | None = None
-    title: str
-    source_type: str
-    url: str | None = None
+class WorkspaceContextSource(WorkspaceSourceStatusResponse):
     position: int = 0
-    selected: bool = True
     added_at: str
-    review_state: WorkspaceSourceReviewState = "unset"
-    review_state_updated_at: str | None = None
-    reviewed_at: str | None = None
-    reviewed_by_user_id: str | None = None
     version: int
-    state: WorkspaceSourceLifecycleState
-    status_reason: str
-    readiness: WorkspaceSourceReadiness
-    progress_percent: float | None = None
-    progress_message: str | None = None
-    job: WorkspaceSourceJobStatus | None = None
-    updated_at: str = ""
     preview: WorkspaceSourcePreviewSummary
 
 

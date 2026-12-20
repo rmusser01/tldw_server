@@ -409,6 +409,203 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     vi.restoreAllMocks()
   })
 
+  it.each(["legacy", "idle", "unknown", "failed", "cancelled"])(
+    "keeps partial text usable without synthetic progress or polling (%s)",
+    async (activity) => {
+      const readiness = {
+        text_extracted: true, fts_ready: true, citation_ready: true,
+        tool_accessible: true, vector_ready: false
+      }
+      const vectorIndex = activity === "legacy" ? undefined : {
+        availability: "not_configured", activity, reason: "not_configured"
+      }
+      const vectorSearch = vectorIndex && { availability: "not_configured", selected: 1, verified: 0 }
+      const source = {
+        id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const,
+        addedAt: new Date(), status: "processing" as const, readiness,
+        statusDetails: { lifecycleState: "partially_queryable", vectorIndex, statusReason: "vector_index_pending" }
+      }
+      testState.sources = [source]
+      testState.selectedSourceIds = [source.id]
+      mockGetWorkspaceSourcesStatus.mockResolvedValue(makeStatusPayload({
+        sources: [makeStatusSource({
+          state: "partially_queryable", status_reason: "vector_index_pending",
+          progress_percent: 75, progress_message: "Text search is available while vector indexing continues.",
+          readiness, vector_index: vectorIndex
+        })],
+        summary: { ...sourceStatusSummary, vector_search: vectorSearch }
+      }))
+      render(<ResearchWorkspace />)
+      await waitForProjection()
+      await settle()
+      expect(testState.setSourceStatusByMediaId).toHaveBeenCalledWith(
+        808, "ready", undefined, readiness,
+        expect.objectContaining({ progressPercent: null, progressMessage: null })
+      )
+      const footer = mockStatusBarProps.at(-1)
+      expect(footer.activeOperations).toEqual([])
+      expect(footer.vectorSearch).toEqual(vectorSearch)
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(1)
+      expect(mockGetMediaDetails).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["idle", "unknown"])("does not poll extraction_pending without a job (%s)", async activity => {
+    const source = {
+      id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const,
+      addedAt: new Date(), status: "processing" as const,
+      statusDetails: {
+        lifecycleState: "extracting", statusReason: "extraction_pending",
+        job: null, vectorIndex: { availability: "unknown", activity, reason: "extraction_pending" }
+      }
+    }
+    testState.sources = [source]
+    render(<ResearchWorkspace />)
+    await waitForProjection()
+    expect(mockStatusBarProps.at(-1).activeOperations).toEqual([])
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["queued", "processing", "verifying", "ingest"])(
+    "polls confirmed work on a text-ready source (%s)", async (activity) => {
+      const source = {
+        id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const,
+        addedAt: new Date(), status: "ready" as const,
+        statusDetails: {
+          lifecycleState: "partially_queryable",
+          vectorIndex: { activity: activity === "ingest" ? "idle" : activity },
+          job: activity === "ingest" ? { status: "processing", jobType: "ingest" } : null
+        }
+      }
+      testState.sources = [source]
+      render(<ResearchWorkspace />)
+      await waitForProjection()
+      expect(mockStatusBarProps.at(-1).activeOperations).toEqual(["Processing 1 source"])
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each([false, true])("recomputes idle coverage against stale context (explicit=%s)", async explicit => {
+    testState.sources = [808, 809, 810, 811].map(mediaId => ({
+      id: String(mediaId), mediaId, title: "Same title", type: "pdf", status: "ready", addedAt: new Date()
+    }))
+    const items = testState.sources.map(({ mediaId, id, title }, index) => makeStatusSource({
+      media_id: mediaId, id, title, selected: true,
+      vector_index: {
+        availability: ["ready", "unsupported", "not_configured", "unknown"][index],
+        activity: "idle", reason: "test"
+      }
+    }))
+    const all = { availability: "unsupported", selected: 4, verified: 1 }
+    const getContext = vi.fn().mockResolvedValue({
+      workspace_id: "workspace-1", workspace: { id: "workspace-1", source_selection_explicit: explicit },
+      sources: { items, summary: { ...sourceStatusSummary, vector_search: all } },
+      capabilities: makeCapabilitiesPayload()
+    })
+    ;(tldwClient as unknown as { getWorkspaceContext: typeof getContext }).getWorkspaceContext = getContext
+    const view = render(<ResearchWorkspace />)
+    await settle()
+    const coverage = () => mockStatusBarProps.at(-1).vectorSearch
+    const none = { availability: "unknown", selected: 0, verified: 0 }
+    expect(coverage()).toEqual(explicit ? none : all)
+    testState.selectedSourceIds = ["808"]
+    view.rerender(<ResearchWorkspace />)
+    await settle()
+    expect(coverage()).toEqual({ availability: "unknown", selected: 1, verified: 1 })
+    testState.selectedSourceIds = ["810", "811"]
+    view.rerender(<ResearchWorkspace />)
+    await settle()
+    expect(coverage()).toEqual({ availability: "unknown", selected: 2, verified: 0 })
+    testState.selectedSourceIds = ["809", "810", "811"]
+    view.rerender(<ResearchWorkspace />)
+    await settle()
+    expect(coverage()).toEqual({ availability: "unsupported", selected: 3, verified: 0 })
+    testState.selectedSourceIds = []
+    view.rerender(<ResearchWorkspace />)
+    await settle()
+    expect(coverage()).toEqual(none)
+    const calls = getContext.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(getContext).toHaveBeenCalledTimes(calls)
+  })
+
+  it.each(["queryable", "partially_queryable"])(
+    "recognizes historical jobs when legacy context omitted stale (%s)", async state => {
+      const getContext = vi.fn().mockResolvedValue({
+        workspace_id: "workspace-1",
+        sources: {
+          items: [makeStatusSource({
+            state, status_reason: state === "queryable" ? "source_queryable" : "vector_index_pending",
+            job: { job_type: "workspace_source_ingest", status: "processing" }
+          })],
+          summary: sourceStatusSummary
+        },
+        capabilities: makeCapabilitiesPayload()
+      })
+      ;(tldwClient as unknown as { getWorkspaceContext: typeof getContext }).getWorkspaceContext = getContext
+      render(<ResearchWorkspace />)
+      await settle()
+      expect(testState.setSourceStatusByMediaId.mock.calls[0]?.[4]).toMatchObject({ stale: true })
+    }
+  )
+
+  it("ignores a stale job on an old server", async () => {
+    const source = {
+      id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const,
+      addedAt: new Date(), status: "processing" as const,
+      statusDetails: { lifecycleState: "ingesting", stale: true, job: { status: "processing" } }
+    }
+    testState.sources = [source]
+    render(<ResearchWorkspace />)
+    await waitForProjection()
+    expect(mockStatusBarProps.at(-1).activeOperations).toEqual([])
+    expect(mockGetMediaDetails).not.toHaveBeenCalled()
+  })
+
+  it.each(["account", "workspace"])("ignores overdue activity after switching %s", async (kind) => {
+    let resolve!: (payload: ReturnType<typeof makeStatusPayload>) => void
+    mockGetWorkspaceSourcesStatus.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const view = render(<ResearchWorkspace />)
+    await waitForProjection()
+    if (kind === "workspace") {
+      testState.workspaceId = "workspace-2"
+      view.rerender(<ResearchWorkspace />)
+    } else {
+      act(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+    }
+    await act(async () => {
+      resolve(makeStatusPayload({
+        sources: [makeStatusSource({
+          media_id: 909, state: "partially_queryable",
+          vector_index: { availability: "needs_indexing", activity: "processing", reason: "in_progress" }
+        })],
+        summary: { ...sourceStatusSummary, vector_search: { selected: 1, verified: 0, availability: "needs_indexing" } }
+      }))
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(testState.setSourceStatusByMediaId.mock.calls.some(([id]) => id === 909)).toBe(false)
+    expect(mockStatusBarProps.at(-1).vectorSearch).toBeUndefined()
+  })
+
+  it("polls during migration even with no active sources", async () => {
+    localStorage.setItem("tldw-workspace", JSON.stringify({ workspaceId: "workspace-1" }))
+    mockRunResearchWorkspaceMigration.mockReturnValueOnce(new Promise(() => {}))
+    try {
+      render(<ResearchWorkspace />)
+      await waitForProjection()
+      await settle()
+      expect(mockRunResearchWorkspaceMigration).toHaveBeenCalledOnce()
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledTimes(2)
+      expect(mockGetMediaDetails).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem("tldw-workspace")
+    }
+  })
+
   it("issues no periodic status requests when no source is processing", async () => {
     testState.sources = [
       {

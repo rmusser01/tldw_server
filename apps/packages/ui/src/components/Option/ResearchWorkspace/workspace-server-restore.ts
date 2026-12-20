@@ -19,7 +19,7 @@ import {
   useWorkspaceStore,
 } from "@/store/workspace";
 import { RESEARCH_WORKSPACE_MIGRATION_TOMBSTONE_PREFIX } from "@/store/workspace-migration";
-import type { WorkspaceSourceStatus } from "@/types/workspace";
+import { normalizeWorkspaceSourceStatus } from "@/services/workspace-context/normalizers";
 
 const INFORMATIONAL_CONTEXT_ERRORS = new Set([
   "jobs_unavailable",
@@ -263,16 +263,7 @@ export const restoreMigratedResearchWorkspace = async (options: {
     assertCurrent();
     local.sources = local.sources.map((source, index) => {
       const authoritative = context.sources.items[index];
-      const status: WorkspaceSourceStatus =
-        authoritative.state === "queryable" ||
-        authoritative.state === "partially_queryable"
-          ? "ready"
-          : ["failed", "missing_media", "blocked_by_permissions"].includes(
-                authoritative.state,
-              )
-            ? "error"
-            : "processing";
-      return { ...source, status, readiness: authoritative.readiness };
+      return { ...source, ...normalizeWorkspaceSourceStatus(authoritative) };
     });
     await hydrateCanonicalWorkspaceCapturePins(local, scope, assertCurrent);
     await hydrateCanonicalWorkspaceNote(

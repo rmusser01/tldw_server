@@ -145,6 +145,24 @@ beforeEach(() => {
 });
 
 describe("migrated Research Workspace restoration", () => {
+  it.each(["restore", "reentry"])("preserves text selection and vector evidence on %s", async (path) => {
+    const response = context();
+    const vectorIndex = { availability: "unknown", activity: "failed", reason: "index_failed" };
+    Object.assign(response.sources.items[0], {
+      state: "partially_queryable",
+      readiness: { text_extracted: true, fts_ready: true, citation_ready: true, tool_accessible: true, vector_ready: false },
+      vector_index: vectorIndex, stale: true, retry_eligible: false, job: null,
+    });
+    const original = boundary.request.getMockImplementation()!;
+    boundary.request.mockImplementation((request: { path: string }) =>
+      request.path.endsWith("/context") ? response : original(request));
+    await expect(path === "restore" ? restore() : reenter()).resolves.toBe(true);
+    expect(useWorkspaceStore.getState().getSelectedSources()).toMatchObject([{
+      status: "ready",
+      statusDetails: { vectorIndex, stale: true, retryEligible: false, job: null },
+    }]);
+  });
+
   it("restores a scoped UUID note without granting provenance source membership", async () => {
     const evidence = { importId: "knowledge-import", threadId: null, snapshot: false, sources: [] };
     const content = retainKnowledgeNoteProvenance("Canonical UUID note", {
@@ -1129,7 +1147,8 @@ it.each(["queryable", "missing_media"])(
       versionUuid: version.uuid,
     });
     expect(recovered.status).toBe(state === "queryable" ? "ready" : "error");
-    expect(recovered.statusDetails).toBeUndefined();
+    expect(recovered.statusDetails?.lifecycleState).toBe(state);
+    expect(recovered.statusDetails?.statusReason).toBeUndefined();
     expect(recovered.statusMessage).toBeUndefined();
     expect(useWorkspaceStore.getState().getSelectedMediaIds()).toEqual(
       state === "queryable" ? [7] : [],

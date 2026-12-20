@@ -62,15 +62,17 @@ import { bgRequest } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import type {
   WorkspaceCapabilitiesResponse,
-  WorkspaceSourceLifecycleState,
-  WorkspaceSourceStatusApiResponse,
   WorkspaceSourceStatusListResponse
 } from "@/services/tldw/domains/workspace-api"
 import type {
   GeneratedArtifact,
-  WorkspaceSourceStatus,
-  WorkspaceSourceStatusDetails
+  WorkspaceSourceStatus
 } from "@/types/workspace"
+import { isWorkspaceSourceActive } from "@/store/workspace-source-status"
+import {
+  normalizeWorkspaceSourceStatus,
+  selectedWorkspaceVectorSummary
+} from "@/services/workspace-context/normalizers"
 import { useResearchWorkspacePrefill } from "@/utils/use-research-workspace-prefill"
 import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
 import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-telemetry"
@@ -819,70 +821,6 @@ const isTransientSourceStatusError = (
   return { transient, message }
 }
 
-const mapWorkspaceLifecycleToLocalSourceStatus = (
-  state: WorkspaceSourceLifecycleState
-): WorkspaceSourceStatus => {
-  switch (state) {
-    case "queryable":
-      return "ready"
-    case "queued":
-    case "ingesting":
-    case "extracting":
-    case "chunking":
-    case "indexing":
-    case "retrying":
-    case "partially_queryable":
-      return "processing"
-    case "failed":
-    case "missing_media":
-    case "blocked_by_permissions":
-    default:
-      return "error"
-  }
-}
-
-const getWorkspaceSourceStatusMessage = (
-  source: WorkspaceSourceStatusApiResponse
-): string | undefined =>
-  source.progress_message || source.status_reason || undefined
-
-const parseWorkspaceSourceStatusUpdatedAt = (
-  updatedAt: string | null
-): Date | undefined => {
-  if (!updatedAt) return undefined
-  const parsed = new Date(updatedAt)
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed
-}
-
-const buildWorkspaceSourceStatusDetails = (
-  source: WorkspaceSourceStatusApiResponse
-): WorkspaceSourceStatusDetails => ({
-  lifecycleState: source.state,
-  statusReason: source.status_reason || undefined,
-  sourceOfTruth: "workspace-status-projection",
-  updatedAt: parseWorkspaceSourceStatusUpdatedAt(source.updated_at),
-  stale: source.stale ?? false,
-  retryEligible:
-    source.retry_eligible ??
-    (source.state === "failed" ||
-      source.state === "missing_media" ||
-      source.state === "blocked_by_permissions"),
-  nextAction: source.next_action || undefined,
-  progressPercent: source.progress_percent,
-  progressMessage: source.progress_message,
-  job: source.job
-    ? {
-        id: source.job.id,
-        uuid: source.job.uuid,
-        status: source.job.status,
-        jobType: source.job.job_type,
-        progressPercent: source.job.progress_percent,
-        progressMessage: source.job.progress_message,
-        errorMessage: source.job.error_message
-      }
-    : null
-})
-
 const describeWorkspaceStatusProjectionError = (error: unknown): string => {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message
@@ -1146,9 +1084,6 @@ const ResearchWorkspaceBody: React.FC = () => {
       scopeKey: string | undefined
       preview: { sourceId: string; excerpt?: string }
     } | null>(null)
-  React.useLayoutEffect(() => watchChatAccountChanges((invalidated) => {
-    if (invalidated) setCitationPreviewRequest(null)
-  }), [])
   // Mobile drawer state
   const [leftDrawerOpen, setLeftDrawerOpen] = React.useState(false)
   const [rightDrawerOpen, setRightDrawerOpen] = React.useState(false)
@@ -1220,8 +1155,8 @@ const ResearchWorkspaceBody: React.FC = () => {
     accountUsedBytes: null,
     accountQuotaBytes: null
   })
-  const [, setWorkspaceSourceStatus] =
-    React.useState<WorkspaceSourceStatusListResponse | null>(null)
+  const [workspaceSourceStatus, setWorkspaceSourceStatus] =
+    React.useState<(WorkspaceSourceStatusListResponse & { selectionExplicit?: boolean }) | null>(null)
   const [workspaceCapabilities, setWorkspaceCapabilities] =
     React.useState<WorkspaceCapabilitiesResponse | null>(null)
   const [workspaceSourceReconcileVersion, setWorkspaceSourceReconcileVersion] =
@@ -1290,8 +1225,11 @@ const ResearchWorkspaceBody: React.FC = () => {
   const ownedWorkspaceBundle = useWorkspaceStore((s) => s.ownedWorkspaceBundle)
   const ownedWorkspaceAttempt = useWorkspaceStore((s) => s.ownedWorkspaceAttempt)
   const isOwnedWorkspace = activeWorkspaceOrigin?.kind === "server-owned"
+  const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
+  const workspaceScopeKey = serverWorkspace?.scopeKey
   const workspaceViewKey = JSON.stringify([
     workspaceId,
+    workspaceScopeKey,
     activeWorkspaceOrigin?.kind || "legacy-local",
     isOwnedWorkspace ? activeWorkspaceOrigin.scope.serverBase : null,
     isOwnedWorkspace ? activeWorkspaceOrigin.scope.principalId : null,
@@ -1304,9 +1242,8 @@ const ResearchWorkspaceBody: React.FC = () => {
   )
   const currentWorkspaceViewRef = React.useRef(workspaceView)
   currentWorkspaceViewRef.current = workspaceView
+  const retiredStatusView = React.useRef<typeof workspaceView | null>(null)
   const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
-  const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
-  const workspaceScopeKey = serverWorkspace?.scopeKey
   const activeCitationPreviewRequest =
     citationPreviewRequest &&
     citationPreviewRequest.workspaceId === workspaceId &&
@@ -1315,7 +1252,17 @@ const ResearchWorkspaceBody: React.FC = () => {
       : null
   React.useLayoutEffect(() => {
     setCitationPreviewRequest(null)
-  }, [workspaceView, workspaceScopeKey])
+    setWorkspaceSourceStatus(null)
+    return watchChatAccountChanges((invalidated) => {
+      if (!invalidated) return
+      retiredStatusView.current = workspaceView
+      workspaceStatusRequestSeqRef.current += 1
+      setCitationPreviewRequest(null)
+      setWorkspaceSourceStatus(null)
+      setWorkspaceCapabilities(null)
+      setWorkspaceStatusProjectionLoading(false)
+    })
+  }, [workspaceView])
   const studyMaterialsPolicy = useWorkspaceStore((s) => s.studyMaterialsPolicy)
   const activeDeepResearchReturnContext =
     isResearchWorkspaceDeepResearchReturnForWorkspace(
@@ -1758,6 +1705,21 @@ const ResearchWorkspaceBody: React.FC = () => {
     selectedSourceIds,
     sources
   ])
+  // Once a user clears a selection, an old implicit-all response must not restore it.
+  const selectedInView = React.useRef<typeof workspaceView | null>(null)
+  React.useLayoutEffect(() => {
+    if (selectedSourceIds.length || selectedSourceFolderIds?.length) selectedInView.current = workspaceView
+  }, [selectedSourceIds, selectedSourceFolderIds, workspaceView])
+  const vectorSearch = React.useMemo(() => {
+    if (!workspaceSourceStatus || workspaceSourceStatus.workspace_id !== workspaceId) return undefined
+    const explicit = workspaceSourceStatus.selectionExplicit ??
+      serverWorkspace?.metadata.source_selection_explicit ??
+      (workspaceSourceStatus.summary?.vector_search?.selected === 0)
+    const implicitAll = !explicit && !effectiveSelectedSourceEntries.length && selectedInView.current !== workspaceView
+    return selectedWorkspaceVectorSummary(
+      workspaceSourceStatus, implicitAll ? sources : effectiveSelectedSourceEntries
+    )
+  }, [workspaceSourceStatus, workspaceId, serverWorkspace, effectiveSelectedSourceEntries, workspaceView, sources])
   const readyEffectiveSelectedSourceEntries = React.useMemo(
     () =>
       effectiveSelectedSourceEntries.filter((source) =>
@@ -1894,7 +1856,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   const processingMediaIds = React.useMemo(
     () =>
       sources
-        .filter((source) => (source.status || "ready") === "processing")
+        .filter(isWorkspaceSourceActive)
         .map((source) => source.mediaId),
     [sources]
   )
@@ -2291,17 +2253,17 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
     workspaceStatusRequestSeqRef.current += 1
     workspaceStatusInFlightRef.current = false
-    setWorkspaceSourceStatus(null)
     setWorkspaceCapabilities(null)
     setWorkspaceStatusProjectionError(null)
     setWorkspaceStatusProjectionLoading(true)
 
     const applySourceStatusProjection = (
       sourceStatus: WorkspaceSourceStatusListResponse,
-      statusProjectionErrors: string[]
+      statusProjectionErrors: string[],
+      selectionExplicit?: boolean
     ) => {
       if (sourceStatus.workspace_id === activeWorkspaceId) {
-        setWorkspaceSourceStatus(sourceStatus)
+        setWorkspaceSourceStatus({ ...sourceStatus, selectionExplicit })
         const projectedStatusesByMediaId: Record<number, WorkspaceSourceStatus> = {}
 
         for (const source of sourceStatus.sources || []) {
@@ -2311,16 +2273,14 @@ const ResearchWorkspaceBody: React.FC = () => {
           ) {
             continue
           }
-          const mappedStatus = mapWorkspaceLifecycleToLocalSourceStatus(
-            source.state
-          )
-          projectedStatusesByMediaId[source.media_id] = mappedStatus
+          const projected = normalizeWorkspaceSourceStatus(source)
+          projectedStatusesByMediaId[source.media_id] = projected.status
           setSourceStatusByMediaId(
             source.media_id,
-            mappedStatus,
-            getWorkspaceSourceStatusMessage(source),
-            source.readiness,
-            buildWorkspaceSourceStatusDetails(source)
+            projected.status,
+            projected.statusMessage,
+            projected.readiness,
+            projected.statusDetails
           )
         }
         workspaceProjectedSourceStatusByMediaIdRef.current = {
@@ -2335,7 +2295,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
 
     const refreshWorkspaceStatusProjection = async () => {
-      if (currentWorkspaceViewRef.current !== workspaceView) return
+      if (currentWorkspaceViewRef.current !== workspaceView || retiredStatusView.current === workspaceView) return
       if (workspaceStatusInFlightRef.current) return
       workspaceStatusInFlightRef.current = true
       const requestSeq = ++workspaceStatusRequestSeqRef.current
@@ -2369,7 +2329,8 @@ const ResearchWorkspaceBody: React.FC = () => {
                     missing: 0
                   }
               },
-              statusProjectionErrors
+              statusProjectionErrors,
+              workspaceContext.workspace?.source_selection_explicit
             )
             if (workspaceContext.capabilities?.workspace_id === activeWorkspaceId) {
               setWorkspaceCapabilities(workspaceContext.capabilities)
@@ -3774,7 +3735,9 @@ const ResearchWorkspaceBody: React.FC = () => {
     let cancelled = false
 
     const pollStatuses = async () => {
-      if (currentWorkspaceViewRef.current !== workspaceView) return
+      const isCurrent = () => !cancelled && currentWorkspaceViewRef.current === workspaceView &&
+        retiredStatusView.current !== workspaceView
+      if (!isCurrent()) return
       void trackResearchWorkspaceTelemetry({
         type: "source_status_polled",
         workspace_id: workspaceId || null,
@@ -3798,7 +3761,7 @@ const ResearchWorkspaceBody: React.FC = () => {
               include_version_content: false,
               suppressBackendUnavailableEvent: true
             })
-            if (cancelled || currentWorkspaceViewRef.current !== workspaceView) return
+            if (!isCurrent()) return
 
             if (isMediaLikelyReadyForRag(detail)) {
               const projectedSourceSnapshot =
@@ -3825,7 +3788,7 @@ const ResearchWorkspaceBody: React.FC = () => {
               })
             }
           } catch (error) {
-            if (cancelled || currentWorkspaceViewRef.current !== workspaceView) return
+            if (!isCurrent()) return
 
             const nextFailureCount =
               (sourceStatusFailureRef.current[mediaId] || 0) + 1
@@ -4705,6 +4668,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           storageUsedBytes={workspaceStorageUsage.usedBytes}
           storageQuotaBytes={workspaceStorageUsage.quotaBytes}
           activeOperations={activeWorkspaceOperations}
+          vectorSearch={vectorSearch}
           statusMessages={workspaceMigrationStatusMessages}
           statusAction={workspaceMigrationStatusAction}
           statusGuardrailsEnabled={statusGuardrailsEnabled}

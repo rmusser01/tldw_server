@@ -24,7 +24,9 @@ import type {
   WorkspaceAssistantDefaults,
   WorkspaceAssistantKind,
   WorkspacePersonaMemoryMode,
-  WorkspaceSourceReviewState
+  WorkspaceSourceReviewState,
+  WorkspaceVectorIndex,
+  WorkspaceVectorSummary
 } from "@/types/workspace"
 import type {
   WorkspaceSourceSavedViewInvalidReason,
@@ -213,6 +215,7 @@ export interface WorkspaceSourceJobStatus {
 }
 
 export interface WorkspaceSourceStatusApiResponse {
+  vector_index?: WorkspaceVectorIndex
   id: string
   workspace_id: string
   media_id: number | null
@@ -237,6 +240,7 @@ export interface WorkspaceSourceStatusApiResponse {
 }
 
 export interface WorkspaceSourceStatusSummary {
+  vector_search?: WorkspaceVectorSummary
   total: number
   selected: number
   queryable: number
@@ -418,6 +422,10 @@ export interface WorkspaceSourcePreviewSummary {
 }
 
 export interface WorkspaceContextSource extends WorkspaceSourceApiResponse {
+  vector_index?: WorkspaceVectorIndex
+  next_action?: string | null
+  retry_eligible?: boolean
+  stale?: boolean
   state: WorkspaceSourceLifecycleState
   status_reason: string
   readiness: WorkspaceSourceReadiness

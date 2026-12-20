@@ -59,7 +59,27 @@ export interface WorkspaceSourceJobStatus {
   errorMessage: string | null
 }
 
+export interface WorkspaceVectorIndex {
+  availability:
+    | "not_configured"
+    | "unsupported"
+    | "needs_indexing"
+    | "ready"
+    | "unknown"
+    | "repair_required"
+  activity: "idle" | "queued" | "processing" | "verifying" | "failed" | "cancelled" | "unknown"
+  reason: string
+  verified_at?: string | null
+}
+
+export interface WorkspaceVectorSummary {
+  availability: WorkspaceVectorIndex["availability"]
+  selected: number
+  verified: number
+}
+
 export interface WorkspaceSourceStatusDetails {
+  vectorIndex?: WorkspaceVectorIndex
   lifecycleState?: WorkspaceSourceLifecycleState | string
   statusReason?: string
   sourceOfTruth?: string

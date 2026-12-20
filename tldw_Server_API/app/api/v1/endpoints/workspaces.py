@@ -149,7 +149,7 @@ from tldw_Server_API.app.core.Workspaces.file_inventory_jobs import (
     enqueue_workspace_file_inventory_scan_job,
 )
 from tldw_Server_API.app.core.Workspaces.job_status import (
-    list_recent_workspace_source_ingest_jobs,
+    read_workspace_ingest_snapshot,
 )
 from tldw_Server_API.app.core.Workspaces.membership_request_metadata import (
     build_workspace_membership_request_metadata,
@@ -208,7 +208,6 @@ class _WorkspaceDeletionStatusRoute(APIRoute):
         await super().handle(scope, receive, no_store_send)
 
 
-WORKSPACE_ACTIVE_JOB_STATUSES = {"queued", "processing", "running", "retrying"}
 JOB_ERROR_CODE_ALLOWED_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 )
@@ -530,17 +529,9 @@ def _context_source_payload(
     source: dict[str, Any],
     source_status: dict[str, Any],
 ) -> dict[str, Any]:
-    base = _src_to_response(source).model_dump()
-    source_status = {"id": source["id"], **source_status}
     return {
-        **base,
-        "state": source_status.get("state") or "missing_media",
-        "status_reason": source_status.get("status_reason") or "unknown",
-        "readiness": source_status.get("readiness") or {},
-        "progress_percent": source_status.get("progress_percent"),
-        "progress_message": source_status.get("progress_message"),
-        "job": source_status.get("job"),
-        "updated_at": source_status.get("updated_at") or "",
+        **_src_to_response(source).model_dump(),
+        **source_status,
         "preview": _source_preview_summary(workspace_id, source_status),
     }
 
@@ -1053,75 +1044,6 @@ def try_get_workspace_job_manager() -> JobManager | None:
     except _JOB_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Workspace Jobs manager unavailable: {}", exc)
         return None
-
-
-def _normalize_job_mapping(value: Any) -> dict[str, Any]:
-    """Normalize Jobs payload/result fields that may arrive as JSON strings."""
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
-    return {}
-
-
-def _workspace_source_match_keys(sources: list[dict[str, Any]]) -> set[str]:
-    keys: set[str] = set()
-    for source in sources:
-        media_id = source.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-        for field in ("id",):
-            raw = source.get(field)
-            if raw:
-                keys.add(f"{field}:{str(raw).strip()}")
-    return keys
-
-
-def _job_match_keys(job: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    payload = _normalize_job_mapping(job.get("payload"))
-    result = _normalize_job_mapping(job.get("result"))
-    for container in (payload, result):
-        media_id = container.get("media_id")
-        if media_id is not None:
-            keys.add(f"media:{media_id}")
-    for field in ("source_id", "workspace_source_id"):
-        raw = payload.get(field) or result.get(field)
-        if raw:
-            keys.add(f"id:{str(raw).strip()}")
-    return keys
-
-
-def _job_workspace_id(job: dict[str, Any]) -> str | None:
-    payload = _normalize_job_mapping(job.get("payload"))
-    result = _normalize_job_mapping(job.get("result"))
-    raw = payload.get("workspace_id") or result.get("workspace_id")
-    return str(raw).strip() if raw else None
-
-
-def _active_workspace_jobs(
-    jobs: list[dict[str, Any]],
-    sources: list[dict[str, Any]],
-    workspace_id: str,
-) -> list[dict[str, Any]]:
-    source_keys = _workspace_source_match_keys(sources)
-    if not source_keys:
-        return []
-    active_jobs: list[dict[str, Any]] = []
-    for job in jobs:
-        status_value = str(job.get("status") or "").strip().lower()
-        if status_value not in WORKSPACE_ACTIVE_JOB_STATUSES:
-            continue
-        matched_workspace_id = _job_workspace_id(job)
-        if matched_workspace_id != workspace_id:
-            continue
-        if _job_match_keys(job).intersection(source_keys):
-            active_jobs.append(job)
-    return active_jobs
 
 
 def _enqueue_workspace_source_ingest_job(
@@ -1876,7 +1798,7 @@ async def get_sources_status(
         sources = db.workspace_store.list_workspace_sources(workspace_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace source status") from exc
-    jobs = list_recent_workspace_source_ingest_jobs(
+    jobs = read_workspace_ingest_snapshot(
         jm,
         owner_user_id=current_user.id,
     )
@@ -1913,7 +1835,7 @@ async def get_workspace_capabilities(
         workspace_id=workspace_id,
         sources=sources,
         media_db=media_db,
-        jobs=list_recent_workspace_source_ingest_jobs(
+        jobs=read_workspace_ingest_snapshot(
             jm,
             owner_user_id=current_user.id,
         ),
@@ -1954,7 +1876,7 @@ async def get_workspace_context(
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace context") from exc
 
-    jobs = list_recent_workspace_source_ingest_jobs(
+    jobs = read_workspace_ingest_snapshot(
         jm,
         owner_user_id=current_user.id,
     )
@@ -2025,10 +1947,7 @@ async def get_workspace_context(
         )
         for source in sources
     ]
-    active_jobs = [
-        _job_status_payload(job)
-        for job in _active_workspace_jobs(jobs, sources, workspace_id)
-    ]
+    active_jobs = status_payload["active_jobs"]
     return WorkspaceContextResponse.model_validate(
         {
             "workspace_id": workspace_id,
@@ -2511,7 +2430,7 @@ async def get_source_preview(
         workspace_id=workspace_id,
         sources=[source],
         media_db=media_db,
-        jobs=list_recent_workspace_source_ingest_jobs(
+        jobs=read_workspace_ingest_snapshot(
             jm,
             owner_user_id=current_user.id,
         ),
