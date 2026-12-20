@@ -123,7 +123,7 @@ def test_message_tombstone_failure_refuses_workspace_delete_until_retry(
 
     app.dependency_overrides[workspaces.get_chacha_db_for_user] = request_db
     hook = AsyncMock()
-    monkeypatch.setattr(workspaces._workspace_deletion_hook, "on_workspace_deleted", hook)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", hook)
     with TestClient(app) as client:
         path = f"/api/v1/workspaces/{workspace}"
         assert client.delete(path).status_code == 409

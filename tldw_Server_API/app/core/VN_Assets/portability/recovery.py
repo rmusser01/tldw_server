@@ -155,12 +155,12 @@ def _validate_rows(repo: VNAssetPacksRepository, journal: Mapping[str, Any], rec
         ):
             raise ImportCleanupConflict("import_cleanup_pack_has_other_items")
     for slot_id in owned_slots:
-        slot = repo.get_slot(slot_id)
-        if slot is not None and slot["pack_id"] != pack_id:
+        owned_slot = repo.get_slot(slot_id)
+        if owned_slot is not None and owned_slot["pack_id"] != pack_id:
             raise ImportCleanupConflict("import_cleanup_slot_mismatch")
     for item_id in owned_items:
-        item = repo.get_item(item_id)
-        if item is not None and item["pack_id"] != pack_id:
+        owned_item = repo.get_item(item_id)
+        if owned_item is not None and owned_item["pack_id"] != pack_id:
             raise ImportCleanupConflict("import_cleanup_item_mismatch")
 
 
@@ -189,7 +189,7 @@ async def _discard_import_asset(
         path.unlink(missing_ok=True)
         remove_stale_vn_import_parts(path)
 
-    file_id = await storage.discard_vn_import_file(
+    file_id: int | None = await storage.discard_vn_import_file(
         user_id=owner_user_id,
         source_ref=vn_asset_source_ref(item_id),
         storage_path=storage_ref,

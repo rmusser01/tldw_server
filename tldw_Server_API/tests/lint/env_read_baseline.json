@@ -5,7 +5,7 @@
     "reason": null
   },
   "api/v1/API_Deps/auth_deps.py": {
-    "reads": 5,
+    "reads": 4,
     "import_time": 0,
     "reason": null
   },
@@ -80,7 +80,7 @@
     "reason": null
   },
   "api/v1/endpoints/auth.py": {
-    "reads": 7,
+    "reads": 6,
     "import_time": 0,
     "reason": null
   },
@@ -120,7 +120,7 @@
     "reason": null
   },
   "api/v1/endpoints/config_info.py": {
-    "reads": 21,
+    "reads": 20,
     "import_time": 0,
     "reason": null
   },
@@ -224,11 +224,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/prompts.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/rag_unified.py": {
     "reads": 4,
     "import_time": 0,
@@ -245,7 +240,7 @@
     "reason": null
   },
   "api/v1/endpoints/resource_governor.py": {
-    "reads": 14,
+    "reads": 11,
     "import_time": 0,
     "reason": null
   },
@@ -290,7 +285,7 @@
     "reason": null
   },
   "api/v1/endpoints/watchlists.py": {
-    "reads": 17,
+    "reads": 15,
     "import_time": 8,
     "reason": "TASK-15181: perf remediation tuning knobs"
   },
@@ -755,7 +750,7 @@
     "reason": null
   },
   "core/DB_Management/Collections_DB.py": {
-    "reads": 2,
+    "reads": 1,
     "import_time": 0,
     "reason": null
   },
@@ -791,16 +786,6 @@
   },
   "core/DB_Management/PromptStudioDatabase.py": {
     "reads": 5,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/DB_Management/Sync_DB.py": {
-    "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/DB_Management/Watchlists_DB.py": {
-    "reads": 1,
     "import_time": 0,
     "reason": null
   },
@@ -885,7 +870,7 @@
     "reason": null
   },
   "core/Data_Tables/jobs_worker.py": {
-    "reads": 25,
+    "reads": 24,
     "import_time": 14,
     "reason": null
   },
@@ -1174,11 +1159,6 @@
     "import_time": 0,
     "reason": null
   },
-  "core/Ingestion_Media_Processing/Audio/Audio_Transcription_External_Provider.py": {
-    "reads": 10,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Ingestion_Media_Processing/Audio/Audio_Transcription_Lib.py": {
     "reads": 9,
     "import_time": 7,
@@ -1200,7 +1180,7 @@
     "reason": null
   },
   "core/Ingestion_Media_Processing/OCR/backends/chatllm_ocr.py": {
-    "reads": 34,
+    "reads": 33,
     "import_time": 0,
     "reason": null
   },
@@ -1210,12 +1190,12 @@
     "reason": null
   },
   "core/Ingestion_Media_Processing/OCR/backends/dolphin_ocr.py": {
-    "reads": 48,
+    "reads": 46,
     "import_time": 0,
     "reason": null
   },
   "core/Ingestion_Media_Processing/OCR/backends/dots_ocr.py": {
-    "reads": 22,
+    "reads": 21,
     "import_time": 0,
     "reason": null
   },
@@ -1330,7 +1310,7 @@
     "reason": null
   },
   "core/Jobs/manager.py": {
-    "reads": 124,
+    "reads": 119,
     "import_time": 0,
     "reason": null
   },
@@ -1965,12 +1945,12 @@
     "reason": null
   },
   "core/Sandbox/runners/lima_enforcer.py": {
-    "reads": 3,
+    "reads": 1,
     "import_time": 0,
     "reason": null
   },
   "core/Sandbox/runners/lima_runner.py": {
-    "reads": 5,
+    "reads": 4,
     "import_time": 0,
     "reason": null
   },
@@ -2010,7 +1990,7 @@
     "reason": null
   },
   "core/Sandbox/store.py": {
-    "reads": 5,
+    "reads": 4,
     "import_time": 0,
     "reason": null
   },
@@ -2114,11 +2094,6 @@
     "import_time": 0,
     "reason": null
   },
-  "core/Storage/__init__.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Storage/quota_enforcement.py": {
     "reads": 1,
     "import_time": 0,
@@ -2160,7 +2135,7 @@
     "reason": null
   },
   "core/Sync/v2/factory.py": {
-    "reads": 17,
+    "reads": 13,
     "import_time": 0,
     "reason": null
   },
@@ -2680,7 +2655,7 @@
     "reason": null
   },
   "services/audiobook_jobs_worker.py": {
-    "reads": 7,
+    "reads": 6,
     "import_time": 0,
     "reason": null
   },
@@ -2965,7 +2940,7 @@
     "reason": null
   },
   "services/startup_heavy_init.py": {
-    "reads": 3,
+    "reads": 2,
     "import_time": 0,
     "reason": null
   },
@@ -2995,7 +2970,7 @@
     "reason": null
   },
   "services/startup_primary_jobs_pollers.py": {
-    "reads": 12,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -3090,7 +3065,7 @@
     "reason": null
   },
   "services/workflows_scheduler.py": {
-    "reads": 9,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
