@@ -114,3 +114,61 @@ test("keyboard handoff preserves evidence and recovers a lost response once", as
     expect(await denied.text()).not.toContain(receipts[0].source_id)
   }
 })
+
+test("exploration sends one scoped question per direction and leaves the original card intact", async ({ page }) => {
+  test.skip(!api, "Requires the local Research Radar rehearsal API")
+  expect(isLocalE2eServerUrl(api)).toBe(true)
+  await shell(page)
+  const searches: unknown[] = []
+  const reviewed: string[] = []
+  const requested: string[] = []
+  await page.route(/\/api\/v1\/watchlists\/academic\//, async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith("/explore")) {
+      searches.push(route.request().postDataJSON())
+      requested.push(url.pathname.slice(0, -"/explore".length))
+    } else if (url.pathname.includes("/observations/") && route.request().method() === "GET") {
+      reviewed.push(url.pathname)
+    }
+    const response = await route.fetch({ url: new URL(url.pathname + url.search, api).href })
+    await route.fulfill({ response })
+  })
+  await page.goto("/watchlists?tab=items", { waitUntil: "domcontentloaded" })
+  const card = page.getByRole("button", { name: paper, exact: true })
+  await expect(card).toBeVisible({ timeout: 90_000 })
+  await card.press("Enter")
+  const trigger = page.getByRole("button", { name: "Explore papers" })
+  await trigger.press("Enter")
+  const dialog = page.getByRole("dialog", { name: "Explore papers" })
+  const question = dialog.getByRole("textbox", { name: "Research question" })
+  await expect(question).toBeFocused()
+  await expect(dialog.getByText(/Firecrawl Research Index.*paper identifier.*question/)).toBeVisible()
+  await expect(question).toHaveValue("")
+  await question.press("Escape")
+  await expect(trigger).toBeFocused()
+  expect(searches).toHaveLength(0)
+  await trigger.press("Enter")
+  await expect(question).toBeFocused()
+  const intent = "yield under drought"
+  await question.fill(intent)
+  const direction = dialog.getByRole("combobox", { name: "Direction" })
+  const modes = ["similar", "citers", "references"]
+  for (const [index, label] of ["Similar papers", "Citing papers", "References"].entries()) {
+    if (index) await direction.press(label[0].toLowerCase())
+    await expect(direction).toHaveValue(modes[index])
+    const link = dialog.getByRole("link", { name: "Companion study" })
+    await expect(link).toHaveCount(0)
+    expect(searches).toHaveLength(index)
+    await dialog.getByRole("button", { name: "Find papers" }).press("Enter")
+    await expect(dialog.getByRole("heading", { name: label + " · doi:10.1234/rehearsal" })).toBeVisible()
+    await expect(link).toHaveAttribute("href", "https://doi.org/10.1234/neighbor")
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer")
+    expect(searches).toHaveLength(index + 1)
+    expect(searches[index]).toEqual({ mode: modes[index], intent })
+    expect(reviewed).toEqual(requested)
+  }
+  await dialog.getByRole("button", { name: "Done" }).press("Enter")
+  await expect(trigger).toBeFocused()
+  await expect(page.getByRole("checkbox", { name: "Select " + paper })).not.toBeChecked()
+  await expect(page.getByText("Measured maize growth in 20 plots.", { exact: true })).toBeVisible()
+})

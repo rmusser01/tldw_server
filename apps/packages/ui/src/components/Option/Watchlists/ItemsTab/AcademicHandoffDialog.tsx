@@ -190,6 +190,7 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
             {result?.status === "metadata_only" && <p>{t("watchlists:radarHandoff.noPdf", "No eligible PDF was found. The paper remains in Updates.")}</p>}
             {result?.reason === "attachment_failed" && <p>{t("watchlists:radarHandoff.attach", "Could not attach the source. Retry to finish the import.")}</p>}
             {result?.reason === "evidence_unavailable" && <p>{t("watchlists:radarReading.unavailable", "Evidence unavailable")}</p>}
+            {result?.reason === "version_conflict" && <p>{t("watchlists:radarHandoff.versionConflict", "Another version of this paper was selected. Retry this version separately.")}</p>}
             {result?.reason === "import_in_progress" && <p>{t("watchlists:radarHandoff.active", "Another import is in progress. Check the workspace before trying again.")}</p>}
             {needsConsent && <p>{t("watchlists:radarHandoff.consent", "Allow full-text retrieval to import this paper.")}</p>}
             {result?.status === "failed" && result.source_id && <p>{t("watchlists:radarHandoff.sourceFailed", "Source attached. Retry processing in Research Workspace.")}</p>}

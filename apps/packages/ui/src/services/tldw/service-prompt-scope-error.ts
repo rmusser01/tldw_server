@@ -105,6 +105,9 @@ export const isServicePromptRequestPath = (
   const pathname = readCanonicalPathname(path)
   if (!pathname) return false
   const requestMethod = String(method || "GET").toUpperCase()
+  if (/^\/api\/v1\/watchlists\/academic\/matches\/[a-f0-9]{64}\/observations\/[a-f0-9]{64}\/explore$/.test(pathname)) {
+    return requestMethod === "POST" && path === pathname
+  }
   if (pathname === "/api/v1/watchlists/academic/handoff") return requestMethod === "POST"
   if (/^\/api\/v1\/watchlists\/academic\/matches\/[a-f0-9]{64}\/observations\/[a-f0-9]{64}$/.test(pathname)) {
     return requestMethod === "GET"

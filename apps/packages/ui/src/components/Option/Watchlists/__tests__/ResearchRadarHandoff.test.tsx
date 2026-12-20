@@ -222,6 +222,18 @@ describe("Academic handoff", () => {
     expect(checkbox("Select Rain")).not.toBeChecked()
   })
 
+  it("explains a conflicting version and retries that observation separately", async () => {
+    await open(["Water", "Sun"])
+    await choose()
+    request.mockResolvedValueOnce({ outcomes: [result(1, "added"), result(2, "failed", "version_conflict")] })
+    fireEvent.click(button("Confirm import"))
+    await screen.findByText(/Retry this version separately/)
+    request.mockResolvedValueOnce({ outcomes: [result(2, "existing")] })
+    fireEvent.click(button("Retry Sun"))
+    await screen.findByText("Existing · Ready")
+    expect(posts()[1].body).toMatchObject({ selections: [{ match_id: "2", observation_id: "v2" }] })
+  })
+
   it("keeps expired grants out of the success state", async () => {
     await open(["Rain"])
     await choose()

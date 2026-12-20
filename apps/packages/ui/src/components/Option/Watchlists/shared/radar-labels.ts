@@ -30,7 +30,8 @@ export function radarError(error: unknown, t: TFunction) {
   switch ((error as { status?: number })?.status) {
     case 401:
     case 403:
-    case 404: return t("watchlists:radar.denied", "Access expired or unavailable. Check your account and Watchlist.")
+    case 404:
+    case 412: return t("watchlists:radar.denied", "Access expired or unavailable. Check your account and Watchlist.")
     case 409: return t("watchlists:radar.conflict", "The monitor or Watchlist changed. Reopen it to review the current revision.")
     case 422: return t("watchlists:radar.invalid", "Check your filters, time zone and limits, then preview again.")
     case 429: return t("watchlists:radar.busy", "Too many requests. Wait a moment and retry.")

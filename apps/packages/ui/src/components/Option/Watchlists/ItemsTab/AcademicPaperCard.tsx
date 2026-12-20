@@ -8,6 +8,7 @@ import {
   getCardSummary, getPaper, getPapers, getSelection, retryAnalysis,
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
+import { AcademicExploration } from "./AcademicExploration"
 import { usePaperSelection } from "./AcademicHandoffDialog"
 import { isRadarProvider, providerNames, radarError, radarStatus } from "../shared/radar-labels"
 
@@ -119,6 +120,9 @@ export function AcademicPaperCard({ paper, live = false }: { paper: Paper; live?
         <summary className="cursor-pointer">{t("watchlists:radarReading.abstract", "Source abstract")}</summary>
         {showAbstract && <p className="whitespace-pre-wrap">{highlightedAbstract(observation.abstract, claims)}</p>}
       </details>}
+      {observation.id === card.observation_id &&
+        <AcademicExploration key={paper.id + ":" + observation.id}
+          matchId={paper.id} observationId={observation.id} title={observation.title ?? paper.title} />}
     </article>
   )
 }

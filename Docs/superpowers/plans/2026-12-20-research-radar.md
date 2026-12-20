@@ -237,7 +237,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A in progress · TASK-16936. 5B onward await separate design reviews and opt-ins.
+**Status:** 5A implemented and verified locally · TASK-16936. 5B onward await separate design reviews and opt-ins.
 
 **ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
@@ -249,9 +249,11 @@ These checks used deterministic providers and temporary accounts. The local fixt
 2. [x] Review Phase 4 ownership, historical evidence, recovery and quota handling. Reproduce actionable issues with fixtures before fixing them.
 3. [x] Add an isolated operation in `API/core/Research/discovery` and a checked Third_Party adapter. Use a fixed provider endpoint, server-only credentials, one call, bounded payload and timeout. Accept DOI, arXiv, PMID or PMCID from retained aliases only. Test the three directions, duplicate aliases, self-links, malformed or partial results, limits and provider errors without live requests.
 4. [x] Add `POST /academic/matches/{match_id}/observations/{observation_id}/explore` under Watchlists. Accept only mode, intent and limit. Check current owner, expected account, read scope, provider enablement and rate limits. Recheck the exact evidence before returning. Test disabled, denied, stale, purged and historical cases plus no daily side effects.
-5. [ ] Offer an accessible action on live and frozen cards. Disclose the provider and outgoing fields. Require a new submit for each direction. Test cancel, retry, stale responses, keyboard focus, safe links, empty and truncated states. Document configuration, rollback and local test results.
+5. [x] Offer an accessible action on live and frozen cards. Disclose the provider and outgoing fields. Require a new submit for each direction. Test cancel, retry, stale responses, keyboard focus, safe links, empty and truncated states. Document configuration, rollback and local test results.
 
 **Acceptance.** A8 must pass with deterministic responses. Compare useful results and request cost by direction before enabling more broadly. Disable the exploration switch to return to the existing Radar experience.
+
+**Local verification · TASK-16936.** 113 backend tests passed across the changed areas, including the isolated PostgreSQL handoff case. 452 UI tests and three Chromium flows in each fixture account mode passed. The browser rehearsal covers cancellation, keyboard focus, three manual lookups, a fresh evidence check and unchanged selection. Historical and daily-selection fixtures cover later aliases, truncated results and timeout. Fast local CI, Bandit, scoped TypeScript, ESLint and OpenAPI generation passed. The [runbook](../../Runbooks/research_radar.md#optional-paper-exploration) describes opt-in and rollback. These checks used simulated provider responses and disposable accounts. Verify production access, actual coverage and cost before widening the pilot.
 
 **5B · RR-12 · Passage inspection**
 
@@ -300,9 +302,17 @@ python -m pytest -q tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_han
   src/components/Option/ResearchWorkspace/__tests__/ResearchWorkspace.adr145.test.tsx)
 (cd apps/tldw-frontend && bunx playwright test e2e/workflows/research-radar.spec.ts \
   e2e/workflows/watchlists-demo-readiness.spec.ts)
+
+# Stage 5A
+python -m pytest -q tldw_Server_API/tests/Research/test_radar_{exploration,firecrawl}.py \
+  tldw_Server_API/tests/Watchlists/test_radar_{exploration_api,api}.py
+(cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadarExploration.test.tsx)
+# Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```
 
 Run repository lint, formatting, type checks, OpenAPI generation and route-policy tests on the changed scope. Run `python -m bandit -r` on touched Python paths in the activated environment and resolve new findings. Require zero failing release fixtures, no cross-owner leaks and no missing evidence locators on displayed extractions. Record counts for duplicate alerts, missed slots, queued age, denied handoffs and cost. Keep sensitive content out of diagnostics.
 
-**Rollback:** Stop new monitor admissions and academic dispatch, fence in-flight jobs and preserve progress and delivery receipts. Leave feed scheduling and already authorized Media usable. Disable model extraction alone if evidence validation fails. For uncertain sends, reconcile external receipts before any explicit resend. Retain additive tables and compatible readers. Detach academic schedules before deploying an older binary that cannot recognize the scope. Restore a known-good build, replay from durable checkpoints with notifications suppressed and reconcile before resuming.
+**Exploration rollback.** Disable `RESEARCH_RADAR_FIRECRAWL_ENABLED` across API instances, restart and verify the action is gone. The evidence link and daily schedule remain available.
+
+**Full rollback.** Stop new monitor admissions and academic dispatch, fence in-flight jobs and preserve progress and delivery receipts. Leave feed scheduling and already authorized Media usable. Disable model extraction alone if evidence validation fails. For uncertain sends, reconcile external receipts before any explicit resend. Retain additive tables and compatible readers. Detach academic schedules before deploying an older binary that cannot recognize the scope. Restore a known-good build, replay from durable checkpoints with notifications suppressed and reconcile before resuming.

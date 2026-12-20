@@ -1,4 +1,76 @@
 {
+  "radarExplore_invalid": {
+    "message": "Check your question. Use up to 256 characters and remove any control characters."
+  },
+  "radarExplore_unlinked_one": {
+    "message": "{{count}} paper was omitted because it has no supported identifier."
+  },
+  "radarExplore_unlinked_other": {
+    "message": "{{count}} papers were omitted because they have no supported identifier."
+  },
+  "radarExplore_action": {
+    "message": "Explore papers"
+  },
+  "radarExplore_similar": {
+    "message": "Similar papers"
+  },
+  "radarExplore_citers": {
+    "message": "Citing papers"
+  },
+  "radarExplore_references": {
+    "message": "References"
+  },
+  "radarExplore_related": {
+    "message": "These papers may cover similar topics without citing each other."
+  },
+  "radarExplore_incoming": {
+    "message": "Find papers that cite this paper."
+  },
+  "radarExplore_outgoing": {
+    "message": "Find papers cited by this paper."
+  },
+  "radarExplore_offline": {
+    "message": "Paper exploration is temporarily unavailable. Try again later."
+  },
+  "radarExplore_disclosure": {
+    "message": "Firecrawl Research Index receives the paper identifier, your question and the selected direction when you search. Results stay in this dialog."
+  },
+  "radarExplore_intent": {
+    "message": "Research question"
+  },
+  "radarExplore_direction": {
+    "message": "Direction"
+  },
+  "radarExplore_retry": {
+    "message": "Try again"
+  },
+  "radarExplore_find": {
+    "message": "Find papers"
+  },
+  "radarExplore_loading": {
+    "message": "Finding papers…"
+  },
+  "radarExplore_unsupported": {
+    "message": "This paper has no supported identifier. A DOI, arXiv ID, PMID or PMCID is required."
+  },
+  "radarExplore_notIndexed": {
+    "message": "Firecrawl has not indexed this paper."
+  },
+  "radarExplore_partial": {
+    "message": "Partial results. Some papers may be missing."
+  },
+  "radarExplore_empty": {
+    "message": "No papers found for this question."
+  },
+  "radarExplore_caution": {
+    "message": "Check the original papers before drawing conclusions. A citation alone does not establish a finding."
+  },
+  "radarExplore_noLink": {
+    "message": "Publication link unavailable. Check the paper identifier."
+  },
+  "radarHandoff_versionConflict": {
+    "message": "Another version of this paper was selected. Retry this version separately."
+  },
   "radarHandoff_sourceFailed": {
     "message": "Source attached. Retry processing in Research Workspace."
   },
