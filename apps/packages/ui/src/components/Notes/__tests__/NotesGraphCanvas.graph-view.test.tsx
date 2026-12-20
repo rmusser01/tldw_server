@@ -74,9 +74,10 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
         return instance
       }
     )
-    instance.zoom.mockImplementation((next?: number) => {
+    instance.zoom.mockImplementation((requested?: number) => {
+      const next = requested === undefined ? undefined : Math.max(minZoom, requested)
       if (typeof next === "number") {
-        zoomLevel = Math.max(minZoom, next)
+        zoomLevel = next
         return instance
       }
       return zoomLevel

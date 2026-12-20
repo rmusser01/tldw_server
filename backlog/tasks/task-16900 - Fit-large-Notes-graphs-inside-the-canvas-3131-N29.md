@@ -26,12 +26,14 @@ ADR required: no. This adjusts viewport bounds on the existing Cytoscape canvas.
 The regression initially measured 0.2 instead of 0.08. In apps/packages/ui, node_modules/.bin/vitest run --maxWorkers=1 NotesGraphCanvas.graph-view NotesManagerPage.stage21.accessibility-modal-focus NotesManagerPage.stage22.accessibility-regression passed all 31 tests. Both Browse tags lookups initially timed out loading the lazy host, including in isolation. Warmed NotesManagerOverlays as in stage 20 without changing assertions. Playwright Chromium on a 1440x760 local fixture measured 48/48 complete nodes at 0.11966x initially and after Fit, 36 after two zoom steps, unchanged selection and unchanged overview on Zoom out. Shared lint, strict TS and ratchet, extension compile, backlog ID and four format checks passed. No Python changes for Bandit.
 WebUI bun run typecheck --incremental false and end-of-file-fixer passed.
 TASK-16895 belongs to the earlier Persona Live validation in PR #5900. Renumbered this Notes graph task after verifying the duplicate on their combined tree.
+PR #5901 compatibility check. The current head conflicts with #5899 at the initial fit and zoom test double, and with #5903 beside the layout option. Keep Fit independent of labels and layout, then verify both merge results and browser behavior. ADR-142 still governs the Notes workspace. No new ADR is needed for viewport handling.
+Verified #5901 against dev, #5899 and #5903 with git merge-tree. All three merge together after separating the zoom floor updates from the layout and zoom listener. All 31 focused canvas and accessibility tests passed across reruns. The graph focus test and the graph accessibility scan each exceeded 15 seconds twice on a busy host. Only those two tests now allow 30 seconds. The scan checks controls within the graph and kept every axe rule. The stage 21 mock uses the typed stage 22 pattern. The merged graph suite passed 32 tests. Isolated Chromium showed all 48 nodes at 0.134x on load and Fit, retained selection, and a 0.2x floor for ordinary graphs. Chromium also verified the merged tag layout and 1.4x labels. No Python changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Fit oversized Notes graphs at startup and on demand. Allow zooming out to the fitted scale while keeping the normal minimum for layouts that already fit.
+Fit oversized graphs on load and on demand, keeping the selected note and the normal zoom floor for smaller graphs. The viewport change merges independently with #5899 and #5903.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import axe from "axe-core"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
@@ -359,16 +359,17 @@ describe("NotesManagerPage stage 22 accessibility regression", () => {
     expect(
       screen.getByRole("searchbox", { name: "Search loaded nodes" })
     ).toBeInTheDocument()
+    const graph = within(workspace)
     expect(
-      screen.getByRole("button", { name: "Focus current note" })
+      graph.getByRole("button", { name: "Focus current note" })
     ).toHaveAttribute("title", "Focus current note")
     expect(
-      screen.getByRole("button", { name: "Edge visibility" })
+      graph.getByRole("button", { name: "Edge visibility" })
     ).toHaveAttribute("aria-controls", "notes-graph-edge-menu")
 
     const results = await runA11yRules(workspace, CORE_RULES)
     expect(results.violations).toEqual([])
-  })
+  }, 30_000)
 
   it("keeps notes theme text contrast at WCAG AA levels for light and dark surfaces", () => {
     const cssPath = path.resolve(process.cwd(), "src/assets/tailwind-shared.css")
