@@ -25,7 +25,7 @@ from .academic_workspace import attach_workspace_media, workspace_available, wor
 _STORAGE_ERRORS = (DatabaseError, CharactersRAGDBError, MediaError, sqlite3.Error, OSError, RuntimeError, ValueError)
 
 
-def _media_allowed(owner: str) -> bool:
+def _media_allowed(owner: str, *, read_only: bool = False) -> bool:
     """Refresh role grants after provider I/O without extending the request credential."""
     if get_settings().AUTH_MODE == "single_user":
         return True
@@ -33,7 +33,8 @@ def _media_allowed(owner: str) -> bool:
     uid = int(owner)
     try:
         permissions = set(repo.get_effective_permissions(uid))
-        if {MEDIA_READ, MEDIA_CREATE} <= permissions or "*" in permissions:
+        required = {MEDIA_READ} if read_only else {MEDIA_READ, MEDIA_CREATE}
+        if required <= permissions or "*" in permissions:
             return True
         return any(role["name"] == "admin" for role in repo.get_user_roles(uid))
     except _STORAGE_ERRORS as exc:

@@ -64,11 +64,12 @@ class RadarMediaResult:
     version_number: int | None = None
 
 
-def _check_revision(record: dict[str, Any], *references: Any) -> None:
+def _check_revision(record: dict[str, Any], *references: Any, require_match: bool = False) -> None:
     """Do not bind a pinned preprint to another known arXiv PDF version."""
     expected = record.get("provider_ids", {}).get("arxiv_id")
     if record["provider"] != "arxiv" or not expected:
         return
+    matched = False
     for reference in references:
         if not reference:
             continue
@@ -80,9 +81,15 @@ def _check_revision(record: dict[str, Any], *references: Any) -> None:
         )
         if match and match[1].lower() != expected.lower():
             raise PermissionError("arxiv_revision_changed")
+        if match:
+            matched = True
+    if require_match and re.search(r"v[0-9]+$", expected, re.IGNORECASE) and not matched:
+        raise PermissionError("arxiv_revision_unknown")
 
 
-def _existing(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int, int] | None:
+def find_existing_media(
+    db: Any, record: dict[str, Any], receipt: int | None, *, require_revision: bool = False
+) -> tuple[int, int] | None:
     """Match only provider-scoped or standard identifiers, never titles or historical URLs."""
     aliases = record["aliases"]
     fields = {key: aliases[key] for key in ("pmid", "pmcid") if aliases.get(key)}
@@ -120,16 +127,32 @@ def _existing(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int
     if not latest or latest["version_number"] != rows[0]["version_number"]:
         raise PermissionError("media_version_changed")
     raw = latest["safe_metadata"]
-    metadata = json.loads(raw) if isinstance(raw, str) else raw
-    provider_ids = metadata.get("provider_ids") or {}
+    try:
+        metadata = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError:
+        raise PermissionError("invalid_paper_metadata") from None
+    if not isinstance(metadata, dict):
+        raise PermissionError("invalid_paper_metadata")
+    provider_ids = metadata.get("provider_ids")
+    if provider_ids is None:
+        provider_ids = {}
+    if not isinstance(provider_ids, dict):
+        raise PermissionError("invalid_paper_metadata")
+    # The original Media URL survives replacements. It can disprove a match
+    # but cannot establish which revision a later document contains.
+    original_url = media.get("url")
+    if latest["version_number"] != 1:
+        _check_revision(record, original_url)
+        original_url = None
     _check_revision(
         record,
-        media.get("url"),
+        original_url,
         metadata.get("pdf_url"),
         metadata.get("url"),
         metadata.get("arxiv_id"),
         provider_ids.get("arxiv_id"),
         provider_ids.get("id"),
+        require_match=require_revision,
     )
     for key, value in fields.items():
         stored = metadata.get(key) or provider_ids.get(key)
@@ -140,6 +163,8 @@ def _existing(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int
         if stored and str(stored) != str(value):
             raise PermissionError("conflicting_identifier")
     openalex = metadata.get("openalex_id") or provider_ids.get("openalex_id")
+    if openalex is not None and not isinstance(openalex, str):
+        raise PermissionError("invalid_paper_metadata")
     if work and openalex and openalex.removeprefix("https://openalex.org/") != work:
         raise PermissionError("conflicting_identifier")
     return media_id, int(latest["version_number"])
@@ -148,11 +173,11 @@ def _existing(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int
 async def _lookup(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int, int] | None:
     """Isolate worker connections while preserving private SQLite and transaction state."""
     if not isinstance(db, MediaDbSession) or not db.can_offload_read():
-        return _existing(db, record, receipt)
+        return find_existing_media(db, record, receipt)
 
     def read() -> tuple[int, int] | None:
         with db.worker_connection_scope():
-            return _existing(db, record, receipt)
+            return find_existing_media(db, record, receipt)
 
     return await asyncio.to_thread(read)
 

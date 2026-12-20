@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Callable, Coroutine
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Path, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
@@ -44,6 +48,9 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     RadarHandoff,
     RadarHandoffResult,
     RadarObservation,
+    RadarPassageLocator,
+    RadarPassageRequest,
+    RadarPassageResult,
     RadarPreview,
     RadarPreviewResult,
 )
@@ -59,7 +66,8 @@ from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStor
 from tldw_Server_API.app.core.DB_Management.research_radar_handoff import HandoffStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Research.discovery import exploration
-from tldw_Server_API.app.core.Watchlists import academic_cards, academic_handoff, academic_monitor
+from tldw_Server_API.app.core.Third_Party import firecrawl_research
+from tldw_Server_API.app.core.Watchlists import academic_cards, academic_handoff, academic_monitor, academic_passages
 from tldw_Server_API.app.services import research_radar_monitors
 
 
@@ -79,7 +87,26 @@ def _owner_db(
     return db
 
 
-router = APIRouter(prefix="/watchlists/academic", dependencies=[Depends(_require_enabled)])
+class _RadarRoute(APIRoute):
+    """Keep submitted questions, excerpts and intents out of validation diagnostics."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """Preserve existing monitor validation and redact only the reader request bodies."""
+        handler = super().get_route_handler()
+        if not self.path.endswith(("/explore", "/inspect", "/inspect/resolve")):
+            return handler
+
+        async def private_request(request: Request) -> Response:
+            """Suppress rejected values, including malformed JSON and unexpected fields."""
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "invalid_radar_reader_request") from None
+
+        return private_request
+
+
+router = APIRouter(prefix="/watchlists/academic", dependencies=[Depends(_require_enabled)], route_class=_RadarRoute)
 OwnerDB = Annotated[WatchlistsDatabase, Depends(_owner_db)]
 ResourceID = Annotated[str, Path(min_length=1, max_length=128)]
 _read = [Depends(require_api_key_scope("read")), Depends(rbac_rate_limit("watchlists.read"))]
@@ -114,7 +141,11 @@ def list_monitors(
         rows = RadarStore(db).list_monitors(limit + 1, offset)
     return {
         "items": rows[:limit],
-        "settings": {**academic_cards.settings(), "exploration_enabled": exploration.enabled()},
+        "settings": {
+            **academic_cards.settings(),
+            "exploration_enabled": exploration.enabled(),
+            "external_passages_enabled": firecrawl_research.inspection_enabled(),
+        },
         "pagination": build_offset_pagination_meta(
             limit=limit,
             offset=offset,
@@ -283,6 +314,74 @@ async def explore_paper(
         raise HTTPException(exc.status_code, "radar_exploration_unavailable") from None
     response.headers["Cache-Control"] = "no-store"
     return {"match_id": match_id, "observation_id": observation_id, "mode": payload.mode, **data}
+
+
+_inspect = [
+    Depends(require_expected_user),
+    *_read,
+    Depends(RequirePermission(MEDIA_READ)),
+    Depends(check_rate_limit),
+    Depends(rbac_rate_limit("research.discovery.search")),
+]
+_passage_path = "/matches/{match_id}/observations/{observation_id}/inspect"
+
+
+async def _read_passages(
+    db: WatchlistsDatabase,
+    media_db: Any,
+    match_id: str,
+    observation_id: str,
+    response: Response,
+    payload: RadarPassageRequest | RadarPassageLocator,
+) -> dict[str, Any]:
+    """Resolve an exact selection and keep private excerpts out of client caches."""
+    if isinstance(payload, RadarPassageRequest):
+        source = payload.source
+        fields = payload.model_dump()
+    else:
+        source = "local"
+        fields = {"locator": payload.model_dump()}
+    with radar_errors():
+        try:
+            data = await academic_passages.inspect(HandoffStore(db), media_db, match_id, observation_id, **fields)
+        except PermissionError:
+            raise HTTPException(403, "radar_media_unavailable") from None
+        except firecrawl_research.FirecrawlError as exc:
+            raise HTTPException(exc.status_code, "radar_passages_unavailable") from None
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "match_id": match_id,
+        "observation_id": observation_id,
+        "source": source,
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        **data,
+    }
+
+
+@router.post(_passage_path, response_model=RadarPassageResult, dependencies=_inspect)
+async def inspect_paper(
+    match_id: ResourceID,
+    observation_id: ResourceID,
+    payload: RadarPassageRequest,
+    db: OwnerDB,
+    response: Response,
+    media_db: Any = Depends(get_media_db_for_user),
+) -> dict[str, Any]:
+    """Find passages in one paper, without acquiring or saving any full text."""
+    return await _read_passages(db, media_db, match_id, observation_id, response, payload)
+
+
+@router.post(_passage_path + "/resolve", response_model=RadarPassageResult, dependencies=_inspect)
+async def resolve_passage(
+    match_id: ResourceID,
+    observation_id: ResourceID,
+    payload: RadarPassageLocator,
+    db: OwnerDB,
+    response: Response,
+    media_db: Any = Depends(get_media_db_for_user),
+) -> dict[str, Any]:
+    """Recheck access and the original locator. Never re-run the query or call a provider."""
+    return await _read_passages(db, media_db, match_id, observation_id, response, payload)
 
 
 _storage_limit = require_within_limit(LimitCategory.STORAGE_MB, 1)

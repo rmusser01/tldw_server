@@ -13,6 +13,8 @@ from tldw_Server_API.app.core.exceptions import EgressPolicyError, JSONDecodeErr
 from tldw_Server_API.app.core.Utils.coercion import env_bool
 
 _SEARCH_URL = "https://api.firecrawl.dev/v2/search"
+_EXPLORATION_FLAG = "RESEARCH_RADAR_FIRECRAWL_ENABLED"
+_INSPECTION_FLAG = "RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED"
 _TIMEOUT_SECONDS = 10.0
 _MAX_BYTES = 1024 * 1024
 
@@ -26,9 +28,9 @@ class FirecrawlError(Exception):
         super().__init__("Firecrawl Research Index request failed")
 
 
-def _api_key() -> str:
+def _api_key(flag: str) -> str:
     """Require explicit opt-in and never reuse a key for a custom web search host."""
-    if not env_bool("RESEARCH_RADAR_FIRECRAWL_ENABLED", default=False):
+    if not env_bool(flag, default=False):
         return ""
     key = os.getenv("FIRECRAWL_API_KEY")
     if key is None:
@@ -41,7 +43,12 @@ def _api_key() -> str:
 
 def enabled() -> bool:
     """Report local configuration without contacting the provider."""
-    return bool(_api_key())
+    return bool(_api_key(_EXPLORATION_FLAG))
+
+
+def inspection_enabled() -> bool:
+    """Report the independent passage reader opt-in without provider I/O."""
+    return bool(_api_key(_INSPECTION_FLAG))
 
 
 def _check_status(status: int, _headers: Mapping[str, str]) -> None:
@@ -52,19 +59,55 @@ def _check_status(status: int, _headers: Mapping[str, str]) -> None:
 
 async def related_papers(*, seed_id: str, mode: str, intent: str, limit: int) -> dict[str, Any]:
     """Fetch one bounded raw result for a seed validated by Research Discovery."""
-    key = _api_key()
+    key = _api_key(_EXPLORATION_FLAG)
     if not key:
         raise FirecrawlError(503)
     if (
-        not seed_id.startswith(("doi:", "arxiv:", "pmid:", "pmcid:"))
-        or mode not in ("similar", "citers", "references")
+        mode not in ("similar", "citers", "references")
         or not intent.strip()
         or type(limit) is not int
         or not 1 <= limit <= 20
     ):
         raise FirecrawlError(502)
 
-    url = f"{_SEARCH_URL}/research/papers/{quote(seed_id, safe='')}/similar"
+    return await _fetch_paper(
+        key=key,
+        seed_id=seed_id,
+        suffix="/similar",
+        params={"intent": intent, "mode": mode, "k": limit},
+        collection="results",
+    )
+
+
+async def read_paper(*, seed_id: str, question: str, limit: int) -> dict[str, Any]:
+    """Fetch raw passage candidates for one retained paper and explicit question."""
+    key = _api_key(_INSPECTION_FLAG)
+    if not key:
+        raise FirecrawlError(503)
+    if (
+        not isinstance(question, str)
+        or not question.strip()
+        or len(question) > 256
+        or type(limit) is not int
+        or not 1 <= limit <= 4
+    ):
+        raise FirecrawlError(502)
+    return await _fetch_paper(
+        key=key,
+        seed_id=seed_id,
+        suffix="",
+        params={"query": question, "k": limit},
+        collection="passages",
+    )
+
+
+async def _fetch_paper(
+    *, key: str, seed_id: str, suffix: str, params: dict[str, str | int], collection: str
+) -> dict[str, Any]:
+    """Make one checked request and require the operation's result array."""
+    if not isinstance(seed_id, str) or not seed_id.startswith(("doi:", "arxiv:", "pmid:", "pmcid:")):
+        raise FirecrawlError(502)
+    url = f"{_SEARCH_URL}/research/papers/{quote(seed_id, safe='')}{suffix}"
     try:
         # The shared client enforces egress policy. Bound the whole operation,
         # including DNS and the full stream, in addition to per-read timeouts.
@@ -73,7 +116,7 @@ async def related_papers(*, seed_id: str, mode: str, intent: str, limit: int) ->
                 method="GET",
                 url=url,
                 headers={"Authorization": f"Bearer {key}"},
-                params={"intent": intent, "mode": mode, "k": limit},
+                params=params,
                 allow_redirects=False,
                 on_response=_check_status,
                 sensitive_observability=True,
@@ -96,7 +139,7 @@ async def related_papers(*, seed_id: str, mode: str, intent: str, limit: int) ->
     if (
         not isinstance(payload, dict)
         or payload.get("success") is not True
-        or not isinstance(payload.get("results"), list)
+        or not isinstance(payload.get(collection), list)
     ):
         raise FirecrawlError(502)
     return payload

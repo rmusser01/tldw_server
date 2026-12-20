@@ -185,6 +185,22 @@ A successful response includes the original IDs, `provider`, `mode`, `seed_id`, 
 
 Disabled capability or inaccessible evidence returns 404. Account mismatch returns 412, invalid input 422 and rate limiting 429. Gateway failure, policy or service unavailability, and timeout return 502, 503 and 504 respectively. Each retry is a new explicit lookup.
 
+### Inspect a paper
+
+Use the `match_id` and `observation_id` from the displayed live or frozen paper. Both endpoints require Watchlists read scope, Media read permission and discovery rate admission. Send `X-TLDW-Expected-User-ID` for the active account. Responses are private and use `Cache-Control: no-store`.
+
+1. Check `settings.inspection_enabled` on the monitor list. Submit `POST /matches/{match_id}/observations/{observation_id}/inspect` with the following JSON.
+
+```json
+{"source":"local","question":"How was maize yield measured?"}
+```
+
+2. The question must contain 1–256 characters. The local search matches distinct question terms against the first 500,000 Unicode code points of the current personal Media version. Up to four excerpts of at most 480 code points are returned in relevance order. Equal scores preserve text order. The server resolves the paper by identifier. No Media ID, URL or abstract is accepted as a search input.
+3. To recheck a local quote, submit its entire `locator` object as the body of `POST /matches/{match_id}/observations/{observation_id}/inspect/resolve`. It contains `media_id`, `version_number`, zero-based inclusive `start`, exclusive `end` and a `digest`. Offsets count Unicode code points. This lookup repeats authorization and returns only the original span. An invalidated locator returns 404. A new search is a separate action.
+4. If `settings.external_passages_enabled` is true and the reader explicitly authorizes the transfer, use `source: "firecrawl"` with the same question field. This performs one provider lookup and never imports a document. A provider lead has a rank, a null locator and `verified: false`. The result includes the seed and provider paper ID when available.
+
+Each response includes the original observation pair, `source`, `retrieved_at`, `items`, `verified_count`, `truncated` and `status`. A verified excerpt matches the exact local version and offsets. No claim is automatically accepted. `no_match` means the search found no relevant passages and `unavailable` means there was no usable copy or indexed record. Neither rules out a finding. Check for truncation before drawing conclusions. Handle 403 for lost access, 404 for disabled or removed resources, 412 for changed accounts, 422 for invalid input and 429 or 5xx for temporary failures.
+
 ## Content alert rules
 
 Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.

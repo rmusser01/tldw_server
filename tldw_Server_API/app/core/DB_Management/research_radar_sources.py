@@ -46,3 +46,18 @@ def source_slot(conn: Any, workspace_id: str, media_id: int) -> tuple[dict[str, 
         (workspace_id,),
     ).fetchone()
     return None, row["next_position"]
+
+
+def read_current_text(media_db: MediaDbLike, media_id: int, version: int, limit: int) -> tuple[str, str]:
+    """Read a bounded personal document prefix only if the identified version is still current."""
+    with media_db.transaction():
+        lock_personal_media(media_db, media_id, media_db.client_id)
+        row = media_db.execute_query(
+            """SELECT uuid, version_number, substr(content, 1, ?) AS excerpt
+               FROM DocumentVersions WHERE media_id=? AND deleted=0
+               ORDER BY version_number DESC, id DESC LIMIT 1""",
+            (limit, media_id),
+        ).fetchone()
+        if not row or row["version_number"] != version or not row["uuid"]:
+            raise PermissionError("media_version_changed")
+        return str(row["uuid"]), row["excerpt"] or ""

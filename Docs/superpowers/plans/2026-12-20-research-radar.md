@@ -260,9 +260,9 @@ These checks used deterministic providers and temporary accounts. The local fixt
 **ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs evidence integrity. ADR-018, ADR-026 and proposed ADRs 343–345 above govern authorization, egress and publication identity. The reader has no persistence, new worker or verdict contract.
 
 1. [x] Review 5A. Keep self-link and duplicate suppression intact even if an alias bridge has no displayable title. Check sensitive response caching.
-2. [ ] Support one explicitly requested [Firecrawl reader](https://docs.firecrawl.dev/api-reference/endpoint/research-paper) lookup under an independent opt-in. Send only the retained seed, question and count. Test status, timeout, response limits, mismatched papers and partial results. The provider supplies text and score without stable document offsets. Display short, ephemeral leads only, with the provider paper ID and retrieval time. Require deployment review of source permissions and provider retention before enablement.
-3. [ ] Search current, authorized personal Media first. Resolve by identifier and current version, never by title. Rank bounded exact slices locally. Recheck the owner, grants, paper, version, locator and quote before display or reuse. Reject unavailable versions. Test Unicode offsets, tampering, replacement, revoked access and no imports.
-4. [ ] Add scoped inspection and recheck routes and live and frozen card controls. Local search must send no text outside the server. Require a separate disclosed action for each provider call. Show source, version, location, retrieval time and verified count per question. A missing passage cannot refute a finding. Keep the original card and saved artifacts unchanged.
+2. [x] Support one explicitly requested [Firecrawl reader](https://docs.firecrawl.dev/api-reference/endpoint/research-paper) lookup under an independent opt-in. Send only the retained seed, question and count. Test status, timeout, response limits, mismatched papers and partial results. The provider supplies text and score without stable document offsets. Display short, ephemeral leads only, with the provider paper ID and retrieval time. Require deployment review of source permissions and provider retention before enablement.
+3. [x] Search current, authorized personal Media first. Resolve by identifier and current version, never by title. Rank bounded exact slices locally. Recheck the owner, grants, paper, version, locator and quote before display or reuse. Reject unavailable versions. Test Unicode offsets, tampering, replacement, revoked access and no imports.
+4. [x] Add scoped inspection and recheck routes and live and frozen card controls. Local search must send no text outside the server. Require a separate disclosed action for each provider call. Show source, version, location, retrieval time and verified count per question. A missing passage cannot refute a finding. Keep the original card and saved artifacts unchanged.
 5. [ ] Verify A9 using offline provider fixtures, real local Media, browser and authorization tests. Document controls, rollback and results. Keep query and excerpt data out of persistence and diagnostics.
 
 **5C · RR-13 · Expanded monitoring**
@@ -313,11 +313,18 @@ python -m pytest -q tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_han
 python -m pytest -q tldw_Server_API/tests/Research/test_radar_{exploration,firecrawl}.py \
   tldw_Server_API/tests/Watchlists/test_radar_{exploration_api,api}.py
 (cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadarExploration.test.tsx)
+# Stage 5B
+python -m pytest -q tldw_Server_API/tests/Research/test_radar_{passages,firecrawl}.py \
+  tldw_Server_API/tests/Watchlists/test_radar_{passages_api,api,handoff_api}.py \
+  tldw_Server_API/tests/MediaIngestion_NEW/unit/test_radar_handoff.py
+(cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadar)
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```
 
 Run repository lint, formatting, type checks, OpenAPI generation and route-policy tests on the changed scope. Run `python -m bandit -r` on touched Python paths in the activated environment and resolve new findings. Require zero failing release fixtures, no cross-owner leaks and no missing evidence locators on displayed extractions. Record counts for duplicate alerts, missed slots, queued age, denied handoffs and cost. Keep sensitive content out of diagnostics.
+
+**Passage rollback.** Disable `RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED` on all API instances and restart. Local quote rechecks remain available. Never substitute an external passage for an unavailable local locator.
 
 **Exploration rollback.** Disable `RESEARCH_RADAR_FIRECRAWL_ENABLED` across API instances, restart and verify the action is gone. The evidence link and daily schedule remain available.
 

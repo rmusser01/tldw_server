@@ -76,6 +76,8 @@ class RadarSettings(BaseModel):
     model: str
     cards_per_day: int
     exploration_enabled: bool = False
+    inspection_enabled: bool = True
+    external_passages_enabled: bool = False
 
 
 class RadarDelivery(RadarInput):
@@ -368,3 +370,49 @@ class RadarExplorationResult(RadarSelection):
     pool_size: int
     unlinked_count: int
     truncated: bool
+
+
+class RadarPassageRequest(RadarInput):
+    """Only a deliberate source choice can send a question to the external reader."""
+
+    source: Literal["local", "firecrawl"]
+    question: str = Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")
+
+
+class RadarPassageLocator(RadarInput):
+    """Unicode code point offsets into a particular current Media version."""
+
+    media_id: int = Field(ge=1, le=2**63 - 1)
+    version_number: int = Field(ge=1, le=2**63 - 1)
+    start: int = Field(ge=0, lt=500_000)
+    end: int = Field(ge=1, le=500_000)
+    digest: RadarDigest
+
+    @model_validator(mode="after")
+    def validate_span(self) -> Self:
+        """Exclude empty, reversed and excessive quote windows."""
+        if not 0 < self.end - self.start <= 480:
+            raise ValueError("invalid_span")
+        return self
+
+
+class RadarPassage(BaseModel):
+    """Only a matching local text slice has a resolvable locator."""
+
+    rank: int
+    excerpt: str = Field(min_length=1, max_length=480)
+    verified: bool
+    locator: RadarPassageLocator | None = None
+
+
+class RadarPassageResult(RadarSelection):
+    """Per-question quote yield and provenance, separate from any claim verdict."""
+
+    source: Literal["local", "firecrawl"]
+    status: Literal["ok", "no_match", "unavailable"]
+    retrieved_at: str
+    verified_count: int = 0
+    seed_id: str | None = None
+    paper_id: str | None = None
+    truncated: bool = False
+    items: list[RadarPassage] = Field(max_length=4)

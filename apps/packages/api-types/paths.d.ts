@@ -2151,6 +2151,8 @@ export type ApiPath =
   | "/api/v1/watchlists/academic/matches/{match_id}"
   | "/api/v1/watchlists/academic/matches/{match_id}/observations/{observation_id}"
   | "/api/v1/watchlists/academic/matches/{match_id}/observations/{observation_id}/explore"
+  | "/api/v1/watchlists/academic/matches/{match_id}/observations/{observation_id}/inspect"
+  | "/api/v1/watchlists/academic/matches/{match_id}/observations/{observation_id}/inspect/resolve"
   | "/api/v1/watchlists/academic/matches/{match_id}/retry"
   | "/api/v1/watchlists/academic/monitors"
   | "/api/v1/watchlists/academic/monitors/{monitor_id}"

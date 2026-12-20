@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.Third_Party import firecrawl_research as adapter
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _REQUEST: dict[str, Any] = {"seed_id": "arxiv:2401.12345", "mode": "similar", "intent": "reader question", "limit": 5}
+_READ: dict[str, Any] = {"seed_id": "doi:10.1234/study", "question": "How many? & k=50", "limit": 4}
 _SUCCESS = {
     "success": True,
     "results": [{"paperId": "11", "primaryId": "pmid:12", "title": "A trial"}],
@@ -28,6 +29,7 @@ _SUCCESS = {
 def configure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use only fixture credentials, independent of the local installation."""
     monkeypatch.setenv("RESEARCH_RADAR_FIRECRAWL_ENABLED", "true")
+    monkeypatch.delenv("RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED", raising=False)
     monkeypatch.setenv("FIRECRAWL_API_KEY", "fixture-key")
     monkeypatch.setattr(config, "loaded_config_data", {})
 
@@ -82,12 +84,15 @@ async def test_disabled_never_sends(monkeypatch: pytest.MonkeyPatch, flag: str |
 async def test_web_search_key_is_scoped_to_official_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     """A key for a custom web search host must never be forwarded to Firecrawl."""
     monkeypatch.delenv("FIRECRAWL_API_KEY")
+    monkeypatch.setenv("RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED", "true")
     search = {"firecrawl_api_key": "search-key", "firecrawl_search_api_url": "https://other.invalid"}
     monkeypatch.setattr(config, "loaded_config_data", {"search_engines": search})
     requests = provider(monkeypatch)
     assert not adapter.enabled()
+    assert not adapter.inspection_enabled()
     search["firecrawl_search_api_url"] = "https://api.firecrawl.dev/v2/search"
     assert adapter.enabled()
+    assert adapter.inspection_enabled()
     await adapter.related_papers(**_REQUEST)
     assert requests[0]["headers"]["Authorization"] == "Bearer search-key"
 
@@ -187,3 +192,94 @@ async def test_out_of_contract_never_sends(monkeypatch: pytest.MonkeyPatch, chan
     with pytest.raises(adapter.FirecrawlError):
         await adapter.related_papers(**(_REQUEST | changes))
     assert requests == []
+
+
+@pytest.mark.parametrize("flag,key", [(None, "key"), ("false", "key"), ("typo", "key"), ("true", " ")])
+async def test_reader_requires_separate_opt_in_and_key(
+    monkeypatch: pytest.MonkeyPatch, flag: str | None, key: str
+) -> None:
+    """Exploration opt-in alone cannot authorize passage queries."""
+    if flag is not None:
+        monkeypatch.setenv("RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED", flag)
+    monkeypatch.setenv("FIRECRAWL_API_KEY", key)
+    requests = provider(monkeypatch)
+    assert not adapter.inspection_enabled()
+    with pytest.raises(adapter.FirecrawlError) as exc:
+        await adapter.read_paper(**_READ)
+    assert exc.value.status_code == 503
+    assert requests == []
+
+
+@pytest.mark.parametrize("question,limit", [("?", 1), (_READ["question"], 4), ("é" * 256, 2)])
+async def test_reader_sends_one_bounded_question_without_exploration(
+    monkeypatch: pytest.MonkeyPatch, question: str, limit: int
+) -> None:
+    """Return the raw response for identity and passage checks in Discovery."""
+    monkeypatch.delenv("RESEARCH_RADAR_FIRECRAWL_ENABLED")
+    monkeypatch.setenv("RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED", "true")
+    assert not adapter.enabled()
+    assert adapter.inspection_enabled()
+    body = {
+        "success": True,
+        "paperId": "11",
+        "paper": {"paperId": "11", "ids": {"doi": ["10.1234/study"]}, "title": "A trial", "abstract": ""},
+        "query": question,
+        "passages": [{"text": "We enrolled 50 participants.", "score": 0.9}],
+    }
+    requests = provider(monkeypatch, body=json.dumps(body).encode())
+    assert await adapter.read_paper(seed_id=_READ["seed_id"], question=question, limit=limit) == body
+    (request,) = requests
+    assert request["method"] == "GET"
+    assert request["url"] == "https://api.firecrawl.dev/v2/search/research/papers/doi%3A10.1234%2Fstudy"
+    assert request["params"] == {"query": question, "k": limit}
+    assert request["headers"]["Authorization"] == "Bearer fixture-key"
+    assert request["sensitive_observability"]
+    assert request["retry"].attempts == 1
+    assert 0 < request["timeout"] <= 10
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"seed_id": ".."},
+        {"question": ""},
+        {"question": " "},
+        {"question": "x" * 257},
+        {"limit": 0},
+        {"limit": 5},
+        {"limit": True},
+    ],
+)
+async def test_invalid_reader_input_never_sends(monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]) -> None:
+    """Reject invalid seeds, blank or oversized questions and unsupported passage counts."""
+    monkeypatch.setenv("RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED", "true")
+    requests = provider(monkeypatch)
+    with pytest.raises(adapter.FirecrawlError):
+        await adapter.read_paper(**(_READ | changes))
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    "response,want",
+    [
+        ({"status": 429}, 429),
+        ({"status": 302}, 502),
+        ({"error": asyncio.TimeoutError("private")}, 504),
+        ({"body": b'{"success":false,"passages":[]}'}, 502),
+        ({"body": b'{"success":true,"paper":{}}'}, 502),
+        ({"body": b'{"success":true,"passages":{}}'}, 502),
+        ({"body": b'{"success":true,"passages":[]}' + b" " * 1048576}, 502),
+    ],
+    ids=["rate-limit", "redirect", "timeout", "provider-error", "metadata-only", "wrong-passages", "over-budget"],
+)
+async def test_reader_failures_are_bounded_and_detached(
+    monkeypatch: pytest.MonkeyPatch, response: dict[str, Any], want: int
+) -> None:
+    """A failed read never retries or exposes request details via the exception chain."""
+    monkeypatch.setenv("RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED", "true")
+    requests = provider(monkeypatch, **response)
+    with pytest.raises(adapter.FirecrawlError) as exc:
+        await adapter.read_paper(**_READ)
+    assert exc.value.status_code == want
+    assert exc.value.__context__ is None
+    assert len(requests) == 1

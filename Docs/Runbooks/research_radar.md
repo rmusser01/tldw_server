@@ -26,6 +26,18 @@ Verify `GET /api/v1/watchlists/academic/monitors` reports `settings.exploration_
 
 Use A8 for acceptance. Compare useful leads and provider cost per direction with aggregate counts. Keep the Phase 4 gates in place. To roll back only exploration, disable its flag on all API instances, restart and refresh clients. Confirm that the action disappears and direct exploration returns 404 while the original evidence still opens. No worker or database change is needed.
 
+## Passage inspection
+
+Local inspection is available with Radar. From a live or frozen card, choose **Inspect a passage**, enter a question and choose **Search my Media**. The server requires Media read permission and a single readable personal copy of the paper. For a pinned arXiv paper, the revision must match. A recheck uses the original Media version and offsets. After a replacement, search again to inspect the new version. No search or recheck initiates a download, creates claims or updates a Workspace.
+
+### Optional Firecrawl passages
+
+Leave `RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED` off unless the operator has reviewed the provider's data retention, costs, source permissions and the applicable terms for this deployment. In particular, confirm that questions and public paper identifiers may be sent to Firecrawl, and that the returned snippets may be displayed to the reader. Check proxy and observability redaction, including outbound query strings. Neither an available identifier nor a provider hit establishes reuse rights.
+
+With approval, configure the server credential and checked HTTPS egress described under [paper exploration](#optional-paper-exploration). Set `RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED=1` and restart the API instances. This setting is independent of `RESEARCH_RADAR_FIRECRAWL_ENABLED`. Check `settings.external_passages_enabled` in the monitor list. The UI offers **Search Firecrawl** after the local search. It sends the ID, question and limit only on a separate click. The external API can incur charges and retain that request. Radar stores neither the question nor the returned passages. A lead has no independently verifiable source offset or document version. Confirm the quote against an authorized copy before relying on it.
+
+For A9, test a known passage and a missing term, change the document and recheck the first locator, then revoke access and try again. A changed version must never replace an old quote. Record verified passage counts per test question, incomplete searches, denied requests and costs without storing private questions or excerpts. Stop the pilot on a stale disclosure or unexpected provider request. To disable the external reader, turn off its flag and restart the API instances. Confirm the provider action disappears and a direct external request returns 404 while local inspection and the original card remain usable.
+
 ## Diagnose and recover
 
 | Symptom | Check and action |

@@ -171,6 +171,20 @@ def main() -> None:
             patch.object(auth_deps, "enforce_rbac_rate_limit", AsyncMock()),
             patch.object(academic_handoff, "workspace_private", AsyncMock(return_value=True)),
             patch.object(academic_handoff, "_media_allowed", return_value=True),
+            patch.object(firecrawl_research, "inspection_enabled", return_value=True),
+            patch.object(
+                firecrawl_research,
+                "read_paper",
+                AsyncMock(
+                    side_effect=lambda **kw: {
+                        "success": True,
+                        "query": kw["question"],
+                        "paperId": "314",
+                        "paper": {"paperId": "314", "ids": {"doi": ["10.1234/rehearsal"]}},
+                        "passages": [{"text": "The trial included 20 plots.", "score": 0.8}],
+                    }
+                ),
+            ),
             patch.object(ResearchDiscoveryService, "refresh_paper", AsyncMock(return_value=None)),
             patch.object(firecrawl_research, "enabled", return_value=True),
             patch.object(
