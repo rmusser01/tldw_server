@@ -1,6 +1,11 @@
 """Per-owner Research Chat enrollment, thread identities, observed revisions and receipts."""
 
-TABLES = tuple("research_chat_" + name for name in ("devices", "items", "heads", "receipts"))
+TABLES = (
+    "research_chat_devices",
+    "research_chat_items",
+    "research_chat_heads",
+    "research_chat_receipts",
+)
 
 
 def statements(postgres: bool) -> tuple[str, ...]:

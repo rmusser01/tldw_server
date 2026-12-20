@@ -1,6 +1,12 @@
 """Owner-scoped Quick Notes enrollment, native links, revision history, and acknowledgements."""
 
-TABLES = tuple("research_quick_note_" + name for name in ("devices", "links", "heads", "receipts", "browser_receipts"))
+TABLES = (
+    "research_quick_note_devices",
+    "research_quick_note_links",
+    "research_quick_note_heads",
+    "research_quick_note_receipts",
+    "research_quick_note_browser_receipts",
+)
 
 
 def statements(postgres: bool) -> tuple[str, ...]:

@@ -1,6 +1,11 @@
 """Owner-scoped Studio enrollment, immutable portable identities, observed heads and receipts."""
 
-TABLES = tuple("research_studio_" + name for name in ("devices", "items", "heads", "receipts"))
+TABLES = (
+    "research_studio_devices",
+    "research_studio_items",
+    "research_studio_heads",
+    "research_studio_receipts",
+)
 
 
 def statements(postgres: bool) -> tuple[str, ...]:
@@ -35,7 +40,10 @@ def statements(postgres: bool) -> tuple[str, ...]:
             FOREIGN KEY(owner_id,dataset_id,device_id) REFERENCES research_studio_devices(owner_id,dataset_id,device_id)
         )""",
     ]
-    return _protected(ddl, TABLES, postgres)
+    if postgres:
+        for table in TABLES:
+            _protect(ddl, table)
+    return tuple(ddl)
 
 
 _FILE_TABLES = (
@@ -84,7 +92,10 @@ def file_statements(postgres: bool) -> tuple[str, ...]:
                 REFERENCES research_studio_receipts(owner_id,dataset_id,device_id,mutation_id) ON DELETE CASCADE
         )""",
     ]
-    return _protected(ddl, _FILE_TABLES, postgres)
+    if postgres:
+        for table in _FILE_TABLES:
+            _protect(ddl, table)
+    return tuple(ddl)
 
 
 _HISTORY_TABLES = ("research_studio_history",)
@@ -100,21 +111,21 @@ def history_statements(postgres: bool) -> tuple[str, ...]:
             FOREIGN KEY(workspace_id,artifact_id) REFERENCES workspace_artifacts(workspace_id,id) ON DELETE CASCADE
         )""",
     ]
-    return _protected(ddl, _HISTORY_TABLES, postgres)
-
-
-def _protected(ddl: list[str], tables: tuple[str, ...], postgres: bool) -> tuple[str, ...]:
     if postgres:
-        tenant = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
-        for table in tables:
-            ddl.extend(
-                (
-                    f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
-                    f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
-                    f"CREATE POLICY research_studio_tenant ON {table} USING ({tenant}) WITH CHECK ({tenant})",
-                )
-            )
+        for table in _HISTORY_TABLES:
+            _protect(ddl, table)
     return tuple(ddl)
+
+
+def _protect(ddl: list[str], table: str) -> None:
+    tenant = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
+    ddl.extend(
+        (
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
+            f"CREATE POLICY research_studio_tenant ON {table} USING ({tenant}) WITH CHECK ({tenant})",
+        )
+    )
 
 
 def verify_sqlite(conn, *, files: bool = False, history: bool = False) -> None:

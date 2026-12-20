@@ -66,17 +66,16 @@ def statements(postgres: bool) -> tuple[str, ...]:
     if not postgres:
         return (*setup, *triggers)
     tenant = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
+    policies = []
+    for table in TABLES:
+        policies.extend((
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
+            f"CREATE POLICY research_source_tenant ON {table} USING ({tenant}) WITH CHECK ({tenant})",
+        ))
     return (
         *setup,
-        *(
-            stmt
-            for table in TABLES
-            for stmt in (
-                f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
-                f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
-                f"CREATE POLICY research_source_tenant ON {table} USING ({tenant}) WITH CHECK ({tenant})",
-            )
-        ),
+        *policies,
         *triggers,
     )
 
