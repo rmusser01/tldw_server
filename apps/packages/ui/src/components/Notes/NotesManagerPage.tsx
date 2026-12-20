@@ -3888,6 +3888,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         undoAssist={ed.undoAssist}
         shouldShowToc={wl.shouldShowToc}
         tocEntries={wl.tocEntries}
+        editorCursorIndex={ed.editorCursorIndex}
         previewContent={wl.previewContent}
         usesLargePreviewGuardrails={wl.usesLargePreviewGuardrails}
         largePreviewReady={wl.largePreviewReady}

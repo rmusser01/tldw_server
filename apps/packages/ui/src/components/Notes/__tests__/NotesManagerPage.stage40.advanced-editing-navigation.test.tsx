@@ -444,6 +444,32 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     })
   })
 
+  it("marks only the current outline section as the Markdown caret moves", async () => {
+    renderPage()
+    const source = "Intro\n## Section\nfirst\n## Section\nsecond\n## End"
+    const textarea = screen.getByPlaceholderText(
+      "Write your note here... (Markdown supported)"
+    ) as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: source } })
+    const outline = await screen.findByTestId("notes-toc-panel")
+    const current = () => within(outline).queryByRole("button", { current: "location" })
+    const move = (offset: number) => {
+      textarea.setSelectionRange(offset, offset)
+      fireEvent.keyUp(textarea, { key: "ArrowDown" })
+    }
+    move(source.indexOf("first"))
+    expect(current()).toBe(screen.getByTestId("notes-toc-item-section"))
+    move(source.lastIndexOf("## Section"))
+    expect(current()).toBe(screen.getByTestId("notes-toc-item-section-2"))
+    move(0)
+    expect(current()).toBeNull()
+    fireEvent.click(screen.getByTestId("notes-toc-item-end"))
+    await waitFor(() => expect(current()).toBe(screen.getByTestId("notes-toc-item-end")))
+    fireEvent.blur(textarea)
+    expect(current()).toBeNull()
+    expect(textarea.value).toBe(source)
+  })
+
   it("filters title and literal TOC headings without changing later heading offsets", async () => {
     renderPage()
     fireEvent.change(screen.getByPlaceholderText("Title"), {
