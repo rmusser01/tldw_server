@@ -16,14 +16,15 @@ Stage 3 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Import, Sync folder and Export live in a sidebar 'Notes actions' menu; row checkboxes are quiet until hover, focus or selection; the list footer fits without a size changer (RN-NAV-01)
+- [x] #1 Import, Sync folder and Export live in a sidebar 'Notes actions' menu; row checkboxes are quiet until hover, focus or selection; the list footer fits without a size changer (RN-NAV-01)
 - [ ] #2 Sort, saved filters, filters and page size sit in one 'Filter and sort' panel, closed by default, with active filters still visible; at 1440x900 at least 12 note rows fit in the list (RN-NAV-01)
-- [ ] #3 A blank draft offers 'Continue <last note>' and overdue/due-today task counts without taking focus from the body, and the cues disappear once typing starts (RN-HOME-01)
+- [x] #3 A blank draft offers 'Continue <last note>' and overdue/due-today task counts without taking focus from the body, and the cues disappear once typing starts (RN-HOME-01)
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Stage 3 code complete at 46673449af8: T10 actions menu (+ accurate 'Export matching notes…' copy, Ruling 16), T11 Filter & sort panel (2 test fix rounds so tests open the panel before using its controls), T12 resume cues (fix round: 44 px touch targets, ISO due-date guard), and T1-R, a repair of 8 Notes tests Task 1's useMediaQuery call broke (found during T10 review; full-scope baseline diff confirmed nothing else regressed). Gates on 46673449af8: copy lint exit 0, shared-UI ESLint exit 0, import-cycle ratchet exit 0. Bandit: not applicable (frontend TypeScript only). Known skips: AC #2's live measurement (>=12 rows at 1440x900, no clipping at 1024x768) and the visual checks (footer fit, hover fade of row checkboxes, resume-cue placement, real-browser focus on /notes open) run in the plan's Task 16 live UAT; AC #2 and Done wait for that.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -34,9 +35,9 @@ Stage 3 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
