@@ -179,6 +179,13 @@ describe("Server Admin custom role feedback", () => {
     expect(alert).toHaveTextContent("Role is in use")
     expect(within(row).getByRole("button", { name: "Delete" })).toHaveAttribute("aria-busy", "false")
     expect(api.deleteAdminRole).toHaveBeenCalledTimes(1)
+    // The alert can render before Ant clears loading and closes the first confirmation.
+    await waitFor(() => {
+      const retry = within(row).getByRole("button", { name: "Delete" })
+      expect(retry).toBeEnabled()
+      expect(retry).not.toHaveClass("ant-btn-loading")
+      expect(screen.queryByRole("button", { name: "Confirm" })).not.toBeInTheDocument()
+    })
     await remove()
     await waitFor(() => expect(screen.queryByText(role.name)).not.toBeInTheDocument())
     expect(api.deleteAdminRole).toHaveBeenCalledTimes(2)

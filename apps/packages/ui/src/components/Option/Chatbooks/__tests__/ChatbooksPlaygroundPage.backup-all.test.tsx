@@ -365,11 +365,17 @@ describe("ChatbooksPlaygroundPage backup-all flow", () => {
         description: expect.stringContaining("Retry")
       })))
       expect(tldwClientMock.exportChatbook).not.toHaveBeenCalled()
+      // The error is reported before React clears the button's loading state.
+      await waitFor(() => {
+        expect(submit).toBeEnabled()
+        expect(submit).not.toHaveClass("ant-btn-loading")
+      })
       retry = true
       fireEvent.click(submit)
       await waitFor(() => expect(tldwClientMock.exportChatbook).toHaveBeenCalledWith(
         expect.objectContaining({ content_selections: { prompt: ["refreshed-prompt"], evaluation: ["updated", "last"] } })
       ))
+      expect(tldwClientMock.exportChatbook).toHaveBeenCalledOnce()
     }
   )
 
