@@ -153,7 +153,7 @@ describe("NotesListPanel stage 46 list states", () => {
     const trigger = screen.getByRole("button", { name: "Notes actions" })
     trigger.focus()
     await user.keyboard(" ")
-    const csv = await screen.findByRole("menuitem", { name: "Export all as CSV" })
+    const csv = await screen.findByRole("menuitem", { name: "Export matching notes as CSV" })
     csv.focus()
     fireEvent.click(csv)
 
@@ -161,7 +161,7 @@ describe("NotesListPanel stage 46 list states", () => {
     expect(trigger).toHaveFocus()
     view.update({ exportInProgress: true })
     await user.keyboard("{Enter}")
-    const again = await screen.findByRole("menuitem", { name: "Export all as CSV" })
+    const again = await screen.findByRole("menuitem", { name: "Export matching notes as CSV" })
     expect(again).toHaveAttribute("aria-disabled", "true")
     fireEvent.click(again)
     expect(onExportAllCsv).toHaveBeenCalledOnce()

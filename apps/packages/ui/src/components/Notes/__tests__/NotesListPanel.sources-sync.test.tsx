@@ -63,9 +63,9 @@ describe("NotesActionsMenu", () => {
     for (const name of [
       "Import notes…",
       "Sync folder…",
-      "Export all as Markdown",
-      "Export all as CSV",
-      "Export all as JSON"
+      "Export matching notes as Markdown (.md)",
+      "Export matching notes as CSV",
+      "Export matching notes as JSON"
     ]) {
       expect(await within(menu).findByRole("menuitem", { name })).toBeInTheDocument()
     }
@@ -90,7 +90,7 @@ describe("NotesActionsMenu", () => {
     const imp = await item("Import notes…")
     expect(imp).toHaveAttribute("aria-disabled", "true")
     expect(imp).toHaveAttribute("title", "Connect to import notes")
-    const exp = await item("Export all as CSV")
+    const exp = await item("Export matching notes as CSV")
     expect(exp).toHaveAttribute("aria-disabled", "true")
     expect(exp).toHaveAttribute("title", "Connect to export notes")
   })
@@ -98,14 +98,14 @@ describe("NotesActionsMenu", () => {
   it("disables import while one is running and export while one is running", async () => {
     renderMenu({ importInProgress: true, exportInProgress: true })
     expect(await item("Import notes…")).toHaveAttribute("aria-disabled", "true")
-    const exp = await item("Export all as JSON")
+    const exp = await item("Export matching notes as JSON")
     expect(exp).toHaveAttribute("aria-disabled", "true")
     expect(exp).toHaveAttribute("title", "Export in progress")
   })
 
   it("disables export when there is nothing to export", async () => {
     renderMenu({ hasNotes: false })
-    const exp = await item("Export all as Markdown")
+    const exp = await item("Export matching notes as Markdown (.md)")
     expect(exp).toHaveAttribute("aria-disabled", "true")
     expect(exp).toHaveAttribute("title", "No results to export")
   })

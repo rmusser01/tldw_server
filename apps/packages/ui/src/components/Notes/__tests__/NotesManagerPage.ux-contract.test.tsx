@@ -434,7 +434,7 @@ describe("NotesManagerPage UX contract reproductions (#3103)", { timeout: 60_000
     const requestsBeforeExport = listRequestPaths().length
 
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Export all as JSON" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as JSON" }))
     await waitFor(() => {
       expect(capturedBlobs).toHaveLength(1)
     })

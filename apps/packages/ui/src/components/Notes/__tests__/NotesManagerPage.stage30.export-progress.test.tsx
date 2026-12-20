@@ -236,7 +236,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
       { timeout: 10_000 }
     )
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    const exportMd = await screen.findByRole("menuitem", { name: "Export all as Markdown" })
+    const exportMd = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
     fireEvent.click(exportMd)
 
     await waitFor(() => {
@@ -292,7 +292,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
       { timeout: 10_000 }
     )
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    const exportMd = await screen.findByRole("menuitem", { name: "Export all as Markdown" })
+    const exportMd = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
     fireEvent.click(exportMd)
 
     await waitFor(() => {
@@ -348,7 +348,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
       { timeout: 10_000 }
     )
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    const exportMd = await screen.findByRole("menuitem", { name: "Export all as Markdown" })
+    const exportMd = await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" })
     fireEvent.click(exportMd)
     await waitFor(() => {
       expect(screen.getByTestId("notes-export-progress-prop")).toHaveTextContent("md:1:100:0")

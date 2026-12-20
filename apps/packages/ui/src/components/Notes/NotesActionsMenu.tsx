@@ -119,9 +119,9 @@ export const NotesActionsMenu: React.FC<NotesActionsMenuProps> = ({
           item('import', t('option:notesSearch.importMenuItem', { defaultValue: 'Import notes…' }), importDisabled, importReason),
           item('sync', t('option:notesSearch.syncFolderMenuItem', { defaultValue: 'Sync folder…' }), syncFolderDisabled, syncFolderReason),
           { type: 'divider' },
-          item('md', t('option:notesSearch.exportAllMd', { defaultValue: 'Export all as Markdown' }), exportDisabled, exportReason),
-          item('csv', t('option:notesSearch.exportAllCsv', { defaultValue: 'Export all as CSV' }), exportDisabled, exportReason),
-          item('json', t('option:notesSearch.exportAllJson', { defaultValue: 'Export all as JSON' }), exportDisabled, exportReason)
+          item('md', t('option:notesSearch.exportMdTooltip', { defaultValue: 'Export matching notes as Markdown (.md)' }), exportDisabled, exportReason),
+          item('csv', t('option:notesSearch.exportCsvTooltip', { defaultValue: 'Export matching notes as CSV' }), exportDisabled, exportReason),
+          item('json', t('option:notesSearch.exportJsonTooltip', { defaultValue: 'Export matching notes as JSON' }), exportDisabled, exportReason)
         ],
         onClick: ({ key }) => handlers[key]?.()
       }}

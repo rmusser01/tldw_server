@@ -214,7 +214,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     renderPage()
     await screen.findByTestId("notes-large-list-pagination-hint")
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Export all as Markdown" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" }))
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalledWith(
@@ -269,7 +269,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     renderPage()
     await screen.findByTestId("notes-large-list-pagination-hint")
     fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Export all as Markdown" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export matching notes as Markdown (.md)" }))
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()
