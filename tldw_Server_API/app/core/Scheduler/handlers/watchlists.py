@@ -20,6 +20,7 @@ real scraping is implemented, this stub can be replaced with the actual pipeline
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import AbstractContextManager, nullcontext
 from datetime import date, datetime, timezone
 from typing import Any
@@ -29,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scop
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.Watchlists import briefing_delivery, output_enrichment_handler
+from tldw_Server_API.app.core.Watchlists.academic_delivery import queued_slot_current
 from tldw_Server_API.app.core.Watchlists.pipeline import WatchlistScheduleGeneration, run_watchlist_job
 
 
@@ -185,14 +187,21 @@ async def watchlists_deliver_briefing(payload: dict[str, Any]) -> dict[str, Any]
     confirmed = payload.get("confirmed_unknown_adapters") or []
     if not isinstance(requested, list) or not isinstance(confirmed, list):
         raise ValueError("watchlists_deliver_briefing: adapter lists must be lists")
+    reason = None
     if await blocked_owners.owner_blocked_async(user_id):
+        reason = blocked_owners.OWNER_BLOCKED_REASON
+    elif payload.get("academic_briefing_id") and not await asyncio.to_thread(
+        queued_slot_current, user_id, occurrence_id, payload["academic_briefing_id"]
+    ):
+        reason = "stale_radar_briefing"
+    if reason:
         briefing_delivery.record_delivery_skipped(
             user_id=user_id,
             occurrence_id=occurrence_id,
             requested_adapters={str(adapter) for adapter in requested},
-            reason=blocked_owners.OWNER_BLOCKED_REASON,
+            reason=reason,
         )
-        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
+        return {"status": "skipped", "reason": reason}
     audio_dependency_task_id = payload.get("audio_dependency_task_id")
     if audio_dependency_task_id:
         briefing_delivery.assert_audio_dependency_ready(

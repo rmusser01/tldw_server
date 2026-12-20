@@ -4460,7 +4460,7 @@ async def trigger_run(
         raise HTTPException(409, "academic_monitor_unavailable") from None
 
     if academic:
-        from tldw_Server_API.app.api.v1.endpoints.research_radar import radar_errors
+        from tldw_Server_API.app.api.v1.utils.research_radar_errors import radar_errors
         from tldw_Server_API.app.core.Watchlists.academic_monitor import check_now
 
         principal = await get_auth_principal(request)
@@ -5563,6 +5563,8 @@ async def retry_watchlist_briefing_stage(
                 if payload.confirm_unknown_delivery_retry
                 else set(),
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (SchedulerError, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail="briefing_delivery_queue_unavailable") from exc
     else:
@@ -5651,14 +5653,17 @@ async def retry_run_audio(
             )
             if retry_stage is None:
                 raise HTTPException(status_code=409, detail="stage_already_ready")
-            result = await _briefing_fulfillment.retry_briefing_stage(
-                user_id=resolved_user_id,
-                occurrence_id=int(occurrence.id),
-                stage=retry_stage,
-                watchlists_db=target_db,
-                collections_db=target_collections_db,
-                tenant_id=tenant_id,
-            )
+            try:
+                result = await _briefing_fulfillment.retry_briefing_stage(
+                    user_id=resolved_user_id,
+                    occurrence_id=int(occurrence.id),
+                    stage=retry_stage,
+                    watchlists_db=target_db,
+                    collections_db=target_collections_db,
+                    tenant_id=tenant_id,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             return RunStageRetryResponse(
                 run_id=run_id,
                 stage="audio",
@@ -5795,6 +5800,8 @@ async def retry_run_delivery(
                 watchlists_db=target_db,
                 requested_adapters=requested,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (SchedulerError, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail="briefing_delivery_queue_unavailable") from exc
         return RunStageRetryResponse(
@@ -8005,6 +8012,21 @@ async def _load_output_report_evidence_payload(
     output_id: int,
     metadata: dict[str, Any],
 ) -> dict[str, Any]:
+    if metadata.get("academic_briefing_id"):
+        from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+        from tldw_Server_API.app.core.Watchlists.academic_monitor import enabled
+        from tldw_Server_API.app.core.Watchlists.report_evidence import academic_report_evidence
+
+        if not enabled():
+            raise HTTPException(status_code=404, detail="research_radar_disabled")
+        try:
+            db = await asyncio.to_thread(WatchlistsDatabase.for_user, user_id)
+            frozen = await asyncio.to_thread(BriefingStore(db).get, metadata["academic_briefing_id"])
+            if any(frozen[k] != metadata.get(k) for k in ("job_id", "run_id")):
+                raise KeyError("mismatched_report")
+            return academic_report_evidence(frozen, output_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="report_snapshot_missing") from exc
     snapshot_path = metadata.get("report_snapshot_path")
     if not snapshot_path:
         return {

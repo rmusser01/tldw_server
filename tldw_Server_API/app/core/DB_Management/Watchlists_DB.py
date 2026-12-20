@@ -638,6 +638,7 @@ _WATCHLISTS_REQUIRED_TABLES = (
     "watchlist_identity_highwater",
     "watchlist_legacy_source_ids",
     "radar_intents",
+    "radar_briefings",
 )
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
@@ -866,7 +867,7 @@ class WatchlistsDatabase:
         required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
+            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
             required_names,
         )
         # QueryResult yields dict rows, so the column has to be named:

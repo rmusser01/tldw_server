@@ -29,8 +29,8 @@ async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):
     db, store, row, _ = scenario
     submit = AsyncMock(return_value="queued")
     monkeypatch.setattr(research_radar_health, "submit_catchup", submit)
-    await radar.check_health(db)
-    await radar.check_health(db)
+    await research_radar_health.check_health(db)
+    await research_radar_health.check_health(db)
     submit.assert_awaited_once()
     assert store.get(row["id"])["health"]["overdue"]["slot"] == "2026-10-03"
     await radar.check_now(db, row["job_id"], "manual")
@@ -56,7 +56,7 @@ async def test_delayed_worker_cannot_skip_an_earlier_slot(scenario, monkeypatch)
     assert store.get(row["id"])["next_run_at"] == "2026-10-04T07:30:00+00:00"
     submit = AsyncMock()
     monkeypatch.setattr(research_radar_health, "submit_catchup", submit)
-    await radar.check_health(db)
+    await research_radar_health.check_health(db)
     assert submit.await_args.args[-1] == "2026-10-04"
 
 
@@ -84,7 +84,7 @@ async def test_terminal_missed_receipt_does_not_block_future_days(scenario, monk
         assert result["status"] == "cancelled"
     for minute in (0, 16, 32, 48):
         monkeypatch.setattr(radar, "now", lambda minute=minute: initial + timedelta(minutes=minute))
-        await radar.check_health(db)
+        await research_radar_health.check_health(db)
     assert submit.await_count == (0 if outcome == "cancelled" else 3)
     updated = store.get(row["id"])
     assert updated["next_run_at"] == "2026-10-04T07:30:00+00:00"
@@ -98,7 +98,7 @@ async def test_configurable_grace_and_health_counts(scenario, monkeypatch):
     monkeypatch.setattr(research_radar_health, "submit_catchup", submit)
     monkeypatch.setenv("RESEARCH_RADAR_GRACE_MINUTES", "300")
     await radar.check_now(db, row["job_id"], "one")
-    counts = await radar.check_health(db)
+    counts = await research_radar_health.check_health(db)
     submit.assert_not_awaited()
     assert counts["pending"] == 2 and counts["lag_seconds"] == 16200
     assert "overdue" not in store.get(row["id"])["health"]

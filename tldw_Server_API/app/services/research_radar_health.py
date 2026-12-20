@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+import os
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
@@ -53,6 +56,56 @@ async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
     )
 
 
+async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
+    """Repair pending links and reserve one catch-up per overdue slot, independently of cron."""
+    from ..core.DB_Management.research_radar import RadarStore
+    from ..core.DB_Management.research_radar_briefings import BriefingStore
+    from ..core.Watchlists import academic_monitor
+    from .research_radar_monitors import attach_monitor
+
+    if not academic_monitor.enabled():
+        return {}
+    store = RadarStore(db)
+    at = academic_monitor.now()
+    queued = 0
+    offset = 0
+    lag = 0
+    try:
+        grace = timedelta(minutes=max(0, min(1440, int(os.getenv("RESEARCH_RADAR_GRACE_MINUTES", "30")))))
+    except ValueError:
+        grace = timedelta(minutes=30)
+    while True:
+        rows = await asyncio.to_thread(store.list_monitors, 50, offset)
+        for row in rows:
+            if row["status"] == "pending":
+                try:
+                    await asyncio.to_thread(attach_monitor, store, row)
+                except (KeyError, RuntimeError):
+                    logger.warning("Radar attachment changed while reconciling job {}", row["job_id"])
+            if row["status"] != "active" or not row["next_run_at"]:
+                continue
+            due = datetime.fromisoformat(row["next_run_at"])
+            lag = max(lag, int((at - due).total_seconds()))
+            if at < due + grace or queued >= 10:
+                continue
+            slot = due.astimezone(ZoneInfo(row["spec"]["schedule"]["timezone"])).date().isoformat()
+            following = academic_monitor.next_due(row["spec"]["schedule"], due).isoformat()
+            try:
+                if await asyncio.to_thread(store.reserve_overdue, row, slot, at, following):
+                    job = await asyncio.to_thread(db.get_job, row["job_id"])
+                    if job.wf_schedule_id == row["generation"]:
+                        queued += 1
+                        await submit_catchup(db, job, slot)
+            except (KeyError, RuntimeError, ValueError, OSError):
+                logger.warning("Radar catch-up deferred for job {}", row["job_id"])
+        if len(rows) < 50:
+            break
+        offset += len(rows)
+    for key in await asyncio.to_thread(BriefingStore(db).pending, at):
+        await academic_monitor.publish_selection(db, key)
+    return {"lag_seconds": lag, "queued": queued, **await asyncio.to_thread(store.intent_summary)}
+
+
 async def run_health_worker(stop: asyncio.Event) -> None:
     """Scan existing SQLite catalogs or paged Postgres owners with per-owner isolation."""
     from tldw_Server_API.app.core.Watchlists import academic_monitor
@@ -67,7 +120,7 @@ async def run_health_worker(stop: asyncio.Event) -> None:
                         continue
                     with scoped_context(user_id=owner, is_admin=False):
                         db = await asyncio.to_thread(WatchlistsDatabase.for_user, owner)
-                        summary = await academic_monitor.check_health(db)
+                        summary = await check_health(db)
                         if summary:
                             logger.bind(user_id=owner, **summary).debug("Radar collection health")
                 except Exception as exc:  # noqa: BLE001 - one inaccessible catalog must not block later owners.

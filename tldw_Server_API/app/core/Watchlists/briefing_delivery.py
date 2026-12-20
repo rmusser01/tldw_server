@@ -18,6 +18,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Collections.output_files import resolve_output_path_for_user
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.Notifications import NotificationsService
+from tldw_Server_API.app.core.Watchlists import academic_delivery
 from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
     _PROJECTION_NONCRITICAL_EXCEPTIONS,
     build_audio_projection,
@@ -344,6 +345,8 @@ async def _send_adapter(
             "attachments": None,
             "fallback_to_user_email": False,
         }
+        if "academic" in _json_object(occurrence.contract_json):
+            kwargs["raise_on_uncertain_delivery"] = True
         if bool(config.get("attach_file", True)):
             kwargs["attachments"] = [
                 {
@@ -377,6 +380,20 @@ async def _send_adapter(
     return await result if inspect.isawaitable(result) else result
 
 
+def _radar_receipt_outcome(
+    db: Any, occurrence: Any, stages: Mapping[str, Mapping[str, Any]], adapter: str
+) -> str | None:
+    """A worker may have died between recording its dispatch and updating the stage."""
+    receipt = db.get_latest_briefing_attempt(
+        occurrence_id=int(occurrence.id),
+        artifact_version=_artifact_version(stages),
+        adapter=adapter,
+    )
+    if receipt and receipt.state in {"sending", "unknown"}:
+        return str(receipt.state)
+    return _adapter_outcome(stages, adapter)
+
+
 async def schedule_briefing_delivery(
     *,
     occurrence: Any,
@@ -387,6 +404,13 @@ async def schedule_briefing_delivery(
     confirmed_unknown_adapters: set[str] | None = None,
 ) -> str:
     """Submit one stable delivery task, dependent on selected audio when present."""
+    contract = _json_object(occurrence.contract_json)
+    if "academic" in contract:
+        if watchlists_db is None:
+            raise ValueError("stale_radar_briefing")
+        await asyncio.to_thread(
+            academic_delivery.require_current, watchlists_db, contract["academic"], occurrence.job_id
+        )
     if scheduler is None:
         from tldw_Server_API.app.core.Scheduler import get_global_scheduler
 
@@ -394,10 +418,16 @@ async def schedule_briefing_delivery(
     task_key = f"watchlists-briefing-delivery:{occurrence.user_id}:{occurrence.id}"
     stages = _read_stages(occurrence)
     requested = sorted(requested_adapters or set())
-    configured = external_delivery_adapters(_json_object(occurrence.contract_json))
+    configured = external_delivery_adapters(contract)
     adapters_to_claim = requested or sorted(configured)
     confirmed = set(confirmed_unknown_adapters or set())
     for adapter in requested:
+        if (
+            "academic" in contract
+            and adapter not in confirmed
+            and _radar_receipt_outcome(watchlists_db, occurrence, stages, adapter) in {"unknown", "sending"}
+        ):
+            raise ValueError("unknown_delivery_confirmation_required")
         reconciled = (
             reconcile_successful_delivery_attempt(
                 watchlists_db=watchlists_db,
@@ -460,6 +490,18 @@ async def schedule_briefing_delivery(
         for adapter in adapters_to_claim
         if watchlists_db is not None
     }
+    if "academic" in contract and not requested:
+        for adapter, attempt in attempts.items():
+            if attempt and attempt.state == "failed" and attempt.code == "delivery_enqueue_failed":
+                # No adapter ran. Recover a lost enqueue without retrying a provider failure.
+                attempts[adapter] = _claim_attempt(
+                    watchlists_db,
+                    occurrence,
+                    adapter=adapter,
+                    stages=stages,
+                    requested_stage=f"deliver:{adapter}",
+                    allow_retry=True,
+                )
     if requested:
         attempt_keys = [
             f"{adapter}-{getattr(attempts.get(adapter), 'attempt', _attempt_count(stages.get(f'deliver:{adapter}')))}"
@@ -476,6 +518,7 @@ async def schedule_briefing_delivery(
             payload={
                 "user_id": int(occurrence.user_id),
                 "occurrence_id": int(occurrence.id),
+                **({"academic_briefing_id": contract["academic"]["id"]} if "academic" in contract else {}),
                 "audio_dependency_task_id": str(audio_task_id) if audio_task_id else None,
                 "requested_adapters": requested,
                 "confirmed_unknown_adapters": sorted(confirmed_unknown_adapters or set()),
@@ -894,6 +937,9 @@ async def deliver_briefing_occurrence(
     occurrence = watchlists_db.get_briefing_occurrence(int(occurrence_id))
     contract = _json_object(occurrence.contract_json)
     adapters = external_delivery_adapters(contract)
+    reference = contract.get("academic")
+    if reference:
+        await asyncio.to_thread(academic_delivery.require_current, watchlists_db, reference, occurrence.job_id)
     stages = _read_stages(occurrence)
     if not adapters:
         occurrence = _save_stages(watchlists_db, occurrence, stages)
@@ -906,6 +952,14 @@ async def deliver_briefing_occurrence(
     output = collections_db.get_output_artifact(int(occurrence.output_id))
     if int(getattr(output, "run_id", occurrence.run_id) or occurrence.run_id) != int(occurrence.run_id):
         raise BriefingArtifactsNotReadyError("briefing_output_ownership_mismatch")
+    if reference:
+        metadata = _json_object(output.metadata_json)
+        if (
+            str(output.user_id) != str(occurrence.user_id)
+            or metadata.get("academic_briefing_id") != reference["id"]
+            or metadata.get("occurrence_id") != occurrence.id
+        ):
+            raise BriefingArtifactsNotReadyError("briefing_output_ownership_mismatch")
     content = _output_content(int(occurrence.user_id), output)
     notifications = notifications or NotificationsService(user_id=int(occurrence.user_id))
     requested = set(requested_adapters or set())
@@ -921,7 +975,10 @@ async def deliver_briefing_occurrence(
             occurrence = reconciled
             stages = _read_stages(occurrence)
             continue
-        previous_outcome = _adapter_outcome(stages, adapter)
+        previous_outcome = (
+            _radar_receipt_outcome(watchlists_db, occurrence, stages, adapter)
+            if reference else _adapter_outcome(stages, adapter)
+        )
         if previous_outcome == "successful":
             continue
         if previous_outcome == "sending":
@@ -966,13 +1023,20 @@ async def deliver_briefing_occurrence(
         if requested and adapter not in requested:
             continue
 
+        if reference:
+            if adapter == "email":
+                recipients = await academic_delivery.account_recipients(int(occurrence.user_id))
+                config = {**config, "recipients": recipients}
+            await asyncio.to_thread(academic_delivery.require_current, watchlists_db, reference, occurrence.job_id)
         attempt = _claim_attempt(
             watchlists_db,
             occurrence,
             adapter=adapter,
             stages=stages,
             requested_stage=f"deliver:{adapter}",
-            allow_retry=adapter in requested,
+            # Radar retries are claimed at enqueue. Replaying the same confirmed
+            # Scheduler payload must not authorize another uncertain attempt.
+            allow_retry=adapter in requested and not reference,
         )
         if attempt is not None:
             attempt_count = int(attempt.attempt)

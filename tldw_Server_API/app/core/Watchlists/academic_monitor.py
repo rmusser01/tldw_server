@@ -1,4 +1,4 @@
-"""Scheduled and manual academic discovery. No model, document or delivery side effects."""
+"""Academic discovery and recoverable publication of scheduled selections."""
 
 from __future__ import annotations
 
@@ -11,9 +11,9 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet
 from loguru import logger
 
+from ..DB_Management.backends.base import DatabaseError
 from ..DB_Management.research_radar import RadarStore
 from ..DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
-from ..DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 
 if TYPE_CHECKING:
     from ..Research.discovery.models import DiscoveryResult
@@ -135,101 +135,24 @@ async def preview(db: WatchlistsDatabase, spec: dict[str, Any]) -> dict[str, Any
             from .radar_confirmation import generate
 
             samples[provider]["identity_token"] = generate(str(db.user_id), spec["query"], sorted(page.identities))
-    return {"query": spec["query"], "providers": samples}
+    result = {"query": spec["query"], "providers": samples}
+    if spec.get("schedule"):
+        result["next_run_at"] = next_due(spec["schedule"], now()).isoformat()
+    return result
 
 
-def _attach(store: RadarStore, row: dict[str, Any]) -> dict[str, Any]:
-    """Treat a failed registration as pending until the persisted linkage checks out."""
-    from ...services.workflows_scheduler import delete_linked_watchlist_schedule, register_watchlist_schedule
+def _validate_analysis(spec: dict[str, Any]) -> None:
+    """Require a disclosed, configured target before enabling analysis."""
+    from .academic_cards import settings
 
-    if row["status"] == "active":
-        return row
-    db = store.db
-    job = db.get_job(row["job_id"])
-    current = store.get(row["id"])
-    if current["revision"] != row["revision"] or current["status"] != row["status"]:
-        return current
-    try:
-        if row["status"] == "deleted":
-            delete_linked_watchlist_schedule(job)
-            db.set_job_schedule_id(job.id, None, expected_job=job)
-            return row
-        register_watchlist_schedule(
-            db, job, timezone=job.schedule_timezone or "UTC", force=job.wf_schedule_id == row["generation"]
-        )
-        job = db.get_job(job.id)
-        sid = job.wf_schedule_id
-        if not sid or sid == row["generation"]:
-            return row
-        saved = WorkflowsSchedulerDB(user_id=int(db.user_id)).get_schedule(sid)
-        if (
-            not saved
-            or str(saved.user_id) != str(db.user_id)
-            or saved.managed_watchlist_job_id != job.id
-            or saved.cron != job.schedule_expr
-            or saved.timezone != job.schedule_timezone
-            or not saved.enabled
-        ):
-            return row
-    except (OSError, RuntimeError, ValueError, KeyError):
-        logger.warning("Radar attachment pending for job {}", job.id)
-        return row
-    if row["status"] != "pending":
-        return row
-    return store.activate(row["id"], row["revision"], sid, next_due(row["spec"]["schedule"], now()).isoformat())
-
-
-async def create_monitor(db: WatchlistsDatabase, spec: dict[str, Any]) -> dict[str, Any]:
-    """Confirm once, including retries after the schedule store was unavailable."""
-    if not enabled():
-        raise RuntimeError("radar_disabled")
-    spec = _validated(spec)
-    key = spec.pop("confirmation_key")
-    token = spec.pop("identity_token", None)
-    store = RadarStore(db)
-    existing = await asyncio.to_thread(store.confirmed, spec, key)
-    if existing:
-        return await asyncio.to_thread(_attach, store, existing) if existing["status"] == "pending" else existing
-    if spec["confirmed_ids"]:
-        from .radar_confirmation import verify
-
-        verify(str(db.user_id), spec["query"], spec["confirmed_ids"], token)
-    row = await asyncio.to_thread(store.create, spec, key)
-    return await asyncio.to_thread(_attach, store, row) if row["status"] == "pending" else row
-
-
-async def patch_monitor(
-    db: WatchlistsDatabase, monitor_id: str, revision: int, changes: dict[str, Any]
-) -> dict[str, Any]:
-    if not enabled():
-        raise RuntimeError("radar_disabled")
-    store = RadarStore(db)
-    old = await asyncio.to_thread(store.get, monitor_id)
-    changes = dict(changes)
-    if (old["status"] == "deleted") != changes.pop("restore", False):
-        raise RuntimeError("invalid_restore")
-    paused = changes.pop("paused", old["status"] == "paused")
-    if "query" in changes and changes["query"] != old["spec"]["query"]:
-        changes.setdefault("confirmed_ids", [])
-    spec = _validated({**old["spec"], **changes})
-    token = spec.pop("identity_token", None)
-    if spec["confirmed_ids"] and any(spec[k] != old["spec"].get(k) for k in ("query", "confirmed_ids")):
-        from .radar_confirmation import verify
-
-        verify(str(db.user_id), spec["query"], spec["confirmed_ids"], token)
-    row = await asyncio.to_thread(store.change, monitor_id, revision, spec, "paused" if paused else "pending")
-    return await asyncio.to_thread(_attach, store, row)
-
-
-async def delete_monitor(db: WatchlistsDatabase, monitor_id: str, revision: int) -> dict[str, Any]:
-    if not enabled():
-        raise RuntimeError("radar_disabled")
-    store = RadarStore(db)
-    old = await asyncio.to_thread(store.get, monitor_id)
-    if old["status"] == "deleted":
-        raise RuntimeError("already_archived")
-    row = await asyncio.to_thread(store.change, monitor_id, revision, old["spec"], "deleted")
-    return await asyncio.to_thread(_attach, store, row)
+    if not spec.get("analysis_enabled"):
+        if spec.get("analysis_target"):
+            raise ValueError("analysis_disabled")
+        return
+    config = settings()
+    target = {"provider": config["provider"], "model": config["model"]}
+    if not all(target.values()) or not config["cards_per_day"] or spec.get("analysis_target") != target:
+        raise ValueError("analysis_target_changed")
 
 
 async def check_now(db: WatchlistsDatabase, job_id: int, request_id: str) -> dict[str, Any]:
@@ -391,6 +314,30 @@ def freeze_occurrence(job: JobRow, slot: str, trigger: str) -> dict[str, str]:
     }
 
 
+async def publish_selection(db: WatchlistsDatabase, key: str) -> None:
+    """Hand off committed content. An interrupted handoff is resumed by health checks."""
+    from ..DB_Management.research_radar_briefings import BriefingStore
+    from .academic_delivery import fulfill_radar_briefing
+
+    store = BriefingStore(db)
+    try:
+        lease = await asyncio.to_thread(store.claim, key, now())
+        if not lease:
+            return
+        try:
+            snapshot = await asyncio.to_thread(store.get, key)
+            result = await fulfill_radar_briefing(db, snapshot)
+        except (KeyError, ValueError) as exc:
+            if str(exc) != "stale_radar_briefing" and not isinstance(exc, KeyError):
+                raise
+            await asyncio.to_thread(store.complete, key, lease, "cancelled")
+            return
+        await asyncio.to_thread(store.complete, key, lease, result.artifact_status)
+    except (DatabaseError, RuntimeError, OSError, ValueError) as exc:
+        # Collection is committed. Do not convert a failed publication into a failed search.
+        logger.warning("Radar handoff deferred after {}", type(exc).__name__)
+
+
 async def execute(db: WatchlistsDatabase, job_id: int, occurrence: dict[str, str]) -> dict[str, Any]:
     """Run one frozen occurrence. Retry and cancellation share the ordinary run ledger."""
     reader = _reader()
@@ -419,6 +366,8 @@ async def execute(db: WatchlistsDatabase, job_id: int, occurrence: dict[str, str
         occurrence = frozen
     run_id, replay = await asyncio.to_thread(store.admit, row, occurrence, at)
     if replay is not None:
+        if replay.get("academic_briefing_id"):
+            await publish_selection(db, replay["academic_briefing_id"])
         return replay
     try:
         providers = row["spec"]["query"]["providers"]
@@ -449,55 +398,17 @@ async def execute(db: WatchlistsDatabase, job_id: int, occurrence: dict[str, str
         due = None
         if trigger != "manual":
             due = next_due(schedule, nominal).isoformat()
-        await asyncio.to_thread(store.finish, row, run_id, stats, at, due)
+        preferences = {}
+        if trigger == "scheduled":
+            from .academic_delivery import output_preferences
+
+            preferences = output_preferences(row["spec"].get("delivery") or {})
+        await asyncio.to_thread(store.finish, row, run_id, stats, at, due, preferences)
+        if stats.get("academic_briefing_id"):
+            await publish_selection(db, stats["academic_briefing_id"])
         return stats
     except (RuntimeError, KeyError) as exc:
         await asyncio.to_thread(store.cancel, run_id)
         if isinstance(exc, KeyError) or str(exc) in {"stale_monitor", "cancelled", "stale_progress", "radar_disabled"}:
             return {"run_id": run_id, "status": "cancelled"}
         raise
-
-
-async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
-    """Repair pending links and reserve one catch-up per overdue slot, independently of cron."""
-    from ...services.research_radar_health import submit_catchup
-
-    if not enabled():
-        return {}
-    store = RadarStore(db)
-    at = now()
-    queued = 0
-    offset = 0
-    lag = 0
-    try:
-        grace = timedelta(minutes=max(0, min(1440, int(os.getenv("RESEARCH_RADAR_GRACE_MINUTES", "30")))))
-    except ValueError:
-        grace = timedelta(minutes=30)
-    while True:
-        rows = await asyncio.to_thread(store.list_monitors, 50, offset)
-        for row in rows:
-            if row["status"] == "pending":
-                try:
-                    await asyncio.to_thread(_attach, store, row)
-                except (KeyError, RuntimeError):
-                    logger.warning("Radar attachment changed while reconciling job {}", row["job_id"])
-            if row["status"] != "active" or not row["next_run_at"]:
-                continue
-            due = datetime.fromisoformat(row["next_run_at"])
-            lag = max(lag, int((at - due).total_seconds()))
-            if at < due + grace or queued >= 10:
-                continue
-            slot = due.astimezone(ZoneInfo(row["spec"]["schedule"]["timezone"])).date().isoformat()
-            following = next_due(row["spec"]["schedule"], due).isoformat()
-            try:
-                if await asyncio.to_thread(store.reserve_overdue, row, slot, at, following):
-                    job = await asyncio.to_thread(db.get_job, row["job_id"])
-                    if job.wf_schedule_id == row["generation"]:
-                        queued += 1
-                        await submit_catchup(db, job, slot)
-            except (KeyError, RuntimeError, ValueError, OSError):
-                logger.warning("Radar catch-up deferred for job {}", row["job_id"])
-        if len(rows) < 50:
-            break
-        offset += len(rows)
-    return {"lag_seconds": lag, "queued": queued, **await asyncio.to_thread(store.intent_summary)}

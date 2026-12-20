@@ -204,7 +204,7 @@ async def test_health_checks_isolate_owner_failures_and_skip_blocked_users(monke
         stop.set()
 
     monkeypatch.setattr(academic_monitor, "enabled", lambda: True)
-    monkeypatch.setattr(academic_monitor, "check_health", visit)
+    monkeypatch.setattr(health, "check_health", visit)
     monkeypatch.setattr(health, "_owners", owners)
     monkeypatch.setattr(health.blocked_owners, "owner_blocked_async", AsyncMock(side_effect=[False, True, False]))
     await asyncio.wait_for(health.run_health_worker(stop), timeout=10)

@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Third_Party import Arxiv, OpenAlex
 from tldw_Server_API.app.core.Watchlists import academic_monitor as radar
+from tldw_Server_API.app.services import research_radar_monitors as monitors
 from tldw_Server_API.tests.Watchlists.test_radar_store import spec
 
 
@@ -152,7 +153,7 @@ def test_stale_pending_snapshot_cannot_rotate_active_job(scenario, monkeypatch):
     _, store, row, _ = scenario
     register = Mock()
     monkeypatch.setattr(workflows_scheduler, "register_watchlist_schedule", register)
-    assert radar._attach(store, {**row, "status": "pending", "generation": None})["status"] == "active"
+    assert monitors.attach_monitor(store, {**row, "status": "pending", "generation": None})["status"] == "active"
     register.assert_not_called()
 
 
@@ -189,8 +190,11 @@ async def test_managed_lifecycle_and_concurrent_manual_check(monkeypatch, tmp_pa
     monkeypatch.setattr(schedules, "get_workflows_scheduler", lambda: scheduler)
     db = WatchlistsDatabase.for_user(17)
     body = spec(db.create_watchlist(name="Managed").id)
+    monkeypatch.setenv("RESEARCH_RADAR_CARD_PROVIDER", "local")
+    monkeypatch.setenv("RESEARCH_RADAR_CARD_MODEL", "demo")
+    body["analysis_target"] = {"provider": "local", "model": "demo"}
     body["confirmation_key"] = "once"
-    row = await radar.create_monitor(db, body)
+    row = await monitors.create_monitor(db, body)
     assert row["status"] == "active"
     requests = []
 
@@ -203,11 +207,11 @@ async def test_managed_lifecycle_and_concurrent_manual_check(monkeypatch, tmp_pa
     assert a["run_id"] == b["run_id"]
     assert len(requests) == 1
     assert (await radar.check_now(db, row["job_id"], "once"))["complete_empty"]
-    paused = await radar.patch_monitor(db, row["id"], 1, {"paused": True})
+    paused = await monitors.patch_monitor(db, row["id"], 1, {"paused": True})
     assert paused["status"] == "paused"
-    resumed = await radar.patch_monitor(db, row["id"], 2, {"paused": False})
+    resumed = await monitors.patch_monitor(db, row["id"], 2, {"paused": False})
     assert resumed["status"] == "active" and resumed["generation"] != row["generation"]
-    await radar.delete_monitor(db, row["id"], 3)
+    await monitors.delete_monitor(db, row["id"], 3)
     assert not db.get_job(row["job_id"]).wf_schedule_id
-    restored = await radar.patch_monitor(db, row["id"], 4, {"restore": True})
+    restored = await monitors.patch_monitor(db, row["id"], 4, {"restore": True})
     assert restored["status"] == "active"

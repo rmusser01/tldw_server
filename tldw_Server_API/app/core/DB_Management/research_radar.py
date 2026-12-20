@@ -80,12 +80,15 @@ _SCHEMA = (
 
 def ensure_radar_schema(backend: Any) -> None:
     """Apply additive, portable DDL to an existing content catalog."""
+    from .research_radar_briefings import BRIEFING_SCHEMA
+    from .research_radar_cards import CARD_SCHEMA
+
     with backend.transaction() as conn:
-        for statement in _SCHEMA:
+        for statement in (*_SCHEMA, *CARD_SCHEMA, *BRIEFING_SCHEMA):
             backend.execute(statement, (), connection=conn)
 
 
-class RadarStore:
+class RadarCatalog:
     """Serialize mutations per owner. No remote calls inside a transaction."""
 
     def __init__(self, db: WatchlistsDatabase):
@@ -105,6 +108,10 @@ class RadarStore:
                        ON CONFLICT(owner_id) DO UPDATE SET owner_id=excluded.owner_id""",
             )
             yield conn
+
+
+class RadarStore(RadarCatalog):
+    """Own monitor revisions, provider checkpoints and Watchlist memberships."""
 
     @staticmethod
     def _public(row: Any) -> dict[str, Any]:
@@ -201,6 +208,16 @@ class RadarStore:
             reset = any(old["spec"].get(k) != spec.get(k) for k in ("query", "confirmed_ids"))
             if reset:
                 self._sql(conn, "DELETE FROM radar_seen WHERE owner_id=? AND monitor_id=?", mid)
+            if status == "deleted":
+                from .research_radar_briefings import cover
+
+                cover(self, conn, mid, "cancelled")
+            self._sql(
+                conn,
+                """UPDATE radar_briefings SET state='cancelled'
+                WHERE owner_id=? AND monitor_id=? AND state='pending'""",
+                mid,
+            )
             self.db.backend.execute(
                 """UPDATE radar_monitors SET revision=revision+1,epoch=epoch+?,status=?,
                 spec_json=?,due_at=NULL,health_json=? WHERE owner_id=? AND id=?""",
@@ -233,6 +250,8 @@ class RadarStore:
                 raise RuntimeError("archive_before_purge")
             for statement in (
                 "DELETE FROM radar_links WHERE owner_id=? AND monitor_id=?",
+                "DELETE FROM radar_coverage WHERE owner_id=? AND monitor_id=?",
+                "DELETE FROM radar_briefings WHERE owner_id=? AND monitor_id=?",
                 "DELETE FROM radar_run_matches WHERE owner_id=? AND monitor_id=?",
                 "DELETE FROM radar_progress WHERE owner_id=? AND monitor_id=?",
                 "DELETE FROM radar_seen WHERE owner_id=? AND monitor_id=?",
@@ -256,6 +275,9 @@ class RadarStore:
                     (SELECT 1 FROM radar_works w WHERE w.owner_id=radar_aliases.owner_id AND w.id=radar_aliases.work_id)""",
             ):
                 self._sql(conn, statement)
+            from .research_radar_cards import purge_cards
+
+            purge_cards(self, conn)
             self._sql(conn, "DELETE FROM scrape_jobs WHERE user_id=? AND id=? AND active=0", row["job_id"])
             return {"id": mid, "purged": True}
 
@@ -358,6 +380,9 @@ class RadarStore:
         return [dict(r) for r in rows]
 
     def match(self, match_id: str) -> dict[str, Any]:
+        """Resolve the live card and its original discovery criteria for this account."""
+        from .research_radar_cards import CardStore
+
         row = self._sql(
             None,
             """SELECT m.id,m.watchlist_id,m.work_id,m.triage,m.first_seen,m.eligible,w.title,w.review
@@ -367,6 +392,18 @@ class RadarStore:
         ).first
         if not row:
             raise KeyError("match_not_found")
+        self.db.get_watchlist(row["watchlist_id"])
+        card = CardStore(self.db).card(match_id)
+        source = self._sql(
+            None,
+            """SELECT l.monitor_id,r.spec_json FROM radar_links l JOIN radar_revisions r
+            ON l.owner_id=r.owner_id AND l.monitor_id=r.monitor_id AND l.revision=r.revision
+            WHERE l.owner_id=? AND l.match_id=? AND l.observation_id=? ORDER BY r.created_at,l.monitor_id LIMIT 1""",
+            match_id,
+            card["observation_id"],
+        ).first
+        if not source:
+            raise KeyError("evidence_unavailable")
         records = self._sql(
             None,
             """SELECT o.id,o.evidence_json,o.discovered_at FROM radar_observations o
@@ -376,6 +413,9 @@ class RadarStore:
         ).rows
         return {
             **row,
+            "card": card,
+            "monitor_id": source["monitor_id"],
+            "reason": json.loads(source["spec_json"])["query"]["text"],
             "observations": [
                 {"id": r["id"], "discovered_at": r["discovered_at"], **json.loads(r["evidence_json"])} for r in records
             ],
@@ -569,11 +609,23 @@ class RadarStore:
             )
             return added
 
-    def finish(self, row: dict[str, Any], run_id: int, stats: dict[str, Any], at: datetime, due: str | None) -> None:
+    def finish(
+        self,
+        row: dict[str, Any],
+        run_id: int,
+        stats: dict[str, Any],
+        at: datetime,
+        due: str | None,
+        preferences: dict[str, Any],
+    ) -> None:
         """Publish run coverage under the same job and cancellation fences as a page."""
         with self._write() as conn:
             self._live(conn, row, run_id)
             scheduled = stats["occurrence"]["trigger"] != "manual"
+            if scheduled:
+                from .research_radar_briefings import BriefingStore
+
+                BriefingStore(self.db).freeze(conn, row, stats, preferences)
             self.db.update_run(
                 run_id, status=stats["status"], finished_at=at.isoformat(), stats_json=_encode(stats), connection=conn
             )
@@ -675,7 +727,13 @@ class RadarStore:
             return True
 
     def intent_summary(self) -> dict[str, Any]:
+        """Count unresolved collection intents, excluding completed or failed extractions."""
         data = self._sql(
-            None, "SELECT COUNT(*) AS pending,MIN(created_at) AS oldest FROM radar_intents WHERE owner_id=?"
+            None,
+            """SELECT COUNT(*) AS pending, MIN(i.created_at) AS oldest FROM radar_intents i
+               WHERE i.owner_id=? AND NOT EXISTS (
+                   SELECT 1 FROM radar_cards c WHERE c.owner_id=i.owner_id
+                   AND c.observation_id=i.observation_id AND c.status IN ('ready','failed')
+               )""",
         ).first
         return dict(data)

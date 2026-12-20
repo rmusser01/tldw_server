@@ -365,6 +365,7 @@ async def trigger_audio_briefing(
     audio_request_id: str | None = None,
     items: list[dict[str, Any]] | None = None,
     occurrence_id: int | None = None,
+    academic_briefing_id: str | None = None,
     output_id: int | None = None,
     editorial: Mapping[str, Any] | None = None,
     selection_counts: Mapping[str, Any] | None = None,
@@ -522,6 +523,8 @@ async def trigger_audio_briefing(
         }
         if occurrence_id is not None:
             metadata["briefing_occurrence_id"] = occurrence_id
+            if academic_briefing_id:
+                metadata["academic_briefing_id"] = academic_briefing_id
         if output_id is not None:
             metadata["watchlist_output_id"] = output_id
         if attempt_id is not None:

@@ -267,6 +267,8 @@ def normalize_briefing_output_prefs(
     """Return canonical briefing intent while preserving unrelated fields."""
     source = _mapping_copy(raw)
     canonical = _mapping_copy(source.get(BRIEFING_PIPELINE_KEY))
+    # A feed preference must never select an internal academic snapshot.
+    canonical.pop("academic", None)
     contract = _base_contract(scheduled=scheduled)
     contract = _deep_merge(contract, _legacy_contract(source))
     contract = _deep_merge(contract, canonical)

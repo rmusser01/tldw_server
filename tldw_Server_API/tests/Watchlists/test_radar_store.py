@@ -104,11 +104,11 @@ def test_atomic_page_and_alias_conflict(database, monkeypatch):
 
     monkeypatch.setattr(store, "_observe", crash)
     with pytest.raises(RuntimeError, match="before checkpoint"):
-        store.save_page(row, run, "openalex", 0, {"token": "opaque"}, [record], baseline=False)
+        store.save_page(row, run, "openalex", 0, {"continuation": "opaque"}, [record], baseline=False)
     assert store.progress(row, "openalex") == (0, {})
     assert store.matches(watchlist_id=wl.id, run_id=None) == []
     monkeypatch.setattr(store, "_observe", observe)
-    assert store.save_page(row, run, "openalex", 0, {"token": "opaque"}, [record], baseline=False) == 1
+    assert store.save_page(row, run, "openalex", 0, {"continuation": "opaque"}, [record], baseline=False) == 1
     with pytest.raises(RuntimeError, match="stale_progress"):
         store.save_page(row, run, "openalex", 0, {}, [record], baseline=False)
     changed = dict(record, abstract="Updated result")
@@ -173,3 +173,35 @@ def test_upgrade_seeded_feed_and_output_twice(tmp_path, monkeypatch):
     assert outputs.get_output_artifact(artifact.id).title == "Daily"
     assert db.get_job(job.id).scope_json == job.scope_json
     assert RadarStore(db).list_monitors() == []
+
+
+def test_owner_daily_freeze_and_recovery(database):
+    """Exercise the complete publication transaction on both supported backends."""
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+
+    db = database
+    store = RadarStore(db)
+    row = store.create(spec(db.create_watchlist(name="Daily").id), "monitor")
+    db.set_job_schedule_id(row["job_id"], "g1")
+    now = datetime.now(timezone.utc)
+    row = store.activate(row["id"], 1, "g1", now.isoformat())
+    occurrence = {"trigger": "scheduled", "generation": "g1", "slot": now.date().isoformat()}
+    run, _ = store.admit(row, occurrence, now)
+    record = {"provider": "openalex", "record_id": "W1", "aliases": {"openalex": "W1"}, "title": "Trial"}
+    store.save_page(row, run, "openalex", 0, {}, [record], baseline=False)
+    stats = {
+        "run_id": run,
+        "occurrence": occurrence,
+        "status": "succeeded",
+        "providers": {"openalex": {"status": "complete", "baseline": False}},
+    }
+    store.finish(row, run, stats, now, None, {})
+    briefs = BriefingStore(db)
+    frozen = briefs.for_run(run)
+    assert [p["title"] for p in frozen["selected"]] == ["Trial"]
+    assert briefs.claim(frozen["id"], now)
+    assert not briefs.claim(frozen["id"], now)
+    with pytest.raises(KeyError):
+        BriefingStore(WatchlistsDatabase("2", backend=db.backend)).get(frozen["id"])

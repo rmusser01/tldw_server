@@ -23,12 +23,13 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
 )
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler.base.registry import task
-from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine
+from tldw_Server_API.app.core.Watchlists.academic_delivery import queued_slot_current
 from tldw_Server_API.app.core.Watchlists.briefing_delivery import (
     BriefingArtifactsNotReadyError,
     record_audio_workflow_skipped,
     record_audio_workflow_terminal,
 )
+from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine
 
 
 def _get_wf_db() -> WorkflowsDatabase:
@@ -116,6 +117,15 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
                     f"workflow_run: could not close the audio attempt of blocked user {user_id}: {type(exc).__name__}"
                 )
         return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
+    if (
+        metadata.get("source") == "watchlist_audio_briefing"
+        and metadata.get("academic_briefing_id")
+        and not await asyncio.to_thread(
+            queued_slot_current, int(user_id), int(metadata["briefing_occurrence_id"]), metadata["academic_briefing_id"]
+        )
+    ):
+        record_audio_workflow_skipped(user_id=int(user_id), metadata=metadata, reason="stale_radar_briefing")
+        return {"status": "skipped", "reason": "stale_radar_briefing"}
     if isinstance(definition_snapshot, dict):
         definition_snapshot = dict(definition_snapshot)
         existing_definition_metadata = definition_snapshot.get("metadata")

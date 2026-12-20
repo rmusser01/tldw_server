@@ -35,7 +35,7 @@ Each numbered task is a candidate reviewable commit or PR. Before editing, searc
 
 ### Proposed interfaces
 
-Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Use the existing error envelope and pagination conventions. The [Phase 2 deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) lists the gated operations that are available. The table describes the intended first release, including analysis, delivery and Workspace features planned for Stages 3 and 4.
+Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Use the existing error envelope and pagination conventions. The [private deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) covers monitoring, analysis and delivery. Workspace handoff remains planned for Stage 4.
 
 | Operation | Inputs and response | Failure to test |
 |---|---|---|
@@ -43,10 +43,11 @@ Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Us
 | `POST /academic/monitors`, `GET/PATCH/DELETE /academic/monitors/{id}` | Watchlist ID, criteria, timezone, limits, optional workspace, confirmation key → monitor, revision, job, next run and health. List via GET on collection. | Repeated key with conflicting payload, stale edit, inaccessible destination |
 | Existing job run and run detail | Check now and existing scheduled execution → run plus provider coverage and continuation state | Stale generation, paused monitor, partial and no usable providers |
 | `GET /academic/matches`, `GET /academic/matches/{id}` | Watchlist or run filter, cursor → work version, triage, provenance, coverage and card. Detail resolves authorized passages. | Evidence removed, cross-owner cursor, stale version |
+| `GET /academic/cards?watchlist_id={id}`, `GET /academic/monitors/{id}/briefing` | Live analysis counts and oldest pending time, or a frozen daily selection with coverage and receipt status | Updated card after publication, monitor archived, evidence purged |
 | `POST /academic/matches/{id}/retry`, `POST /academic/monitors/{id}/purge` | Idempotent analysis retry or separate confirmed history purge → receipt and status | Budget exhausted, stale request or retained shared membership |
 | `POST /academic/handoff` | Selected match versions and target workspace with retrieval confirmation → ordered outcomes and retry references | Restricted, stale, revoked, duplicate and partial-import cases |
 
-Illustrative creation request
+Illustrative creation request for a deployment advertising this provider and model in `GET /academic/monitors` settings
 
 ```json
 {
@@ -55,6 +56,8 @@ Illustrative creation request
   "schedule": {"local_time": "07:30", "timezone": "America/Denver"},
   "limits": {"initial_days": 7, "works_per_run": 200, "cards_per_day": 20},
   "analysis_enabled": true,
+  "analysis_target": {"provider": "ollama", "model": "example-model"},
+  "delivery": {"max_items": 10, "email": false, "chatbook": false, "audio": false},
   "confirmation_key": "demo-confirmation-01"
 }
 ```
@@ -153,33 +156,39 @@ dispatch pending work from durable intents and reconcile unacknowledged work
 
 ### Stage 3 · Daily reading
 
-**Status:** In Progress
+**Status:** Complete · TASK-16933 · private capability remains off by default
 
 An ADR is required for daily publication identity and frozen evidence. See [proposed ADR-344](../../ADR/344-research-radar-daily-selection.md) and TASK-16933. The Phase 2 review found that the first match marker already identifies the responsible monitor, while collection receipts vary by schedule generation. Keep the first assignment and enforce a separate daily publication key across generations. Require a pinned model before processing existing analysis intents.
 
 **Goal:** Let a researcher save a search and inspect an evidence-linked briefing while analysis continues in the background.
 
+**Implementation notes.** The two setup surfaces share a monitor editor and a capability-gated client in `services/research-radar.ts`. Reading operations use `services/research-radar-reading.ts`. Monitor lifecycle and catch-up scheduling live under `app/services`. Both routers use a shared error translator. The initial release uses verified quotations from permitted abstracts. The Workspace entry point saves a Watchlist search only. Phase 3 tests access loss against the Watchlist itself. Grant expiry on attachment remains part of Stage 4.
+
 **3.1 · Set up and manage a monitor**
 
-- [ ] Create `WL/__tests__/ResearchRadarSetup.test.tsx` using responses validated against the real Pydantic models. Cover a duplicate click, unsupported provider, partial preview, offline edit, stale revision, cancelled save and an expired workspace grant. Confirm keyboard focus returns to the initiating control.
-- [ ] Extend `UI/services/research-discovery.ts`, `UI/services/watchlists.ts` and `UI/types/watchlists.ts`. Add `WL/SetupWizard/AcademicMonitorEditor.tsx` for both `RW/SourcesPane/DiscoverPapersTab.tsx` and `WL/SetupWizard/WatchlistSetupWizard.tsx`. Submit only confirmed criteria. Show provider limits, rights restrictions, projected model use and next execution. Never reuse preview IDs as monitor IDs.
-- [ ] Expose coverage, controls and overdue alerts in `WL/SourcesTab/SourceHealthSummary.tsx` and the existing monitor and activity views. Localize labels, preserve the original feed editor and commit after UI tests and A1 pass.
+- [x] Create `WL/__tests__/ResearchRadarSetup.test.tsx` using responses validated against the real Pydantic models. Cover a duplicate click, unsupported provider, partial preview, offline edit, stale revision, cancelled save and an expired workspace grant. Confirm keyboard focus returns to the initiating control.
+- [x] Extend `UI/services/research-discovery.ts`, `UI/services/watchlists.ts` and `UI/types/watchlists.ts`. Add `WL/SetupWizard/AcademicMonitorEditor.tsx` for both `RW/SourcesPane/DiscoverPapersTab.tsx` and `WL/SetupWizard/WatchlistSetupWizard.tsx`. Submit only confirmed criteria. Show provider limits, rights restrictions, projected model use and next execution. Never reuse preview IDs as monitor IDs.
+- [x] Expose coverage, controls and overdue alerts in `WL/SourcesTab/SourceHealthSummary.tsx` and the existing monitor and activity views. Localize labels, preserve the original feed editor and commit after UI tests and A1 pass.
 
 **3.2 · Generate evidence-linked cards**
 
-- [ ] Write `T/Watchlists/test_radar_cards.py` for exact evidence spans, unsupported numbers, conflicting versions, inaccessible full text, model refusal, retry after crash, budget exhaustion, stale completion and two workers claiming one result.
-- [ ] Add `API/core/Watchlists/academic_cards.py` and `API/core/Watchlists/academic_card_jobs.py`. Register the worker through existing Jobs admission and lifecycle paths. Consume recoverable analysis intents using owner, work version, evidence version and extraction configuration as the logical key. Charge attempts against a server-enforced daily allowance and operator ceiling. Persist a fair retry order and defer excess work with an explicit reason and next eligible time.
-- [ ] Use the existing LLM gateway and Claims verification boundary. Validate typed fields, source version and span bounds, verify textual and numerical support, and suppress rejected fields. Align extraction fields with `RW/StudioPane/literature-workproducts.ts`. Store excerpt, location, source version, prompt version and model identity with successful claims. Treat questions as suggestions. No model call for metadata alone.
-- [ ] Keep the card readable during retries. Reject completion against a deleted or superseded input. Reconcile intent-to-Job failures without rerunning collection. Test repeated dispatch and verify only one result becomes authoritative. Commit after the card processing portion of A4 passes.
+- [x] Write `T/Watchlists/test_radar_cards.py` for exact evidence spans, unsupported numbers, conflicting versions, inaccessible full text, model refusal, retry after crash, budget exhaustion, stale completion and two workers claiming one result.
+- [x] Add `API/core/Watchlists/academic_cards.py` and `API/core/Watchlists/academic_card_jobs.py`. Register the worker through existing Jobs admission and lifecycle paths. Consume recoverable analysis intents using owner, work version, evidence version and extraction configuration as the logical key. Charge attempts against a server-enforced daily allowance and operator ceiling. Persist a fair retry order and defer excess work with an explicit reason and next eligible time.
+- [x] Use the existing LLM gateway and Claims verification boundary. Validate typed fields, source version and span bounds, verify textual and numerical support, and suppress rejected fields. Align extraction fields with `RW/StudioPane/literature-workproducts.ts`. Store excerpt, location, source version, prompt version and model identity with successful claims. Treat questions as suggestions. No model call for metadata alone.
+- [x] Keep the card readable during retries. Reject completion against a deleted or superseded input. Reconcile intent-to-Job failures without rerunning collection. Test repeated dispatch and verify only one result becomes authoritative. Commit after the card processing portion of A4 passes.
 
 **3.3 · Freeze and deliver the daily selection**
 
-- [ ] Create `T/Watchlists/test_radar_briefing.py` and `WL/__tests__/ResearchRadarBriefing.test.tsx`. Cover two monitors matching one DOI, retry with a new run ID, ambiguous email acknowledgement, an empty day, delayed analysis, and recovery after selection. Include mixed feed and academic navigation.
-- [ ] Extend `API/core/Watchlists/briefing_fulfillment.py`, `briefing_contract.py`, `briefing_delivery.py` and `report_evidence.py` in that package. Keep existing run-based keys for feeds. For Radar derive one stable occurrence from owner, monitor and intended local slot with its resolved UTC instant. Persist schedule generation for validation, independent of the retry run ID. Apply the PRD's daylight-saving rules.
-- [ ] Atomically reserve the first Watchlist match for one monitor. Freeze its outstanding entries through the cutoff with selected and omitted IDs, card versions and coverage. Count omitted items once and link to the full Updates view. Manual checks and catch-up only populate pending entries. On a partial day preserve a late provider's entries for the next slot. Do not lose the pool when all providers fail. Suppress automatic resends of uncertain external deliveries.
-- [ ] Render the same selected versions in `WL/OverviewTab/LatestBriefing.tsx`, `WL/ItemsTab/ItemsTab.tsx` and `WL/OutputsTab/ReportEvidencePanel.tsx` using a new `WL/ItemsTab/AcademicPaperCard.tsx`. Label subsequently enriched live cards separately from frozen report evidence. Reuse notification, Chatbook and audio adapters, including per-stage retries. Run A3, A4 and A6 in full, including delivery retries, before committing.
+- [x] Create `T/Watchlists/test_radar_briefing.py` and `WL/__tests__/ResearchRadarBriefing.test.tsx`. Cover two monitors matching one DOI, retry with a new run ID, ambiguous email acknowledgement, an empty day, delayed analysis, and recovery after selection. Include mixed feed and academic navigation.
+- [x] Extend `API/core/Watchlists/briefing_fulfillment.py`, `briefing_contract.py`, `briefing_delivery.py` and `report_evidence.py` in that package. Keep existing run-based keys for feeds. For Radar derive one stable occurrence from owner, monitor and intended local slot with its resolved UTC instant. Persist schedule generation for validation, independent of the retry run ID. Apply the PRD's daylight-saving rules.
+- [x] Atomically reserve the first Watchlist match for one monitor. Freeze its outstanding entries through the cutoff with selected and omitted IDs, card versions and coverage. Count omitted items once and link to the full Updates view. Manual checks and catch-up only populate pending entries. On a partial day preserve a late provider's entries for the next slot. Do not lose the pool when all providers fail. Suppress automatic resends of uncertain external deliveries.
+- [x] Render the same selected versions in `WL/OverviewTab/LatestBriefing.tsx`, `WL/ItemsTab/ItemsTab.tsx` and `WL/OutputsTab/ReportEvidencePanel.tsx` using a new `WL/ItemsTab/AcademicPaperCard.tsx`. Label subsequently enriched live cards separately from frozen report evidence. Reuse notification, Chatbook and audio adapters, including per-stage retries. Run A3, A4 and A6 in full, including delivery retries, before committing.
 
 **Success criteria and tests:** Run the synthetic morning twice with the clock fixed. The same three work entries remain, one briefing is delivered per scheduled slot and a deferred card can finish without changing the frozen report.
+
+**Verification.** All 109 Radar backend cases passed with the repository's SQLite and PostgreSQL fixtures. The 14 setup and reading tests and the Chromium keyboard flow passed against controlled provider and delivery fixtures. Adjacent Watchlists and Workspace checks included targeted reruns for slow cases. Inspect TASK-16933 for the test groups and commands. The repository layering test still flags two unrelated imports in Persona storage and Visual Novel audio. Neither the baseline nor those modules changed here.
+
+**Phase 2 review follow-up.** Moving the scheduling operations to `services/research_radar_monitors.py` and `services/research_radar_health.py` removed the core dependency on services. Both endpoints import `api/v1/utils/research_radar_errors.py`. Monitors created before Phase 3 can keep collecting. They require a new explicit target for analysis. A daily publication uses the first match marker and the original observation's query revision. A schedule edit cannot publish a second briefing for that local date.
 
 ### Stage 4 · Workspace handoff and first release
 

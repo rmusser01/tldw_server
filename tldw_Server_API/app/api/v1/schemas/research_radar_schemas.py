@@ -62,10 +62,35 @@ IdentityToken = Annotated[str, Field(min_length=1, max_length=4096)]
 PositiveID = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 
+class AnalysisTarget(RadarInput):
+    """The operator-configured model explicitly confirmed by the reader."""
+
+    provider: str = Field(min_length=1, max_length=48)
+    model: str = Field(min_length=1, max_length=128)
+
+
+class RadarSettings(BaseModel):
+    """Empty labels indicate that card analysis is unavailable."""
+
+    provider: str
+    model: str
+    cards_per_day: int
+
+
+class RadarDelivery(RadarInput):
+    """Enable only known channels. Resolve recipients through the account."""
+
+    max_items: int = Field(default=10, ge=1, le=20)
+    email: bool = False
+    audio: bool = False
+    chatbook: bool = False
+
+
 class RadarPreview(RadarInput):
     """Sample provider results without registering a monitor."""
 
     query: RadarQuery
+    schedule: RadarSchedule | None = None
     limits: RadarLimits = Field(default_factory=RadarLimits)
     confirmed_ids: ConfirmedIDs = Field(default_factory=list)
 
@@ -78,6 +103,8 @@ class MonitorCreate(RadarPreview):
     identity_token: IdentityToken | None = None
     confirmation_key: str = Field(min_length=1, max_length=128)
     analysis_enabled: bool = False
+    analysis_target: AnalysisTarget | None = None
+    delivery: RadarDelivery | None = None
 
 
 class MonitorPatch(RadarInput):
@@ -90,6 +117,8 @@ class MonitorPatch(RadarInput):
     schedule: RadarSchedule | None = None
     limits: RadarLimits | None = None
     analysis_enabled: bool | None = None
+    analysis_target: AnalysisTarget | None = None
+    delivery: RadarDelivery | None = None
     paused: bool | None = None
     restore: bool | None = None
 
@@ -132,6 +161,7 @@ class RadarPreviewResult(BaseModel):
 
     query: dict[str, Any]
     providers: dict[str, ProviderSample]
+    next_run_at: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Monitor(BaseModel):
@@ -152,6 +182,7 @@ class MonitorList(BaseModel):
     """Page of the owner's monitors."""
 
     items: list[Monitor]
+    settings: RadarSettings
     pagination: OffsetPaginationMeta
 
 
@@ -168,10 +199,83 @@ class AcademicMatch(BaseModel):
     review: bool
 
 
+class PaperClaim(BaseModel):
+    """An exact passage in one retained abstract."""
+
+    field: Literal["research_question", "method", "principal_finding", "limitations"]
+    text: str
+    excerpt: str
+    start: int
+    end: int
+    evidence_version: str
+    locator: str
+
+
+class PaperCard(BaseModel):
+    """A paper remains readable in every analysis state."""
+
+    status: Literal["metadata", "pending", "deferred", "failed", "ready"]
+    observation_id: str
+    reason: str | None = None
+    next_eligible_at: str | None = None
+    version: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    prompt_version: str | None = None
+    analyzed_at: str | None = None
+    claims: list[PaperClaim] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+
+
+class PaperSummary(BaseModel):
+    """Owner-visible count of distinct matches by analysis state."""
+
+    pending: int = 0
+    deferred: int = 0
+    ready: int = 0
+    failed: int = 0
+    oldest_pending_at: str | None = None
+
+
+class FrozenPaper(BaseModel):
+    """Evidence captured at the scheduled cutoff."""
+
+    id: str
+    work_id: str
+    first_seen: str
+    title: str
+    monitor_id: str
+    reason: str
+    observation: dict[str, Any]
+    card: PaperCard
+
+
+class RadarBriefing(BaseModel):
+    """The public selection excludes delivery configuration and internal leases."""
+
+    id: str
+    monitor_id: str
+    watchlist_id: int
+    job_id: int
+    run_id: int
+    revision: int
+    occurrence: dict[str, str]
+    providers: dict[str, dict[str, Any]]
+    selected: list[FrozenPaper]
+    omitted_count: int
+    status: str
+    artifact_status: str | None = None
+    delivery_status: str | None = None
+    output_id: int | None = None
+
+
 class AcademicMatchDetail(AcademicMatch):
     """Authorized evidence for the requested match."""
 
     observations: list[dict[str, Any]]
+    card: PaperCard | None = None
+    monitor_id: str | None = None
+    reason: str | None = None
 
 
 class AcademicMatches(BaseModel):

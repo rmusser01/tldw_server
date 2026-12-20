@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.Collections.output_files import publish_output_text
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utcnow_iso
+from tldw_Server_API.app.core.Watchlists import academic_delivery
 from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
     apply_audio_briefing_result_metadata,
     trigger_audio_briefing,
@@ -33,7 +35,6 @@ from tldw_Server_API.app.services.outputs_service import (
     build_items_context_from_content_items,
     render_output_template,
 )
-from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utcnow_iso
 
 _STAGE_NAMES = (
     "collect",
@@ -208,6 +209,9 @@ def _job_output_prefs(job: Any) -> dict[str, Any]:
 
 
 def _occurrence_key(user_id: int, job: Any, run: Any, contract: Mapping[str, Any]) -> str:
+    if reference := contract.get("academic"):
+        slot = reference["occurrence"]
+        return f"user:{user_id}:radar:{reference['monitor_id']}:{slot['slot']}:{slot['scheduled_for']}"
     version = int(contract.get("version") or 1)
     return f"user:{user_id}:job:{int(job.id)}:run:{int(run.id)}:v{version}"
 
@@ -485,7 +489,8 @@ def _metadata(
         "included_count": selection.selected_count,
         "omitted_count": selection.omitted_count,
         "item_count": selection.selected_count,
-        "item_ids": [item.get("id") for item in items],
+        "item_ids": [] if "academic" in contract else [item.get("id") for item in items],
+        **({"academic_briefing_id": contract["academic"]["id"]} if "academic" in contract else {}),
         "briefing_items": copy.deepcopy(items),
         "no_material_updates": selection.selected_count == 0,
         "checked_at": checked_at,
@@ -499,7 +504,7 @@ def _metadata(
             "name": editorial.get("show_name"),
             "premise": editorial.get("premise"),
         },
-        "provenance": _provenance(items),
+        "provenance": [] if "academic" in contract else _provenance(items),
         "audio_selected": audio_enabled,
         "ai_generated_speech": False,
         "speech_disclosure": "Synthetic speech generation pending" if audio_enabled else None,
@@ -727,6 +732,8 @@ async def _submit_audio(
     requested_stage: str = "compose_audio_script",
     allow_retry: bool = False,
 ) -> FulfillmentResult:
+    if "academic" in contract:
+        await asyncio.to_thread(academic_delivery.require_current, watchlists_db, contract["academic"], job.id)
     previous_attempt = None
     get_latest_attempt = getattr(watchlists_db, "get_latest_briefing_attempt", None)
     if callable(get_latest_attempt):
@@ -801,6 +808,7 @@ async def _submit_audio(
             audio_request_id=request_id,
             items=copy.deepcopy(audio_items),
             occurrence_id=int(occurrence.id),
+            **({"academic_briefing_id": contract["academic"]["id"]} if "academic" in contract else {}),
             output_id=int(occurrence.output_id),
             editorial=copy.deepcopy(dict(contract["editorial"])),
             selection_counts={
@@ -997,13 +1005,38 @@ async def _run_text_flow(
     collections_db: Any,
     output_version: int,
     rerender: bool = False,
+    academic_snapshot: dict[str, Any] | None = None,
 ) -> _TextFlowResult:
     """Select once, then render and persist from that durable ordered snapshot."""
     selection: BriefingSelection
     durable_selection = stages["select"].get("status") == "ready" and isinstance(
         stages["select"].get("selected_item_ids"), list
     )
-    if durable_selection:
+    if "academic" in contract:
+        if academic_snapshot is None:
+            academic_snapshot = await asyncio.to_thread(
+                academic_delivery.read_snapshot, watchlists_db, contract["academic"]["id"]
+            )
+        items = academic_delivery.briefing_items(academic_snapshot)
+        omitted = academic_snapshot["omitted_count"]
+        selection = BriefingSelection(tuple(items), len(items) + omitted, len(items), omitted)
+        _transition(
+            stages,
+            "select",
+            "ready",
+            candidate_count=selection.candidate_count,
+            selected_count=selection.selected_count,
+            omitted_count=selection.omitted_count,
+            academic_briefing_id=academic_snapshot["id"],
+        )
+        occurrence = _save_occurrence(
+            watchlists_db,
+            int(occurrence.id),
+            stages,
+            selected_count=selection.selected_count,
+            omitted_count=selection.omitted_count,
+        )
+    elif durable_selection:
         try:
             selection = await _load_durable_selection(watchlists_db, stages)
         except asyncio.CancelledError:
@@ -1047,7 +1080,7 @@ async def _run_text_flow(
             )
             return _TextFlowResult(occurrence, [], None)
         selected_item_ids = [
-            int(item.get("id") if isinstance(item, Mapping) else getattr(item, "id"))
+            int(item.get("id") if isinstance(item, Mapping) else item.id)
             for item in selection.items
         ]
         _transition(
@@ -1067,10 +1100,11 @@ async def _run_text_flow(
             omitted_count=selection.omitted_count,
         )
 
-    items = _normalize_items(selection.items)
+    if academic_snapshot is None:
+        items = _normalize_items(selection.items)
     checked_at = str(getattr(run, "finished_at", None) or _utcnow_iso())
     next_run_at = _next_run_at(watchlists_db, job)
-    source_counts = _source_counts(run)
+    source_counts = academic_delivery.source_counts(academic_snapshot) if academic_snapshot else _source_counts(run)
     title = str(contract["editorial"].get("show_name") or getattr(job, "name", "Watchlist briefing"))
 
     stored_content = stages["render_text"].get("content")
@@ -1086,16 +1120,20 @@ async def _run_text_flow(
         _transition(stages, "render_text", "running")
         occurrence = _save_occurrence(watchlists_db, int(occurrence.id), stages, artifact_status="running")
         try:
-            content = _render_briefing_text(
-                user_id=user_id,
-                title=title,
-                items=items,
-                contract=contract,
-                checked_at=checked_at,
-                next_run_at=next_run_at,
-                source_counts=source_counts,
-                selection=selection,
-                selection_cap=briefing_selection_limit(contract),
+            content = (
+                academic_delivery.render_markdown(academic_snapshot, items)
+                if academic_snapshot
+                else _render_briefing_text(
+                    user_id=user_id,
+                    title=title,
+                    items=items,
+                    contract=contract,
+                    checked_at=checked_at,
+                    next_run_at=next_run_at,
+                    source_counts=source_counts,
+                    selection=selection,
+                    selection_cap=briefing_selection_limit(contract),
+                )
             )
         except asyncio.CancelledError:
             _transition(stages, "render_text", "cancelled", code="text_render_cancelled", retryable=True)
@@ -1134,6 +1172,8 @@ async def _run_text_flow(
         source_counts=source_counts,
         output_version=output_version,
     )
+    if "academic" in contract:
+        await asyncio.to_thread(academic_delivery.require_current, watchlists_db, contract["academic"], job.id)
     _transition(stages, "persist_text", "running", output_version=output_version)
     occurrence = _save_occurrence(watchlists_db, int(occurrence.id), stages, artifact_status="running")
     try:
@@ -1190,19 +1230,29 @@ async def fulfill_watchlist_briefing(
     collections_db: Any,
     scheduler: Any | None = None,
     tenant_id: str | None = None,
+    academic_snapshot: dict[str, Any] | None = None,
 ) -> FulfillmentResult:
     """Fulfill one logical Watchlists occurrence without duplicate artifacts."""
-    output_prefs = _job_output_prefs(job)
+    output_prefs = academic_snapshot["output_prefs"] if academic_snapshot else _job_output_prefs(job)
     contract = get_briefing_contract(
         output_prefs,
         scheduled=bool(getattr(job, "schedule_expr", None)),
     )
+    if academic_snapshot:
+        contract["academic"] = {
+            key: academic_snapshot[key] for key in ("id", "monitor_id", "revision", "occurrence")
+        }
     occurrence_key = _occurrence_key(user_id, job, run, contract)
     occurrence = watchlists_db.create_or_get_briefing_occurrence(
         run_id=int(run.id),
         occurrence_key=occurrence_key,
         contract_json=json.dumps(contract, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
     )
+    if academic_snapshot:
+        # The first committed contract owns both the selection and its channel receipts.
+        if json.loads(occurrence.contract_json)["academic"] != contract["academic"] or occurrence.run_id != run.id:
+            raise ValueError("stale_radar_briefing")
+        contract = json.loads(occurrence.contract_json)
     audio_enabled = bool(contract["audio"]["enabled"])
     delivery_configured = _delivery_configured(contract)
     stages = _read_stages(
@@ -1211,6 +1261,10 @@ async def fulfill_watchlist_briefing(
         audio_enabled=audio_enabled,
         delivery_configured=delivery_configured,
     )
+    if academic_snapshot and occurrence.output_id and (not audio_enabled or occurrence.audio_task_id):
+        return await _schedule_delivery_after_artifacts(
+            _result(occurrence, stages), contract=contract, watchlists_db=watchlists_db, scheduler=scheduler
+        )
     is_new_occurrence = (
         str(getattr(occurrence, "stages_json", None) or "{}").strip() == "{}"
         and occurrence.output_id is None
@@ -1297,6 +1351,7 @@ async def fulfill_watchlist_briefing(
             watchlists_db=watchlists_db,
             collections_db=collections_db,
             output_version=output_version,
+            academic_snapshot=academic_snapshot,
         )
         occurrence = text_flow.occurrence
         if text_flow.output_id is None:
@@ -1361,6 +1416,10 @@ async def retry_briefing_stage(
         raise ValueError("invalid_briefing_occurrence_contract") from exc
     if not isinstance(contract, dict):
         raise ValueError("invalid_briefing_occurrence_contract")
+    if "academic" in contract:
+        await asyncio.to_thread(academic_delivery.require_current, watchlists_db, contract["academic"], job.id)
+        if regenerate:
+            raise ValueError("immutable_radar_briefing")
     audio_enabled = bool(contract.get("audio", {}).get("enabled"))
     stages = _read_stages(
         occurrence,

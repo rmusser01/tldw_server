@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Annotated, Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
@@ -28,13 +25,20 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     MonitorList,
     MonitorPatch,
     MonitorPurge,
+    PaperCard,
+    PaperSummary,
+    RadarBriefing,
     RadarPreview,
     RadarPreviewResult,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta, build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.research_radar_errors import radar_errors
 from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
+from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.Watchlists import academic_monitor
+from tldw_Server_API.app.core.Watchlists import academic_cards, academic_monitor
+from tldw_Server_API.app.services import research_radar_monitors
 
 
 def _require_enabled() -> None:
@@ -51,33 +55,6 @@ def _owner_db(
     if str(user.id) != db.user_id:
         raise HTTPException(403, "radar_owner_mismatch")
     return db
-
-
-@contextmanager
-def radar_errors() -> Iterator[None]:
-    """Translate known service failures without disclosing query or provider data."""
-    try:
-        yield
-    except KeyError:
-        raise HTTPException(404, "radar_not_found") from None
-    except ValueError as exc:
-        code = (
-            str(exc.errors(include_input=False)[0].get("ctx", {}).get("error"))
-            if isinstance(exc, ValidationError)
-            else str(exc)
-        )
-        if code not in {
-            "openalex_unsupported_filter",
-            "arxiv_unsupported_filter",
-            "invalid_orcid",
-            "invalid_issn",
-            "confirm_exact_identities",
-            "missing_topic",
-        }:
-            code = "invalid_radar_request"
-        raise HTTPException(422, code) from None
-    except RuntimeError:
-        raise HTTPException(409, "radar_conflict") from None
 
 
 router = APIRouter(prefix="/watchlists/academic", dependencies=[Depends(_require_enabled)])
@@ -103,7 +80,7 @@ async def preview(payload: RadarPreview, db: OwnerDB) -> dict[str, Any]:
 async def create_monitor(payload: MonitorCreate, db: OwnerDB) -> dict[str, Any]:
     """Confirm one monitor and its recoverable schedule attachment."""
     with radar_errors():
-        return await academic_monitor.create_monitor(db, payload.model_dump(mode="json", exclude_none=True))
+        return await research_radar_monitors.create_monitor(db, payload.model_dump(mode="json", exclude_none=True))
 
 
 @router.get("/monitors", response_model=MonitorList, dependencies=_read)
@@ -115,6 +92,7 @@ def list_monitors(
         rows = RadarStore(db).list_monitors(limit + 1, offset)
     return {
         "items": rows[:limit],
+        "settings": academic_cards.settings(),
         "pagination": build_offset_pagination_meta(
             limit=limit,
             offset=offset,
@@ -139,7 +117,7 @@ async def patch_monitor(monitor_id: ResourceID, payload: MonitorPatch, db: Owner
     """Edit, pause, resume or restore one revision."""
     changes = payload.model_dump(mode="json", exclude={"revision"}, exclude_none=True)
     with radar_errors():
-        return await academic_monitor.patch_monitor(db, monitor_id, payload.revision, changes)
+        return await research_radar_monitors.patch_monitor(db, monitor_id, payload.revision, changes)
 
 
 @router.delete("/monitors/{monitor_id}", response_model=Monitor, dependencies=_delete)
@@ -148,7 +126,7 @@ async def delete_monitor(
 ) -> dict[str, Any]:
     """Stop collection and retain evidence until an explicit purge."""
     with radar_errors():
-        return await academic_monitor.delete_monitor(db, monitor_id, revision)
+        return await research_radar_monitors.delete_monitor(db, monitor_id, revision)
 
 
 @router.post("/monitors/{monitor_id}/purge", dependencies=_delete)
@@ -202,3 +180,28 @@ def get_match(match_id: ResourceID, db: OwnerDB) -> dict[str, Any]:
     """Resolve authorized evidence against durable observations."""
     with radar_errors():
         return RadarStore(db).match(match_id)
+
+
+@router.get("/cards", response_model=PaperSummary, dependencies=_read)
+def card_summary(db: OwnerDB, watchlist_id: int = Query(ge=1, le=2**63 - 1)) -> dict[str, Any]:
+    """Report the analysis backlog independently of provider health."""
+    with radar_errors():
+        return CardStore(db).summary(watchlist_id)
+
+
+@router.post(
+    "/matches/{match_id}/retry",
+    response_model=PaperCard,
+    dependencies=[_write, Depends(rbac_rate_limit("watchlists.update"))],
+)
+def retry_card(match_id: ResourceID, db: OwnerDB) -> dict[str, Any]:
+    """Retry failed analysis without re-running discovery or resetting the allowance."""
+    with radar_errors():
+        return CardStore(db).retry(match_id)
+
+
+@router.get("/monitors/{monitor_id}/briefing", response_model=RadarBriefing | None, dependencies=_read)
+def latest_briefing(monitor_id: ResourceID, db: OwnerDB) -> dict[str, Any] | None:
+    """Return the latest frozen selection and independent delivery status."""
+    with radar_errors():
+        return BriefingStore(db).latest(monitor_id)

@@ -87,7 +87,7 @@ async def test_all_academic_routes_have_watchlists_policy(client):
     routes = list(iter_served_routes(client.app.routes))
     resolver = PolicyResolver((await default_policy_loader().load_once()).route_map, routes)
     academic = [(r.path, method) for r in routes if r.path.startswith(API) for method in r.methods]
-    assert len(academic) == 9
+    assert len(academic) == 12
     assert all(resolver.resolve(path, method) == "watchlists.default" for path, method in academic)
 
 
@@ -145,15 +145,15 @@ def test_disabled_or_read_only_cannot_create(client, monkeypatch):
 def test_monitor_lifecycle_and_failure_mapping(client, monkeypatch):
     """Keep the confirmation key, revision and explicit purge confirmation intact."""
     from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
-    from tldw_Server_API.app.core.Watchlists import academic_monitor
+    from tldw_Server_API.app.services import research_radar_monitors
 
     create = AsyncMock(return_value=MONITOR)
     patch = AsyncMock(side_effect=[MONITOR, RuntimeError("private"), MONITOR])
     delete = AsyncMock(return_value=MONITOR)
     purge = Mock(return_value={"purged": True})
-    monkeypatch.setattr(academic_monitor, "create_monitor", create)
-    monkeypatch.setattr(academic_monitor, "patch_monitor", patch)
-    monkeypatch.setattr(academic_monitor, "delete_monitor", delete)
+    monkeypatch.setattr(research_radar_monitors, "create_monitor", create)
+    monkeypatch.setattr(research_radar_monitors, "patch_monitor", patch)
+    monkeypatch.setattr(research_radar_monitors, "delete_monitor", delete)
     monkeypatch.setattr(RadarStore, "purge", purge)
     monkeypatch.setattr(RadarStore, "list_monitors", lambda self, limit, offset: [MONITOR])
     monkeypatch.setattr(RadarStore, "get", Mock(side_effect=[MONITOR, KeyError("secret")]))
@@ -419,3 +419,37 @@ def test_failed_or_unfiltered_preview_never_issues_identity_proof(client, monkey
     for query in (EXACT, QUERY):
         response = client.post(API + "/preview", json={"query": query})
         assert response.status_code == 200 and "identity_token" not in response.text
+
+
+def test_card_consent_and_delivery_are_bounded(client, monkeypatch):
+    """Only the disclosed target and the owner's existing delivery channels can be selected."""
+    from tldw_Server_API.app.core.Watchlists import academic_monitor
+
+    monkeypatch.setattr(academic_monitor.RadarStore, "list_monitors", lambda *_: [])
+    monkeypatch.setenv("RESEARCH_RADAR_CARD_PROVIDER", "local")
+    monkeypatch.setenv("RESEARCH_RADAR_CARD_MODEL", "demo")
+    path = API + "/monitors"
+    assert client.get(path).json()["settings"]["model"] == "demo"
+    assert client.post(path, json=SPEC | {"delivery": {"email": "other@example.org"}}).status_code == 422
+    assert client.post(path, json=SPEC | {"delivery": {"max_items": 21}}).status_code == 422
+    monkeypatch.setattr(academic_monitor.RadarStore, "confirmed", lambda *_: None)
+    for target in [None, {"provider": "local", "model": "changed"}]:
+        response = client.post(path, json=SPEC | {"analysis_enabled": True, "analysis_target": target})
+        assert response.status_code == 422
+
+
+def test_read_and_retry_own_cards(client, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+    from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
+
+    monkeypatch.setattr(BriefingStore, "latest", lambda self, mid: None)
+    monkeypatch.setattr(CardStore, "summary", lambda self, wid: {"pending": 2})
+    retry = Mock(return_value={"status": "pending", "observation_id": "old"})
+    monkeypatch.setattr(CardStore, "retry", retry)
+    assert client.get(API + "/monitors/m1/briefing").json() is None
+    assert client.get(API + "/cards?watchlist_id=12").json()["pending"] == 2
+    path = API + "/matches/paper/retry"
+    assert client.post(path).json()["status"] == "pending"
+    client.app.state.scope = ["read"]
+    assert client.post(path).status_code == 403
+    retry.assert_called_once_with("paper")
