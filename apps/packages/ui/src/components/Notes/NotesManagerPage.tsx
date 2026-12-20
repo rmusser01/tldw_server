@@ -64,6 +64,7 @@ import NotesSidebar from "@/components/Notes/NotesSidebar"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { createNotesGraphAuthorityScope, useNotesGraphAuthorityScope } from "@/components/Notes/hooks/useNotesGraphAuthorityScope"
 import { useNotesFormattingKeyDown } from "@/components/Notes/hooks/useNotesFormattingKeys"
+import { useNotesSlashMenu } from "@/components/Notes/hooks/useNotesSlashMenu"
 import { useNotesSelectionReport, type NotesSelectionListener } from "@/components/Notes/hooks/useNotesSelectionReport"
 import {
   useNotesKeywords,
@@ -2802,7 +2803,26 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     event.preventDefault()
     handleWysiwygInput(event)
   }, [editorDisabled, handleWysiwygInput])
-  const handleMarkdownEditorKeyDown = useNotesFormattingKeyDown(wl.handleEditorKeyDown, applyMarkdownToolbarAction)
+  const applySlashEdit = React.useCallback((next: { content: string; cursor: number }) => {
+    ed.setContentDirty(next.content)
+    ed.setEditorCursorIndex(next.cursor)
+    window.requestAnimationFrame(() => {
+      const textarea = ed.contentTextareaRef.current
+      if (!textarea) return
+      textarea.focus()
+      textarea.setSelectionRange(next.cursor, next.cursor)
+      ed.resizeEditorTextarea()
+    })
+  }, [ed])
+  const slash = useNotesSlashMenu({
+    content: ed.content,
+    cursorIndex: ed.editorCursorIndex,
+    enabled: !editorDisabled && ed.editorInputMode === 'markdown' && ed.editorMode !== 'preview',
+    applyEdit: applySlashEdit
+  })
+  const handleMarkdownEditorKeyDown = useNotesFormattingKeyDown((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!slash.handleKeyDown(e)) wl.handleEditorKeyDown(e)
+  }, applyMarkdownToolbarAction)
 
   const handleWysiwygPaste = React.useCallback((event: React.ClipboardEvent<HTMLDivElement>) => {
     if (editorDisabled) return
@@ -4005,6 +4025,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         handleEditorKeyDown={handleMarkdownEditorKeyDown}
         handleEditorSelectionUpdate={handleEditorSelectionUpdate}
         applyWikilinkSuggestion={wl.applyWikilinkSuggestion}
+        slashMenu={slash}
       />
       )}
       {attachments.attachmentDialog && <NotesAttachmentDialog {...attachments.attachmentDialog} />}

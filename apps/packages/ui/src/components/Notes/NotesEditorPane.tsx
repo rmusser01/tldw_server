@@ -38,9 +38,10 @@ import {
   getActiveWikilinkQuery,
 } from '@/components/Notes/wikilinks'
 import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionList'
+import type { NotesSlashMenu } from '@/components/Notes/hooks/useNotesSlashMenu'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
-import { useComposerCombobox } from '@/hooks/useComposerCombobox'
+import { comboboxOptionId, useComposerCombobox } from '@/hooks/useComposerCombobox'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type {
   NoteTask,
@@ -97,6 +98,7 @@ const LazyMarkdownPreview = React.lazy(() =>
   }))
 )
 
+const EMPTY_DISPLAY_COUNTS = new Map<string, number>()
 const NOTES_SAVE_STATUS_MESSAGE_ID = 'notes-save-status-message'
 const NOTES_EDITOR_CONTENT_HELP_ID = 'notes-editor-content-help'
 
@@ -350,6 +352,7 @@ export interface NotesEditorPaneProps {
     event: React.SyntheticEvent<HTMLTextAreaElement>
   ) => void
   applyWikilinkSuggestion: (candidate: WikilinkCandidate) => void
+  slashMenu?: NotesSlashMenu
 }
 
 // ---------------------------------------------------------------------------
@@ -558,6 +561,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   handleEditorKeyDown,
   handleEditorSelectionUpdate,
   applyWikilinkSuggestion,
+  slashMenu,
 }) => {
   const splitPreviewRef = React.useRef<HTMLDivElement>(null)
   const mirroredScrollRef = React.useRef<{
@@ -835,6 +839,30 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     count: wikilinkSuggestions.length,
     activeIndex: wikilinkSelectionIndex
   })
+  // The textarea points at whichever list is open (never both): the "/" menu, the wikilinks, or none.
+  const slashOpen = Boolean(slashMenu?.open)
+  const markdownInputProps = slashMenu && slashOpen
+    ? {
+        'aria-autocomplete': 'list' as const,
+        'aria-controls': slashMenu.listboxId,
+        'aria-activedescendant': comboboxOptionId(slashMenu.listboxId, slashMenu.selectionIndex)
+      }
+    : wikilinkCombobox.inputProps
+  // Mounted only while open: the list adds its own live count region.
+  const slashMenuList = slashMenu && slashOpen ? (
+    <WikilinkSuggestionList
+      open={slashOpen}
+      listboxId={slashMenu.listboxId}
+      suggestions={slashMenu.items.map((command) => ({ id: command.id, title: command.label }))}
+      displayCounts={EMPTY_DISPLAY_COUNTS}
+      selectionIndex={slashMenu.selectionIndex}
+      onApply={(candidate) => {
+        const command = slashMenu.items.find((item) => item.id === candidate.id)
+        if (command) slashMenu.apply(command)
+      }}
+      ariaLabel={t('option:notesSearch.slashMenuLabel', { defaultValue: 'Insert block' })}
+    />
+  ) : null
   const richWikilinkCombobox = useComposerCombobox({
     open: richWikilinkSuggestionsOpen,
     count: richWikilinkSuggestions.length,
@@ -1846,8 +1874,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                         defaultValue: 'Note content'
                       })}
                       aria-describedby={contentDescribedBy}
-                      {...wikilinkCombobox.inputProps}
+                      {...markdownInputProps}
                     />
+                    {slashMenuList}
                     <WikilinkSuggestionList
                       open={wikilinkSuggestionsOpen}
                       listboxId={wikilinkCombobox.listboxId}
@@ -2002,8 +2031,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       defaultValue: 'Note content'
                     })}
                     aria-describedby={contentDescribedBy}
-                    {...wikilinkCombobox.inputProps}
+                    {...markdownInputProps}
                   />
+                  {slashMenuList}
                   <WikilinkSuggestionList
                     open={wikilinkSuggestionsOpen}
                     listboxId={wikilinkCombobox.listboxId}
