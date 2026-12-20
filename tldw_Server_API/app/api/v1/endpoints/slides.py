@@ -28,7 +28,6 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Slides_DB_Deps import get_slides_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.slides_schemas import (
     ExportFormat,
     GenerateFromChatRequest,
@@ -63,6 +62,7 @@ from tldw_Server_API.app.api.v1.schemas.slides_schemas import (
     VisualStyleResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_DELETE, MEDIA_READ, MEDIA_UPDATE
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
@@ -129,6 +129,10 @@ from tldw_Server_API.app.core.Slides.slides_templates import (
 )
 from tldw_Server_API.app.core.Slides.standalone_html_contracts import (
     StandaloneHtmlValidationError,
+)
+from tldw_Server_API.app.core.Slides.standalone_html_sources import (
+    StandaloneHtmlSourceError,
+    read_chat_source,
 )
 from tldw_Server_API.app.core.Slides.standalone_html_validation_pool import (
     VALIDATION_POOL_ATTR,
@@ -1158,16 +1162,14 @@ def _build_summary(row, *, additive: bool = False) -> dict[str, Any]:
 
 
 def _parse_sort(sort: str | None) -> tuple[str, str]:
-    if not sort:
+    parts = (sort or "").split()
+    if not parts:
         return "created_at", "DESC"
-    parts = sort.strip().split()
     col = parts[0]
-    direction = parts[1] if len(parts) > 1 else "DESC"
-    if col not in {"created_at", "last_modified", "title"}:
+    direction = parts[1].upper() if len(parts) > 1 else "DESC"
+    if len(parts) > 2 or col not in {"created_at", "last_modified", "title"} or direction not in {"ASC", "DESC"}:
         raise HTTPException(status_code=400, detail="invalid_sort")
-    if direction.upper() not in {"ASC", "DESC"}:
-        raise HTTPException(status_code=400, detail="invalid_sort")
-    return col, direction.upper()
+    return col, direction
 
 
 def _resolve_provider(request_provider: str | None) -> str:
@@ -1208,16 +1210,6 @@ def _resolve_media_source_text(
     return None
 
 
-def _format_chat_messages(messages: list[dict[str, Any]]) -> str:
-    lines: list[str] = []
-    for msg in messages:
-        sender = msg.get("sender") or msg.get("role") or "unknown"
-        content = msg.get("content") or ""
-        if content:
-            lines.append(f"{sender}: {content}")
-    return "\n".join(lines).strip()
-
-
 def _format_notes(notes: list[dict[str, Any]]) -> str:
     parts: list[str] = []
     for note in notes:
@@ -1253,6 +1245,19 @@ def _format_rag_documents(documents: list[Any]) -> str:
         if content:
             parts.append(str(content))
     return "\n\n".join(parts).strip()
+
+
+def _source_too_large_error(max_tokens: int | None, max_chars: int | None) -> HTTPException:
+    """Use the same HTTP error for an oversized source at read or generation time."""
+    detail: dict[str, Any] = {
+        "detail": "Input exceeds size limits and chunking is disabled.",
+        "code": "input_too_large",
+    }
+    if max_tokens is not None:
+        detail["max_source_tokens"] = max_tokens
+    if max_chars is not None:
+        detail["max_source_chars"] = max_chars
+    return HTTPException(status_code=413, detail=detail)
 
 
 async def _generate_presentation(
@@ -1324,15 +1329,7 @@ async def _generate_presentation(
         )
     except SlidesSourceTooLargeError as exc:
         _record_generation_error("input_too_large")
-        detail = {
-            "detail": "Input exceeds size limits and chunking is disabled.",
-            "code": "input_too_large",
-        }
-        if exc.max_source_tokens is not None:
-            detail["max_source_tokens"] = exc.max_source_tokens
-        if exc.max_source_chars is not None:
-            detail["max_source_chars"] = exc.max_source_chars
-        raise HTTPException(status_code=413, detail=detail) from exc
+        raise _source_too_large_error(exc.max_source_tokens, exc.max_source_chars) from exc
     except SlidesGenerationInputError as exc:
         _record_generation_error("input_error")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -2628,13 +2625,27 @@ async def generate_from_chat(
     if not conversation_id:
         raise HTTPException(status_code=422, detail="conversation_id_required")
     notes_db = await _resolve_notes_db_for_request(http_request, current_user)
-    conversation = notes_db.get_conversation_by_id(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail="conversation_not_found")
-    messages = notes_db.get_messages_for_conversation(conversation_id, limit=500, offset=0, order_by_timestamp="ASC")
-    source_text = _format_chat_messages(messages)
-    if not source_text:
-        raise HTTPException(status_code=404, detail="conversation_empty")
+    max_tokens, max_chars = _slides_generator.source_limits(request.max_source_tokens, request.max_source_chars)
+    read_limit = _slides_generator.chat_read_limit(max_chars, enable_chunking=request.enable_chunking)
+    try:
+        source_text = await await_owned_worker(
+            asyncio.to_thread(
+                read_chat_source,
+                conversation_id,
+                owner_user_id=str(current_user.id),
+                max_chars=read_limit,
+                chacha_db=notes_db,
+            )
+        )
+    except StandaloneHtmlSourceError as exc:
+        if exc.code != "input_too_large":
+            raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
+        if request.enable_chunking:
+            raise HTTPException(
+                status_code=413,
+                detail={"code": exc.code, "detail": "Input exceeds the chunked chat read limit."},
+            ) from exc
+        raise _source_too_large_error(max_tokens, max_chars) from exc
     return await _generate_presentation(
         response=response,
         db=db,
@@ -3042,9 +3053,6 @@ async def slides_health(db: SlidesDatabase = Depends(get_slides_db_for_user)) ->
     return SlidesHealthResponse(service="slides", status="ok")
 
 
-from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402
-    router as standalone_html_router,
-)
 import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
@@ -3053,5 +3061,8 @@ import tldw_Server_API.app.core.Slides.slides_export as _slides_export
 import tldw_Server_API.app.core.Slides.slides_generator as _slides_generator
 import tldw_Server_API.app.core.Slides.slides_templates as _slides_templates
 import tldw_Server_API.app.core.Slides.visual_style_resolver as _visual_style_resolver
+from tldw_Server_API.app.api.v1.endpoints.slides_standalone_html import (  # noqa: E402 -- register standalone HTML after the main slide routes
+    router as standalone_html_router,
+)
 
 router.include_router(standalone_html_router)

@@ -158,9 +158,9 @@ def test_ladder_helper_reads_callee_names_and_keywords_by_ast() -> None:
     def ladder_fn(self, conn, current_version):
         self._get_schema_version_postgres(conn, lock=True)
         if current_version < 7:
-            postgres_schema._first(self.ctx, conn, flag=SOME_NAME)  # noqa: F821
+            postgres_schema._first(self.ctx, conn, flag=SOME_NAME)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
             self._second(conn)
-        helper(conn)  # noqa: F821
+        helper(conn)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
 
     calls = ladder.ladder_calls(ladder_fn)
     assert ladder.names(calls) == ["_get_schema_version_postgres", "_first", "_second", "helper"]  # nosec B101
@@ -175,15 +175,15 @@ def test_ladder_helper_expands_a_registry_loop_into_the_registry_names_in_key_or
     from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
 
     def ladder_fn(self, conn, current_version, target_version):
-        first(conn)  # noqa: F821
+        first(conn)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
         for source, step_name in postgres_steps.POSTGRES_STEPS.items():
             if current_version <= source < target_version:
                 getattr(postgres_steps, step_name)(self.ctx, conn)
-        last(conn)  # noqa: F821
+        last(conn)  # noqa: F821 -- The ladder reader inspects these symbolic calls as syntax without executing them.
 
     registry = list(postgres_steps.POSTGRES_STEPS.values())
     assert ladder.names(ladder.ladder_calls(ladder_fn)) == ["first", *registry, "last"]  # nosec B101
-    # The real initializer has the fast-path loop and the full-path loop, so the registered steps appear twice, in key order.
+    # Both the fast-path loop and full-path loop include every registered step in key order.
     real = ladder.names(ladder.ladder_calls(ladder.postgres_init_function()))
     first = real.index(registry[0])
     assert real[first : first + len(registry)] == registry  # nosec B101
@@ -238,8 +238,8 @@ def test_schema_sql_imports_nothing_from_chachanotes_db() -> None:
 
 def test_versions_stay_literal() -> None:
     """The schema versions are read by the registry pins and the migration ladders; they are not moved or computed."""
-    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 102  # nosec B101
-    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 108  # nosec B101
+    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 103  # nosec B101
+    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 109  # nosec B101
     assert CharactersRAGDB._SCHEMA_NAME == "rag_char_chat_schema"  # nosec B101
 
 
@@ -328,7 +328,7 @@ FROZEN_SQLITE = [
     (82, '_migrate_from_v82_to_v83_sqlite'),
     (83, '_migrate_from_v83_to_v84_sqlite'),
     (84, 'migrate_sqlite_transcripts'),
-    (85, '_migrate_from_v85_to_v86_sqlite'),
+    (85, '_migrate_from_v85_to_v86'),
     (86, '_migrate_from_v86_to_v87_sqlite'),
     (87, '_migrate_from_v87_to_v88_sqlite'),
     (88, '_migrate_from_v88_to_v89_sqlite'),
@@ -345,6 +345,7 @@ FROZEN_SQLITE = [
     (99, '_migrate_from_v99_to_v100_sqlite'),
     (100, '_migrate_from_v100_to_v101_sqlite'),
     (101, '_migrate_from_v101_to_v102_sqlite'),
+    (102, '_migrate_from_v102_to_v103_sqlite'),
 ]
 FROZEN_POSTGRES = [
     (72, '_migrate_from_v72_to_v73_postgres'),
@@ -383,6 +384,7 @@ FROZEN_POSTGRES = [
     (105, '_migrate_from_v105_to_v106_postgres'),
     (106, '_migrate_from_v106_to_v107_postgres'),
     (107, '_migrate_from_v107_to_v108_postgres'),
+    (108, '_migrate_from_v108_to_v109_postgres'),
 ]
 
 
@@ -405,10 +407,10 @@ def test_every_registry_name_resolves() -> None:
             assert getattr(module, name).__name__ == name, (source, name)  # nosec B101
 
 
-def test_versions_unchanged() -> None:
+def test_registries_end_at_the_reconciled_version() -> None:
     sqlite_steps, postgres_steps = _registries()
-    assert max(sqlite_steps.SQLITE_STEPS) + 1 == CharactersRAGDB._CURRENT_SCHEMA_VERSION == 102  # nosec B101
-    assert max(postgres_steps.POSTGRES_STEPS) + 1 == CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 108  # nosec B101
+    assert list(sqlite_steps.SQLITE_STEPS) == list(range(4, CharactersRAGDB._CURRENT_SCHEMA_VERSION))  # nosec B101
+    assert list(postgres_steps.POSTGRES_STEPS) == list(range(72, CharactersRAGDB._POSTGRES_SCHEMA_VERSION))  # nosec B101
 
 
 def test_class_steps_keep_names() -> None:
@@ -444,7 +446,7 @@ def test_module_patch_reaches_registry_and_direct_calls(monkeypatch: pytest.Monk
 def test_bootstrap_reads_versions_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests patch the version on the class 139 times; the context reads it per call, so a patch reaches the moved bootstrap."""
     db = CharactersRAGDB.__new__(CharactersRAGDB)
-    assert db.ctx.postgres_schema_version == 108  # nosec B101
+    assert db.ctx.postgres_schema_version == 109  # nosec B101
     monkeypatch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 123)
     assert db.ctx.postgres_schema_version == 123  # nosec B101
     monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 120)
@@ -464,11 +466,15 @@ def test_runtime_schema_version_is_public_with_a_default() -> None:
 def test_postgres_init_repairs_legacy_markers_in_order() -> None:
     """The three repairs of a legacy PostgreSQL marker run in this order (R34): the v86 dictionary bridge, then the
     v68 history projections check, then the v73/74 stamp back to 72. AST only, so it needs no database."""
+    from tldw_Server_API.app.core.DB_Management.chacha import schema_bootstrap
     from tldw_Server_API.tests.helpers import chacha_postgres_ladder as ladder
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(ladder.postgres_init_function())))
 
-    def _if_at(*needles: str) -> ast.If:
+    reconcile = schema_bootstrap._reconcile_legacy_history_version
+    repairs = ast.parse(textwrap.dedent(inspect.getsource(reconcile)))
+
+    def _if_at(tree: ast.Module, *needles: str) -> ast.If:
         found = [n for n in ast.walk(tree) if isinstance(n, ast.If) and all(s in ast.unparse(n.test) for s in needles)]
         assert len(found) == 1, (needles, len(found))  # nosec B101
         return found[0]
@@ -480,13 +486,20 @@ def test_postgres_init_repairs_legacy_markers_in_order() -> None:
             and (last_arg is None or (isinstance(c.args[-1], ast.Constant) and c.args[-1].value == last_arg))
         ]
 
-    bridge = _if_at("current_version == 86", "target_version >= 89")
-    history = _if_at("current_version == 68", "conversation_history_projections")
-    stamp = _if_at("current_version in (73, 74)", "assistant_defaults_explicit_none")
+    (repair_call,) = [
+        node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == reconcile.__name__
+    ]
+    assert ast.unparse(repair_call.targets[0]) == "current_version"
+    assert [ast.unparse(arg) for arg in repair_call.value.args] == ["ctx", "conn", "backend", "current_version"]
+    bridge = _if_at(tree, "current_version == 86", "target_version >= 89")
+    history = _if_at(repairs, "current_version == 68", "conversation_history_projections")
+    stamp = _if_at(repairs, "current_version in (73, 74)", "assistant_defaults_explicit_none")
     assert _calls(bridge, "_bridge_legacy_dictionary_v86_postgres")  # nosec B101
     assert _calls(history, "_set_schema_version_postgres", 67)  # nosec B101
     assert _calls(stamp, "_set_schema_version_postgres", 72)  # nosec B101
-    assert bridge.lineno < history.lineno < stamp.lineno  # nosec B101
+    assert bridge.lineno < repair_call.lineno
+    assert history.lineno < stamp.lineno
 
 
 def test_workspace_methods_live_on_the_store() -> None:

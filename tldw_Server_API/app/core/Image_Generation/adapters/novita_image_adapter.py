@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils impor
     fetch_image_bytes,
     validate_and_convert_image_output,
 )
+from tldw_Server_API.app.core.Image_Generation.adapters.image_operation import ImageOperation
 from tldw_Server_API.app.core.Image_Generation.adapters.response_images import extract_image_content
 from tldw_Server_API.app.core.Image_Generation.config import (
     DEFAULT_NOVITA_IMAGE_BASE_URL,
@@ -40,11 +41,12 @@ class NovitaImageAdapter:
         api_key = self._resolve_api_key()
         base_url = self._resolve_base_url()
 
+        operation = self._new_operation()
         submit_url = f"{base_url}/v3/async/txt2img"
-        task_id = self._submit_task(submit_url, api_key, request)
-        result_payload = self._poll_task_result(base_url, api_key, task_id)
+        task_id = self._submit_task(submit_url, api_key, request, operation)
+        result_payload = self._poll_task_result(base_url, api_key, task_id, operation)
 
-        content, content_type = self._extract_image_content(result_payload)
+        content, content_type = self._extract_image_content(result_payload, operation)
         content, content_type = validate_and_convert_image_output(
             content,
             content_type,
@@ -63,11 +65,7 @@ class NovitaImageAdapter:
         return api_key
 
     def _resolve_base_url(self) -> str:
-        raw = (
-            os.getenv("NOVITA_IMAGE_BASE_URL")
-            or self._config.novita_image_base_url
-            or DEFAULT_NOVITA_IMAGE_BASE_URL
-        )
+        raw = os.getenv("NOVITA_IMAGE_BASE_URL") or self._config.novita_image_base_url or DEFAULT_NOVITA_IMAGE_BASE_URL
         cleaned = str(raw).strip()
         if not cleaned:
             raise ImageBackendUnavailableError("novita image base URL is not configured")
@@ -82,49 +80,36 @@ class NovitaImageAdapter:
             "Content-Type": "application/json",
         }
 
-    def _submit_task(self, submit_url: str, api_key: str, request: ImageGenRequest) -> str:
+    def _submit_task(self, submit_url: str, api_key: str, request: ImageGenRequest, operation: ImageOperation) -> str:
         payload = self._build_submit_payload(request)
-        try:
-            data = fetch_json(
-                max_response_bytes=self._config.acquisition_max_bytes,
-                method="POST",
-                url=submit_url,
-                headers=self._headers(api_key),
-                json=payload,
-                timeout=self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
-            )
-        except Exception as exc:
-            raise ImageGenerationError(f"Novita submit request failed: {exc}") from exc
+        data = operation.request_json(
+            fetch_json,
+            "submit request failed",
+            method="POST",
+            url=submit_url,
+            headers=self._headers(api_key),
+            json=payload,
+        )
 
         task_id = self._extract_task_id(data)
         if not task_id:
             raise ImageGenerationError("Novita submit response did not include task id")
         return task_id
 
-    def _poll_task_result(self, base_url: str, api_key: str, task_id: str) -> dict[str, Any]:
-        timeout_seconds = float(
-            self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS
-        )
+    def _poll_task_result(self, base_url: str, api_key: str, task_id: str, operation: ImageOperation) -> dict[str, Any]:
         poll_interval = max(1.0, float(self._config.novita_image_poll_interval_seconds or 2))
-        deadline = time.monotonic() + timeout_seconds
         poll_url = f"{base_url}/v3/async/task-result"
 
-        last_payload: dict[str, Any] = {}
-        while time.monotonic() < deadline:
-            try:
-                data = fetch_json(
-                    max_response_bytes=self._config.acquisition_max_bytes,
-                    method="GET",
-                    url=poll_url,
-                    headers=self._headers(api_key),
-                    params={"task_id": task_id},
-                    timeout=self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
-                )
-            except Exception as exc:
-                raise ImageGenerationError(f"Novita task polling failed: {exc}") from exc
+        while True:
+            data = operation.request_json(
+                fetch_json,
+                "task polling failed",
+                method="GET",
+                url=poll_url,
+                headers=self._headers(api_key),
+                params={"task_id": task_id},
+            )
 
-            if isinstance(data, dict):
-                last_payload = data
             state = self._extract_state(data)
             if state in self._DONE_STATES:
                 if not isinstance(data, dict):
@@ -133,10 +118,7 @@ class NovitaImageAdapter:
             if state in self._FAILED_STATES:
                 detail = self._extract_error_message(data) or state
                 raise ImageGenerationError(f"Novita task failed: {detail}")
-            time.sleep(poll_interval)
-
-        detail = self._extract_error_message(last_payload) or "timed out waiting for Novita image task result"
-        raise ImageGenerationError(detail)
+            time.sleep(min(poll_interval, operation.remaining()))
 
     def _build_submit_payload(self, request: ImageGenRequest) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -205,18 +187,22 @@ class NovitaImageAdapter:
                     return nested_msg
         return None
 
-    def _extract_image_content(self, data: Any) -> tuple[bytes, str]:
-        return extract_image_content(
+    def _new_operation(self) -> ImageOperation:
+        return ImageOperation(
+            "Novita",
+            self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
+            self._config.acquisition_max_bytes,
+            time.monotonic,
+        )
+
+    def _extract_image_content(self, data: Any, operation: ImageOperation | None = None) -> tuple[bytes, str]:
+        budget = operation or self._new_operation()
+        result = extract_image_content(
             data,
             provider="Novita",
             containers=("images", "data", "output", "result"),
-            fetch_url=self._fetch_image_url,
+            fetch_url=lambda url: budget.download(fetch_image_bytes, url),
             max_bytes=self._config.acquisition_max_bytes,
         )
-
-    def _fetch_image_url(self, raw: str) -> tuple[bytes, str]:
-        return fetch_image_bytes(
-            raw,
-            timeout=self._config.novita_image_timeout_seconds or DEFAULT_NOVITA_IMAGE_TIMEOUT_SECONDS,
-            max_bytes=self._config.acquisition_max_bytes,
-        )
+        budget.remaining()
+        return result

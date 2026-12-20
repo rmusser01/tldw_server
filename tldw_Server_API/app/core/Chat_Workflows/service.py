@@ -484,7 +484,7 @@ class ChatWorkflowService:
             normalized_steps.append(
                 {
                     "id": str(step.get("id") or step.get("step_id") or f"step-{index + 1}"),
-                    "step_index": int(step.get("step_index", index)),
+                    "step_index": index,
                     "step_type": step_type,
                     "label": step.get("label"),
                     "base_question": str(step["base_question"]).strip(),

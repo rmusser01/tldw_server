@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404 # Required for configured local stable-diffusion.cpp binary invocation.
 import tempfile
 from pathlib import Path
@@ -18,6 +19,9 @@ from tldw_Server_API.app.core.Image_Generation.config import (
 )
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError, ImageGenerationError
 
+# Input flags mapped by the stable-diffusion.cpp setup guide.
+_INPUT_FLAGS = {"-m", "--model", "--diffusion-model", "--vae", "--llm", "--lora-model-dir"}
+
 
 class StableDiffusionCppAdapter:
     name = "stable_diffusion_cpp"
@@ -27,7 +31,22 @@ class StableDiffusionCppAdapter:
         self._config = get_image_generation_config()
 
     def generate(self, request: ImageGenRequest) -> ImageGenResult:
+        logger.info("stable-diffusion.cpp: generation started")
+        try:
+            result = self._generate(request)
+        except ImageGenerationError as exc:
+            logger.warning("stable-diffusion.cpp: generation failed ({})", type(exc).__name__)
+            raise
+        except OSError:
+            logger.warning("stable-diffusion.cpp: generation failed (I/O error)")
+            raise ImageGenerationError("stable-diffusion.cpp I/O error") from None
+        logger.info("stable-diffusion.cpp: generation completed")
+        return result
+
+    def _generate(self, request: ImageGenRequest) -> ImageGenResult:
         binary_path = self._resolve_path(self._config.sd_cpp_binary_path, "sd_cpp_binary_path")
+        if not os.access(binary_path, os.X_OK):
+            raise ImageBackendUnavailableError("sd_cpp_binary_path is not executable")
         if self._config.sd_cpp_diffusion_model_path:
             diffusion_model_path = request.model or self._config.sd_cpp_diffusion_model_path
             resolved_model_path = self._resolve_path(diffusion_model_path, "sd_cpp_diffusion_model_path")
@@ -36,30 +55,35 @@ class StableDiffusionCppAdapter:
             model_path = request.model or self._config.sd_cpp_model_path
             resolved_model_path = self._resolve_path(model_path, "sd_cpp_model_path")
             model_flag = "--model"
-        vae_path = self._resolve_optional_path(self._config.sd_cpp_vae_path)
+        vae_path = None
+        if self._config.sd_cpp_vae_path:
+            vae_path = self._resolve_path(self._config.sd_cpp_vae_path, "sd_cpp_vae_path")
         lora_paths = [
-            Path(path).expanduser()
+            self._resolve_path(path, "sd_cpp_lora_paths", directory=True)
             for path in self._config.sd_cpp_lora_paths
             if str(path).strip()
         ]
         output_format = request.format.lower()
         if output_format not in self.supported_formats:
-            raise ImageGenerationError(f"unsupported output format: {output_format}")
+            raise ImageGenerationError("unsupported output format")
 
         width = request.width if request.width is not None else 512
         height = request.height if request.height is not None else 512
-        steps = request.steps if request.steps is not None else (self._config.sd_cpp_default_steps or DEFAULT_SD_CPP_STEPS)
-        cfg_scale = request.cfg_scale if request.cfg_scale is not None else (
-            self._config.sd_cpp_default_cfg_scale or DEFAULT_SD_CPP_CFG_SCALE
+        steps = (
+            request.steps if request.steps is not None else (self._config.sd_cpp_default_steps or DEFAULT_SD_CPP_STEPS)
+        )
+        cfg_scale = (
+            request.cfg_scale
+            if request.cfg_scale is not None
+            else (self._config.sd_cpp_default_cfg_scale or DEFAULT_SD_CPP_CFG_SCALE)
         )
         sampler = request.sampler or self._config.sd_cpp_default_sampler or DEFAULT_SD_CPP_SAMPLER
         extra_params = dict(request.extra_params or {})
         if "llm" not in extra_params and self._config.sd_cpp_llm_path:
-            llm_path = self._resolve_path(self._config.sd_cpp_llm_path, "sd_cpp_llm_path")
-            extra_params["llm"] = str(llm_path)
+            extra_params["llm"] = self._config.sd_cpp_llm_path
 
         with tempfile.TemporaryDirectory(prefix="sd_cpp_") as tmp_dir:
-            output_path = Path(tmp_dir) / f"image.{output_format}"
+            output_path = Path(tmp_dir).resolve() / f"image.{output_format}"
             cmd = self._build_command(
                 binary_path=binary_path,
                 model_flag=model_flag,
@@ -78,34 +102,23 @@ class StableDiffusionCppAdapter:
                 extra_params=extra_params,
                 device=self._config.sd_cpp_device,
             )
-            logger.info(
-                "stable-diffusion.cpp: running backend binary={} model_flag={} width={} height={} steps={} format={} extra_keys={}",
-                binary_path.name,
-                model_flag,
-                width,
-                height,
-                steps,
-                output_format,
-                sorted(str(key) for key in extra_params),
-            )
             try:
                 result = subprocess.run(  # nosec B603 # cmd is an argv list for a configured local binary; shell=False.
                     cmd,
                     cwd=str(binary_path.parent),
-                    capture_output=True,
-                    text=True,
+                    # The CLI may echo the entire prompt and local arguments.
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     timeout=self._config.sd_cpp_timeout_seconds,
                 )
-            except subprocess.TimeoutExpired as exc:
-                raise ImageGenerationError("stable-diffusion.cpp timed out") from exc
+            except subprocess.TimeoutExpired:
+                # TimeoutExpired includes argv in its text.
+                raise ImageGenerationError("stable-diffusion.cpp timed out") from None
+            except (OSError, ValueError):
+                raise ImageGenerationError("stable-diffusion.cpp could not start") from None
 
             if result.returncode != 0:
-                logger.warning(
-                    "stable-diffusion.cpp failed exit_code={} stderr_lines={}",
-                    result.returncode,
-                    len((result.stderr or "").splitlines()),
-                )
-                raise ImageGenerationError("stable-diffusion.cpp failed")
+                raise ImageGenerationError(f"stable-diffusion.cpp failed (exit code {result.returncode})")
 
             if not output_path.exists():
                 raise ImageGenerationError("stable-diffusion.cpp did not produce output")
@@ -124,23 +137,41 @@ class StableDiffusionCppAdapter:
         return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
 
     @staticmethod
-    def _resolve_path(raw_path: str | None, label: str) -> Path:
+    def _resolve_path(raw_path: str | None, label: str, *, directory: bool = False) -> Path:
+        """Resolve from the server cwd before launching in the executable's directory."""
         if not raw_path:
             raise ImageBackendUnavailableError(f"{label} is not configured")
-        path = Path(raw_path).expanduser()
-        if not path.exists():
-            raise ImageBackendUnavailableError(f"{label} does not exist: {path}")
-        return path
+        try:
+            path = Path(raw_path).expanduser().resolve(strict=True)
+            valid = path.is_dir() if directory else path.is_file()
+            if valid:
+                return path
+        except (OSError, RuntimeError, ValueError, TypeError):
+            raise ImageBackendUnavailableError(f"{label} is unavailable") from None
+        expected = "directory" if directory else "file"
+        raise ImageBackendUnavailableError(f"{label} must be a {expected}")
 
-    @staticmethod
-    def _resolve_optional_path(raw_path: str | None) -> Path | None:
-        if not raw_path:
-            return None
-        path = Path(raw_path).expanduser()
-        return path if path.exists() else None
+    @classmethod
+    def _resolve_extra_paths(cls, args: list[str]) -> list[str]:
+        """Normalize documented input flags, including raw --flag=value arguments."""
+        resolved = []
+        tokens = iter(args)
+        for token in tokens:
+            flag, separator, value = token.partition("=")
+            if flag not in _INPUT_FLAGS:
+                resolved.append(token)
+                continue
+            raw_path = value if separator else next(tokens, None)
+            path = cls._resolve_path(raw_path, flag, directory=flag == "--lora-model-dir")
+            if separator:
+                resolved.append(f"{flag}={path}")
+            else:
+                resolved.extend([flag, str(path)])
+        return resolved
 
-    @staticmethod
+    @classmethod
     def _build_command(
+        cls,
         *,
         binary_path: Path,
         model_flag: str,
@@ -176,6 +207,7 @@ class StableDiffusionCppAdapter:
         if device:
             cmd += ["--device", device]
 
+        extra_args = []
         if isinstance(extra_params, dict):
             reserved = {
                 "prompt",
@@ -192,19 +224,20 @@ class StableDiffusionCppAdapter:
             for key, value in extra_params.items():
                 if key in reserved:
                     continue
-                if key == "cli_args" and isinstance(value, list):
-                    cmd.extend([str(v) for v in value])
+                if key == "cli_args" and isinstance(value, (list, tuple)):
+                    extra_args.extend([str(v) for v in value])
                     continue
                 flag = f"--{str(key).replace('_', '-')}"
                 if isinstance(value, bool):
                     if value:
-                        cmd.append(flag)
+                        extra_args.append(flag)
                     continue
                 if isinstance(value, (list, tuple)):
                     for item in value:
-                        cmd.extend([flag, str(item)])
+                        extra_args.extend([flag, str(item)])
                     continue
-                cmd.extend([flag, str(value)])
+                extra_args.extend([flag, str(value)])
+        cmd.extend(cls._resolve_extra_paths(extra_args))
         return cmd
 
 

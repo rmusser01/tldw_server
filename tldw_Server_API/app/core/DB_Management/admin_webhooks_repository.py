@@ -6,14 +6,14 @@ import hmac
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -48,10 +48,7 @@ from tldw_Server_API.app.core.Admin_Webhooks.domain import (
     registration_work_lifecycle_reason,
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
-from tldw_Server_API.app.core.AuthNZ.database import (
-    DatabasePool,
-    await_cancellation_safe_cleanup,
-)
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseLockError,
@@ -1978,12 +1975,21 @@ class _ConnectionAdapter:
         return len(converted_rows)
 
 
+class _WebhookPool(Protocol):
+    @property
+    def pool(self) -> object | None: ...
+
+    def acquire(self, *, timeout: float | None = None) -> AbstractAsyncContextManager[object]: ...
+
+    def transaction(self) -> AbstractAsyncContextManager[object]: ...
+
+
 class AdminWebhookRepository:
     """Application-scoped repository that owns all canonical webhook SQL."""
 
     def __init__(
         self,
-        pool: DatabasePool,
+        pool: _WebhookPool,
         *,
         postgres_lock_timeout_ms: int = 5_000,
         postgres_statement_timeout_ms: int = 15_000,

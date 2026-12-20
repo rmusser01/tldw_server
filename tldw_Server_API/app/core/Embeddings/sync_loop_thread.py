@@ -230,6 +230,8 @@ class _Bridge:
     async def _call(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         # Registered before the semaphore, so stop cancels a call still waiting for a slot.
         task = asyncio.current_task()
+        if task is None or self.semaphore is None:
+            raise RuntimeError("Embedding bridge is not running")
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         async with self.semaphore:
@@ -387,14 +389,14 @@ def _after_fork_in_child() -> None:
     async_embeddings = sys.modules.get(_AE)
     if async_embeddings is not None:
         async_embeddings._async_services.clear()
-        async_embeddings._async_service_fallback = None
+        vars(async_embeddings)["_async_service_fallback"] = None
         async_embeddings._health_check_tasks.clear()
-        async_embeddings._service_lock = threading.Lock()
+        vars(async_embeddings)["_service_lock"] = threading.Lock()
     request_batching = sys.modules.get(_RB)
     if request_batching is not None:
         request_batching._batchers_by_loop.clear()
-        request_batching._batcher_fallback = None
-        request_batching._batchers_lock = threading.Lock()
+        vars(request_batching)["_batcher_fallback"] = None
+        vars(request_batching)["_batchers_lock"] = threading.Lock()
 
 
 if hasattr(os, "register_at_fork"):

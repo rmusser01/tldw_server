@@ -2,6 +2,7 @@
 
 import base64
 import io
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -60,7 +61,7 @@ def data_url(content: bytes, mime: str = "image/png") -> str:
 def make_backend(monkeypatch):
     def make(module, content=b"", mime="", *, response=None, **options):
         section = dict(
-            sd_cpp_binary_path=__file__,
+            sd_cpp_binary_path=sys.executable,
             sd_cpp_model_path=__file__,
             swarmui_default_model="test",
             together_image_api_key="fixture",

@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils impor
     reference_image_data_url,
     validate_and_convert_image_output,
 )
+from tldw_Server_API.app.core.Image_Generation.adapters.image_operation import ImageOperation
 from tldw_Server_API.app.core.Image_Generation.adapters.response_images import extract_image_content
 from tldw_Server_API.app.core.Image_Generation.capabilities import resolve_reference_image_capability
 from tldw_Server_API.app.core.Image_Generation.config import (
@@ -49,22 +50,25 @@ class ModelStudioImageAdapter:
         if output_format not in self.supported_formats:
             raise ImageGenerationError(f"unsupported output format: {output_format}")
 
+        operation = self._new_operation()
         has_reference_image = request.reference_image is not None
         mode = self._resolve_mode(request)
         if mode == "sync" or has_reference_image:
-            content, content_type = self._generate_sync(request)
+            content, content_type = self._generate_sync(request, operation)
             return self._finalize_result(content, content_type, output_format)
         if mode == "async":
-            content, content_type = self._generate_async(request)
+            content, content_type = self._generate_async(request, operation)
             return self._finalize_result(content, content_type, output_format)
 
         try:
-            content, content_type = self._generate_sync(request)
+            content, content_type = self._generate_sync(request, operation)
         except ImageGenerationError as sync_exc:
+            operation.remaining()
             logger.info("Model Studio auto mode sync path failed; falling back to async")
             try:
-                content, content_type = self._generate_async(request)
+                content, content_type = self._generate_async(request, operation)
             except ImageGenerationError as async_exc:
+                operation.remaining()
                 logger.warning(
                     "Model Studio auto mode failed on both paths: sync_error={} async_error={}",
                     sync_exc,
@@ -72,6 +76,14 @@ class ModelStudioImageAdapter:
                 )
                 raise ImageGenerationError("Model Studio generation failed in auto mode") from async_exc
         return self._finalize_result(content, content_type, output_format)
+
+    def _new_operation(self) -> ImageOperation:
+        return ImageOperation(
+            "Model Studio",
+            self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
+            self._config.acquisition_max_bytes,
+            time.monotonic,
+        )
 
     def _finalize_result(self, content: bytes, content_type: str, output_format: str) -> ImageGenResult:
         content, content_type = validate_and_convert_image_output(
@@ -83,82 +95,59 @@ class ModelStudioImageAdapter:
         )
         return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
 
-    def _generate_sync(self, request: ImageGenRequest) -> tuple[bytes, str]:
+    def _generate_sync(self, request: ImageGenRequest, operation: ImageOperation) -> tuple[bytes, str]:
         api_key = self._resolve_api_key()
         base_url = self._resolve_base_url()
         url = self._sync_generation_url(base_url)
         payload = self._build_sync_payload(request)
 
-        try:
-            data = fetch_json(
-                max_response_bytes=self._config.acquisition_max_bytes,
-                method="POST",
-                url=url,
-                headers=self._headers(api_key),
-                json=payload,
-                timeout=self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
-            )
-        except Exception as exc:
-            logger.warning("Model Studio sync request failed: {}", exc)
-            raise ImageGenerationError("Model Studio sync request failed") from exc
-        return self._extract_image_content(data)
+        data = operation.request_json(
+            fetch_json,
+            "sync request failed",
+            method="POST",
+            url=url,
+            headers=self._headers(api_key),
+            json=payload,
+        )
+        return self._extract_image_content(data, operation)
 
-    def _generate_async(self, request: ImageGenRequest) -> tuple[bytes, str]:
+    def _generate_async(self, request: ImageGenRequest, operation: ImageOperation) -> tuple[bytes, str]:
         api_key = self._resolve_api_key()
         base_url = self._resolve_base_url()
         submit_url = self._async_submit_url(base_url)
         payload = self._build_async_payload(request)
 
-        try:
-            submit_data = fetch_json(
-                max_response_bytes=self._config.acquisition_max_bytes,
-                method="POST",
-                url=submit_url,
-                headers=self._headers(api_key),
-                json=payload,
-                timeout=self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
-            )
-        except Exception as exc:
-            logger.warning("Model Studio async submit failed: {}", exc)
-            raise ImageGenerationError("Model Studio async submit failed") from exc
+        submit_data = operation.request_json(
+            fetch_json,
+            "async submit failed",
+            method="POST",
+            url=submit_url,
+            headers=self._headers(api_key),
+            json=payload,
+        )
 
         task_id = self._extract_task_id(submit_data)
         if not task_id:
             raise ImageGenerationError("Model Studio submit response did not include task id")
 
-        timeout_seconds = float(
-            self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS
-        )
         poll_interval = max(0.1, float(self._config.modelstudio_image_poll_interval_seconds or 2))
-        deadline = time.monotonic() + timeout_seconds
         poll_url = self._task_status_url(base_url, task_id)
-        last_payload: dict[str, Any] = {}
+        while True:
+            poll_data = operation.request_json(
+                fetch_json,
+                "async polling failed",
+                method="GET",
+                url=poll_url,
+                headers=self._headers(api_key),
+            )
 
-        while time.monotonic() < deadline:
-            try:
-                poll_data = fetch_json(
-                    max_response_bytes=self._config.acquisition_max_bytes,
-                    method="GET",
-                    url=poll_url,
-                    headers=self._headers(api_key),
-                    timeout=self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
-                )
-            except Exception as exc:
-                logger.warning("Model Studio async polling failed: {}", exc)
-                raise ImageGenerationError("Model Studio async polling failed") from exc
-
-            if isinstance(poll_data, dict):
-                last_payload = poll_data
             state = self._extract_task_status(poll_data)
             if state in self._DONE_STATES:
-                return self._extract_image_content(poll_data)
+                return self._extract_image_content(poll_data, operation)
             if state in self._FAILED_STATES:
                 detail = self._extract_error_message(poll_data) or state
                 raise ImageGenerationError(f"Model Studio task failed: {detail}")
-            time.sleep(poll_interval)
-
-        detail = self._extract_error_message(last_payload) or "timed out waiting for Model Studio image task result"
-        raise ImageGenerationError(detail)
+            time.sleep(min(poll_interval, operation.remaining()))
 
     def _resolve_mode(self, request: ImageGenRequest) -> str:
         extra_mode = (request.extra_params or {}).get("mode") if isinstance(request.extra_params, dict) else None
@@ -227,10 +216,7 @@ class ModelStudioImageAdapter:
         return f"{base}/tasks/{task_id}"
 
     def _resolve_model(self, request: ImageGenRequest) -> str:
-        return (
-            resolve_image_generation_model(self.name, request.model, self._config)
-            or DEFAULT_MODELSTUDIO_IMAGE_MODEL
-        )
+        return resolve_image_generation_model(self.name, request.model, self._config) or DEFAULT_MODELSTUDIO_IMAGE_MODEL
 
     @staticmethod
     def _apply_extra_payload_fields(payload: dict[str, Any], extra_params: Any) -> None:
@@ -317,30 +303,31 @@ class ModelStudioImageAdapter:
         self._apply_extra_payload_fields(payload, request.extra_params or {})
         return payload
 
-    def _extract_image_content(self, data: Any) -> tuple[bytes, str]:
-        return extract_image_content(
+    def _extract_image_content(self, data: Any, operation: ImageOperation | None = None) -> tuple[bytes, str]:
+        budget = operation or self._new_operation()
+
+        def download(url: str) -> tuple[bytes, str]:
+            if not self._is_allowed_remote_image_url(url, budget.deadline):
+                budget.remaining()
+                raise ImageGenerationError("Model Studio returned unsupported image URL host")
+            return budget.download(fetch_image_bytes, url)
+
+        result = extract_image_content(
             data,
             provider="Model Studio",
             containers=("images", "data", "choices", "message", "content", "output", "result", "results"),
-            fetch_url=self._fetch_image_url,
+            fetch_url=download,
             max_bytes=self._config.acquisition_max_bytes,
         )
+        budget.remaining()
+        return result
 
-    def _fetch_image_url(self, raw: str) -> tuple[bytes, str]:
-        if not self._is_allowed_remote_image_url(raw):
-            raise ImageGenerationError("Model Studio returned unsupported image URL host")
-        return fetch_image_bytes(
-            raw,
-            timeout=self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
-            max_bytes=self._config.acquisition_max_bytes,
-        )
-
-    def _is_allowed_remote_image_url(self, raw_url: str) -> bool:
+    def _is_allowed_remote_image_url(self, raw_url: str, deadline: float) -> bool:
         base_host = (urlparse(self._resolve_base_url()).hostname or "").strip().lower()
         allowlist = list(self._ALLOWED_IMAGE_HOST_ALLOWLIST)
         if base_host:
             allowlist.append(base_host)
-        policy_result = evaluate_url_policy(raw_url, allowlist=allowlist)
+        policy_result = evaluate_url_policy(raw_url, allowlist=allowlist, deadline=deadline)
         if policy_result.allowed:
             return True
         logger.warning(
