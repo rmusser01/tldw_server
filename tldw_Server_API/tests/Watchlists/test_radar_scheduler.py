@@ -117,6 +117,10 @@ async def test_dispatch_preserves_nominal_local_day_and_checks_generation_at_deq
         "slot": "2026-12-19",
         "trigger": "scheduled",
         "generation": job.wf_schedule_id,
+        "local_time": "23:45",
+        "timezone": "America/Denver",
+        "scheduled_for": "2026-12-20T06:45:00+00:00",
+        "occurrence_id": f"17/{job.id}/2026-12-19",
     }
     assert db.set_job_schedule_id(job.id, "replaced")  # nosec B101
     assert (await handlers.watchlist_radar_run(payload))["status"] == "skipped"  # nosec B101
@@ -171,6 +175,10 @@ async def test_catchup_uses_the_same_isolated_queue_and_preserves_trigger(
         "trigger": "catchup",
         "slot": "2026-12-18",
         "generation": job.wf_schedule_id,
+        "local_time": "23:45",
+        "timezone": "America/Denver",
+        "scheduled_for": "2026-12-19T06:45:00+00:00",
+        "occurrence_id": f"17/{job.id}/2026-12-18",
     }
 
 

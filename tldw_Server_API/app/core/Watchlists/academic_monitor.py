@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from loguru import logger
 
 from ..DB_Management.research_radar import RadarStore
-from ..DB_Management.Watchlists_DB import WatchlistsDatabase
+from ..DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 from ..DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 
 if TYPE_CHECKING:
@@ -370,6 +370,27 @@ def _retry_at(value: str | None) -> str:
     return (at + timedelta(seconds=max(1, min(86400, delay)))).isoformat()
 
 
+def freeze_occurrence(job: JobRow, slot: str, trigger: str) -> dict[str, str]:
+    """Resolve the nominal UTC instant before either scheduled or catch-up queue admission."""
+    if not job.wf_schedule_id or not job.schedule_expr or trigger not in {"scheduled", "catchup"}:
+        raise ValueError("invalid_occurrence")
+    minute, hour, *calendar = job.schedule_expr.split()
+    if calendar != ["*", "*", "*"]:
+        raise ValueError("invalid_schedule")
+    zone = job.schedule_timezone or "UTC"
+    schedule = {"timezone": zone, "local_time": f"{int(hour):02d}:{int(minute):02d}"}
+    midnight = datetime.combine(date.fromisoformat(slot), time.min, ZoneInfo(zone)).astimezone(timezone.utc)
+    instant = next_due(schedule, midnight - timedelta(seconds=1))
+    return {
+        "trigger": trigger,
+        "generation": job.wf_schedule_id,
+        "slot": slot,
+        "occurrence_id": f"{job.user_id}/{job.id}/{slot}",
+        "scheduled_for": instant.isoformat(),
+        **schedule,
+    }
+
+
 async def execute(db: WatchlistsDatabase, job_id: int, occurrence: dict[str, str]) -> dict[str, Any]:
     """Run one frozen occurrence. Retry and cancellation share the ordinary run ledger."""
     reader = _reader()
@@ -389,12 +410,13 @@ async def execute(db: WatchlistsDatabase, job_id: int, occurrence: dict[str, str
         slot = date.fromisoformat(occurrence["slot"])
         if slot.isoformat() != occurrence["slot"] or slot > at.astimezone(ZoneInfo(schedule["timezone"])).date():
             raise ValueError("invalid_slot")
-        # The generation binds time and zone. Resolve the queued local day, never the worker's day.
-        midnight = datetime.combine(slot, time.min, ZoneInfo(schedule["timezone"])).astimezone(timezone.utc)
-        nominal = next_due(schedule, midnight - timedelta(seconds=1))
+        frozen = freeze_occurrence(await asyncio.to_thread(db.get_job, job_id), occurrence["slot"], trigger)
+        if any(frozen.get(k) != v for k, v in occurrence.items()):
+            raise ValueError("invalid_occurrence")
+        nominal = datetime.fromisoformat(frozen["scheduled_for"])
         if nominal > at:
             raise ValueError("premature_slot")
-        occurrence = {**occurrence, "scheduled_for": nominal.isoformat(), **schedule}
+        occurrence = frozen
     run_id, replay = await asyncio.to_thread(store.admit, row, occurrence, at)
     if replay is not None:
         return replay

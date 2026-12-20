@@ -27,6 +27,8 @@ from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_que
 
 async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
     """Queue one reserved recovery attempt without turning it into a scheduled send."""
+    from tldw_Server_API.app.core.Watchlists.academic_monitor import freeze_occurrence
+
     if (
         str(job.user_id) != db.user_id
         or not job.schedule_expr
@@ -45,7 +47,7 @@ async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
             "watchlist_schedule_id": job.wf_schedule_id,
             "watchlist_schedule_cron": job.schedule_expr,
             "watchlist_job_revision": job.updated_at,
-            "radar_occurrence": {"trigger": "catchup", "slot": slot, "generation": job.wf_schedule_id},
+            "radar_occurrence": freeze_occurrence(job, slot, "catchup"),
         },
         metadata={"user_id": db.user_id},
     )

@@ -69,6 +69,8 @@ async def watchlist_radar_run(payload: dict[str, Any]) -> dict[str, Any]:
     if (
         not isinstance(occurrence, dict)
         or occurrence.get("trigger") not in ("scheduled", "catchup")
+        or not all(isinstance(occurrence.get(k), str) and occurrence[k]
+                   for k in ("scheduled_for", "local_time", "timezone", "occurrence_id"))
         or not isinstance(occurrence.get("slot"), str)
         or not occurrence.get("generation")
         or occurrence["generation"] != payload.get("watchlist_schedule_id")

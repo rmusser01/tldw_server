@@ -1005,10 +1005,13 @@ class _WFRecurringScheduler:
                     payload["watchlist_job_revision"] = job.updated_at
                     if academic and scheduled_for is not None:
                         # RecurringCronExecutor already stripped delivery jitter. Never use worker time.
+                        from tldw_Server_API.app.core.Watchlists.academic_monitor import freeze_occurrence
+
                         local = scheduled_for.astimezone(ZoneInfo(s.timezone or "UTC"))
-                        payload["radar_occurrence"] = {
-                            "trigger": "scheduled", "slot": local.date().isoformat(), "generation": s.id,
-                        }
+                        frozen = freeze_occurrence(job, local.date().isoformat(), "scheduled")
+                        if frozen["scheduled_for"] != scheduled_for.astimezone(dt.timezone.utc).isoformat():
+                            return None
+                        payload["radar_occurrence"] = frozen
                         handler_name = watchlist_handlers.RADAR_HANDLER
                         queue_name = watchlist_handlers.RADAR_QUEUE
                 else:

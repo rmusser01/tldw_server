@@ -1,0 +1,181 @@
+"""Bounded, owner-independent inputs and public Research Radar views."""
+
+from typing import Annotated, Any, Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from tldw_Server_API.app.api.v1.schemas.pagination import CursorPaginationMeta, OffsetPaginationMeta
+
+
+class RadarInput(BaseModel):
+    """Reject client-supplied owner IDs and accidental type coercion."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+
+class RadarQuery(RadarInput):
+    """Shared search criteria. Discovery validates each selected provider's filters."""
+
+    text: str = Field(min_length=1, max_length=256)
+    providers: list[Literal["openalex", "arxiv"]] = Field(min_length=1, max_length=2)
+    orcid: str | None = Field(default=None, max_length=64)
+    issn: str | None = Field(default=None, max_length=10)
+    category: str | None = Field(default=None, max_length=28)
+
+    @field_validator("providers")
+    @classmethod
+    def unique_providers(cls, value: list[str]) -> list[str]:
+        """Avoid charging the same source twice."""
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate_provider")
+        return value
+
+
+class RadarSchedule(RadarInput):
+    """One daily wall-clock occurrence in a specific IANA zone."""
+
+    local_time: str = Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    timezone: str = Field(min_length=1, max_length=128)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_zone(cls, value: str) -> str:
+        """Reject unknown time zones before schedule registration."""
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, UnicodeError):
+            raise ValueError("invalid_timezone") from None
+        return value
+
+
+class RadarLimits(RadarInput):
+    """Hard bounds for initial history and subsequent processing."""
+
+    initial_days: int = Field(default=7, ge=1, le=31)
+    works_per_run: int = Field(default=200, ge=1, le=500)
+    cards_per_day: int = Field(default=20, ge=0, le=100)
+
+
+ConfirmedIDs = Annotated[list[Annotated[str, Field(pattern=r"^[AS][0-9]{1,24}$")]], Field(max_length=2)]
+IdentityToken = Annotated[str, Field(min_length=1, max_length=4096)]
+PositiveID = Annotated[int, Field(ge=1, le=2**63 - 1)]
+
+
+class RadarPreview(RadarInput):
+    """Sample provider results without registering a monitor."""
+
+    query: RadarQuery
+    limits: RadarLimits = Field(default_factory=RadarLimits)
+    confirmed_ids: ConfirmedIDs = Field(default_factory=list)
+
+
+class MonitorCreate(RadarPreview):
+    """Idempotent confirmation of a Watchlist-bound search."""
+
+    watchlist_id: PositiveID
+    schedule: RadarSchedule
+    identity_token: IdentityToken | None = None
+    confirmation_key: str = Field(min_length=1, max_length=128)
+    analysis_enabled: bool = False
+
+
+class MonitorPatch(RadarInput):
+    """Apply one optimistic edit, including pause, resume or restore."""
+
+    revision: PositiveID
+    query: RadarQuery | None = None
+    confirmed_ids: ConfirmedIDs | None = None
+    identity_token: IdentityToken | None = None
+    schedule: RadarSchedule | None = None
+    limits: RadarLimits | None = None
+    analysis_enabled: bool | None = None
+    paused: bool | None = None
+    restore: bool | None = None
+
+    @model_validator(mode="after")
+    def require_changes(self) -> Self:
+        """Omitted fields are unchanged and null is never a replacement."""
+        fields = self.model_fields_set - {"revision", "identity_token"}
+        if not fields or any(getattr(self, field) is None for field in fields):
+            raise ValueError("missing_change")
+        return self
+
+
+class MonitorPurge(RadarInput):
+    """A destructive operation requires a separate explicit confirmation."""
+
+    revision: PositiveID
+    confirm: bool
+
+    @field_validator("confirm")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        """Reject negative or missing consent."""
+        if not value:
+            raise ValueError("confirmation_required")
+        return value
+
+
+class ProviderSample(BaseModel):
+    """Provider coverage, resolved identities and a bounded sample."""
+
+    status: str
+    identities: dict[str, str]
+    identity_token: IdentityToken | None = Field(default=None, exclude_if=lambda value: value is None)
+    truncated: bool
+    results: list[dict[str, Any]]
+
+
+class RadarPreviewResult(BaseModel):
+    """A sample and its coverage by provider."""
+
+    query: dict[str, Any]
+    providers: dict[str, ProviderSample]
+
+
+class Monitor(BaseModel):
+    """Current owner-visible monitor state without internal checkpoints."""
+
+    id: str
+    watchlist_id: int
+    job_id: int
+    revision: int
+    status: str
+    generation: str | None = None
+    spec: dict[str, Any]
+    health: dict[str, Any] = Field(default_factory=dict)
+    next_run_at: str | None = None
+
+
+class MonitorList(BaseModel):
+    """Page of the owner's monitors."""
+
+    items: list[Monitor]
+    pagination: OffsetPaginationMeta
+
+
+class AcademicMatch(BaseModel):
+    """A work's membership in a Watchlist."""
+
+    id: str
+    watchlist_id: int
+    work_id: str
+    title: str
+    triage: str
+    first_seen: str
+    eligible: bool
+    review: bool
+
+
+class AcademicMatchDetail(AcademicMatch):
+    """Authorized evidence for the requested match."""
+
+    observations: list[dict[str, Any]]
+
+
+class AcademicMatches(BaseModel):
+    """Matches ordered by the store and scoped to one selection."""
+
+    items: list[AcademicMatch]
+    pagination: CursorPaginationMeta

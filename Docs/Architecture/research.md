@@ -81,6 +81,42 @@ Start with `continuation=None`. One call attempts at most one provider page (1�
 
 OpenAlex reconstruction accepts primary-location license values `cc0`, `cc-by`, `cc-by-sa` and `public-domain`. Missing, restricted or invalid indexes keep the work visible with a metadata-only reason. Use the contributing record's `merged_provenance` to associate the version, locator and abstract with the correct provider. A license hint alone does not authorize downstream distribution.
 
+### Research Radar monitoring (Phase 2, private deployment)
+
+[ADR-343](../ADR/343-research-radar-monitoring-and-identity.md) proposes the persistence contract. The feature is disabled by default. Tables are additive on the existing Watchlists SQLite or PostgreSQL content backend. Setup requires a maintenance worker, the Workflows recurring scheduler and the core Scheduler. There is no separate cron per provider.
+
+**Rollout.** Upgrade all API processes, schedule producers and workers before activation. Set the same dedicated, randomly generated Fernet key in `RESEARCH_RADAR_CONTINUATION_KEY` across these processes using the deployment secret store. Set `RESEARCH_RADAR_ENABLED=1` and restart. Keep the key separate from authentication keys. Use `RESEARCH_RADAR_GRACE_MINUTES` to change the 30-minute overdue grace (0–1440). Configure OpenAlex access as above. Searches send terms and provider filters to the selected upstreams. A missing or invalid key disables the routes and dispatch.
+
+**Example.** With an existing owner-visible, active Watchlist, post the `query` and optional `limits` from this example to `/api/v1/watchlists/academic/preview`. Examine each provider's status and sample. Then submit the full object to `/api/v1/watchlists/academic/monitors` using a fresh confirmation key.
+
+```json
+{
+  "watchlist_id": 12,
+  "query": {"text": "deficit irrigation maize yield", "providers": ["openalex", "arxiv"]},
+  "schedule": {"local_time": "07:30", "timezone": "America/Denver"},
+  "limits": {"initial_days": 7, "works_per_run": 200, "cards_per_day": 20},
+  "analysis_enabled": false,
+  "confirmation_key": "example-unique-operation-01"
+}
+```
+
+For an OpenAlex-only query with `orcid` or `issn`, preview without confirmed IDs. Check the returned names in `providers.openalex.identities`. Send its selected keys in top-level `confirmed_ids` and the returned `identity_token` at creation or when switching to a different exact query. The proof expires in one hour and binds the owner, normalized query and provider IDs. A quiet day after confirmation is valid. An ID mismatch stops progress.
+
+| Task | Operation relative to `/api/v1/watchlists` |
+| --- | --- |
+| Inspect coverage | `GET /academic/monitors` or `GET /academic/monitors/{id}` returns state, revision, next expected time, last check and overdue or missed slot when present. |
+| Check now | `POST /jobs/{job_id}/run` with an optional unique `Idempotency-Key`. Reuse the same key for the same manual attempt. A manual check cannot acknowledge a daily slot. |
+| Change criteria or controls | `PATCH /academic/monitors/{id}` with `revision` and replacement query, schedule, limits or `paused`. A criteria change starts a new baseline. Stale edits and conflicting confirmation replays return 409. |
+| Read evidence | `GET /academic/matches` with either `watchlist_id` or `run_id`. Follow the returned cursor within the same scope. `GET /academic/matches/{id}` returns up to 100 recent observations linked to that membership. |
+| Stop or restore | `DELETE /academic/monitors/{id}?revision=N` archives the monitor. `PATCH` with the current revision and `"restore": true` reattaches it. |
+| Purge history | After deletion, `POST /academic/monitors/{id}/purge` with the archived revision and `"confirm": true`. Other memberships and explicit imports survive. |
+
+**Recovery.** A pending attachment is retried by the independent health worker. Daily runs use the first valid minute after a clock gap and the earlier instant of a repeated wall time. The job generation, trigger, local time and zone, resolved UTC instant and stable occurrence ID travel through the isolated `watchlists_radar_v1` queue. The first collection per provider is history. A bounded run divides the 1–500 record budget among providers, reads up to 12 pages per provider, and resumes the same window on a later check. Provider records consume budget even when their DOI is shared. Successful windows replay the prior boundary and two preceding days for late indexing. Indexing older than this overlap can be missed.
+
+Worker continuations use a separate authenticated purpose and remain resumable beyond the preview TTL. Key rotation causes an unresumable page to restart from its frozen window. Page commits include evidence, pending analysis intents, run membership and progress. A stale lease can be reclaimed after 15 minutes. Health reserves at most three catch-up submissions per overdue slot and at most ten per owner per pass. Cancellation or exhausted recovery records a missed slot without moving the provider watermark. Inspect `health.last_check.providers` on partial or failed runs. Operator debug logs contain lag, queue and intent counts and oldest pending time. A stopped host can only detect missed slots after restart.
+
+**Rollback.** Pause monitors, drain the Radar queue and turn off the capability before rolling back workers. Keep additive tables and keys for recovery. Keep legacy producers away from managed academic schedules. Phase 2 stores analysis intent only. Card jobs, briefing delivery, the reading UI and Workspace handoff are later release stages.
+
 ## Config keys (exact)
 
 `RESEARCH_JOBS_WORKER_ID`, `RESEARCH_JOBS_LEASE_SECONDS` (fallback `JOBS_LEASE_SECONDS`, default 60), `RESEARCH_JOBS_RENEW_JITTER_SECONDS` (5), `RESEARCH_JOBS_RENEW_THRESHOLD_SECONDS` (10), `RESEARCH_SESSIONS_DB_PATH` / `RESEARCH_OUTPUTS_DIR` (single-user overrides); Jobs keys in [jobs-background.md](./jobs-background.md).

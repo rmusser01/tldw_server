@@ -26,7 +26,7 @@ Each numbered task is a candidate reviewable commit or PR. Before editing, searc
 
 ### Decision before persistence
 
-**ADR check.** ADR required: no for the plan itself. Follow [003](../../ADR/003-jobs-vs-scheduler-default.md), [018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md), [025](../../ADR/025-llm-provider-adapter-routing-and-overrides.md), [026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md), [094](../../ADR/094-jobs-resource-admission-and-domain-publication.md), [141 on dev](https://github.com/rmusser01/tldw_server/blob/83b1c595280/Docs/ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) and [145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md). ADR required: yes for the new durable contract. Use the next available number in `Docs/ADR/<next-free-number>-research-radar-monitoring-and-identity.md` on integrated dev. This plan proposes the following choices for owner review before introducing public types or persistence.
+**ADR check.** ADR required: no for the plan itself. Follow [003](../../ADR/003-jobs-vs-scheduler-default.md), [018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md), [025](../../ADR/025-llm-provider-adapter-routing-and-overrides.md), [026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md), [094](../../ADR/094-jobs-resource-admission-and-domain-publication.md), [141 on dev](https://github.com/rmusser01/tldw_server/blob/83b1c595280/Docs/ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) and [145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md). ADR required: yes for the new durable contract. See [proposed ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) for the Phase 2 implementation. This plan proposes the following choices for owner review before introducing public types or persistence.
 
 - Attach one typed academic monitor to one Watchlists job and one Watchlist. Keep URL-based feed schemas unchanged. A monitor owns its query revision, provider set and budgets. Give it a separate typed API and storage. The job's scope references the monitor. Dispatch this scope before enumerating feeds. An invalid or disabled scope must fail closed, never default to all feeds.
 - Existing source rows require a URL and scraped items require a source ID. Expose academic matches as a separate typed collection alongside feed Updates. Use an academic selection reader keyed by match ID and evidence version for briefing creation and retries. Do not pass academic IDs to scraped-item or Collections lookups. Keep a single occurrence and delivery implementation. Mixed feeds and monitors share navigation and history, with separate job occurrences in v1.
@@ -35,7 +35,7 @@ Each numbered task is a candidate reviewable commit or PR. Before editing, searc
 
 ### Proposed interfaces
 
-Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Use the existing error envelope and pagination conventions. Treat these as planning contracts, not available endpoints.
+Paths below are relative to `/api/v1/watchlists`. Responses are owner-scoped. Use the existing error envelope and pagination conventions. The [Phase 2 deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) lists the gated operations that are available. The table describes the intended first release, including analysis, delivery and Workspace features planned for Stages 3 and 4.
 
 | Operation | Inputs and response | Failure to test |
 |---|---|---|
@@ -99,7 +99,7 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 ### Stage 2 · Durable monitoring and recovery
 
-**Status:** In Progress · TASK-16930
+**Status:** Complete · TASK-16930 · capability disabled by default
 
 **ADR check.** ADR required: yes. [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) proposes the durable monitoring, alias ownership and schedule recovery contract. Phase 1 review found that confirmed filters need an explicit empty-day path, a merged result can hide distinct provider records and non-adjacent duplicates can escape the previous-page guard. Test these before persisting a watermark.
 
@@ -107,7 +107,7 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 **Implementation decisions.** The [private deployment guide](../../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) documents activation, requests and recovery. Confirm exact IDs with an owner-bound proof. Preserve unmerged records to count provider observations. Use a durable worker continuation with separate authentication scope from the expiring interactive cursor. A position from a rotated key forces bounded replay. Serialize database mutations per owner and keep provider reads outside transactions. A replacement run carries forward committed page counts and match links.
 
-The managed schedule ID pins the daily time and zone. The producer freezes its nominal local date, trigger, owner and generation before admission. The worker resolves the same UTC instant from that generation and persists it with the receipt's run. A separate handler and queue prevent legacy consumers from claiming academic tasks. Catch up in order, one due date at a time. Cancelled or exhausted attempts leave a missed-slot record and preserve provider progress.
+The managed schedule ID pins the daily time and zone. Both producers freeze the owner, generation, local date and time, time zone, nominal UTC instant, trigger and logical occurrence ID before admission. The worker verifies the frozen values against the current generation and persists them with the receipt's run. A separate handler and queue prevent legacy consumers from claiming academic tasks. Catch up in order, one due date at a time. Cancelled or exhausted attempts leave a missed-slot record and preserve provider progress.
 
 **Boundary with Stage 3.** When enabled, analysis creates durable intents. Stage 3 owns submitting and reconciling card Jobs, enforcing daily model spend, and publishing eligible work to briefings. This stage sends no notifications or model requests.
 
@@ -142,12 +142,14 @@ dispatch pending work from durable intents and reconcile unacknowledged work
 
 **2.3 · Expose lifecycle and health**
 
-- [ ] Test `T/Watchlists/test_radar_api.py` and `T/Watchlists/test_radar_health.py` for preview-only calls, replay, revision conflicts, missed schedules, no-op checks, quota limits and cross-tenant denial. Add tests for every route's policy mapping.
-- [ ] Add `API/api/v1/schemas/research_radar_schemas.py` and `API/api/v1/endpoints/research_radar.py`. Register in `API/api/v1/router_groups/content.py` under Watchlists. Validate the authenticated owner, resource policies, request bounds, permissions and rate limits. Bind schedule creation to a recoverable pending state until attachment succeeds. Include pause/resume via PATCH and history purge via a separate confirmed command.
-- [ ] Add `API/services/research_radar_health.py` using the existing lifecycle service registration pattern. Compare expected occurrence plus grace with durable run receipts independently of schedule dispatch. Distinguish overdue, paused, partial, complete-empty and failed. Alert once, expose recovery and bound catch-up. Report collection lag, oldest pending intent and safe counts without query text.
-- [ ] Commit behind the disabled capability after the API, storage and health portions of A1–A3 and A6 pass. Exercise UI and delivery in Stage 3. Confirm ordinary Watchlist schedules still operate with Radar off.
+- [x] Test `T/Watchlists/test_radar_api.py` and `T/Watchlists/test_radar_health.py` for preview-only calls, replay, revision conflicts, missed schedules, no-op checks, quota limits and cross-tenant denial. Add tests for every route's policy mapping.
+- [x] Add `API/api/v1/schemas/research_radar_schemas.py` and `API/api/v1/endpoints/research_radar.py`. Register in `API/api/v1/router_groups/content.py` under Watchlists. Validate the authenticated owner, resource policies, request bounds, permissions and rate limits. Bind schedule creation to a recoverable pending state until attachment succeeds. Include pause/resume via PATCH and history purge via a separate confirmed command.
+- [x] Add `API/services/research_radar_health.py` using the existing lifecycle service registration pattern. Compare expected occurrence plus grace with durable run receipts independently of schedule dispatch. Distinguish overdue, paused, partial, complete-empty and failed. Alert once, expose recovery and bound catch-up. Report collection lag, oldest pending intent and safe counts without query text.
+- [x] Commit behind the disabled capability after the API, storage and health portions of A1–A3 and A6 pass. Exercise UI and delivery in Stage 3. Confirm ordinary Watchlist schedules still operate with Radar off.
 
 **Success criteria and tests:** Restart mid-page with overlapping windows, verify no skipped matches and distinguish incomplete coverage from success on both databases. Verify an old worker cannot claim an academic job before enabling dispatch.
+
+**Verification.** The Stage 2 test list plus both Radar Discovery modules passed 185 tests. A broader scheduling, API and storage suite passed 221 tests. These suites overlap. Six focused checks passed for the seeded catalog upgrade and PostgreSQL controls and storage. Replay tests include rollback before the checkpoint and recovery after commit, a non-adjacent duplicate, two missed days, stale registration, exhausted recovery and repeated check-now keys. Provider responses were mocked. Real provider quotas and the private rollout remain deployment checks.
 
 ### Stage 3 · Daily reading
 
