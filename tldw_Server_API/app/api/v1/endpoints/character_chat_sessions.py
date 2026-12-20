@@ -7040,6 +7040,9 @@ async def _complete_roleplay_resume(
                         emote_events=completion.emote_events,
                     )
                 )
+                confirmed = CharacterChatCompletionV2Response.model_validate(receipt)
+                if not confirmed.saved or confirmed.assistant_message_id != contract["assistant_message_id"]:
+                    raise ValueError("Missing protected completion receipt")
             except RoleplayResumeConflictError as exc:
                 unsaved_reason = exc.code
             except HTTPException as exc:
@@ -7050,14 +7053,34 @@ async def _complete_roleplay_resume(
                 *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS,
             ) as exc:
                 logger.warning(
-                    "Roleplay reply persistence failed error_type={}",
+                    "Roleplay reply acknowledgement unavailable error_type={}",
                     type(exc).__name__,
                 )
+                # A failed response does not prove a rollback. Read the original
+                # owner-bound receipt under the history lock without re-dispatch.
+                try:
+                    observed = await run_in_threadpool(
+                        db.conversation_resume_store.prepare_roleplay_resume_generation,
+                        chat_id,
+                        contract,
+                        owner_client_id=str(current_user.id),
+                    )
+                    if "completed" in observed:
+                        recovered = CharacterChatCompletionV2Response.model_validate(observed["completed"])
+                        if recovered.assistant_content != content:
+                            raise ValueError("Different reply for the same generation")
+                        if http_response is not None:
+                            http_response.headers["Idempotency-Replayed"] = "true"
+                        return recovered
+                except (BackendDatabaseError, NotFoundError, *_CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS) as read_error:
+                    raise HTTPException(
+                        status_code=503, detail={"saved": None, "code": "persistence_unknown"}
+                    ) from read_error
                 unsaved_reason = "persistence_unavailable"
             else:
                 if http_response is not None:
                     http_response.headers["Idempotency-Replayed"] = "true" if replayed else "false"
-                return CharacterChatCompletionV2Response.model_validate(receipt)
+                return confirmed
         context = prepared["context"]
         return CharacterChatCompletionV2Response.model_validate(
             {
