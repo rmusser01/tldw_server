@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.VN_Play.constants import TURN_STATUS_PENDING
 from tldw_Server_API.app.core.VN_Play.service import (
     DeterministicVNPlayTurnAdapter,
     VNPlayConflictError,
+    VNPlayNotFoundError,
     VNPlayService,
 )
 
@@ -342,3 +343,53 @@ def test_save_slot_api_create_read_patch_delete_and_restore(
     )
     assert delete_response.status_code == 204
     assert client.get(f"/api/v1/vn-play/sessions/{session_id}/save-slots").json() == []
+
+
+@pytest.mark.parametrize("foreign_event", [False, True])
+def test_checkpoint_requires_owned_session_and_event(service, foreign_event):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(
+        session_id=other.id, owner_user_id=42, event_type="scene_changed", event_payload={}
+    )
+    with pytest.raises(RuntimeError, match="checkpoint_source_not_found"):
+        service.repo.create_checkpoint(
+            session_id=session.id,
+            owner_user_id=42 if foreign_event else 43,
+            label="Rejected",
+            event_id=event["id"] if foreign_event else None,
+            scene_version=0,
+            scene_state_snapshot={},
+        )
+    assert service.repo.list_checkpoints(session.id) == []
+
+
+@pytest.mark.parametrize("foreign_owner", [False, True])
+def test_slot_cannot_repoint_to_another_session_or_owner(service, foreign_owner):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    original = service.create_checkpoint(session.id, label="Original")
+    foreign = service.create_checkpoint(other.id, label="Other")
+    args = {"session_id": session.id, "slot_key": "manual", "title": "Saved"}
+    slot = service.repo.upsert_save_slot(**args, owner_user_id=42, checkpoint_id=original["id"])
+    with pytest.raises(RuntimeError, match="checkpoint_not_found"):
+        service.repo.upsert_save_slot(
+            **args,
+            owner_user_id=43 if foreign_owner else 42,
+            checkpoint_id=original["id"] if foreign_owner else foreign["id"],
+        )
+    assert service.repo.get_save_slot(slot["id"]) == slot
+
+
+def test_restore_rejects_legacy_checkpoint_with_foreign_owner(service, chacha_db):
+    session = _ready_session(service)
+    slot = service.create_save_slot(
+        session.id, slot_key="manual", title="Saved", metadata={}, idempotency_key="save-original"
+    )
+    with chacha_db.transaction() as conn:
+        conn.execute("UPDATE vn_play_checkpoints SET owner_user_id = 43 WHERE session_id = ?", (session.id,))
+    with pytest.raises(VNPlayNotFoundError, match="checkpoint_not_found"):
+        service.restore_save_slot(
+            session.id, slot["id"], client_scene_version=0, idempotency_key="restore-original"
+        )
+    assert service.get_session(session.id).scene_version == 0

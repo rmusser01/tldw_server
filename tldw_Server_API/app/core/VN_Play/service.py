@@ -1461,8 +1461,10 @@ class VNPlayService:
                 action_id=int(action["id"]),
                 expected_scene_version=client_scene_version,
             )
-            checkpoint = self.repo.get_checkpoint(checkpoint_id)
-            if checkpoint is None or int(checkpoint["session_id"]) != session_id:
+            checkpoint = self.repo.get_checkpoint(
+                checkpoint_id, session_id=session_id, owner_user_id=self.owner_user_id
+            )
+            if checkpoint is None:
                 raise VNPlayNotFoundError("checkpoint_not_found")
             snapshot = dict(checkpoint["scene_state_snapshot"])
             script_position = _script_position_from_snapshot(snapshot)
