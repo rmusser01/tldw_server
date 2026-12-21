@@ -44,7 +44,11 @@ from tldw_Server_API.app.core.AuthNZ.repos.admin_monitoring_repo import (
     AuthnzAdminMonitoringRepo,
 )
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert, TopicMonitoringDB
-from tldw_Server_API.app.core.Monitoring.notification_service import get_notification_service
+from tldw_Server_API.app.core.Monitoring.notification_service import (
+    get_notification_service,
+    notification_file_opener,
+    sanitize_notification_payload,
+)
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.services.admin_monitoring_alerts_service import (
@@ -630,7 +634,7 @@ def _tail_jsonl_file(path: str, limit: int) -> list[str]:
     lines: list[bytes] = []
     buffer = b""
 
-    with open(path, "rb") as f:
+    with open(path, "rb", opener=notification_file_opener) as f:
         f.seek(0, os.SEEK_END)
         file_size = f.tell()
         remaining = file_size
@@ -690,19 +694,14 @@ async def get_recent_notifications(
             if not ln:
                 continue
             try:
-                items.append(json.loads(ln))
-            except (TypeError, json.JSONDecodeError) as e:
-                logger.debug(
-                    "monitoring: failed to parse recent notification JSONL line: {}",
-                    e,
-                )
-                items.append({"raw": ln})
-    except Exception as e:  # Generic 500 handler
-        logger.error(
-            "monitoring: failed to read recent notifications from {}: {}",
-            path,
-            e,
-        )
+                event = json.loads(ln)
+            except json.JSONDecodeError:
+                logger.debug("Skipped malformed monitoring event")
+                continue
+            if isinstance(event, dict):
+                items.append(sanitize_notification_payload(event))
+    except Exception as e:
+        logger.error("Could not read monitoring events ({})", type(e).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to read recent notifications",

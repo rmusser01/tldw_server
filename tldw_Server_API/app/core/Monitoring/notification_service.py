@@ -29,6 +29,7 @@ import json
 import os
 import queue
 import smtplib
+import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -145,18 +146,54 @@ def _redact_notification_text(value: str) -> str:
     return "".join(pieces)
 
 
-def _sanitize_notification_payload(value: Any) -> Any:
+_WATCHLIST_FIELDS = frozenset(
+    {
+        "type",
+        "ts",
+        "user_id",
+        "watchlist_id",
+        "rule_id",
+        "item_id",
+        "run_id",
+        "job_id",
+        "source_id",
+        "severity",
+        "rule_kind",
+        "route_tags",
+    }
+)
+
+
+def notification_file_opener(path: str, flags: int) -> int:
+    """Open a private regular file or the explicit system discard device."""
+    if Path(path).resolve(strict=False) != Path(path).absolute():
+        raise OSError("Notification file must not be a symbolic link")
+    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+    try:
+        if path != os.devnull and not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Notification file must be a regular file")
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def sanitize_notification_payload(value: Any) -> Any:
     """Recursively sanitize notification payloads before storage or delivery."""
     if isinstance(value, dict):
+        # Historical records, including nested digests, can predate the
+        # metadata-only Watchlists producer. Keep evidence in the owner inbox.
+        if value.get("type") == "watchlist_content_alert":
+            value = {k: v for k, v in value.items() if k in _WATCHLIST_FIELDS}
         sanitized: dict[Any, Any] = {}
         for key, item in value.items():
             if _is_sensitive_notification_key(key):
                 sanitized[key] = _REDACTED_VALUE
             else:
-                sanitized[key] = _sanitize_notification_payload(item)
+                sanitized[key] = sanitize_notification_payload(item)
         return sanitized
     if isinstance(value, (list, tuple, set)):
-        return [_sanitize_notification_payload(item) for item in value]
+        return [sanitize_notification_payload(item) for item in value]
     if isinstance(value, str):
         return _redact_notification_text(value)
     return value
@@ -227,7 +264,8 @@ class NotificationService:
         ).strip().lower()
         self._lock = threading.RLock()
         self._pending_digests: dict[str, list[dict[str, Any]]] = {}
-        self._delivery_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=self.max_delivery_queue_size)
+        self._delivery_generation = 0
+        self._delivery_queue: queue.Queue[tuple[str, Any, int]] = queue.Queue(maxsize=self.max_delivery_queue_size)
         self._delivery_worker_started = False
         self._delivery_worker_lock = threading.RLock()
         with contextlib.suppress(OSError):
@@ -359,35 +397,41 @@ class NotificationService:
         smtp_password: str | None = None,
         email_from: str | None = None,
     ) -> dict[str, Any]:
-        # Update runtime settings (non-persistent). Best-effort.
-        if enabled is not None:
-            self.enabled = bool(enabled)
-        if min_severity is not None:
-            self.min_severity = str(min_severity).lower()
-        if file is not None:
-            try:
-                resolved = self._resolve_file_path(file)
-                Path(resolved).parent.mkdir(parents=True, exist_ok=True)
-                self.file_path = resolved
-            except (OSError, RuntimeError, TypeError, ValueError) as e:
-                logger.warning("Failed to update MONITORING_NOTIFY_FILE ({})", _safe_exception_label(e))
-        if webhook_url is not None:
-            self.webhook_url = webhook_url
-        if email_to is not None:
-            self.email_to = email_to
-        if smtp_host is not None:
-            self.smtp_host = smtp_host
-        if smtp_port is not None:
-            self.smtp_port = self._coerce_int(smtp_port, self.smtp_port)
-        if smtp_starttls is not None:
-            self.smtp_starttls = bool(smtp_starttls)
-        if smtp_user is not None:
-            self.smtp_user = smtp_user
-        if smtp_password is not None:
-            self.smtp_password = smtp_password
-        if email_from is not None:
-            self.email_from = email_from
-        return self.get_settings()
+        """Change runtime destinations atomically with respect to queued work."""
+        with self._lock:
+            previous = (self.enabled, self.file_path, self.webhook_url)
+            if enabled is not None:
+                self.enabled = bool(enabled)
+            if min_severity is not None:
+                self.min_severity = str(min_severity).lower()
+            if file is not None:
+                try:
+                    resolved = self._resolve_file_path(file)
+                    Path(resolved).parent.mkdir(parents=True, exist_ok=True)
+                    self.file_path = resolved
+                except (OSError, RuntimeError, TypeError, ValueError) as e:
+                    logger.warning("Failed to update MONITORING_NOTIFY_FILE ({})", _safe_exception_label(e))
+            if webhook_url is not None:
+                self.webhook_url = webhook_url
+            if email_to is not None:
+                self.email_to = email_to
+            if smtp_host is not None:
+                self.smtp_host = smtp_host
+            if smtp_port is not None:
+                self.smtp_port = self._coerce_int(smtp_port, self.smtp_port)
+            if smtp_starttls is not None:
+                self.smtp_starttls = bool(smtp_starttls)
+            if smtp_user is not None:
+                self.smtp_user = smtp_user
+            if smtp_password is not None:
+                self.smtp_password = smtp_password
+            if email_from is not None:
+                self.email_from = email_from
+            if previous != (self.enabled, self.file_path, self.webhook_url):
+                # Never deliver one destination's backlog to its replacement.
+                self._delivery_generation += 1
+                self._pending_digests.clear()
+            return self.get_settings()
 
     def _meets_threshold(self, severity: str | None) -> bool:
         if not self.enabled:
@@ -424,11 +468,11 @@ class NotificationService:
             "metadata": alert.metadata or {},
             "route_tags": {"scope_type": alert.scope_type, "scope_id": alert.scope_id},
         }
-        safe_payload = _sanitize_notification_payload(payload)
+        safe_payload = sanitize_notification_payload(payload)
         # Always append to JSONL file (local-first scaffold)
         file_written = True
         try:
-            with self._lock, open(self.file_path, "a", encoding="utf-8") as f:
+            with self._lock, open(self.file_path, "a", encoding="utf-8", opener=notification_file_opener) as f:
                 f.write(json.dumps(safe_payload, ensure_ascii=False) + "\n")
         except (OSError, RuntimeError, TypeError, ValueError) as e:
             file_written = False
@@ -455,7 +499,7 @@ class NotificationService:
     def _enqueue_delivery(self, kind: str, item: Any) -> bool:
         try:
             self._start_delivery_worker()
-            self._delivery_queue.put_nowait((kind, item))
+            self._delivery_queue.put_nowait((kind, item, self._delivery_generation))
             return True
         except queue.Full:
             logger.warning("Notification delivery queue full; dropped {} delivery", kind)
@@ -465,10 +509,10 @@ class NotificationService:
 
     def _delivery_worker(self) -> None:
         while True:
-            kind, item = self._delivery_queue.get()
+            kind, item, generation = self._delivery_queue.get()
             try:
                 if kind == "webhook":
-                    self._send_webhook_safe(item)
+                    self._send_webhook_safe(item, generation)
                 elif kind == "email":
                     self._send_email_safe(item)
                 else:
@@ -479,16 +523,31 @@ class NotificationService:
                 self._delivery_queue.task_done()
 
     @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8), reraise=False)
-    def _send_webhook(self, payload: dict[str, Any]) -> None:
+    def _send_webhook(self, payload: dict[str, Any], generation: int | None = None) -> None:
         from tldw_Server_API.app.core.http_client import create_client, fetch
-        # 3s connect, 5s read/write aligns with defaults but explicit here
+
+        # Check every retry, then release the lock before network I/O.
+        with self._lock:
+            if generation is not None and (not self.enabled or generation != self._delivery_generation):
+                return
+            destination = self.webhook_url
+        if not destination:
+            return
         with create_client(timeout=5.0) as client:
             headers = {"Content-Type": "application/json"}
-            fetch(method="POST", url=self.webhook_url, client=client, headers=headers, json=payload, timeout=5.0)
+            fetch(
+                method="POST",
+                url=destination,
+                client=client,
+                headers=headers,
+                json=payload,
+                timeout=5.0,
+                sensitive_observability=True,
+            )
 
-    def _send_webhook_safe(self, payload: dict[str, Any]) -> None:
+    def _send_webhook_safe(self, payload: dict[str, Any], generation: int | None = None) -> None:
         try:
-            self._send_webhook(payload)
+            self._send_webhook(payload, generation)
         except RetryError as e:
             logger.info("Webhook notify failed ({})", _safe_exception_label(e))
         except (OSError, RuntimeError, TypeError, ValueError) as e:
@@ -530,23 +589,24 @@ class NotificationService:
         Applies severity threshold filtering and writes to JSONL sink.
         Adds ``ts`` to the recorded and delivered copy if not present.
         """
-        severity = payload.get("severity") or payload.get("rule_severity")
-        if not self._meets_threshold(severity):
-            return "skipped"
-        payload_to_record = dict(payload)
-        payload_to_record.setdefault("ts", datetime.now(timezone.utc).isoformat())
-        # lgtm[py/clear-text-storage-sensitive-data]: payload is redacted before notification persistence.
-        safe_payload = _sanitize_notification_payload(payload_to_record)
-        file_written = True
-        try:
-            with self._lock, open(self.file_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(safe_payload, ensure_ascii=False) + "\n")
-        except (OSError, RuntimeError, TypeError, ValueError) as e:
-            file_written = False
-            logger.warning("Notification file sink failed ({})", _safe_exception_label(e))
-        if self.webhook_url:
-            self._enqueue_delivery("webhook", safe_payload)
-        return "logged" if file_written else "failed"
+        with self._lock:
+            severity = payload.get("severity") or payload.get("rule_severity")
+            if not self._meets_threshold(severity):
+                return "skipped"
+            payload_to_record = dict(payload)
+            payload_to_record.setdefault("ts", datetime.now(timezone.utc).isoformat())
+            # lgtm[py/clear-text-storage-sensitive-data]: payload is redacted before notification persistence.
+            safe_payload = sanitize_notification_payload(payload_to_record)
+            file_written = True
+            try:
+                with open(self.file_path, "a", encoding="utf-8", opener=notification_file_opener) as f:
+                    f.write(json.dumps(safe_payload, ensure_ascii=False) + "\n")
+            except (OSError, RuntimeError, TypeError, ValueError) as e:
+                file_written = False
+                logger.warning("Notification file sink failed ({})", _safe_exception_label(e))
+            if self.webhook_url:
+                self._enqueue_delivery("webhook", safe_payload)
+            return "logged" if file_written else "failed"
 
     @staticmethod
     def _digest_recipient_key(recipient: Any) -> str:
@@ -557,15 +617,15 @@ class NotificationService:
 
     def notify_or_batch(self, payload: dict[str, Any]) -> str:
         """Route to immediate send or batching depending on digest_mode."""
-        severity = payload.get("severity") or payload.get("rule_severity")
-        if not self._meets_threshold(severity):
-            return "skipped"
-        if self.digest_mode in ("hourly", "daily"):
-            recipient = self._digest_recipient_key(payload.get("user_id", "_default"))
-            with self._lock:
-                self._store_digest_items_locked(recipient, [dict(payload)])
-            return "batched"
-        return self.notify_generic(payload)
+        with self._lock:
+            severity = payload.get("severity") or payload.get("rule_severity")
+            if not self._meets_threshold(severity):
+                return "skipped"
+            if self.digest_mode in ("hourly", "daily"):
+                recipient = self._digest_recipient_key(payload.get("user_id", "_default"))
+                self._store_digest_items_locked(recipient, [sanitize_notification_payload(payload)])
+                return "batched"
+            return self.notify_generic(payload)
 
     def _store_digest_items_locked(
         self,
@@ -612,6 +672,7 @@ class NotificationService:
         buffered items. Threshold-skipped digests are considered processed.
         """
         with self._lock:
+            generation = self._delivery_generation
             if recipient is not None:
                 recipient_key = self._digest_recipient_key(recipient)
                 pending = {recipient_key: self._pending_digests.pop(recipient_key, [])}
@@ -626,7 +687,10 @@ class NotificationService:
                 continue
             payload = self._build_digest_payload(recipient_key, items)
             try:
-                result = self.notify_generic(payload)
+                with self._lock:
+                    if generation != self._delivery_generation:
+                        break
+                    result = self.notify_generic(payload)
             except Exception as exc:
                 logger.warning(
                     "Monitoring digest delivery failed for {} ({})",
@@ -648,6 +712,8 @@ class NotificationService:
 
         if failed:
             with self._lock:
+                if generation != self._delivery_generation:
+                    return processed_count
                 for recipient_key, items in failed.items():
                     if items:
                         self._store_digest_items_locked(recipient_key, items, prepend=True)
