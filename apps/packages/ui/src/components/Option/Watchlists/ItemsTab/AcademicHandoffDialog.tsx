@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react"
 import { Button, Modal } from "antd"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
-import { useAssertCurrentWatchlistsAccount, useFetchWatchlistsQuery, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useAssertCurrentWatchlistsAccount, useFetchWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { buildResearchWorkspacePath } from "@/routes/route-paths"
 import { getPaper } from "@/services/research-radar-reading"
 import { getRadarDestinations, getRadarObservation, importRadarPapers } from "@/services/research-radar-handoff"
@@ -82,19 +82,35 @@ export function usePaperSelection() {
   return { checkbox, controls }
 }
 
+function EvidencePassage({ scope, row }: { scope: Destinations["scope"]; row: RadarOutcome }) {
+  const { t } = useTranslation("watchlists")
+  const assertCurrent = useAssertCurrentWatchlistsAccount()
+  const [passage, setPassage] = useState<string | null>()
+  // Keep the quote only while expanded. Reopening must check the current grant.
+  useEffect(() => {
+    const controller = new AbortController()
+    void getRadarObservation(scope, row, controller.signal).then(record => {
+      assertCurrent(controller.signal)
+      setPassage(record.abstract || record.title)
+    }).catch(() => {
+      if (!controller.signal.aborted) setPassage(null)
+    })
+    return () => controller.abort()
+  }, [assertCurrent, scope, row])
+  if (passage === null) return <p role="alert">{t("watchlists:radarReading.unavailable", "Evidence unavailable")}</p>
+  if (passage === undefined) return <p role="status">{t("watchlists:radarReading.loading", "Loading evidence…")}</p>
+  return <p>{passage}</p>
+}
+
 function OriginalEvidence({ scope, row, title }: { scope: Destinations["scope"]; row: RadarOutcome; title: string }) {
   const { t } = useTranslation("watchlists")
   const [open, setOpen] = useState(false)
-  const evidence = useWatchlistsQuery("radarObservation", [row.match_id, row.observation_id],
-    ({ signal }) => getRadarObservation(scope, row, signal), { enabled: open, gcTime: 0 })
+  const passageId = React.useId()
   return <div>
-    <button type="button" className="min-h-10 text-start underline" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <button type="button" className="min-h-10 text-start underline" aria-expanded={open} aria-controls={passageId} onClick={() => setOpen(!open)}>
       {t("watchlists:radarHandoff.view", "View evidence for {{title}}", { title })}
     </button>
-    {open && (evidence.isError
-      ? <p role="alert">{t("watchlists:radarReading.unavailable", "Evidence unavailable")}</p>
-      : evidence.data ? <p>{evidence.data.abstract || evidence.data.title}</p>
-        : <p role="status">{t("watchlists:radarReading.loading", "Loading evidence…")}</p>)}
+    <div id={passageId}>{open && <EvidencePassage scope={scope} row={row} />}</div>
   </div>
 }
 
@@ -210,7 +226,7 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
         })}
       </ul>
       {busy && <p ref={feedback} tabIndex={-1} role="status">{t("watchlists:radarHandoff.working", "Importing papers…")}</p>}
-      {error && <p ref={feedback} tabIndex={-1} role="alert">{error}</p>}
+      {error && <p ref={feedback} tabIndex={-1} role="alert" aria-label={error}>{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {results.some(attached) && <Link className="underline" to={buildResearchWorkspacePath(destination)}>
           {t("watchlists:radarHandoff.open", "Open Research Workspace")}

@@ -414,6 +414,16 @@ ADR required — no. ADRs 343–345 and 095 govern the deployment and existing s
 
 **Result — hold.** One real scheduled slot per authentication mode succeeded. Both keyboard fixtures passed. VoiceOver speech and the native focus sequence after evidence expansion still require independent review. The four pilot checksums were unchanged.
 
+### TASK-16953 — Recovery, delivery and access checks
+
+ADR required — no. The work tests existing worker ownership, delivery and private observation access under proposed [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md), [ADR-344](../../ADR/344-research-radar-daily-selection.md) and [ADR-345](../../ADR/345-research-radar-workspace-handoff.md).
+
+- [x] Check worker capacity when only Radar is scheduled. Test a missed occurrence across restart, independent local delivery and rollback to RSS.
+- [x] Reproduce stale evidence after access changes and verify feedback names, reopening and keyboard focus in the handoff dialog.
+- [x] Reconcile [candidate evidence](../../Runbooks/research_radar_rehearsal_2026-12-21.md), clean up local resources and verify the paused pilot.
+
+**Local checks complete. Release held.** Independent screen-reader review, elapsed-time evidence, target deployment checks and explicit authorization remain open. The pilot is paused.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.

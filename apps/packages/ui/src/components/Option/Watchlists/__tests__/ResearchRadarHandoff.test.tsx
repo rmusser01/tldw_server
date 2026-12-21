@@ -118,6 +118,7 @@ describe("Academic handoff", () => {
     request.mockRejectedValueOnce(new TypeError("offline"))
     fireEvent.click(button("Confirm import"))
     expect(await screen.findByText(/Could not reach the server/)).toHaveFocus()
+    expect(screen.getByRole("alert", { name: /Could not reach the server/ })).toHaveFocus()
     expect(screen.getByLabelText("Destination workspace")).toHaveValue("ws1")
     expect(posts()[0].body).toEqual({
       workspace_id: "ws1", confirm_full_text: false, selections: [{ match_id: "1", observation_id: "v1" }]
@@ -194,6 +195,15 @@ describe("Academic handoff", () => {
     expect(request.mock.calls.at(-1)?.[0]).toMatchObject({
       path: href, method: "GET", headers: { "X-TLDW-Expected-User-ID": "71" }
     })
+    fireEvent.click(view)
+    expect(screen.queryByText("Original source text.")).toBeNull()
+    request.mockRejectedValueOnce(Object.assign(new Error("revoked"), { status: 403 }))
+    fireEvent.click(view)
+    // Even before the new authorization decision, the old quote must stay hidden.
+    expect(screen.queryByText("Original source text.")).toBeNull()
+    expect(await screen.findByText("Evidence unavailable")).toHaveAttribute("role", "alert")
+    expect(request.mock.calls.filter(([req]) => req.path === href)).toHaveLength(2)
+    expect(view).toHaveAttribute("aria-expanded", "true")
   })
 
   it("keeps an in-progress import selected until the server confirms a source", async () => {

@@ -108,11 +108,36 @@ All 22 setup and handoff component tests passed. ESLint passed for the changed b
 
 The test servers stopped and the four loopback ports closed. The pilot stayed paused. Its four private file checksums matched the pre-run values.
 
+## Recovery, delivery and evidence review · TASK-16953
+
+**Decision — hold.** These local checks used a disposable export of `f822fc1b838` with the delivery change, then added the health-worker change for the queued restart check. They exercised the recurring service, real SQLite Scheduler and workers with a temporary single-user AuthNZ account, synthetic article and discovery responses, and a loopback-only mail sink. No pilot data or external recipients were used. This was a service-level rehearsal, separate from the earlier Uvicorn qualification.
+
+### Findings and observed outcomes on 2026-12-21
+
+| Check | Result |
+| --- | --- |
+| Delivery capacity | A regression test showed that a deployment with only the Radar collector had zero consumers for the general delivery queue. Admission now ensures capacity before claiming a delivery attempt. No general worker can claim the dedicated Radar queue. |
+| Restart inside cron grace | The service stopped before 20:12 UTC and restarted 24 seconds after the due time. With Radar health grace set to zero, both the scheduled and catch-up tasks reached the dedicated queue. The scheduled task won. Two tasks produced one provider fetch, one new work and one scheduled run after the baseline. The first harness assumption that this would be catch-up only was incorrect. The isolated process denied the SMTP connection and recorded failure. |
+| Recovery without cron | In a separate catalog the producer stopped before 20:15 UTC. Only the Scheduler and Radar health loop restarted after the due time. One catch-up collected one work, advanced the next due time by a day and cleared the overdue state. There was no briefing. A second scan queued nothing. |
+| Email rejection and retry | A real 20:14 UTC trigger started separate Radar and Watchlists workers. The SMTP receiver rejected the first recipient before accepting any data. The artifact remained ready. An explicit retry changed delivery from failed to delivered. Replaying the delivery left one accepted message for that occurrence. |
+| Delivery held across restart | Worker assignments disappeared on restart even though the queued task persisted. A separate process queued an explicit retry of the earlier 20:12 failure with consumers stopped, then exited. A fresh Scheduler started with one default worker, one queued delivery and no recurring producer. The updated health sweep restored a Watchlists consumer. The queue drained to zero, delivery became delivered and a fresh receiver accepted exactly one message. |
+| Radar-off rollback | The initial 20:15 RSS job found a link but failed to ingest because the offline fixture omitted its article response. After supplying both transports, the 20:17 cron job found and ingested one item. Both Radar run counts stayed unchanged. No Radar consumer started. This checks legacy scheduling with the flag off. Neither monitor was due during rollback. |
+
+### Handoff accessibility and access
+
+The prior browser run checked a successful expansion only. A regression test reproduced a previous quote appearing immediately on reopen without a fresh authorization decision. The dialog now discards the passage on collapse, aborts outstanding reads and checks the owner again on reopen. The disclosure identifies its controlled element. The connection alert now has an explicit accessible name. These changes do not continuously monitor grants while a passage stays open.
+
+Both Chromium fixture modes passed the direct Tab from expanded evidence to the Workspace link and Shift+Tab back. On a second opening the browser simulated HTTP 403. The alert appeared, the old text was absent from the dialog and the disclosure retained focus. The original lost-response retry still returned the same receipt. The initial browser attempt timed out compiling the development route. Reruns used the warmed route with the original timeout.
+
+The automated checks do not establish what VoiceOver actually speaks. The native focus observation in TASK-16952 still needs independent review. This pass did not change system accessibility settings.
+
+The focused runs passed 89 backend cases and 22 UI component cases. ESLint, fast local CI and Bandit on the changed Python files passed. The temporary services stopped. All four private worksheet hashes were unchanged. No pilot day was recorded.
+
 ## Still required before expansion
 
 Use a new [candidate decision record](research_radar.md#first-release-decision-record) on the integrated build. The local checks above complement the existing fixture runs.
 
-- **A1–A3.** Repeat upgrade and rollback on the intended deployment in both modes. Confirm legacy cron ingestion, missed-slot recovery and restart during a page write. Observe two actual daily slots with a consenting owner. The two parallel local runs above cover one slot per mode.
+- **A1–A3.** Repeat upgrade and rollback on the intended deployment in both modes. Include a restart during a page write, a due Radar monitor during rollback and a two-day outage with one rate-limited provider. Observe two actual daily slots with a consenting owner. The short local slots used separate synthetic monitors.
 - **A4–A6.** Rehearse a real 48-hour return, permitted and restricted imports and independently reconciled delivery with the candidate's configured workers. Verify full source processing, queue age and card retry under quota. Repeat on the target PostgreSQL deployment if applicable. The HTTP rehearsal used existing Media, synthetic evidence and SQLite.
-- **A7.** Perform the keyboard and screen-reader walkthrough with an accessibility reviewer. Earlier automated Chromium runs covered keyboard behavior with fixture principals.
+- **A7.** Have an accessibility reviewer check spoken alerts, tab order with evidence open, setup validation, destination readiness and revoked access in both modes. Browser fixtures do not provide independent sign-off.
 - **Pilot.** Obtain explicit opt-in, withdrawal instructions, approved dated searches spanning two disciplines, provider and cost authorization, local time and time zone. Record a separate launch decision before any live preview or schedule. No real-world performance or cost conclusions follow from this run.

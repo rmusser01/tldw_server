@@ -79,6 +79,10 @@ Keep `RESEARCH_RADAR_TRENDS_ENABLED` unset by default. For an isolated pilot, en
 
 ## Diagnose and recover
 
+For a delayed run, check its persisted trigger. On restart the recurring scheduler can replay a due time inside its misfire grace period (normally five minutes). This is a scheduled run and can deliver. The independent Radar health check uses a separate grace period. Its catch-up runs collect for the next scheduled pool without sending. If the two overlap, reconcile the stored occurrence and channel receipt before requesting any retry.
+
+Collection uses `watchlists_radar_v1`. Briefing delivery uses `watchlists`. Allow capacity for both alongside the default pool and any other active queues. Check the consumer count and backlog on each queue. The enabled Radar health worker checks for queued tasks without a consumer on its minute sweep when the local Scheduler is already running with a worker pool. It neither starts a stopped Scheduler nor resends an uncertain delivery. Investigate worker limits and the delivery ledger if a queue stays blocked.
+
 | Symptom | Check and action |
 | --- | --- |
 | No due run | Inspect monitor status, revision, scheduler generation and maintenance health. A stopped host reports missed slots after restart. The default grace is 30 minutes via `RESEARCH_RADAR_GRACE_MINUTES` (0–1440). Recovery reserves up to ten submissions per owner per pass, three attempts per slot, and waits 15 minutes before reclaiming stale runs. A terminal missed slot leaves provider progress intact. |

@@ -13,7 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
-from tldw_Server_API.app.core.Scheduler import get_global_scheduler
+from tldw_Server_API.app.core.Scheduler import get_existing_global_scheduler, get_global_scheduler
 from tldw_Server_API.app.core.Scheduler.handlers.watchlists import RADAR_HANDLER, RADAR_QUEUE
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Watchlists.pipeline import academic_job_enabled
@@ -106,11 +106,30 @@ async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
     return {"lag_seconds": lag, "queued": queued, **await asyncio.to_thread(store.intent_summary)}
 
 
+async def _restore_queue_workers() -> None:
+    """Resume persisted work after restart without starting a disabled Scheduler."""
+    core = await get_existing_global_scheduler()
+    if core is None or core.worker_pool is None:
+        return
+    # Worker assignments are process-local. A delivery can outlive the cron task
+    # that created its consumer, and the next submission may be a day away.
+    workers = core.worker_pool.get_status()["workers_by_queue"]
+    for queue in (RADAR_QUEUE, "watchlists"):
+        if workers.get(queue):
+            continue
+        try:
+            if (await core.get_queue_status(queue))["size"] > 0:
+                await ensure_schedule_queue_worker(core, queue)
+        except Exception as exc:  # noqa: BLE001 - a full queue must not prevent owner reconciliation.
+            logger.bind(error_type=type(exc).__name__).warning("Radar worker recovery deferred for {}", queue)
+
+
 async def run_health_worker(stop: asyncio.Event) -> None:
     """Scan existing SQLite catalogs or paged Postgres owners with per-owner isolation."""
     from tldw_Server_API.app.core.Watchlists import academic_monitor
 
     while not stop.is_set() and academic_monitor.enabled():
+        await _restore_queue_workers()
         try:
             async for owner, _, _ in _owners():
                 if stop.is_set() or not academic_monitor.enabled():

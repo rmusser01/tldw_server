@@ -1,6 +1,7 @@
 """Daily wall-clock and independent overdue receipt behavior."""
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -23,6 +24,24 @@ def test_daily_slot(after, wall, expected):
         radar.next_due({"timezone": "America/New_York", "local_time": wall}, datetime.fromisoformat(after)).isoformat()
         == expected
     )
+
+
+async def test_worker_recovery_isolates_queues_and_preserves_capacity(monkeypatch):
+    """A full collection queue must not prevent checking the delivery backlog."""
+    workers = {"watchlists_radar_v1": 2}
+    core = SimpleNamespace(
+        worker_pool=SimpleNamespace(get_status=lambda: {"workers_by_queue": workers}),
+        get_queue_status=AsyncMock(return_value={"size": 1}),
+        scale_workers=AsyncMock(return_value=1),
+    )
+    monkeypatch.setattr(research_radar_health, "get_existing_global_scheduler", AsyncMock(return_value=core))
+    await research_radar_health._restore_queue_workers()
+    core.scale_workers.assert_awaited_once_with(1, "watchlists")
+    workers.clear()
+    core.scale_workers.reset_mock()
+    core.get_queue_status.side_effect = [RuntimeError("temporarily unavailable"), {"size": 1}]
+    await research_radar_health._restore_queue_workers()
+    core.scale_workers.assert_awaited_once_with(1, "watchlists")
 
 
 async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):

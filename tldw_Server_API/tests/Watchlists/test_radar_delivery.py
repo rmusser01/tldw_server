@@ -88,7 +88,10 @@ def daily(monkeypatch, tmp_path):
     monkeypatch.setattr(academic_delivery, "read_snapshot", lambda db, key: frozen if key == "frozen" else None)
     for method in ("get_items_by_ids", "list_items"):
         monkeypatch.setattr(db, method, Mock(side_effect=AssertionError("scraped selection not allowed")))
-    scheduler = SimpleNamespace(submit=AsyncMock(return_value="scheduled"))
+    scheduler = SimpleNamespace(
+        submit=AsyncMock(return_value="scheduled"),
+        worker_pool=SimpleNamespace(get_status=lambda: {"workers_by_queue": {"watchlists": 1}}),
+    )
     return db, outputs, frozen, scheduler
 
 
@@ -229,6 +232,67 @@ async def test_stale_queued_audio_and_delivery_skip_before_workflow(daily, monke
         assert await handler(payload) == {"status": "skipped", "reason": "stale_radar_briefing"}
     occurrence = db.get_briefing_occurrence(first.occurrence_id)
     assert occurrence.artifact_status == "failed" and occurrence.delivery_status == "failed"
+
+
+async def test_radar_only_scheduler_starts_a_delivery_consumer(daily, monkeypatch, tmp_path):
+    """The dedicated collection worker cannot drain the general delivery queue."""
+    from tldw_Server_API.app.core import Scheduler as SchedulerModule
+    from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
+    from tldw_Server_API.app.core.Scheduler.scheduler import Scheduler
+    from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_queue_worker
+
+    db, outputs, frozen, _ = daily
+    frozen["output_prefs"] = academic_delivery.output_preferences({"chatbook": True})
+    scheduler = Scheduler(SchedulerConfig(database_url=f"sqlite:///{tmp_path / 'tasks.db'}", base_path=tmp_path))
+    monkeypatch.setattr(SchedulerModule, "get_global_scheduler", AsyncMock(return_value=scheduler))
+    await scheduler.start()
+    try:
+        await ensure_schedule_queue_worker(scheduler, "watchlists_radar_v1")
+        await academic_delivery.fulfill_radar_briefing(db, frozen, collections_db=outputs)
+        workers = scheduler.worker_pool.get_status()["workers_by_queue"]
+        assert workers.get("watchlists", 0) >= 1
+        assert workers["watchlists_radar_v1"] >= 1
+    finally:
+        await scheduler.stop()
+
+
+async def test_health_restores_waiting_delivery_after_scheduler_restart(daily, monkeypatch, tmp_path):
+    """Persist a delivery without consumers and restart without a new cron firing."""
+    import asyncio
+
+    from tldw_Server_API.app.core.Scheduler import scheduler as runtime
+    from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
+    from tldw_Server_API.app.services import research_radar_health as health
+
+    db, outputs, frozen, _ = daily
+    frozen["output_prefs"] = academic_delivery.output_preferences({"chatbook": True})
+    config = SchedulerConfig(database_url=f"sqlite:///{tmp_path / 'tasks.db'}", base_path=tmp_path)
+    producer = runtime.Scheduler(config)
+    await producer.start(start_workers=False)
+    try:
+        await academic_delivery.fulfill_radar_briefing(db, frozen, collections_db=outputs, scheduler=producer)
+    finally:
+        await producer.stop()
+
+    restarted = runtime.Scheduler(config)
+    monkeypatch.setattr(runtime, "_GLOBAL_SCHEDULER", restarted)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "empty"))
+    stop = asyncio.Event()
+
+    async def owners():
+        stop.set()
+        yield 17, None, ()
+
+    monkeypatch.setattr(health, "_owners", owners)
+    await restarted.start()
+    try:
+        assert (await restarted.get_queue_status("watchlists"))["size"] == 1
+        await asyncio.wait_for(health.run_health_worker(stop), timeout=5)
+        workers = restarted.worker_pool.get_status()["workers_by_queue"]
+        assert workers.get("watchlists", 0) >= 1
+        assert not workers.get("watchlists_radar_v1")
+    finally:
+        await restarted.stop()
 
 
 async def test_failed_queue_admission_replays_before_any_external_attempt(daily):

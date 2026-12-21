@@ -42,6 +42,13 @@ Count a manual baseline separately from scheduled runs. Inspect the scheduled ru
 | Reconcile each configured channel with independent local sink receipts, including retry. Observe two actual daily slots and a restart with an authorized owner before expansion. Simulated time cannot satisfy these rows. | Open | Open |
 | Roll back on the isolated target following the [runbook](research_radar.md#rollback). Confirm legacy cron still fires and Radar no longer dispatches. | Open | Open |
 
+### Recovery and delivery checks
+
+1. Start with a Radar monitor as the only scheduled workload. Confirm the collection queue and the separate `watchlists` delivery consumer. Use a local receiver that rejects the first recipient before accepting any message. Retry only the definite failure. Compare the accepted count with the stored receipt, then replay and check that the count stays at one.
+2. Persist a queued delivery and restart before a worker claims it. Check for a consumer on the next health sweep without submitting another job. Verify the original task drains and the receiver sees no extra send.
+3. Test a short shutdown inside the recurring scheduler's misfire grace separately from a producer outage. Keep the recurring producer offline for the health-only check. Verify the saved trigger, provider call count, next due time and absence of delivery for a catch-up. Repeat the scan to check for duplicate work.
+4. For the rollback run supply both RSS feed and article fixtures. Verify that a real cron trigger results in an ingested item. A count of discovered links alone is insufficient.
+
 ## 3. A7 keyboard and screen reader
 
 Use a reviewer with the platform screen reader running. On macOS enable full keyboard navigation and use VoiceOver with the chosen browser. Record the browser and screen reader versions, keyboard mode and any changed settings. Restore the reviewer's settings afterward. Use no pointer. For each row capture focus before and after, the spoken result, pass or fail and an opaque issue reference. Evaluate meaning and timing rather than exact speech.
