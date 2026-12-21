@@ -67,6 +67,12 @@ def test_skipped_message_diagnostics_include_only_index_and_shape(diagnostics):
         db.close_connection()
 
 
+@pytest.fixture
+def png_fallback(monkeypatch):
+    """Make Pillow fail so extraction takes the manual PNG chunk path."""
+    monkeypatch.setattr(character_io.Image, "open", Mock(side_effect=OSError("force PNG fallback")))
+
+
 def _png(info: PngInfo) -> bytes:
     """Create an independent 1×1 PNG with Pillow-generated chunks and CRCs."""
     output = io.BytesIO()
@@ -92,12 +98,11 @@ def test_png_fallback_matches_pillow_for_plain_and_compressed_text(monkeypatch, 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("compressed", [True, False])
-def test_international_text_fallback_enforces_decoded_bytes_and_crc(monkeypatch, compressed):
+def test_international_text_fallback_enforces_decoded_bytes_and_crc(monkeypatch, png_fallback, compressed):
     info = PngInfo()
     expected = json.dumps({"name": "猫" * 40}, ensure_ascii=False)
     info.add_itxt("chara", expected, zip=compressed)
     png = _png(info)
-    monkeypatch.setattr(character_io.Image, "open", Mock(side_effect=OSError("force PNG fallback")))
     size = len(expected.encode("utf-8"))
     monkeypatch.setattr(character_io, "MAX_PNG_METADATA_BYTES", size)
     assert character_io.extract_json_from_image_file(png) == expected
@@ -111,9 +116,24 @@ def test_international_text_fallback_enforces_decoded_bytes_and_crc(monkeypatch,
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("header", [b"\x02\0\0\0", b"\0\x01\0\0", b"\x01", b"\0\0ja\0"])
-def test_international_text_skips_invalid_or_incomplete_headers(monkeypatch, header):
+@pytest.mark.parametrize("header", [b"\x02\0\0\0", b"\x01\x01\0\0", b"\x01", b"\0\0ja\0"])
+def test_international_text_skips_invalid_or_incomplete_headers(png_fallback, header):
     info = PngInfo()
     info.add(b"iTXt", b"chara\0" + header + b'{"name":"invalid"}')
-    monkeypatch.setattr(character_io.Image, "open", Mock(side_effect=OSError("force PNG fallback")))
     assert character_io.extract_json_from_image_file(_png(info)) is None
+
+
+@pytest.mark.unit
+def test_uncompressed_international_text_ignores_the_method_byte_like_pillow(png_fallback):
+    info = PngInfo()
+    info.add(b"iTXt", b"chara\0\0\x01\0\0" + b'{"name":"kept"}')
+    assert character_io.extract_json_from_image_file(_png(info)) == '{"name":"kept"}'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("padding", ["\u00a0", "\u3000", "\x0c"])
+def test_json_card_with_non_json_whitespace_still_imports(padding):
+    card = {"name": "Padded", "description": "d", "personality": "p", "scenario": "s",
+            "first_mes": "hi", "mes_example": "ex"}
+    parsed = character_io.import_character_card_from_json_string(padding + json.dumps(card) + padding)
+    assert parsed and parsed["name"] == "Padded"

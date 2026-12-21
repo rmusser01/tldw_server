@@ -451,21 +451,14 @@ def extract_json_from_image_file(image_file_input: Union[str, bytes, io.BytesIO]
                     continue
             elif chunk_type == b'iTXt':
                 keyword, _, rest = data.partition(b"\x00")
-                if not keyword or len(rest) < 4:
-                    continue
-                flag, method = rest[:2]
-                if flag not in (0, 1) or method != 0:
-                    continue
-                # After two fixed bytes, only the language tag and translated keyword end in NUL.
+                # Flag and method are single bytes; as in Pillow, the method only matters when compressed.
+                # Only the language tag and translated keyword after them are NUL-terminated.
                 fields = rest[2:].split(b"\x00", 2)
-                if len(fields) != 3:
+                if len(rest) < 4 or rest[0] not in (0, 1) or (rest[0] == 1 and rest[1] != 0) or len(fields) != 3:
                     continue
-                text = fields[2]
-                if flag == 1:
-                    decoded = _safe_decompress(text)
-                    if decoded is None:
-                        continue
-                    text = decoded
+                text = _safe_decompress(fields[2]) if rest[0] == 1 else fields[2]
+                if text is None:
+                    continue
                 if len(text) > MAX_PNG_METADATA_BYTES:
                     logger.warning("PNG iTXt metadata exceeded max size (>{} bytes).", MAX_PNG_METADATA_BYTES)
                     continue
@@ -613,8 +606,12 @@ def import_character_card_from_json_string(
         validation_errors.append("JSON content string is empty or whitespace.")
         return _return(None)
     try:
-        # Preserve the original line and column for decoder diagnostics.
-        card_data_dict = json.loads(json_content_str)
+        # Strip Unicode whitespace JSON rejects (NBSP, U+2028), but report positions in the original text.
+        try:
+            card_data_dict = json.loads(json_content_str.strip())
+        except json.JSONDecodeError as exc:
+            leading = len(json_content_str) - len(json_content_str.lstrip())
+            raise json.JSONDecodeError(exc.msg, json_content_str, exc.pos + leading) from None
 
         parsed_card: Optional[dict[str, Any]] = None
 
