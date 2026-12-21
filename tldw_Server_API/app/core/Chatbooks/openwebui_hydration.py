@@ -500,7 +500,7 @@ def register_non_image_reference(
             root.mkdir(parents=True, mode=0o700, exist_ok=True)
             staged = files.enter_context(tempfile.TemporaryFile(dir=root))
             checksum, size = _stage_original(resolved_file.path, staged)
-        except Exception:
+        except (OSError, RuntimeError, TypeError, ValueError):
             return _media_result_item(
                 reference, "media_registration_failed", job_id=job_id,
                 source_key=f"openwebui:file:{reference.file_id}" if reference.file_id else None,
@@ -508,7 +508,7 @@ def register_non_image_reference(
             )
         return _register_staged_original(
             chacha_db, media_db, reference, resolved_file, message_id=message_id,
-            staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
+            source_name=resolved_file.path.name, staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
             storage_root=root, job_id=job_id, process_supported_files=process_supported_files,
             processing_hook=processing_hook, run_dedupe_cache=run_dedupe_cache,
         )
@@ -516,7 +516,7 @@ def register_non_image_reference(
 
 def _register_staged_original(
     chacha_db: Any, media_db: Any, reference: OpenWebUIHydrationReference,
-    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, staged: BinaryIO,
+    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, source_name: str, staged: BinaryIO,
     checksum: str, size: int, owner_user_id: int, storage_root: Path, job_id: str | None,
     process_supported_files: bool, processing_hook: Callable[..., Any] | None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None,
@@ -551,7 +551,7 @@ def _register_staged_original(
         )
 
     source_file_id = _coerce_optional_text(reference.file_id) or _coerce_optional_text(resolved_file.file_id)
-    filename = _safe_storage_filename(resolved_file.filename or resolved_file.path.name)
+    filename = _safe_storage_filename(resolved_file.filename or source_name)
     mime_type = resolved_file.mime_type or _guess_mime_type(filename)
     media_url = _openwebui_media_url(
         owner_user_id=owner_user_id,

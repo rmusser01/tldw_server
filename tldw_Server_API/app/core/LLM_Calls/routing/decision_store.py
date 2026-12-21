@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from threading import Lock
 from types import MappingProxyType
-from typing import Any, Mapping, Optional
+from typing import Any
 
 from .models import RoutingDecision
 
@@ -37,6 +39,9 @@ class InMemoryRoutingDecisionStore:
         self._max_entries = max(1, int(max_entries))
         self._ttl_seconds = max(1, int(ttl_seconds))
         self._decisions: OrderedDict[str, StoredRoutingDecision] = OrderedDict()
+        # Reads update recency only. A fixed TTL makes save order also expiry order.
+        self._save_order: OrderedDict[str, None] = OrderedDict()
+        self._lock = Lock()
 
     def _is_expired(
         self,
@@ -48,19 +53,10 @@ class InMemoryRoutingDecisionStore:
         age_seconds = (reference_time - decision.updated_at).total_seconds()
         return age_seconds > self._ttl_seconds
 
-    def _prune_expired(self, *, now: datetime | None = None) -> None:
-        reference_time = now or datetime.now(timezone.utc)
-        expired_scopes = [
-            scope
-            for scope, decision in self._decisions.items()
-            if self._is_expired(decision, now=reference_time)
-        ]
-        for scope in expired_scopes:
-            self._decisions.pop(scope, None)
-
-    def _evict_if_needed(self) -> None:
-        while len(self._decisions) > self._max_entries:
-            self._decisions.popitem(last=False)
+    def _remove(self, scope: str) -> None:
+        """Remove a scope from both indexes while holding the store lock."""
+        self._decisions.pop(scope, None)
+        self._save_order.pop(scope, None)
 
     def save(
         self,
@@ -70,35 +66,45 @@ class InMemoryRoutingDecisionStore:
         provider: str,
         model: str,
         policy_fingerprint: str | None = None,
-        metadata: Optional[dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
     ) -> StoredRoutingDecision:
-        now = datetime.now(timezone.utc)
-        self._prune_expired(now=now)
-        decision = StoredRoutingDecision(
-            scope=scope,
-            fingerprint=fingerprint,
-            provider=provider,
-            model=model,
-            policy_fingerprint=policy_fingerprint,
-            metadata=dict(metadata or {}),
-            updated_at=now,
-        )
-        self._decisions.pop(scope, None)
-        self._decisions[scope] = decision
-        self._evict_if_needed()
-        return decision
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            decision = StoredRoutingDecision(
+                scope=scope,
+                fingerprint=fingerprint,
+                provider=provider,
+                model=model,
+                policy_fingerprint=policy_fingerprint,
+                metadata=dict(metadata or {}),
+                updated_at=now,
+            )
+            self._remove(scope)
+            if len(self._decisions) >= self._max_entries:
+                # Only one slot is needed. Prefer an expired scope over any live LRU.
+                oldest = next(iter(self._save_order))
+                if self._is_expired(self._decisions[oldest], now=now):
+                    self._remove(oldest)
+                else:
+                    self._remove(next(iter(self._decisions)))
+            self._decisions[scope] = decision
+            self._save_order[scope] = None
+            return decision
 
     def load(self, scope: str) -> StoredRoutingDecision | None:
-        now = datetime.now(timezone.utc)
-        self._prune_expired(now=now)
-        decision = self._decisions.get(scope)
-        if decision is None:
-            return None
-        self._decisions.move_to_end(scope)
-        return decision
+        with self._lock:
+            decision = self._decisions.get(scope)
+            if decision is None:
+                return None
+            if self._is_expired(decision):
+                self._remove(scope)
+                return None
+            self._decisions.move_to_end(scope)
+            return decision
 
     def delete(self, scope: str) -> None:
-        self._decisions.pop(scope, None)
+        with self._lock:
+            self._remove(scope)
 
 
 def compute_routing_fingerprint(
@@ -107,8 +113,8 @@ def compute_routing_fingerprint(
     objective: str,
     boundary_mode: str,
     pinned_provider: str | None = None,
-    hard_capabilities: Optional[Mapping[str, Any]] = None,
-    modality_flags: Optional[Mapping[str, Any]] = None,
+    hard_capabilities: Mapping[str, Any] | None = None,
+    modality_flags: Mapping[str, Any] | None = None,
     sticky_scope: str | None = None,
 ) -> str:
     """Build a deterministic reuse fingerprint for sticky routing."""

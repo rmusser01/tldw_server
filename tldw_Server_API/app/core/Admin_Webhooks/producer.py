@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypedDict, cast
 from uuid import UUID, uuid4
 
 from .catalog import EVENT_API_VERSION
@@ -349,6 +349,22 @@ class ProductionEventPreparation:
             )
 
 
+class _UserFields(TypedDict):
+    user_id: int
+    resource_version: datetime
+    created_at: datetime
+    updated_at: datetime
+
+
+class _IncidentFields(TypedDict):
+    incident_id: str
+    state: str
+    severity: str
+    resource_version: int
+    created_at: datetime
+    updated_at: datetime
+
+
 def _validated_user_data(
     event_type: str,
     data: Mapping[str, object],
@@ -362,13 +378,12 @@ def _validated_user_data(
     }
     if set(data) != expected_fields:
         raise ValueError("user event data is invalid")
-    builder = build_user_created_data if event_type == "user.created" else build_user_deleted_data
     if data["status"] not in {"active", "inactive"}:
         raise ValueError("user event status is invalid")
     if event_type == "user.deleted" and data["status"] != "inactive":
         raise ValueError("user event status is invalid")
-    kwargs = {
-        "user_id": data["user_id"],
+    kwargs: _UserFields = {
+        "user_id": _positive_int(data["user_id"], field_name="user ID"),
         "resource_version": _public_timestamp(
             data["resource_version"],
             field_name="resource version",
@@ -377,13 +392,11 @@ def _validated_user_data(
         "updated_at": _public_timestamp(data["updated_at"], field_name="updated at"),
     }
     if event_type == "user.created":
-        return builder(  # type: ignore[call-arg]
+        return build_user_created_data(
             **kwargs,
             is_active=data["status"] == "active",
         )
-    return builder(
-        **kwargs,  # type: ignore[arg-type]
-    )
+    return build_user_deleted_data(**kwargs)
 
 
 def _validated_incident_data(
@@ -405,26 +418,35 @@ def _validated_incident_data(
         raise ValueError("incident event data is invalid")
     resolved_value = data["resolved_at"]
     resolved_at = _public_timestamp(resolved_value, field_name="resolved at") if resolved_value is not None else None
-    common = {
-        "incident_id": data["incident_id"],
-        "state": data["state"],
-        "severity": data["severity"],
-        "resource_version": data["resource_version"],
+    state = data["state"]
+    severity = data["severity"]
+    if not isinstance(state, str):
+        raise ValueError("state is invalid")
+    if not isinstance(severity, str):
+        raise ValueError("severity is invalid")
+    common: _IncidentFields = {
+        "incident_id": _bounded_text(data["incident_id"], field_name="incident ID", maximum=255),
+        "state": state,
+        "severity": severity,
+        "resource_version": _positive_int(data["resource_version"], field_name="resource version"),
         "created_at": _public_timestamp(data["created_at"], field_name="created at"),
         "updated_at": _public_timestamp(data["updated_at"], field_name="updated at"),
-        "resolved_at": resolved_at,
     }
     if event_type == "incident.created":
-        return build_incident_created_data(**common)  # type: ignore[arg-type]
+        return build_incident_created_data(**common, resolved_at=resolved_at)
     if event_type == "incident.updated":
-        return build_incident_updated_data(**common)  # type: ignore[arg-type]
+        return build_incident_updated_data(**common, resolved_at=resolved_at)
     if event_type == "incident.resolved":
         if resolved_at is None:
             raise ValueError("resolved incident timestamp is invalid")
-        return build_incident_resolved_data(**common)  # type: ignore[arg-type]
-    return build_incident_notify_data(  # type: ignore[arg-type]
+        return build_incident_resolved_data(**common, resolved_at=resolved_at)
+    narrative = data["narrative"]
+    if narrative is not None and not isinstance(narrative, str):
+        raise ValueError("narrative is invalid")
+    return build_incident_notify_data(
         **common,
-        narrative=data["narrative"],
+        resolved_at=resolved_at,
+        narrative=narrative,
     )
 
 

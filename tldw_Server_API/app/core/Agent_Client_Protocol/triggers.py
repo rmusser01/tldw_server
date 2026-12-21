@@ -6,7 +6,7 @@ provider-specific signature verification.
 Security features:
 - Multi-provider HMAC verification (GitHub, Slack, generic)
 - Encrypted secrets at rest (Fernet, requires ``cryptography`` package)
-- Per-trigger rate limiting (in-memory, per-process)
+- Per-trigger rate limiting (shared ACP sessions database)
 - Replay attack prevention for all providers:
   - Slack: 5-minute timestamp window
   - GitHub: ``X-GitHub-Delivery`` idempotency (TTL-based dedup)
@@ -27,6 +27,8 @@ import uuid
 from typing import Any
 
 from loguru import logger
+
+from tldw_Server_API.app.core.config_sections.acp_webhooks import webhook_max_per_minute
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +110,12 @@ class WebhookVerifier:
         # GitHub delivery-ID dedup cache: {delivery_id: expiry_timestamp}
         self._github_deliveries: dict[str, float] = {}
 
+    @staticmethod
+    def github_hmac_matches(payload_body: bytes, signature: str, secret: str) -> bool:
+        """Verify the signed body independently of delivery admission."""
+        expected = "sha256=" + hmac.digest(secret.encode(), payload_body, "sha256").hex()
+        return hmac.compare_digest(expected, signature)
+
     def verify_github(
         self, payload_body: bytes, signature: str, secret: str,
         delivery_id: str | None = None,
@@ -128,10 +136,7 @@ class WebhookVerifier:
         else:
             logger.warning("GitHub webhook missing X-GitHub-Delivery header (replay protection weakened)")
 
-        expected = "sha256=" + hmac.new(
-            secret.encode("utf-8"), payload_body, hashlib.sha256
-        ).hexdigest()
-        sig_ok = hmac.compare_digest(expected, signature)
+        sig_ok = self.github_hmac_matches(payload_body, signature, secret)
 
         if sig_ok and delivery_id:
             self._github_deliveries[delivery_id] = time.time() + self._REPLAY_WINDOW_SEC
@@ -275,7 +280,7 @@ class ACPTriggerManager:
 
     Responsibilities:
     - CRUD for trigger configurations (stored in ``webhook_triggers`` table)
-    - Per-trigger rate limiting (in-memory sliding window)
+    - Per-trigger rate limiting (shared sliding window)
     - Signature verification dispatch by provider
     - Building and submitting ``acp_run`` payloads
     """
@@ -284,26 +289,17 @@ class ACPTriggerManager:
         self._db = db
         self._secret_mgr = secret_manager
         self._verifier = WebhookVerifier()
-        # In-memory rate limit state: trigger_id -> list of timestamps
-        self._rate_limits: dict[str, list[float]] = {}
 
-    # ------------------------------------------------------------------
-    # Rate limiting
-    # ------------------------------------------------------------------
-
-    def check_rate_limit(self, trigger_id: str, max_per_minute: int = 60) -> bool:
-        """Return ``True`` if the trigger is within its rate limit.
-
-        Uses a sliding 60-second window tracked in memory.
-        """
-        now = time.time()
-        window = self._rate_limits.setdefault(trigger_id, [])
-        # Prune timestamps older than 60 seconds
-        window[:] = [t for t in window if now - t < 60]
-        if len(window) >= max_per_minute:
-            return False
-        window.append(now)
-        return True
+    @staticmethod
+    def _delivery_hash(source_type: str, headers: dict[str, str]) -> str:
+        """Hash the delivery ID or authenticated signature without storing raw headers."""
+        if source_type == "github":
+            identity = headers.get("x-github-delivery") or headers["x-hub-signature-256"]
+        elif source_type == "slack":
+            identity = headers["x-slack-signature"]
+        else:
+            identity = headers["x-webhook-signature"]
+        return hashlib.sha256(f"{source_type}:{identity}".encode()).hexdigest()
 
     # ------------------------------------------------------------------
     # Signature verification dispatch
@@ -326,11 +322,8 @@ class ACPTriggerManager:
             if not sig:
                 logger.debug("GitHub webhook: missing required signature header")
                 return False
-            delivery_id = headers.get("x-github-delivery", "")
-            return self._verifier.verify_github(
-                payload_body, sig, secret,
-                delivery_id=delivery_id or None,
-            )
+            # Only a completed handoff consumes the shared delivery ID.
+            return self._verifier.github_hmac_matches(payload_body, sig, secret)
 
         if source_type == "slack":
             timestamp = headers.get("x-slack-request-timestamp", "")
@@ -404,11 +397,11 @@ class ACPTriggerManager:
         Steps:
         1. Load trigger config from DB
         2. Check enabled flag
-        3. Check per-trigger rate limit
-        4. Decrypt webhook secret
-        5. Verify HMAC signature (provider-specific)
-        6. Build acp_run payload from agent_config + prompt_template
-        7. Submit acp_run task via the scheduler
+        3. Decrypt webhook secret
+        4. Verify HMAC signature (provider-specific) and owner
+        5. Build acp_run payload from agent_config + prompt_template
+        6. Reserve a shared delivery and rate slot
+        7. Submit acp_run task and record the handoff
         8. Return ``{task_id, status}``
         """
         # 1. Load trigger (sync DB call wrapped for async safety)
@@ -422,19 +415,14 @@ class ACPTriggerManager:
             logger.info("Webhook for disabled trigger_id={}", trigger_id)
             return {"error": "trigger_disabled", "status": "rejected"}
 
-        # 3. Rate limit
-        if not self.check_rate_limit(trigger_id):
-            logger.warning("Rate limit exceeded for trigger_id={}", trigger_id)
-            return {"error": "rate_limit_exceeded", "status": "rejected"}
-
-        # 4. Decrypt secret
+        # 3. Decrypt secret
         try:
             secret = self._secret_mgr.decrypt(trigger["secret_encrypted"])
         except Exception as exc:
             logger.error("Failed to decrypt secret for trigger_id={}: {}", trigger_id, exc)
             return {"error": "secret_decryption_failed", "status": "rejected"}
 
-        # 5. Verify signature
+        # 4. Verify signature
         source_type = trigger.get("source_type", "generic")
         # Normalize headers to lowercase for consistent lookup
         norm_headers = {k.lower(): v for k, v in headers.items()}
@@ -442,14 +430,14 @@ class ACPTriggerManager:
             logger.warning("Webhook verification failed for trigger_id={}", trigger_id)
             return {"error": "verification_failed", "status": "rejected"}
 
-        # 5b. A security-locked owner acts through nobody: refuse before anything is built or submitted.
+        # 4b. A security-locked owner acts through nobody: refuse before anything is built or submitted.
         from tldw_Server_API.app.core.AuthNZ.account_lock import is_user_security_locked
 
         if await is_user_security_locked(int(trigger["owner_user_id"])):
             logger.info("Webhook for trigger_id={} refused: owner account is locked", trigger_id)
             return {"error": "account_locked", "status": "rejected"}
 
-        # 6. Build acp_run payload
+        # 5. Build acp_run payload
         agent_config = trigger.get("agent_config", {})
         prompt_template = trigger.get("prompt_template", "")
 
@@ -474,12 +462,32 @@ class ACPTriggerManager:
             if key in agent_config and agent_config[key] is not None:
                 acp_payload[key] = agent_config[key]
 
-        # 7. Submit acp_run task
+        # 6. Verify every request before disclosing a receipt or using a rate slot.
+        claim = await asyncio.to_thread(
+            self._db.claim_webhook_delivery,
+            trigger_id,
+            self._delivery_hash(source_type, norm_headers),
+            max_per_minute=webhook_max_per_minute(),
+        )
+        if claim.status == "accepted":
+            return {"task_id": claim.task_id, "status": "accepted"}
+        if claim.status == "limited":
+            return {"error": "rate_limit_exceeded", "status": "rejected"}
+        if claim.status != "claimed" or not claim.handoff_key:
+            return {"error": "submission_pending", "status": "error"}
+
+        # 7. Never hold an ACP database transaction across Scheduler I/O.
+        task_id = None
         try:
-            task_id = await self._submit_acp_run(acp_payload)
+            task_id = await self._submit_acp_run(acp_payload, handoff_key=claim.handoff_key)
         except Exception:
             logger.exception("Failed to submit acp_run for trigger_id={}", trigger_id)
             return {"error": "submission_failed", "status": "error"}
+        finally:
+            recorded = await asyncio.to_thread(self._db.finish_webhook_delivery, claim, task_id=task_id)
+
+        if not recorded:
+            return {"error": "submission_pending", "status": "error"}
 
         logger.info(
             "Webhook trigger_id={} submitted acp_run task_id={}",
@@ -487,7 +495,7 @@ class ACPTriggerManager:
         )
         return {"task_id": task_id, "status": "accepted"}
 
-    async def _submit_acp_run(self, payload: dict[str, Any]) -> str:
+    async def _submit_acp_run(self, payload: dict[str, Any], *, handoff_key: str | None = None) -> str:
         """Submit an ``acp_run`` task via the global scheduler."""
         from tldw_Server_API.app.core.Scheduler import get_global_scheduler
 
@@ -501,7 +509,17 @@ class ACPTriggerManager:
             payload=payload,
             queue_name="acp",
             metadata={"user_id": user_id},
+            idempotency_key=handoff_key,
         )
+        if handoff_key and not scheduler.config.is_postgresql:
+            # SQLite can acknowledge a buffered ID. Publish only the durable task ID.
+            buffer, backend = scheduler.write_buffer, scheduler.backend
+            if buffer is None or backend is None:
+                raise RuntimeError("ACP webhook handoff not confirmed")
+            await buffer.flush()
+            task_id = await backend.get_task_by_idempotency_key(handoff_key)
+            if not task_id:
+                raise RuntimeError("ACP webhook handoff not confirmed")
         return task_id
 
     # ------------------------------------------------------------------
@@ -594,7 +612,5 @@ class ACPTriggerManager:
         """Delete a trigger."""
         ok = self._db.delete_webhook_trigger(trigger_id)
         if ok:
-            # Clean up rate limit state
-            self._rate_limits.pop(trigger_id, None)
             logger.info("Deleted webhook trigger id={}", trigger_id)
         return ok

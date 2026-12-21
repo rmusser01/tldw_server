@@ -10,7 +10,7 @@ from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as p
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange as studio
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- Register the imported fixture for pytest discovery.
 from tldw_Server_API.tests.Sync.test_research_chat_exchange import DEVICE
 from tldw_Server_API.tests.Sync.test_research_chat_exchange import library as library
 

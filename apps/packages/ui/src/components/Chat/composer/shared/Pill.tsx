@@ -25,7 +25,7 @@ export interface PillProps {
 }
 
 const BASE_CLASS =
-  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono text-[11px] whitespace-nowrap border transition-colors"
+  "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono text-caption whitespace-nowrap border transition-colors"
 
 const VARIANT_CLASS: Record<PillVariant, string> = {
   default:

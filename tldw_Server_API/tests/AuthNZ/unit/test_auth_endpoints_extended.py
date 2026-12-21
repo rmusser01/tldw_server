@@ -86,7 +86,7 @@ async def test_org_bootstrap_uses_atomic_owner_creation(monkeypatch):
             observed["kwargs"] = kwargs
             return {"id": 11}
 
-    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_memberships_for_user", _no_memberships)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_active_scope_memberships_for_user", _no_memberships)
     monkeypatch.setattr(database_module, "get_db_pool", _pool)
     monkeypatch.setattr(repo_module, "AuthnzOrgsTeamsRepo", _Repo)
 
