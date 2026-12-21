@@ -4,6 +4,7 @@ from starlette.requests import Request
 
 import tldw_Server_API.app.api.v1.endpoints.audio.audio_transcriptions as audio_transcriptions
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import TranscriptSegmentationRequest
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
 
 pytestmark = pytest.mark.unit
@@ -67,10 +68,10 @@ async def test_segment_transcript_endpoint(monkeypatch):
     # Preserve original classmethod to avoid recursion
     orig_create = TreeSegmenter.create_async
 
-    async def _create_async(configs, entries, embedder=None):
+    async def _create_async(configs, entries, embedder=None, *, user_id=None):
         # Force stub embedder by delegating to the original implementation
         return await orig_create(
-            configs=configs, entries=entries, embedder=_stub_embedder
+            configs=configs, entries=entries, embedder=_stub_embedder, user_id=user_id
         )
 
     # Monkeypatch the classmethod to ensure no network
@@ -88,7 +89,7 @@ async def test_segment_transcript_endpoint(monkeypatch):
         utterance_expansion_width=0,
     )
 
-    resp = await audio_transcriptions.segment_transcript(req, _make_request())
+    resp = await audio_transcriptions.segment_transcript(req, _make_request(), current_user=User(id=1, username="audio"))
     j = resp.model_dump()
     # Should split around half based on topics
     ones = [i for i, v in enumerate(j["transitions"]) if v == 1]
@@ -126,7 +127,7 @@ async def test_segment_transcript_failure_log_is_sanitized(monkeypatch):
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await audio_transcriptions.segment_transcript(req, _make_request())
+        await audio_transcriptions.segment_transcript(req, _make_request(), current_user=User(id=1, username="audio"))
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Transcript segmentation failed"
