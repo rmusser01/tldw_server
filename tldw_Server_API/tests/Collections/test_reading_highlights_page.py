@@ -114,10 +114,11 @@ def test_only_owned_highlights_on_owned_reading_items_are_counted(client, db):
     feed = item(db, "feed", "Feed", origin="feed")
     allowed = highlight(db, mine, "mine").id
     highlight(other, theirs, "theirs")
-    highlight(db, theirs, "foreign item")
-    highlight(other, mine, "foreign highlight")
+    # Simulate rows left by older releases without bypassing current write checks.
+    for account, valid, invalid in ((db, mine, theirs), (other, theirs, mine), (db, mine, 9999)):
+        legacy = highlight(account, valid, "legacy")
+        account.backend.execute("UPDATE reading_highlights SET item_id = ? WHERE id = ?", (invalid, legacy.id))
     highlight(db, feed, "other origin")
-    highlight(db, 9999, "orphan")
     result = client.get(PATH)
     assert result.status_code == 200, result.text
     assert (result.json()["total"], [row["id"] for row in result.json()["items"]]) == (1, [allowed])
@@ -211,3 +212,13 @@ def test_page_total_and_rows_share_one_snapshot_during_deletion(db, monkeypatch)
     assert committed
     assert (total, [row.id for row in rows]) == (1, [h.id])
     assert db.list_reading_highlights(page=1, size=20) == ([], 0)
+
+
+def test_highlight_creation_rejects_foreign_and_missing_items(client, db):
+    other = CollectionsDatabase.from_backend(2, db.backend)
+    foreign_id = item(other, "foreign", "Foreign")
+    for target in (foreign_id, 9999):
+        with pytest.raises(KeyError):
+            highlight(db, target, "denied")
+        response = client.post(f"/api/v1/reading/items/{target}/highlight", json={"item_id": target, "quote": "denied"})
+        assert response.status_code == 404

@@ -26,7 +26,20 @@ def client_with_user(monkeypatch):
 def test_highlights_crud(client_with_user):
 
     client = client_with_user
-    item_id = 99999
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+
+    with CollectionsDatabase.for_user(user_id=321) as db:
+        item_id = db.upsert_content_item(
+            origin="reading",
+            url="https://example.test/highlight-crud",
+            canonical_url=None,
+            domain=None,
+            title="Article",
+            summary=None,
+            content_hash=None,
+            word_count=None,
+            published_at=None,
+        ).id
 
     # Create
     payload = {

@@ -6,6 +6,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
 
 REMINDERS_DOMAIN = "notifications"
 REMINDER_JOB_TYPE = "reminder_due"
@@ -30,10 +31,7 @@ def _normalize_iso_utc(value: str | None) -> str:
 
 
 def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> int:
-    owner = job.get("owner_user_id") or payload.get("user_id")
-    if owner is None or str(owner).strip() == "":
-        raise ValueError("missing owner_user_id")
-    return int(owner)
+    return int(resolve_worker_owner(job, payload))
 
 
 def _task_run_completion_patch(task: Any, *, now_iso: str, last_status: str) -> dict[str, Any]:
@@ -63,6 +61,8 @@ async def handle_reminder_job(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     cdb = collections_db or CollectionsDatabase.for_user(user_id=user_id)
+    if str(cdb.user_id) != str(user_id):
+        raise ValueError("reminder store owner mismatch")
     job_id = str(job["id"]) if job.get("id") is not None else None
     with cdb.reminder_transaction() as connection:
         run = cdb.create_reminder_task_run(

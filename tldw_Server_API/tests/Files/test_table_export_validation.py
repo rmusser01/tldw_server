@@ -174,3 +174,13 @@ def test_table_export_writers_agree_for_inline_and_queued_data(client_with_user,
                 assert workbook.sheetnames == (["Quarter 1"] if file_type == "xlsx" else ["Sheet1"])
                 assert list(workbook.active.values) == [tuple(columns), (0, "'=A1"), (False, None), (2.5, None)]
                 assert workbook.active["B2"].data_type == "s"
+
+
+@pytest.mark.parametrize("owner", [None, "654"])
+def test_export_requires_matching_queue_owner(owner: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not open any account's storage for a mismatched or orphaned export."""
+    job = {"owner_user_id": owner, "payload": {"user_id": "321", "file_id": 1, "export_format": "csv"}}
+    monkeypatch.setattr(jobs_worker.CollectionsDatabase, "for_user", lambda **kwargs: pytest.fail("opened store"))
+    with pytest.raises(jobs_worker.FileArtifactsJobError) as error:
+        asyncio.run(jobs_worker._handle_export_job(job))
+    assert not error.value.retryable
