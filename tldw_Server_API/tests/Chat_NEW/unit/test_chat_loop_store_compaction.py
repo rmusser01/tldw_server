@@ -33,3 +33,40 @@ def test_loop_store_append_after_compaction_keeps_monotonic_seq() -> None:
 
     event = store.append("run_2", "run_complete", {})
     assert event.seq == 9
+
+
+@pytest.mark.unit
+def test_pending_and_resolved_approvals_survive_event_compaction():
+    store = InMemoryChatLoopStore()
+    store.append("run_3", "run_started", {})
+    store.append("run_3", "approval_required", {"approval_id": "a"})
+    store.append("run_3", "llm_chunk", {"text": "before"})
+    store.compact("run_3", keep_tail=1)
+    assert store.resolve_approval("run_3", "a", "reject")
+    store.append("run_3", "llm_chunk", {"text": "after"})
+    store.compact("run_3", keep_tail=1)
+    assert store.resolve_approval("run_3", "a", "reject")
+    assert not store.resolve_approval("run_3", "a", "approve")
+    assert not store.list_after("run_3", 5)
+
+
+@pytest.mark.unit
+def test_runner_resolution_cannot_be_reversed_via_action_after_compaction():
+    store = InMemoryChatLoopStore()
+    store.append("run_4", "run_started", {})
+    store.append("run_4", "approval_required", {"approval_id": "a"})
+    store.append("run_4", "approval_resolved", {"approval_id": "a", "decision": "approve"})
+    store.append("run_4", "llm_chunk", {"text": "approved"})
+    store.compact("run_4", keep_tail=1)
+    assert not store.resolve_approval("run_4", "a", "reject")
+    assert store.resolve_approval("run_4", "a", "approve")
+    assert not store.list_after("run_4", 4)
+
+
+@pytest.mark.unit
+def test_ended_run_rejects_late_events():
+    store = InMemoryChatLoopStore()
+    store.append("run_5", "run_started", {})
+    store.cancel("run_5")
+    with pytest.raises(ValueError, match="run already ended"):
+        store.append("run_5", "llm_chunk", {"text": "late"})

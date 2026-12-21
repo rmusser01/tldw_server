@@ -191,6 +191,16 @@ The client receives all indexed choices. Only choice zero supplies the saved ass
 
 ---
 
+## Chat-loop replay and actions
+
+`POST /api/v1/chat/loop/start` returns HTTP 503 without allocating a run unless the application has installed an asynchronous text runner as `app.state.chat_loop_runner`. The default deployment leaves this unset. Ordinary `/api/v1/chat/completions` continues to use its existing provider pipeline.
+
+The runner receives the full `ChatLoopStartRequest` (including message bodies and extra options) and the authenticated `User`. It must perform normal admission, provider policy and timeout handling and return the assistant text. After the response, a successful run publishes the text as an `llm_chunk` for the UI, then `llm_complete`, `assistant_message_committed` and `run_complete`. Exceptions or empty results yield a generic `run_error`. Cancellation records `run_cancelled` and prevents late results from entering replay. It cannot retract a provider request already sent.
+
+Use `GET /api/v1/chat/loop/{run_id}/events?after_seq=N` for replay in the same server process. The store is in memory. A restart loses the history. Unknown and other-owner runs return HTTP 404.
+
+The `approve` and `reject` actions require an outstanding `approval_required` event with the same `approval_id`. The body decision must match the action. Plain text completions generate no approval requests. Identical decision and cancellation retries return success without appending another event. Conflicting decisions, mismatched bodies, unknown approvals and new actions on terminal runs return HTTP 409.
+
 ## Testing
 Recommended suites after modifying chat logic:
 ```bash
