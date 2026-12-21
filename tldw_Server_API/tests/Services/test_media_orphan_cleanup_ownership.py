@@ -16,7 +16,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def roots(tmp_path, monkeypatch):
+def roots(tmp_path, monkeypatch, media_directory_api):
     dbs, blobs = tmp_path / "databases", tmp_path / "writer"
     dbs.mkdir()
     blobs.mkdir()

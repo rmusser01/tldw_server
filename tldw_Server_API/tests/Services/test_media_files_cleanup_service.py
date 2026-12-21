@@ -30,7 +30,7 @@ def _assert_log_sanitized(rendered: str) -> None:
 
 
 @pytest.mark.parametrize("failure", ["storage", "enumerate", "query"])
-def test_incomplete_inventory_logs_only_the_error_type(tmp_path, monkeypatch, failure):
+def test_incomplete_inventory_logs_only_the_error_type(tmp_path, monkeypatch, failure, media_directory_api):
     (tmp_path / "77" / "media").mkdir(parents=True)
     monkeypatch.setattr(cleanup, "_get_storage_base_path", lambda: tmp_path)
     monkeypatch.setattr(cleanup, "_enumerate_user_ids", lambda _shared: {77})
@@ -49,6 +49,25 @@ def test_incomplete_inventory_logs_only_the_error_type(tmp_path, monkeypatch, fa
     assert result["status"] == "degraded"
     assert result["files_removed"] == 0
     _assert_log_sanitized("\n".join(records))
+
+
+def test_missing_directory_support_preserves_files(tmp_path, monkeypatch):
+    root = tmp_path / "storage"
+    path = root / "77" / "media" / "1" / "orphan"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"preserved")
+    os.utime(path, (1, 1))
+    monkeypatch.setattr(cleanup, "_get_storage_base_path", lambda: root)
+    monkeypatch.setattr(cleanup, "_enumerate_user_ids", lambda _: {77})
+    monkeypatch.setattr(cleanup, "_owner_references", lambda *a, **kw: contextlib.nullcontext(set()))
+    if hasattr(cleanup.os, "O_DIRECTORY"):
+        unsupported = SimpleNamespace(**vars(cleanup.os))
+        del unsupported.O_DIRECTORY
+        monkeypatch.setattr(cleanup, "os", unsupported)
+    result = cleanup._cleanup_files(dry_run=False)
+    assert result["status"] == "degraded" and result["reason"] == "inventory_unavailable"  # nosec B101
+    assert result["files_removed"] == result["files_selected"] == 0  # nosec B101
+    assert path.read_bytes() == b"preserved"  # nosec B101
 
 
 def test_owner_references_use_existing_managed_media_database(tmp_path, monkeypatch):
@@ -77,6 +96,7 @@ def test_owner_references_use_existing_managed_media_database(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_cleanup_orphaned_files_removal_failure_log_is_sanitized(
+    media_directory_api,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
