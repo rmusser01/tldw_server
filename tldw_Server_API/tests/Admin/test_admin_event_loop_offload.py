@@ -13,6 +13,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -141,8 +142,10 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     def _fake_sla_metrics() -> dict[str, int]:
         return {"total_incidents": 42}
 
-    def _fake_list_api_key_usage(*, limit: int = 10) -> list[dict[str, Any]]:
-        return [
+    # Usage rankings now await a read transaction instead of offloading a JSON file read.
+    db = object()
+    usage = AsyncMock(
+        return_value=[
             {
                 "key_id": "key-1",
                 "request_count": 2,
@@ -151,16 +154,19 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
                 "last_used_at": None,
             }
         ]
+    )
 
     monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.get_maintenance_state", _fake_maintenance_state)
     monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.list_feature_flags", _fake_list_feature_flags)
     monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.list_incidents", _fake_list_incidents)
-    monkeypatch.setattr("tldw_Server_API.app.services.admin_system_ops_service.list_api_key_usage", _fake_list_api_key_usage)
+    monkeypatch.setattr(admin_api_keys_mod.api_key_inventory_repo, "top_key_usage", usage)
+    monkeypatch.setattr(admin_api_keys_mod, "_get_is_pg_fn", lambda: AsyncMock(return_value=False))
 
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_system_ops_service.get_incident_sla_metrics", _fake_sla_metrics
     )
     app = _make_admin_app()
+    app.dependency_overrides[auth_deps.get_db_read_transaction] = lambda: db
     with TestClient(app) as client:
         maintenance_resp = client.get("/api/v1/admin/maintenance")
         flags_resp = client.get("/api/v1/admin/feature-flags")
@@ -183,16 +189,13 @@ def test_system_ops_reads_offloaded(monkeypatch: pytest.MonkeyPatch):
     assert _fake_maintenance_state in offloaded_funcs
     assert _fake_list_feature_flags in offloaded_funcs
     assert _fake_list_incidents in offloaded_funcs
-    assert _fake_list_api_key_usage in offloaded_funcs
+    usage.assert_awaited_once_with(db, is_postgres=False, limit=5)
 
     incident_calls = [call for call in calls if call[0] is _fake_list_incidents]
     assert incident_calls == [
         (_fake_list_incidents, (), {"status": None, "severity": None, "tag": None, "limit": 50, "offset": 0}),
     ]
     assert (_fake_sla_metrics, (), {}) in calls
-
-    usage_calls = [call for call in calls if call[0] is _fake_list_api_key_usage]
-    assert usage_calls == [(_fake_list_api_key_usage, (), {"limit": 5})]
 
     flags_calls = [call for call in calls if call[0] is _fake_list_feature_flags]
     assert flags_calls == [(_fake_list_feature_flags, (), {"scope": None, "org_id": None, "user_id": None})]
