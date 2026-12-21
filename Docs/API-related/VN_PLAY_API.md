@@ -238,6 +238,8 @@ The session scene version is server-authoritative. Clients must submit the versi
 - `409 turn_in_progress`: another accepted turn is still active for this session. Poll or reload the session until `active_turn_request_id` clears.
 - `409 idempotency_key_conflict`: the idempotency key was already used with a different payload. Generate a new key only if this is a genuinely new user action.
 
+Turn requests have a five-minute lease. If a worker stops responding, the next submit, retry, save or restore can retire the expired turn. Its original key then returns `409 turn_lock_abandoned`. Reload the session before submitting a new action with a fresh key. A delayed provider response cannot update the scene or release a newer turn.
+
 Model or parse failures are recorded as turn/event state and returned as `502 model_failed` or `502 parse_failed` when the accepted turn cannot complete.
 
 Validation errors returned as HTTP 400 include:
@@ -503,6 +505,7 @@ Restore conflict and validation responses:
 - `404 branch_not_found`: the branch does not belong to the session/user.
 - `409 stale_scene_version`: the client restored from an old scene version.
 - `409 turn_in_progress`: a turn is currently mutating the session.
+- `409 action_request_abandoned` means an interrupted save or restore exceeded its five-minute lease. The original key keeps this result. Reload the session and use a fresh key for a new attempt. A completed action still replays its saved response.
 - `409 restore_action_in_progress`: another restore action is active for the session.
 - `409 idempotency_key_conflict`: the key was reused for a different restore payload.
 - `400 branch_restore_not_allowed`: branch restore was requested for a non-Story session.
