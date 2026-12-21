@@ -1,8 +1,7 @@
-"""AuthNZ storage for dependency health history."""
+"""AuthNZ migration support for dependency health history."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -43,103 +42,3 @@ async def ensure_admin_storage_pg(pool: DatabasePool) -> bool:
         logger.warning("PostgreSQL admin settings and dependency history setup failed")
         return False
     return True
-
-
-def _is_postgres(pool: DatabasePool) -> bool:
-    """Distinguish the two AuthNZ pool backends."""
-    sqlite_hint = getattr(pool, "_is_sqlite", None)
-    if isinstance(sqlite_hint, bool):
-        return not sqlite_hint
-    return getattr(pool, "pool", None) is not None
-
-
-def _timestamp(pool: DatabasePool) -> datetime | str:
-    """Bind aware UTC values to asyncpg and retain ISO text on SQLite."""
-    now = datetime.now(timezone.utc)
-    return now if _is_postgres(pool) else now.isoformat()
-
-
-async def insert_probe(
-    pool: DatabasePool, service_name: str, status: str, latency_ms: int | None, error_message: str | None,
-) -> None:
-    """Record a single dependency check."""
-    await pool.execute(
-        """
-        INSERT INTO admin_dependency_health_history
-            (service_name, status, latency_ms, error_message, checked_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (service_name, status, latency_ms, error_message, _timestamp(pool)),
-    )
-
-
-async def probe_buckets(
-    pool: DatabasePool, service_name: str, bucket_hours: int, range_days: int,
-) -> list[Any]:
-    """Count probes in UTC intervals aligned to the Unix epoch."""
-    if _is_postgres(pool):
-        return await pool.fetchall(
-            """
-            SELECT
-                DATE_BIN(make_interval(hours => $2), checked_at, TIMESTAMPTZ '1970-01-01T00:00:00+00:00') AS bucket,
-                COUNT(*) AS probes,
-                SUM(CASE WHEN status = 'healthy' THEN 1 ELSE 0 END) AS healthy_count
-            FROM admin_dependency_health_history
-            WHERE service_name = $1
-              AND checked_at >= NOW() - make_interval(days => $3)
-            GROUP BY bucket
-            ORDER BY bucket ASC
-            """,
-            (service_name, bucket_hours, range_days),
-        )
-    return await pool.fetchall(
-        """
-        SELECT
-            datetime((CAST(strftime('%s', checked_at) AS INTEGER) / ?2) * ?2, 'unixepoch') AS bucket,
-            COUNT(*) AS probes,
-            SUM(CASE WHEN status = 'healthy' THEN 1 ELSE 0 END) AS healthy_count
-        FROM admin_dependency_health_history
-        WHERE service_name = ?1
-          AND datetime(checked_at) >= datetime('now', ?3)
-        GROUP BY bucket
-        ORDER BY bucket ASC
-        """,
-        (service_name, bucket_hours * 3600, f"-{range_days} days"),
-    )
-
-
-async def recent_services(pool: DatabasePool, range_days: int) -> list[str]:
-    """Find services with observations in the requested window."""
-    if _is_postgres(pool):
-        rows = await pool.fetchall(
-            """
-            SELECT DISTINCT service_name FROM admin_dependency_health_history
-            WHERE checked_at >= NOW() - make_interval(days => $1)
-            """,
-            (range_days,),
-        )
-    else:
-        rows = await pool.fetchall(
-            """
-            SELECT DISTINCT service_name FROM admin_dependency_health_history
-            WHERE datetime(checked_at) >= datetime('now', ?)
-            """,
-            (f"-{range_days} days",),
-        )
-    return [row["service_name"] for row in rows]
-
-
-async def delete_old_probes(pool: DatabasePool, keep_days: int) -> int:
-    """Delete expired observations and normalize the driver-specific row count."""
-    if _is_postgres(pool):
-        status = await pool.execute(
-            "DELETE FROM admin_dependency_health_history WHERE checked_at < NOW() - make_interval(days => $1)",
-            (keep_days,),
-        )
-        return int(status.removeprefix("DELETE "))
-
-    cursor = await pool.execute(
-        "DELETE FROM admin_dependency_health_history WHERE datetime(checked_at) < datetime('now', ?)",
-        (f"-{keep_days} days",),
-    )
-    return int(cursor.rowcount)

@@ -18,6 +18,25 @@ Keep lower-level database, ingestion, RAG, LLM, and AuthNZ implementation detail
 in their existing `app/core/` modules. Service modules can call those core
 modules, but should not duplicate their business logic.
 
+## Admin dependency history
+
+Each completed `GET /api/v1/admin/dependencies/health` request samples every
+dependency once. There is no independent polling schedule. After sending the
+live response, FastAPI saves the service name, status, latency and report time
+in the AuthNZ database. A failed write emits a warning and allows the remaining
+samples to proceed. A process exit before the write can lose that observation.
+Raw probe errors stay out of history. Probe times without a zone are interpreted
+as UTC. Times with an explicit offset are grouped by the equivalent UTC instant.
+
+`GET /api/v1/admin/dependencies/uptime-history` returns daily UTC buckets for
+the last `range_days` days (non-negative, default 30), optionally filtered by `service`.
+Bucket starts use UTC `YYYY-MM-DD HH:MM:SS` on both databases. The
+percentage is the fraction of recorded checks marked healthy. Days without
+checks are omitted. Reads include the exact cutoff and cleanup removes only
+older rows. SQLite uses AuthNZ migration 081. PostgreSQL installations using a
+separate migration role should run AuthNZ bootstrap with that role to install
+the history table and grant normal application access before serving requests.
+
 ## Lifecycle Pattern
 
 `main.py` should own wiring, FastAPI app construction, and global adapter
