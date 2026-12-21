@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
@@ -2288,7 +2289,9 @@ def _keyword_text_from_row(row: Any) -> Optional[str]:
     return _normalize_keyword_text(row)
 
 
-def _get_or_create_keyword_row(db: CharactersRAGDB, keyword_text: Any) -> Optional[dict[str, Any]]:
+def _get_or_create_keyword_row(
+    db: CharactersRAGDB, keyword_text: Any, *, in_transaction: bool = False
+) -> Optional[dict[str, Any]]:
     """Return existing keyword row or create one, handling concurrent creation."""
     text = _normalize_keyword_text(keyword_text)
     if not text:
@@ -2297,7 +2300,9 @@ def _get_or_create_keyword_row(db: CharactersRAGDB, keyword_text: Any) -> Option
     if kw_row:
         return kw_row
     try:
-        kw_id = db.add_keyword(text)
+        # A losing insert must not abort an enclosing PostgreSQL collection edit.
+        with db.savepoint_transaction() if in_transaction else nullcontext():
+            kw_id = db.add_keyword(text)
     except (ConflictError, UniqueConstraintError):
         # Created concurrently (PostgreSQL reports a unique violation): use that row.
         kw_row = db.get_keyword_by_text(text)
@@ -2559,76 +2564,47 @@ def _sync_collection_keywords(
     db: CharactersRAGDB,
     collection_id: int,
     keywords: list[str],
-) -> dict[str, Any]:
-    """Sync keyword links for a collection using desired keyword texts."""
-    desired: dict[str, str] = {}
-    for kw in keywords:
-        text = _normalize_keyword_text(kw)
-        if not text:
-            continue
-        key = normalize_keyword_identity(text)
-        if key not in desired:
-            desired[key] = text
-
+    *,
+    best_effort: bool,
+) -> None:
+    """Creation tolerates individual failures. PATCH must roll back the entire replacement."""
+    desired = _desired_note_keywords(keywords)
     try:
         existing_rows = db.get_keywords_for_collection(collection_id=collection_id)
     except _NOTES_NONCRITICAL_EXCEPTIONS as err:
+        if not best_effort:
+            raise
         logger.warning("Collection keyword lookup failed for {}: {}", collection_id, err)
         existing_rows = []
 
-    existing_by_key: dict[str, dict[str, Any]] = {}
+    existing_keys: set[str] = set()
     for row in existing_rows:
         text = _keyword_text_from_row(row)
         if not text:
             continue
-        existing_by_key[normalize_keyword_identity(text)] = row
-
-    desired_keys = set(desired.keys())
-    failed_keywords: list[str] = []
-    linked_count = 0
-
-    for key, row in existing_by_key.items():
-        if key in desired_keys:
-            linked_count += 1
-            continue
-        kw_id = row.get("id") if isinstance(row, dict) else None
-        if kw_id is None:
+        key = normalize_keyword_identity(text)
+        existing_keys.add(key)
+        if key in desired:
             continue
         try:
-            db.unlink_collection_from_keyword(collection_id=collection_id, keyword_id=int(kw_id))
+            db.unlink_collection_from_keyword(collection_id=collection_id, keyword_id=int(row["id"]))
         except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            logger.warning(
-                "Collection keyword unlink failed for collection {}, keyword {}: {}",
-                collection_id,
-                kw_id,
-                err,
-            )
+            if not best_effort:
+                raise
+            logger.warning("Collection keyword unlink failed for collection {}: {}", collection_id, err)
 
     for key, text in desired.items():
-        if key in existing_by_key:
+        if key in existing_keys:
             continue
         try:
-            kw_row = _get_or_create_keyword_row(db, text)
-            if kw_row and kw_row.get("id") is not None:
-                db.link_collection_to_keyword(collection_id=collection_id, keyword_id=int(kw_row["id"]))
-                linked_count += 1
-            else:
-                failed_keywords.append(text)
+            kw_row = _get_or_create_keyword_row(db, text, in_transaction=not best_effort)
+            if not kw_row or kw_row.get("id") is None:
+                raise CharactersRAGDBError("Collection keyword could not be resolved.")
+            db.link_collection_to_keyword(collection_id=collection_id, keyword_id=int(kw_row["id"]))
         except _NOTES_NONCRITICAL_EXCEPTIONS as err:
-            failed_keywords.append(text)
-            logger.warning(
-                "Collection keyword link failed for collection {}, keyword '{}': {}",
-                collection_id,
-                text,
-                err,
-            )
-
-    return {
-        "failed_count": len(failed_keywords),
-        "failed_keywords": failed_keywords,
-        "requested_count": len(desired),
-        "linked_count": linked_count,
-    }
+            if not best_effort:
+                raise
+            logger.warning("Collection keyword link failed for collection {}: {}", collection_id, err)
 
 
 # --- Helper for Exception Handling (largely the same) ---
@@ -4999,7 +4975,7 @@ async def create_keyword_collection_endpoint(
 
         kw_list = collection_in.normalized_keywords or []
         if kw_list:
-            _sync_collection_keywords(db, collection_id=int(collection_id), keywords=kw_list)
+            _sync_collection_keywords(db, collection_id=int(collection_id), keywords=kw_list, best_effort=True)
 
         collection_data = db.get_keyword_collection_by_id(collection_id=int(collection_id))
         if not collection_data:
@@ -5094,6 +5070,11 @@ async def update_keyword_collection_endpoint(
         task_service: NotesTaskService = Depends(get_notes_task_service),
         _: None = Depends(rbac_rate_limit("notes.update")),
 ):
+    """Replace supplied fields at one collection version.
+
+    Send the current `expected-version` header to prevent stale edits (409).
+    Omitting `keywords` preserves membership. An empty list or null clears it.
+    """
     try:
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.update")
@@ -5160,17 +5141,14 @@ async def update_keyword_collection_endpoint(
         if not current_collection:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
 
+        current_version = int(current_collection["version"])
+        version_to_use = expected_version if expected_version is not None else current_version
         if coordinator is not None:
             target_name = str(update_data.get("name", current_collection["name"]))
             target_parent = (
                 update_data["parent_id"]
                 if "parent_id" in update_data
                 else current_collection.get("parent_id")
-            )
-            version_to_use = (
-                expected_version
-                if expected_version is not None
-                else int(current_collection.get("version", 1))
             )
             if keywords_supplied:
                 plan = coordinator.plan_collection_with_keywords(
@@ -5199,25 +5177,27 @@ async def update_keyword_collection_endpoint(
                 raise SyncStoreError("Notes collection projection did not return a collection")
             return _attach_collection_keywords_inline(db, dict(updated_collection))
 
-        if update_data:
-            version_to_use = (
-                expected_version
-                if expected_version is not None
-                else int(current_collection.get("version", 1))
-            )
+        if version_to_use != current_version:
+            raise ConflictError("Collection version mismatch", entity="keyword_collections", entity_id=collection_id)
+
+        # Reuse the checked metadata write for membership-only edits. Its version predicate
+        # protects the unchanged name as well as the links against a concurrent rename.
+        with db.transaction():
             db.update_keyword_collection(
                 collection_id=collection_id,
-                update_data=update_data,
+                update_data=update_data or {"name": current_collection["name"]},
                 expected_version=version_to_use,
             )
+            if keywords_supplied:
+                _sync_collection_keywords(db, collection_id=collection_id, keywords=kw_list or [], best_effort=False)
 
-        if keywords_supplied:
-            _sync_collection_keywords(db, collection_id=collection_id, keywords=kw_list or [])
-
-        updated_collection = db.get_keyword_collection_by_id(collection_id=collection_id)
-        if not updated_collection:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
-        return _attach_collection_keywords_inline(db, updated_collection)
+            updated_collection = db.get_keyword_collection_by_id(collection_id=collection_id)
+            if not updated_collection:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
+            # PostgreSQL aborts the write transaction on read errors too. A best-effort
+            # response lookup could otherwise report success for a rolled-back edit.
+            updated_collection["keywords"] = db.get_keywords_for_collection(collection_id=collection_id)
+            return updated_collection
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "collection")
 
