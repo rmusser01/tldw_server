@@ -27,6 +27,7 @@ Follow-up polish from TASK-16068 / ADR-146 live UAT: ensure useTextSelection nor
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no; refines PDF highlight geometry rect capture under ADR-146 without changing schemas or API contracts. Verification: Vitest useTextSelection.test.tsx (2/2), Shared UI lint + import cycles + strict typecheck (0 failures). Bandit not applicable (TypeScript-only change).
+Opened PR #5948 against dev: https://github.com/rmusser01/tldw_server/pull/5948
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
