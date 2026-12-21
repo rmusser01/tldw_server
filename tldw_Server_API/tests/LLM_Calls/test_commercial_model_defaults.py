@@ -193,9 +193,7 @@ def test_current_anthropic_default_preserves_text_continuation(monkeypatch):
 def test_streamed_gemini_tool_call_preserves_thought_signature(monkeypatch):
     from tldw_Server_API.app.core.Chat.streaming_utils import StreamingResponseHandler
 
-    handler = StreamingResponseHandler.__new__(StreamingResponseHandler)
-    handler.tool_call_accumulator = {}
-    handler.tool_call_order = []
+    handler = StreamingResponseHandler(conversation_id="gemini-test", model_name="gemini")
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.streaming_utils.MAX_TOOL_ARGUMENT_LENGTH", 20)
     extra_content = {"google": {"thought_signature": "signature-larger-than-the-argument-limit"}}
     handler._accumulate_tool_calls([{

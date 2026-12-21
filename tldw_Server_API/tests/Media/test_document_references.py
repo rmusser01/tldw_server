@@ -1452,6 +1452,14 @@ async def test_citation_cache_retries_expired_throttle_and_reuses_success(
             request=Request("GET", url),
         )
 
+    from tldw_Server_API.app.core.Utils import egress
+
+    # Exercise checked transport under a strict policy for these two offline
+    # providers, independent of the job-wide workflow host list.
+    monkeypatch.setenv(egress.GLOBAL_ALLOWLIST_ENV, "")
+    monkeypatch.setenv(egress.ALLOWLIST_ENV, "api.semanticscholar.org,api.crossref.org")
+    monkeypatch.setenv(egress.PROFILENAME, "strict")
+    monkeypatch.setenv(egress.BLOCK_PRIVATE_ENV, "1")
     monkeypatch.setattr(http_client, "_httpx_request_io", _paper_transport(fetch_scholar, fetch_crossref))
     monkeypatch.setattr(
         socket,

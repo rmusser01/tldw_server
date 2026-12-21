@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.media.reprocess import router
+from tldw_Server_API.app.api.v1.endpoints.media import reprocess
 from tldw_Server_API.app.core import Chunking
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
@@ -21,7 +21,8 @@ from tldw_Server_API.tests.Media.test_media_reprocess_endpoint import _principal
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
-def stores(request, tmp_path):
+def stores(request, tmp_path, monkeypatch):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
     path = tmp_path / "media.db"
     with scoped_context(user_id=1, is_admin=False):
@@ -44,7 +45,7 @@ def stores(request, tmp_path):
 def endpoint(stores):
     writer, _, media_id = stores
     app = FastAPI()
-    app.include_router(router, prefix="/api/v1/media")
+    app.include_router(reprocess.router, prefix="/api/v1/media")
 
     async def scoped_db():
         with scoped_context(user_id=1, is_admin=False):
@@ -81,7 +82,7 @@ def observe_embeddings(monkeypatch, reader, media_id):
 
     class Collection:
         def delete(self, **_kwargs):
-            observations.append(("delete", snapshot(reader, media_id)))
+            observations.append(("delete", snapshot(reader, media_id), _kwargs))
 
         def get(self, **_kwargs):
             return {"ids": []}
@@ -93,8 +94,8 @@ def observe_embeddings(monkeypatch, reader, media_id):
         def get_or_create_collection(self, _name):
             return Collection()
 
-    async def generate(**_kwargs):
-        observations.append(("generate", snapshot(reader, media_id)))
+    async def generate(**kwargs):
+        observations.append(("generate", snapshot(reader, media_id), kwargs))
         return {"status": "success", "embedding_count": 1}
 
     monkeypatch.setattr(ChromaDB_Library, "ChromaDBManager", Manager)
@@ -259,15 +260,30 @@ def test_slow_reprocess_cannot_overwrite_winning_request(stores, endpoint, monke
 def test_embeddings_observe_committed_generation_and_state(stores, endpoint, monkeypatch, output):
     _, reader, media_id = stores
     monkeypatch.setattr(Chunking, "improved_chunking_process", lambda *_args: output)
+    # A stale or hard-coded first generation must not satisfy the handoff.
+    reserve = reprocess.reserve_media_generation
+    previous = reserve("1", media_embeddings._user_embedding_config())
+    reservations = []
+
+    def record_generation(user_id, config):
+        generation = reserve(user_id, config)
+        reservations.append((user_id, generation))
+        return generation
+
+    monkeypatch.setattr(reprocess, "reserve_media_generation", record_generation)
     observations = observe_embeddings(monkeypatch, reader, media_id)
     response = endpoint(generate_embeddings=True, embedding_provider="openai", force_regenerate_embeddings=True)
     expected = ["Replacement"] if output == ["Replacement"] else []
     assert response.status_code == 200, response.text  # nosec B101
     assert (response.json()["chunks_created"], response.json()["embeddings_started"]) == (len(expected), True)  # nosec B101
-    assert [(operation, texts(state), state[1:3]) for operation, state in observations] == [  # nosec B101
-        ("delete", expected, ("completed", 0)),
+    # Replacement belongs to the publisher. No eager deletion may precede it.
+    assert [(operation, texts(state), state[1:3]) for operation, state, _ in observations] == [  # nosec B101
         ("generate", expected, ("completed", 0)),
     ]
+    handoff = observations[0][2]
+    assert handoff["media_id"] == media_id and handoff["user_id"] == "1"  # nosec B101 - pytest assertion
+    assert reservations == [("1", handoff["media_generation"])]  # nosec B101 - pytest assertion
+    assert handoff["media_generation"] > previous  # nosec B101 - pytest assertion
 
 
 def test_blank_source_returns_422_before_changing_previous_chunks(stores, endpoint):

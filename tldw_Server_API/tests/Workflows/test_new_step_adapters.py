@@ -1125,8 +1125,9 @@ def test_character_chat_step_load_test_mode(client_with_wf: TestClient):
     assert "history" in out
 
 
-def test_evaluations_missing_action(client_with_wf: TestClient):
-    """Test evaluations adapter returns error when action is missing."""
+@pytest.mark.parametrize("options", [{}, {"action": "  "}], ids=["omitted", "blank"])
+def test_evaluations_missing_action(client_with_wf: TestClient, options):
+    """Omission selects GEval. A deliberately blank action must never evaluate."""
     client = client_with_wf
     definition = {
         "name": "eval-no-action",
@@ -1135,7 +1136,7 @@ def test_evaluations_missing_action(client_with_wf: TestClient):
             {
                 "id": "e1",
                 "type": "evaluations",
-                "config": {"response": "test"}
+                "config": {"response": "test", **options}
             }
         ],
     }
@@ -1144,7 +1145,12 @@ def test_evaluations_missing_action(client_with_wf: TestClient):
     data = _wait_terminal(client, run_id)
     assert data["status"] == "succeeded"
     out = data.get("outputs") or {}
-    assert "missing_action" in (out.get("error") or "")
+    if "action" in options:
+        assert out == {"error": "missing_action"}  # nosec B101 - pytest assertion
+    else:
+        assert out["evaluation_id"] == "test-eval-geval"  # nosec B101 - pytest assertion
+        assert out["simulated"] is True  # nosec B101 - pytest assertion
+        assert "error" not in out  # nosec B101 - pytest assertion
 
 
 def test_claims_extract_missing_action(client_with_wf: TestClient):

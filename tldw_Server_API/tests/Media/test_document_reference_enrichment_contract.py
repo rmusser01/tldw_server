@@ -116,10 +116,11 @@ async def test_enrichment_paces_only_actual_requests(monkeypatch, external_cache
 
 
 @pytest.mark.asyncio
-async def test_mixed_scholar_fallback_paces_uncached_identifiers_only(monkeypatch, external_cache):
+@pytest.mark.parametrize("prior_error", [None, "HTTP 503"], ids=["cached-miss", "retry-error"])
+async def test_mixed_scholar_fallback_paces_uncached_identifiers_only(monkeypatch, external_cache, prior_error):
     first = ReferenceEntry(raw_text="first", doi="known", arxiv_id="missing", title="Fallback title")
     second = ReferenceEntry(raw_text="second", doi="other", arxiv_id="found")
-    refs._set_cached_external(refs._make_external_cache_key("semantic_scholar", "doi:known"), None, "No match")
+    refs._set_cached_external(refs._make_external_cache_key("semantic_scholar", "doi:known"), None, prior_error)
     refs._set_cached_external(
         refs._make_external_cache_key("semantic_scholar", "arxiv:found"),
         {"paperId": "two"},
@@ -140,8 +141,12 @@ async def test_mixed_scholar_fallback_paces_uncached_identifiers_only(monkeypatc
     monkeypatch.setattr(Semantic_Scholar, "get_paper_details_semantic_scholar", details)
     monkeypatch.setattr(Semantic_Scholar, "search_papers_semantic_scholar", search)
     enriched, _ = await refs._enrich_with_semantic_scholar([first, second])
-    assert calls == ["ARXIV:missing", "Fallback title", "DOI:other"]
-    assert pause.await_count == 2
+    # Only a definitive miss may suppress a lookup. Errors must be retried.
+    expected = ["ARXIV:missing", "Fallback title", "DOI:other"]
+    if prior_error:
+        expected.insert(0, "DOI:known")
+    assert calls == expected
+    assert pause.await_count == len(expected) - 1
     assert [entry.semantic_scholar_id for entry in enriched] == ["one", "two"]
 
 
