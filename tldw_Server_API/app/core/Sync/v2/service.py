@@ -6855,9 +6855,14 @@ class SyncV2Service:
             # The deadline can pass between the check above and the store's own check.
             # The session is then dead, so discard its staged chunks rather than leave
             # them on disk until an explicit cancel that will never come.
-            current = self.store.get_blob_upload_admission(upload_id, dataset_id=dataset_id)
-            if current.status not in {"created", "uploading"} or blob_upload_session_is_expired(
-                current.expires_at, now=self.clock()
+            try:
+                current = self.store.get_blob_upload_admission(upload_id, dataset_id=dataset_id)
+            except SyncStoreError:
+                current = None
+            if (
+                current is None
+                or current.status not in {"created", "uploading"}
+                or blob_upload_session_is_expired(current.expires_at, now=self.clock())
             ):
                 self._discard_upload_staging(blob_store, upload_id)
             raise
