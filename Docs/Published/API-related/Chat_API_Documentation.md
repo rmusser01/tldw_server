@@ -123,6 +123,7 @@ Provider-specific extensions:
 
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
+- In library mode, omitting `grammar_id` returns HTTP 422. If the grammar is missing, archived, deleted or belongs to another user, the server returns HTTP 400 with `Invalid request.` before calling the provider. When retrying, the server reloads the saved grammar and returns the same error if it is no longer available.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
 - PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
 - To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
@@ -325,6 +326,13 @@ A stream's usage (the provider's token counts for the whole request) arrives on 
   - Fallback legacy default: `[Auto-Save] save_character_chats`
 - Stored content includes text and validated/decoded images. Invalid images are saved as placeholders to preserve turn continuity.
 - Persistence guard: When `save_to_db=true` but no valid character/chat context is present (e.g., missing `character_id`/`conversation_id`), the server safely disables persistence for that request and returns a normal response. A warning is logged; no partial/invalid writes occur.
+
+### Saving RAG context
+
+For `POST /api/v1/chat/messages/{message_id}/rag-context`, send the same `message_id` in the path and JSON body.
+If the IDs differ, the server returns HTTP 400 and leaves both messages unchanged. For a workspace conversation,
+include `scope_type=workspace` and its `workspace_id`. The server preserves a supplied `rag_context.timestamp`
+and adds the current UTC time when it is omitted.
 
 ### Persistence Behavior
 

@@ -159,7 +159,7 @@ def test_manifest_has_exact_sanitized_schema_and_all_seven_domains(
     module = _load_module()
 
     manifest = module.build_evidence_manifest(
-        _inputs(module),
+        _inputs(module, runtime="firecracker"),
         now=NOW,
         temporary_directory=tmp_path,
         sentinels=_sentinels(module),
@@ -386,9 +386,9 @@ def test_markdown_runtime_appendix_is_derived_and_pair_validated(
     )
     markdown = module.render_manifest_markdown(manifest)
     expected = {
-        "docker": "draft_only",
+        "docker": "unsupported",
         "firecracker": "draft_only",
-        "lima": "draft_only",
+        "lima": "unsupported",
         "vz_linux": "draft_only",
         "vz_macos": "unsupported",
         "seatbelt": "unsupported",
@@ -404,7 +404,7 @@ def test_markdown_runtime_appendix_is_derived_and_pair_validated(
     json_path.write_text(module.render_manifest_json(manifest), encoding="utf-8")
     markdown_path.write_text(
         markdown.replace(
-            "| `docker` | `draft_only` |",
+            "| `docker` | `unsupported` |",
             "| `docker` | `certified` |",
             1,
         ),
@@ -531,7 +531,7 @@ def test_cli_emits_draft_json_for_eligible_runtime(
 
     module = _load_module()
 
-    result = module.main([*_base_cli_args(), "--format", "json"])
+    result = module.main([*_base_cli_args("firecracker"), "--format", "json"])
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
 
