@@ -110,6 +110,14 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
+  const feedback = useRef<HTMLParagraphElement>(null)
+  const resultList = useRef<HTMLUListElement>(null)
+
+  // Disabling or removing the submit button otherwise sends focus back to the page.
+  useEffect(() => {
+    if (busy || error) feedback.current?.focus()
+    else if (results.length) resultList.current?.focus()
+  }, [busy, error, results])
 
   // Keep the captured request scope in this dialog only, outside shared query caches.
   useEffect(() => {
@@ -179,7 +187,7 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
         </label>
         <p className="text-xs text-text-muted">{t("watchlists:radarHandoff.explain", "Choose a private workspace. Without downloads, only existing Media can be added. Downloads send identifiers to OpenAlex or arXiv to find permitted PDFs.")}</p>
       </div>
-      <ul aria-live="polite" className="max-h-[35vh] divide-y divide-border overflow-y-auto [overflow-wrap:anywhere]">
+      <ul ref={resultList} tabIndex={-1} aria-live="polite" className="max-h-[35vh] divide-y divide-border overflow-y-auto [overflow-wrap:anywhere]">
         {papers.map((paper, index) => {
           const result = results[index]
           const needsConsent = result?.reason === "confirmation_required"
@@ -201,8 +209,8 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
           </li>
         })}
       </ul>
-      {busy && <p role="status">{t("watchlists:radarHandoff.working", "Importing papers…")}</p>}
-      {error && <p role="alert">{error}</p>}
+      {busy && <p ref={feedback} tabIndex={-1} role="status">{t("watchlists:radarHandoff.working", "Importing papers…")}</p>}
+      {error && <p ref={feedback} tabIndex={-1} role="alert">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {results.some(attached) && <Link className="underline" to={buildResearchWorkspacePath(destination)}>
           {t("watchlists:radarHandoff.open", "Open Research Workspace")}

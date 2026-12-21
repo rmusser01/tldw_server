@@ -394,6 +394,16 @@ ADR assessment — no new decision. ADRs 021, 343, 344 and 345 govern the existi
 
 The [follow-up record](../../Runbooks/research_radar_rehearsal_2026-12-21.md#follow-up-verification--task-16945) covers cold restore, schedule edits, mid-page termination, rate limits, persisted retrieval, an interrupted handoff and loopback SMTP reconciliation. Shared rollout and the 30-day pilot remain on hold. The [worksheet procedure](../../Runbooks/research_radar.md#reconcile-a-completed-worksheet) distinguishes measured totals checked against enrollment and daily records from standalone analysis.
 
+### Integrated candidate checks · TASK-16946
+
+ADR required — no. [ADR-095](../../ADR/095-coordinated-chroma-sdk-storage-lifetimes.md) governs Chroma lifetimes. The existing Radar ADRs 343–345 govern monitoring, delivery and handoff. These checks preserve storage and worker ownership.
+
+- [x] Reproduce late finalization with cleared globals, preserve ordinary close and test persistent reopen and clean process exit.
+- [x] Review worksheet validation against the pilot protocol. Test inconsistent days in temporary folders and verify the paused worksheet remains untouched.
+- [x] Exercise the scheduler-to-collection path and browser keyboard flow with isolated fixtures. Prepare integrated deployment and manual assistive technology checks with explicit evidence and stop conditions.
+
+Use the [candidate record](../../Runbooks/research_radar_candidate_checks.md) for the target rehearsal. The [local findings](../../Runbooks/research_radar_rehearsal_2026-12-21.md#shutdown-and-integrated-preflight-review--task-16946) cover finalization, duplicate dispatch, keyboard retry and worksheet gaps. Target sign-off, manual screen-reader review and pilot approval remain separate.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.

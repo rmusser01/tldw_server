@@ -123,6 +123,8 @@ Before expanding, run A1–A7 on the candidate in both authentication modes, inc
 
 ## First release decision record
 
+Use the [integrated deployment and accessibility checklist](research_radar_candidate_checks.md) for a private copy per build. It includes the offline scheduler-to-briefing check, deployment inventory and A7 walkthrough for both authentication modes.
+
 The [21 December local deployment rehearsal](research_radar_rehearsal_2026-12-21.md) records the authenticated API results, crash recovery, rollback and remaining limits for the tested revision.
 
 **Hold shared rollout.** The daily Watchlists, cards and Workspace handoff release depends on A1–A7. Later experiments have independent switches and decisions. Keep them off during the first rehearsal. Leave extraction disabled until its model, recipient, budget and permitted input are confirmed. Exercise A4 with deterministic fixtures.
@@ -168,7 +170,7 @@ Count 30 consecutive local dates after the silent baseline. Use one row per day 
 Keep the three files together. Only after the last observed day, set `status` in `enrollment.json` to `completed` if the pilot went ahead with recorded consent and launch approval. A paused or withdrawn pilot stays out of this report. Preserve any incident evidence separately and act on stop conditions immediately.
 
 - Use `YYYY-MM-DD` for local dates, `HH:MM` for local time, an IANA time zone, distinct discipline names and opaque references to at least two searches. Record a numeric budget and daily decimal costs in the same three-letter currency. A checked free day costs zero.
-- Keep the original header and day numbers. Use nonnegative integer counts and whole minutes. Only the opaque incident reference may be empty. Reconcile judged, smaller and incomplete lists, missing judgments, relevant entries, deliveries and repeats to the daily sums. Deduplicate the reference set separately.
+- Keep the original header and day numbers. Use nonnegative integer counts and whole minutes. Only the opaque incident reference may be empty. Each observed day must have at least one due slot. A day with no lists requires a recorded missed slot. A successful empty list counts as smaller. Reconcile judged, smaller and incomplete lists, missing judgments, relevant entries, deliveries and repeats to the daily sums. Deduplicate the reference set separately.
 - Run the following on the private worksheet with the project environment active.
 
 ```sh

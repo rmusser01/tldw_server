@@ -105,8 +105,11 @@ def reconcile(folder: Path, plan: Enrollment, counts: dict[str, Any]) -> None:
                 if not re.fullmatch("[0-9]+", row[key]):
                     raise ValueError("Missing daily count")
                 daily[key] = int(row[key])
+            lists = daily["judged_lists"] + daily["incomplete_lists"] + daily["smaller_lists"]
             if (
-                daily["missed_slots"] > daily["due_slots"]
+                not daily["due_slots"]
+                or (not lists and not daily["missed_slots"])
+                or daily["missed_slots"] > daily["due_slots"]
                 or daily["relevant"] > 10 * daily["judged_lists"]
                 or not daily["incomplete_lists"] <= daily["missing_judgments"] <= 10 * daily["incomplete_lists"]
                 or daily["repeated"] > daily["delivered"]

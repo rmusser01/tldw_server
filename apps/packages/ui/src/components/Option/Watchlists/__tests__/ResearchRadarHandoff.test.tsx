@@ -117,7 +117,7 @@ describe("Academic handoff", () => {
     expect(checkbox("Download eligible full text")).not.toBeChecked()
     request.mockRejectedValueOnce(new TypeError("offline"))
     fireEvent.click(button("Confirm import"))
-    await screen.findByText(/Could not reach the server/)
+    expect(await screen.findByText(/Could not reach the server/)).toHaveFocus()
     expect(screen.getByLabelText("Destination workspace")).toHaveValue("ws1")
     expect(posts()[0].body).toEqual({
       workspace_id: "ws1", confirm_full_text: false, selections: [{ match_id: "1", observation_id: "v1" }]
@@ -126,6 +126,7 @@ describe("Academic handoff", () => {
     request.mockResolvedValueOnce({ outcomes: [result(1, "failed", "confirmation_required")] })
     fireEvent.click(button("Confirm import"))
     await screen.findByText(/Allow full-text retrieval/)
+    expect(within(screen.getByRole("dialog")).getByRole("list")).toHaveFocus()
     expect(button("Retry Water")).toBeDisabled()
     fireEvent.click(checkbox("Download eligible full text"))
     request.mockResolvedValueOnce({ outcomes: [result(1, "added")] })

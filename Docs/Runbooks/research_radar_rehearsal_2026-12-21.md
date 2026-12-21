@@ -62,6 +62,16 @@ python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_runs.py tldw_Ser
 
 The focused run passed all 58 cases. A broader run across the Radar API, store, collection, health, scheduler, briefing, delivery, cards, handoff, Workspace and pilot suites passed 178 cases. The sandbox skipped 13 PostgreSQL cases. All 13 passed separately with the repository Docker fixtures. Ruff, Bandit and fast local CI passed on the changed scope. The four private worksheet files matched their prior SHA-256 checksums. The temporary deployment and its credentials were removed.
 
+## Shutdown and integrated preflight review · TASK-16946
+
+The review of `1e4ff9dd3a1` reproduced the Chroma warning with cleared module globals. A closed or partially initialized manager now skips finalization, and a live manager avoids calling the SDK during interpreter shutdown. Normal closure and fallback cleanup still release the client. A separate process wrote and reopened a persistent collection, read the saved document, closed both managers and exited without an unraisable exception.
+
+The [integrated preflight](research_radar_candidate_checks.md) now exercises preview through queued collection and a retained briefing with duplicate timer and handler invocations. Its controlled clock, upstream and explicit task claim leave actual worker startup and timing open. The keyboard check also exposed lost focus when the first response was dropped. The dialog now moves focus to progress, the error or the results. The reviewer still needs to verify spoken feedback and keyboard access on the deployed candidate.
+
+The worksheet review found that aggregate totals could hide a missing day or a day without any scheduled slots. Reconciliation now rejects both a zero-slot day and an unexplained day without lists. No pilot data was added.
+
+All 104 focused backend checks and 12 handoff component cases passed. Chromium passed the keyboard handoff in both fixture modes. Starting at the paper button, the test now navigates with Tab and Shift+Tab, checks focus after the lost response and successful retry, verifies the original evidence and confirms focus returns to the cleared checkbox. The broader Chroma and worksheet run had 84 passes, one legacy skip, 15 expected failures and two unexpected passes in legacy tests. Both temporary servers were stopped. The paused worksheet retained all four original checksums.
+
 ## Still required before expansion
 
 Use a new [candidate decision record](research_radar.md#first-release-decision-record) on the integrated build. The local checks above complement the existing fixture runs.

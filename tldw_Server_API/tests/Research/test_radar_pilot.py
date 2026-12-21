@@ -277,7 +277,7 @@ def test_ineligible_worksheet_is_private(worksheet, change, capsys):
     assert not output.out and "private" not in output.err
 
 
-@pytest.mark.parametrize("change", ["missing", "short", "duplicate", "unknown", "mismatch", "nan"])
+@pytest.mark.parametrize("change", ["missing", "short", "duplicate", "unknown", "mismatch", "nan", "no_slots", "gap"])
 def test_measured_ledger_requires_complete_consistent_days(worksheet, change):
     """Do not infer zeros or accept mismatched totals."""
     path = worksheet.with_name("daily.csv")
@@ -294,6 +294,13 @@ def test_measured_ledger_requires_complete_consistent_days(worksheet, change):
             rows[1]["repeated"] = ""
         elif change == "mismatch":
             rows[1]["delivered"] = "9"
+        elif change == "no_slots":
+            rows[1]["due_slots"] = "0"
+        elif change == "gap":
+            # Preserve every aggregate while moving one day's judgments into another.
+            for key in ("judged_lists", "relevant", "delivered"):
+                rows[0][key] = str(2 * int(rows[1][key]))
+                rows[1][key] = "0"
         else:
             rows[1]["cost"] = "NaN"
         with path.open("w", newline="") as file:

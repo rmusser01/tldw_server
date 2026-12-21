@@ -4,6 +4,7 @@
 # Imports:
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -559,8 +560,11 @@ class ChromaDBManager:
         self.close()
         return False
 
-    def __del__(self):
-        # Last-resort cleanup if user forgot to close
+    def __del__(self) -> None:
+        """Release a forgotten live client while the runtime can still close it."""
+        # Module globals (including contextlib) may already be cleared at shutdown.
+        if getattr(self, "client", None) is None or sys is None or sys.is_finalizing():
+            return
         with contextlib.suppress(_CHROMA_NONCRITICAL_EXCEPTIONS):
             self.close()
 

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test"
+import { test, expect, type Locator, type Page } from "@playwright/test"
 import { seedAuth, stubNotificationsApi } from "../utils/helpers"
 import { isLocalE2eServerUrl } from "../utils/e2e-auth"
 import { stubWatchlistsShell } from "./watchlists-shell"
@@ -9,6 +9,17 @@ const api = process.env.RADAR_E2E_URL || ""
 const academic = "/api/v1/watchlists/academic"
 const paper = "Radar rehearsal paper"
 test.setTimeout(180_000)
+
+async function tabTo(page: Page, control: Locator, dialog?: Locator, key = "Tab") {
+  // Locator.press() focuses its target implicitly, hiding skipped controls.
+  await expect(control).toBeVisible()
+  for (let step = 0; step < 24; step++) {
+    if (await control.evaluate(element => element === document.activeElement)) return
+    await page.keyboard.press(key)
+    if (dialog) await expect(dialog.locator(":focus")).toHaveCount(1)
+  }
+  await expect(control).toBeFocused()
+}
 
 async function shell(page: Page) {
   await seedAuth(page, { serverUrl: api || "http://127.0.0.1:18085", apiKey: "radar-user-1" })
@@ -63,38 +74,52 @@ test("keyboard handoff preserves evidence and recovers a lost response once", as
   const card = page.getByRole("button", { name: paper, exact: true })
   await expect(card).toBeVisible({ timeout: 90_000 })
   await card.press("Enter")
-  await page.getByText("Source abstract", { exact: true }).press("Enter")
+  await tabTo(page, page.getByText("Source abstract", { exact: true }))
+  await page.keyboard.press("Enter")
   await expect(page.locator("details mark").first()).toBeVisible()
   await expect(page.locator("details[open]")).toContainText("Measured maize growth in 20 plots.")
   const select = page.getByRole("checkbox", { name: "Select " + paper })
-  await select.press("Space")
+  await tabTo(page, select, undefined, "Shift+Tab")
+  await page.keyboard.press("Space")
   await expect(select).toBeChecked()
-  await page.getByRole("button", { name: "Add to Research Workspace" }).press("Enter")
+  await tabTo(page, page.getByRole("button", { name: "Add to Research Workspace" }))
+  await page.keyboard.press("Enter")
   const dialog = page.getByRole("dialog", { name: "Add to Research Workspace" })
   await expect(dialog).toBeVisible()
   const workspace = dialog.getByRole("combobox", { name: "Destination workspace" })
   await expect(workspace.getByRole("option", { name: "Rehearsal" })).toBeAttached()
-  await workspace.press("r")
+  await tabTo(page, workspace, dialog)
+  await page.keyboard.press("r")
   await expect(workspace).toHaveValue("ws-1")
   await page.keyboard.press("Tab")
   const permission = dialog.getByRole("checkbox", { name: "Download eligible full text" })
   await expect(permission).toBeFocused()
   await expect(permission).not.toBeChecked()
   const confirm = dialog.getByRole("button", { name: "Confirm import" })
-  await confirm.press("Enter")
+  await tabTo(page, confirm, dialog)
+  await page.keyboard.press("Enter")
   await expect(dialog.getByRole("alert")).toContainText(/Could not reach the server/)
+  await expect(dialog.getByRole("alert")).toBeFocused()
   expect(receipts).toHaveLength(1)
   await expect(workspace).toHaveValue("ws-1")
-  await confirm.press("Enter")
-  await expect(dialog.getByText("Existing · Ready")).toBeVisible()
-  await dialog.getByRole("button", { name: "View evidence for " + paper }).press("Enter")
+  await expect(permission).not.toBeChecked()
+  await tabTo(page, confirm, dialog)
+  await page.keyboard.press("Enter")
+  await expect(dialog.locator('[aria-live="polite"]')).toContainText("Existing · Ready")
+  await expect(dialog.getByRole("list")).toBeFocused()
+  const evidence = dialog.getByRole("button", { name: "View evidence for " + paper })
+  await tabTo(page, evidence, dialog)
+  await page.keyboard.press("Enter")
+  await expect(evidence).toHaveAttribute("aria-expanded", "true")
   await expect(dialog.getByText("Measured maize growth in 20 plots.")).toBeVisible()
   await expect(dialog.getByRole("link", { name: "Open Research Workspace" }))
     .toHaveAttribute("href", "/research-workspace?workspace=ws-1")
   expect(receipts).toHaveLength(2)
   expect(receipts[0].source_id).toBeTruthy()
   expect(receipts[1]).toEqual(receipts[0])
-  await dialog.getByRole("button", { name: "Done" }).press("Enter")
+  await tabTo(page, dialog.getByRole("link", { name: "Open Research Workspace" }), dialog)
+  await tabTo(page, dialog.getByRole("button", { name: "Done" }), dialog)
+  await page.keyboard.press("Enter")
   await expect(select).toBeFocused()
   await expect(select).not.toBeChecked()
   if (process.env.RADAR_E2E_SINGLE !== "1") {
