@@ -14,8 +14,8 @@ from typing import Any, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, dollar, execute
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 
 # Invite code configuration
 INVITE_CODE_LENGTH = 20
@@ -388,30 +388,6 @@ class AuthnzOrgInvitesRepo:
             logger.error(f"AuthnzOrgInvitesRepo.list_org_invites failed: {exc}")
             raise
 
-    async def increment_uses_count(self, invite_id: int) -> bool:
-        """
-        Increment the uses_count for an invite.
-
-        Returns True if successful, False if invite not found.
-        """
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres(conn):
-                    result = await conn.execute(
-                        "UPDATE org_invites SET uses_count = uses_count + 1 WHERE id = $1",
-                        invite_id
-                    )
-                    return "UPDATE 1" in result
-                else:
-                    cur = await conn.execute(
-                        "UPDATE org_invites SET uses_count = uses_count + 1 WHERE id = ?",
-                        (invite_id,)
-                    )
-                    return cast(int, cur.rowcount) > 0
-        except Exception as exc:
-            logger.error(f"AuthnzOrgInvitesRepo.increment_uses_count failed: {exc}")
-            raise
-
     async def deactivate_invite(self, invite_id: int, org_id: int) -> bool:
         """
         Deactivate an invite (soft revoke).
@@ -438,88 +414,51 @@ class AuthnzOrgInvitesRepo:
 
     async def record_redemption(
         self,
+        conn: Any,
         *,
         invite_id: int,
+        org_id: int,
         user_id: int,
-        ip_address: str | None = None,
-        user_agent: str | None = None,
-    ) -> dict[str, Any]:
-        """
-        Record that a user redeemed an invite.
+        verified_email: str | None,
+        ip_address: str | None,
+        user_agent: str | None,
+    ) -> bool:
+        """Reserve one live use and record the member on the provisioning transaction.
 
-        Returns the redemption record.
-        Raises if user already redeemed this invite (UNIQUE constraint).
+        A duplicate insert must abort the transaction even when two requests
+        observed the same missing redemption before taking the invite lock.
         """
-        try:
-            async with self.db_pool.transaction() as conn:
-                if self._is_postgres(conn):
-                    row = await conn.fetchrow(
-                        """
-                        INSERT INTO org_invite_redemptions (invite_id, user_id, ip_address, user_agent)
-                        VALUES ($1, $2, $3, $4)
-                        ON CONFLICT (invite_id, user_id) DO NOTHING
-                        RETURNING id, invite_id, user_id, redeemed_at, ip_address
-                        """,
-                        invite_id, user_id, ip_address, user_agent
-                    )
-                    if row is None:
-                        settings = get_settings()
-                        if settings.PII_REDACT_LOGS:
-                            logger.warning("User already redeemed invite (details redacted)")
-                        else:
-                            logger.warning(f"User {user_id} already redeemed invite {invite_id}")
-                        raise ValueError(f"User {user_id} has already redeemed this invite")
-                    result = dict(row)
-                    if isinstance(result.get("redeemed_at"), datetime):
-                        result["redeemed_at"] = result["redeemed_at"].isoformat()
-                    return result
-                else:
-                    cur = await conn.execute(
-                        """
-                        INSERT OR IGNORE INTO org_invite_redemptions (invite_id, user_id, ip_address, user_agent)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        (invite_id, user_id, ip_address, user_agent)
-                    )
-                    if cur.rowcount == 0:
-                        settings = get_settings()
-                        if settings.PII_REDACT_LOGS:
-                            logger.warning("User already redeemed invite (details redacted)")
-                        else:
-                            logger.warning(f"User {user_id} already redeemed invite {invite_id}")
-                        raise ValueError(f"User {user_id} has already redeemed this invite")
-                    redemption_id = cur.lastrowid
-                    cur2 = await conn.execute(
-                        "SELECT id, invite_id, user_id, redeemed_at, ip_address FROM org_invite_redemptions WHERE id = ?",
-                        (redemption_id,)
-                    )
-                    row = await cur2.fetchone()
-                    return {
-                        "id": row[0],
-                        "invite_id": row[1],
-                        "user_id": row[2],
-                        "redeemed_at": row[3],
-                        "ip_address": row[4],
-                    }
-        except ValueError:
-            # Propagate domain-level "already redeemed" error without extra logging
-            raise
-        except Exception as exc:
-            msg = str(exc).lower()
-            if (
-                "org_invite_redemptions" in msg
-                and "invite_id" in msg
-                and "user_id" in msg
-                and ("unique" in msg or "duplicate" in msg)
-            ):
-                settings = get_settings()
-                if settings.PII_REDACT_LOGS:
-                    logger.warning("User already redeemed invite (details redacted)")
-                else:
-                    logger.warning(f"User {user_id} already redeemed invite {invite_id}")
-                raise ValueError(f"User {user_id} has already redeemed this invite") from exc
-            logger.error(f"AuthnzOrgInvitesRepo.record_redemption failed: {exc}")
-            raise
+        postgres = self._is_postgres(conn)
+        args = (invite_id, org_id, user_id, user_id, verified_email, verified_email)
+        sql = """
+            UPDATE org_invites SET uses_count = uses_count + 1
+            WHERE id = ? AND org_id = ? AND is_active = TRUE AND uses_count < max_uses
+              AND expires_at > (clock_timestamp() AT TIME ZONE 'UTC')
+              AND NOT EXISTS (
+                  SELECT 1 FROM org_invite_redemptions r
+                  WHERE r.invite_id = org_invites.id AND r.user_id = ?
+              )
+              AND EXISTS (
+                  SELECT 1 FROM users u WHERE u.id = ? AND u.is_active = TRUE
+                    AND (CAST(? AS TEXT) IS NULL OR
+                         (u.is_verified = TRUE AND LOWER(TRIM(u.email)) = LOWER(TRIM(?))))
+              )
+        """
+        if postgres:
+            result = await conn.execute(dollar(sql), *args)
+        else:
+            sql = sql.replace("expires_at > (clock_timestamp() AT TIME ZONE 'UTC')",
+                              "julianday(expires_at) > julianday('now')")
+            result = await conn.execute(sql, args)
+        if affected_rows(result) != 1:
+            return False
+        await execute(
+            conn, postgres,
+            """INSERT INTO org_invite_redemptions (invite_id, user_id, ip_address, user_agent)
+               VALUES (?, ?, ?, ?)""",
+            (invite_id, user_id, ip_address, user_agent),
+        )
+        return True
 
     async def has_user_redeemed(self, invite_id: int, user_id: int) -> bool:
         """Check if a user has already redeemed a specific invite."""
