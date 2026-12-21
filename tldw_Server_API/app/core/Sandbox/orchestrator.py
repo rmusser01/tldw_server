@@ -1452,6 +1452,7 @@ class SandboxOrchestrator:
                 directory.mkdir(mode=_OWNER_ONLY_DIR_MODE, parents=True, exist_ok=True)
                 if self._pending_artifact(owner).exists():
                     self._repair_owner(owner)
+                previous_mtime_ns = directory.stat().st_mtime_ns
                 sizes = self._artifact_sizes(directory)
                 remaining = cap_run - sum(sizes.values())
                 for path in sorted(items):
@@ -1469,10 +1470,16 @@ class SandboxOrchestrator:
                     sizes[rel] = len(data)
                     remaining -= delta
                 # Nested renames only touch their immediate parent. Touch the run
-                # directory as well so other processes discard older cached sizes.
-                os.utime(directory, None)
+                # directory with a strictly advancing timestamp so other processes
+                # discard older cached sizes even within the same clock tick.
+                next_ns = max(time.time_ns(), previous_mtime_ns + 1)
+                os.utime(directory, ns=(next_ns, next_ns))
+                updated_mtime_ns = directory.stat().st_mtime_ns
                 with self._lock:
-                    self._artifacts[run_id] = (directory.stat().st_mtime_ns, sizes)
+                    if updated_mtime_ns != previous_mtime_ns:
+                        self._artifacts[run_id] = (updated_mtime_ns, sizes)
+                    else:
+                        self._artifacts.pop(run_id, None)
         except _ARTIFACT_ERRORS as exc:
             logger.warning("Sandbox artifact storage unavailable ({})", type(exc).__name__)
 
