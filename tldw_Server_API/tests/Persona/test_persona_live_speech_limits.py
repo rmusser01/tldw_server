@@ -9,7 +9,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
 from tldw_Server_API.app.core.Persona import live_stream_voice
 from tldw_Server_API.app.core.Persona.live_voice_runtime import PersonaLiveVoiceRegistry
-from tldw_Server_API.tests.Persona.test_persona_live_tts_providers import selected_service  # noqa: F401
+from tldw_Server_API.tests.Persona.test_persona_live_tts_providers import selected_service  # noqa: F401 -- pytest discovers the imported fixture by name.
 
 pytestmark = pytest.mark.integration
 
@@ -71,7 +71,7 @@ def live_voice(monkeypatch: pytest.MonkeyPatch) -> Any:
 )
 async def test_live_speech_caps_provider_reads_and_pairs_frames(
     live_voice: Any,
-    selected_service: Any,  # noqa: F811
+    selected_service: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
     blocks: list[bytes],
     byte_cap: int,
     reads: int,
@@ -132,7 +132,7 @@ async def test_live_speech_falls_back_to_mp3_when_format_missing(live_voice: Any
 
 @pytest.mark.asyncio
 async def test_oversized_provider_block_returns_only_requested_prefix(
-    selected_service: Any,  # noqa: F811
+    selected_service: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
 ) -> None:
     """The WebSocket chunker must never receive the oversized provider payload."""
     audio, codec = await persona_ep._generate_persona_live_tts_audio("Hi", provider="openai", voice="nova", max_bytes=5)
