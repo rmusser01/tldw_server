@@ -15,9 +15,12 @@ import pytest
 import yaml
 from Helper_Scripts.ci.check_shard_coverage import main as coverage_main
 from Helper_Scripts.ci.full_suite_shards import (
+    DEFAULT_CI_FILE,
+    DEFAULT_SHARDS_FILE,
     ShardsError,
     equivalence,
     full_suite_jobs,
+    load,
     load_text,
     main,
     merged_workflow,
@@ -332,3 +335,30 @@ def test_guard_without_data_file_is_unchanged(tmp_path, capsys) -> None:
     ci.write_text(ci.read_text(encoding="utf-8").replace("tests/A\n", "tests/A tldw_Server_API/tests/B\n"),
                   encoding="utf-8")
     assert coverage_main(["--repo-root", str(repo)]) == 0
+
+
+# Task 6: the real ci.yml and data file after the cutover
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_repo_data_file_validates() -> None:
+    ci_doc = yaml.safe_load((REPO_ROOT / DEFAULT_CI_FILE).read_text(encoding="utf-8"))
+    assert validate(ci_doc, load(REPO_ROOT / DEFAULT_SHARDS_FILE)) == []
+
+
+def test_repo_run_steps_resolve_before_pytest() -> None:
+    ci_doc = yaml.safe_load((REPO_ROOT / DEFAULT_CI_FILE).read_text(encoding="utf-8"))
+    scripts = [
+        (job, step["run"])
+        for job in full_suite_jobs(ci_doc)
+        for step in ci_doc["jobs"][job]["steps"]
+        if "$TEST_PATHS" in step.get("run", "")
+    ]
+    assert len(scripts) == 6
+    for job, script in scripts:
+        lines = script.split("\n")
+        resolver = next(i for i, line in enumerate(lines) if "full_suite_shards.py paths --job" in line)
+        set_e = next((i for i, line in enumerate(lines) if line.strip() == "set +e"), len(lines))
+        first_use = next(i for i, line in enumerate(lines) if "$TEST_PATHS" in line and "[ -n" not in line)
+        assert resolver < set_e and resolver < first_use, job

@@ -195,7 +195,7 @@ def main(argv: list[str]) -> int:
     patterns = extract_shard_paths_from_doc(ci_doc)
     if not patterns:
         print(
-            "[shard-coverage] No matrix.shard[].paths found — is this the sharded ci.yml?",
+            f"[shard-coverage] No shard paths found in {args.ci_file} or {args.shards_file}.",
             file=sys.stderr,
         )
         return 2
@@ -208,7 +208,8 @@ def main(argv: list[str]) -> int:
         header = (
             "# shard_coverage_baseline.txt — known-unshared test files at guard\n"
             "# introduction. The guard stays green on these but fails on a NEWLY\n"
-            "# unshared test. Shrink this list by assigning files to ci.yml shards.\n"
+            "# unshared test. Shrink this list by assigning files to shards in\n"
+            "# tldw_Server_API/tests/full_suite_shards.yml.\n"
             "# Regenerate with: python Helper_Scripts/ci/check_shard_coverage.py --write-baseline\n"
         )
         out_path.write_text(header + "\n".join(backlog) + ("\n" if backlog else ""), encoding="utf-8")
@@ -225,7 +226,7 @@ def main(argv: list[str]) -> int:
     if uncovered:
         print(
             "[shard-coverage] FAIL — these test files are in no shard (they will be "
-            "silently skipped). Add them to a shard in ci.yml, or (if intentionally run "
+            f"silently skipped). Add them to a shard in {args.shards_file}, or (if intentionally run "
             "elsewhere) to the ignore file:",
             file=sys.stderr,
         )

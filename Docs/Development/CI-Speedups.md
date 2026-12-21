@@ -1,6 +1,11 @@
 # CI full-suite: correctness + speed (sharding follow-ups)
 
-This branch shards the full suite by hand-listed `matrix.shard[].paths`. Two
+The full suite is sharded by hand. `.github/workflows/ci.yml` lists the shards each
+full-suite job runs and how; `tldw_Server_API/tests/full_suite_shards.yml` lists the pytest
+arguments each shard selects, so adding or moving a test edits only that file, not a
+workflow. Check it with `python Helper_Scripts/ci/check_shard_coverage.py`. A branch cut
+before the lists moved there can carry its `ci.yml` path edits over with
+`python Helper_Scripts/ci/port_shard_edits.py <branch>`, which prints the push command. Two
 follow-ups below are **already wired** on this branch; a third (pytest-split) is
 documented for adoption.
 
