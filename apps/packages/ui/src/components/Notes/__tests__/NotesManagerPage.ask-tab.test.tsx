@@ -162,6 +162,27 @@ describe("NotesManagerPage Ask tab", { timeout: 60_000 }, () => {
     expect(await savedContent()).toBe(value)
   })
 
+  it("keeps the next line out of the inserted paragraph", async () => {
+    localStorage.setItem("notes-inspector-open", "true")
+    mockBgRequest.mockImplementation(async (request: { path?: string }) => {
+      const path = String(request.path || "")
+      if (path.startsWith("/api/v1/notes/?")) return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      if (path === "/api/v1/notes/11") {
+        return { id: 11, title: "Alpha", content: "Line one\nLine two", metadata: { keywords: [] }, version: 1, last_modified: "2026-10-19T10:00:00.000Z" }
+      }
+      return {}
+    })
+    renderPage()
+    fireEvent.click(screen.getByRole("button", { name: "Open Alpha" }))
+    await waitFor(() => expect(editor()).toHaveValue("Line one\nLine two"))
+    fireEvent.click(await screen.findByTestId("notes-inspector-tab-ask"))
+    editor().setSelectionRange(8, 8)
+    fireEvent.select(editor())
+    await askAndInsert()
+    await waitFor(() => expect(editor().value).toContain("Ferns need shade."))
+    expect(editor().value).toBe("Line one\n\n**Q:** Light?\n\nFerns need shade.\n\nLine two")
+  })
+
   it("appends the answer in Rich mode, shows it and saves it", async () => {
     localStorage.setItem("notes-inspector-open", "true")
     await openNote()

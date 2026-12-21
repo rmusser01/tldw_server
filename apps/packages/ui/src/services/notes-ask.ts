@@ -1,7 +1,7 @@
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { buildRagSearchRequest, DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag"
-import { extractRagResponse } from "@/services/rag/rag-response"
+import { extractRagResponse, parseCitations } from "@/services/rag/rag-response"
 
 export type NotesAskScope = { kind: "note"; noteId: string } | { kind: "all" }
 export type NotesAskSource = { index: number; noteId: string | null; title: string; excerpt: string }
@@ -43,11 +43,13 @@ export const askNotes = async (
   }
   const { results, answer } = extractRagResponse(response)
   if (!answer) throw new Error("No answer came back")
-  const sources = results.map((result, position): NotesAskSource => {
+  // Only the sources the answer cites, in citation order; a citation with no result is dropped.
+  const sources = parseCitations(answer, results).map(({ index }): NotesAskSource => {
+    const result = results[index - 1]
     const metadata = (result.metadata ?? {}) as Record<string, unknown>
     const noteId = metadata.note_id
     return {
-      index: position + 1,
+      index,
       noteId: noteId == null || noteId === "" ? null : String(noteId),
       title: text(metadata.title),
       excerpt: text(result.content ?? result.text)

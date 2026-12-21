@@ -3148,7 +3148,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     const before = current.slice(0, at)
     const after = current.slice(at)
     const lead = before.trim().length > 0 ? (before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n') : ''
-    const next = `${before}${lead}${markdown}${after.startsWith('\n') || after.length === 0 ? '' : '\n\n'}${after}`
+    const next = `${before}${lead}${markdown}${after.length === 0 || after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n'}${after}`
     flushSync(() => {
       ed.setContentDirty(next)
       if (ed.editorInputMode === 'wysiwyg') {

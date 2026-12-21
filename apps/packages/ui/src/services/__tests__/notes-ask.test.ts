@@ -45,6 +45,19 @@ describe("askNotes", () => {
     })
   })
 
+  it("lists only cited sources and drops a citation past the results", async () => {
+    ragSearch.mockResolvedValueOnce({
+      generated_answer: "Ferns [3], moss [1], ghost [9].",
+      documents: [
+        { id: "c1", content: "a", metadata: { note_id: "n1", title: "One" } },
+        { id: "c2", content: "b", metadata: { note_id: "n2", title: "Two" } },
+        { id: "c3", content: "c", metadata: { note_id: "n3", title: "Three" } }
+      ]
+    })
+    const { sources } = await askNotes("Light?", { kind: "all" })
+    expect(sources.map((source) => [source.index, source.noteId])).toEqual([[3, "n3"], [1, "n1"]])
+  })
+
   it("rejects when the search rejects, or comes back empty", async () => {
     ragSearch.mockRejectedValueOnce(new Error("boom"))
     await expect(askNotes("Light?", { kind: "all" })).rejects.toThrow("boom")
