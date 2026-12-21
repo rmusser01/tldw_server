@@ -154,8 +154,15 @@ describe("NotesManagerPage Ask tab", { timeout: 60_000 }, () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Ask about this note" }))
     const question = await screen.findByLabelText("Ask about your notes")
     await waitFor(() => expect(document.activeElement).toBe(question))
-    expect(screen.getByTestId("notes-inspector-rail").className).not.toContain("max-h-[min(14rem,35%)]")
+    // Ruling 29: a larger but bounded cap, so the rail scrolls and the editor keeps height.
+    const rail = screen.getByTestId("notes-inspector-rail")
+    expect(rail).toHaveClass("max-h-[60%]", "overflow-auto", "xl:max-h-none")
+    expect(rail).not.toHaveClass("max-h-[min(14rem,35%)]")
     expect(localStorage.getItem("notes-inspector-open")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("notes-inspector-tab-links"))
+    expect(rail).toHaveClass("max-h-[min(14rem,35%)]")
+    expect(rail).not.toHaveClass("max-h-[60%]")
   })
 
   // M4: another Inspector tab hides Ask without throwing away its answer.

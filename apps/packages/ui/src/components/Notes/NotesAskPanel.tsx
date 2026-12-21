@@ -155,53 +155,57 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
           </Button>
         </div>
       )}
-      {/* Mounted before the answer arrives, so screen readers announce it. */}
-      <div aria-live="polite" data-testid="notes-ask-live">
-        {result && (
-          <div className="space-y-2" data-testid="notes-ask-answer">
-            <React.Suspense fallback={<div className="whitespace-pre-wrap text-sm">{result.answer}</div>}>
+      {/* The live region is mounted before the answer arrives, so screen readers
+          announce it. The boundary sits outside it: the plain-text stand-in shown
+          while the preview chunk loads is not announced, only the answer is. */}
+      <React.Suspense
+        fallback={result ? <div className="whitespace-pre-wrap text-sm">{result.answer}</div> : null}
+      >
+        <div aria-live="polite" data-testid="notes-ask-live">
+          {result && (
+            <div className="space-y-2" data-testid="notes-ask-answer">
               <LazyMarkdownPreview content={result.answer} size="sm" />
-            </React.Suspense>
-            {result.sources.length > 0 && (
-              <ul className="space-y-1 text-xs">
-                {result.sources.map((source) => (
-                  <li key={source.index}>
-                    [{source.index}]{' '}
-                    {source.noteId ? (
-                      <a
-                        href={buildNotePath(source.noteId)}
-                        className={`inline-flex items-center ${ASK_TOUCH_TARGET_CLASS}`}
-                        onClick={(event) => {
-                          const plain =
-                            event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-                          if (!plain || !onOpenNote) return
-                          event.preventDefault()
-                          onOpenNote(source.noteId as string)
-                        }}
-                      >
-                        {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
-                      </a>
-                    ) : (
-                      <span>
-                        {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="small"
-                className={ASK_TOUCH_TARGET_CLASS}
-                onClick={() => onInsert(formatAskInsert(result.question, result.answer, result.sources, noteId))}
-              >
-                {t('option:notesSearch.askInsert', { defaultValue: 'Insert answer' })}
-              </Button>
+              {result.sources.length > 0 && (
+                <ul className="space-y-1 text-xs">
+                  {result.sources.map((source) => (
+                    <li key={source.index}>
+                      [{source.index}]{' '}
+                      {source.noteId ? (
+                        <a
+                          href={buildNotePath(source.noteId)}
+                          className={`inline-flex items-center ${ASK_TOUCH_TARGET_CLASS}`}
+                          onClick={(event) => {
+                            const plain =
+                              event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+                            if (!plain || !onOpenNote) return
+                            event.preventDefault()
+                            onOpenNote(source.noteId as string)
+                          }}
+                        >
+                          {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
+                        </a>
+                      ) : (
+                        <span>
+                          {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="small"
+                  className={ASK_TOUCH_TARGET_CLASS}
+                  onClick={() => onInsert(formatAskInsert(result.question, result.answer, result.sources, noteId))}
+                >
+                  {t('option:notesSearch.askInsert', { defaultValue: 'Insert answer' })}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      </React.Suspense>
       <Button size="small" type="text" className={ASK_TOUCH_TARGET_CLASS} onClick={onOpenInChat}>
         {t('option:notesSearch.askOpenInChat', { defaultValue: 'Open in Chat' })}
       </Button>
