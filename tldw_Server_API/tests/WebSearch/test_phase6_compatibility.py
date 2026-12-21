@@ -25,18 +25,26 @@ ARTICLE_URL = "https://example.test/article"
 def phase6_dns(monkeypatch):
     """Resolve only fixture destinations, leaving outbound policy in place."""
 
+    # Scope the CI policy to the destinations handled by the offline transports.
+    hosts = {
+        "a.4cdn.org",
+        "api.deepseek.com",
+        "api.exa.ai",
+        "api.firecrawl.dev",
+        "api.tavily.com",
+        "example.test",
+        "google.serper.dev",
+        "html.duckduckgo.com",
+        "kagi.com",
+    }
+    # The two lists are unioned. Do not inherit additional hosts from the developer shell.
+    monkeypatch.setenv(egress.GLOBAL_ALLOWLIST_ENV, "")
+    monkeypatch.setenv(egress.ALLOWLIST_ENV, ",".join(sorted(hosts)))
+    monkeypatch.setenv(egress.PROFILENAME, "strict")
+    monkeypatch.setenv(egress.BLOCK_PRIVATE_ENV, "1")
+
     def resolve(host, **_kwargs):
-        assert host in {
-            "a.4cdn.org",
-            "api.deepseek.com",
-            "api.exa.ai",
-            "api.firecrawl.dev",
-            "api.tavily.com",
-            "example.test",
-            "google.serper.dev",
-            "html.duckduckgo.com",
-            "kagi.com",
-        }
+        assert host in hosts
         return ["93.184.216.34"]
 
     monkeypatch.setattr(egress, "_resolve_host_ips", resolve)
@@ -87,6 +95,16 @@ def phase6_llm(monkeypatch, phase6_config):
     )
 
 
+def test_phase6_dns_confines_requests_to_public_fixture_hosts(phase6_dns, monkeypatch):
+    """The offline provider policy must still reject unrelated hosts and private answers."""
+    assert egress.evaluate_url_policy("https://api.tavily.com/search").allowed  # nosec B101 -- pytest fixture reachability.
+    unrelated = egress.evaluate_url_policy("https://outside.invalid/search")
+    assert not unrelated.allowed and unrelated.reason_code == "host_denied"  # nosec B101 -- pytest host confinement.
+    monkeypatch.setattr(egress, "_resolve_host_ips", lambda *args, **kwargs: ["127.0.0.1"])
+    private = egress.evaluate_url_policy("https://api.tavily.com/search")
+    assert not private.allowed and private.reason_code == "address_forbidden"  # nosec B101 -- pytest private IP refusal.
+
+
 def test_phase6_workflow_exports():
     prefix = search_support.__package__
     dispatch = import_module(f"{prefix}.search.dispatch")
@@ -103,13 +121,13 @@ def test_phase6_workflow_exports():
          "(web_search_results_dict: 'dict', sub_query_dict: 'dict', search_params: 'dict', "
          "cancel_event: 'asyncio.Event | None' = None) -> 'dict'"),
         (workflow, "search_result_relevance", True,
-         "(search_results: 'list[dict]', original_question: 'str', sub_questions: 'list[str]', api_endpoint: 'str', "
+         "(search_results: 'list[dict]', original_question: 'str', sub_questions: 'list[str]', api_endpoint: 'str | None', "
          "cancel_event: 'asyncio.Event | None' = None) -> 'dict[str, dict]'"),
         (workflow, "search_discussions", True,
          "(query: 'str', platforms: 'list[str] | None' = None, max_results: 'int' = 10, "
          "search_engine: 'str' = 'duckduckgo') -> 'list[dict[str, Any]]'"),
         (workflow, "review_and_select_results", False,
-         "(web_search_results_dict: 'dict', selector: 'callable | None' = None) -> 'dict'"),
+         "(web_search_results_dict: 'dict', selector: 'Callable[[dict], bool] | None' = None) -> 'dict'"),
         (workflow, "aggregate_results", False,
          "(relevant_results: 'dict[str, dict]', question: 'str', sub_questions: 'list[str]', "
          "api_endpoint: 'str | None') -> 'FinalAnswerDict'"),

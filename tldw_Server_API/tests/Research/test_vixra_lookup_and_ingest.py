@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import paper_search
 from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.Third_Party import Vixra
+from tldw_Server_API.app.core.Utils import egress
 
 VID = "1901.0001"
 LANDING = f"https://vixra.org/abs/{VID}"
@@ -67,13 +68,20 @@ async def test_vixra_checks_declared_pdf_with_bounded_read(route, has_pdf, monke
 
     downloads = []
 
-    class _FakeDownloadClient:
-        def __init__(self):
-            self.headers = {}
+    # Keep both real egress checks and the atomic downloader. Stub only DNS
+    # and the two transports (async range preflight, synchronous full GET).
+    # The two lists are unioned. Do not inherit additional hosts from the developer shell.
+    monkeypatch.setenv(egress.GLOBAL_ALLOWLIST_ENV, "")
+    monkeypatch.setenv(egress.ALLOWLIST_ENV, "vixra.org")
+    monkeypatch.setenv(egress.PROFILENAME, "strict")
+    monkeypatch.setenv(egress.BLOCK_PRIVATE_ENV, "1")
+    monkeypatch.setattr(egress, "_resolve_host_ips", lambda *_args, **_kwargs: ["93.184.216.34"])
+    preflight = AsyncMock(return_value=httpx.Response(206, headers={"content-type": "application/pdf"}))
 
-        def get(self, url, timeout=None):
-            downloads.append(url)
-            return httpx.Response(200, content=b"%PDF-offline")
+    def download(request):
+        assert request.method == "GET" and request.url.host == "93.184.216.34"  # nosec B101 -- pytest DNS pin.
+        downloads.append(str(request.url.copy_with(host=request.headers["host"])))
+        return httpx.Response(200, content=b"%PDF-offline")
 
     class _FakeMediaWriter:
         def add_media_with_keywords(self, **kwargs):
@@ -84,12 +92,25 @@ async def test_vixra_checks_declared_pdf_with_bounded_read(route, has_pdf, monke
 
     monkeypatch.setattr(Vixra, "fetch", fetch)
     monkeypatch.setattr(Vixra, "stream_response", stream, raising=False)
-    monkeypatch.setattr(http_client, "_instantiate_client", lambda _factory, _kwargs: _FakeDownloadClient())
+    monkeypatch.setattr(http_client, "_aiohttp_request_io", preflight)
     monkeypatch.setattr(PDF_Processing_Lib, "process_pdf_task", process)
     paper_search_app.dependency_overrides[paper_search.get_media_db_for_user] = _FakeMediaWriter
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client:
-        method = client.post if route == "ingest" else client.get
-        reply = await method(f"/api/v1/paper-search/vixra/{route}", params={"vid": VID, "perform_chunking": False})
+    with httpx.Client(transport=httpx.MockTransport(download)) as transport:
+        monkeypatch.setattr(http_client, "_get_httpx_client", lambda **_kwargs: transport)
+        async with (
+            http_client.create_aiohttp_session() as session,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=paper_search_app), base_url="http://test") as client,
+        ):
+            monkeypatch.setattr(http_client, "_get_aiohttp_session", lambda: session)
+            method = client.post if route == "ingest" else client.get
+            reply = await method(f"/api/v1/paper-search/vixra/{route}", params={"vid": VID, "perform_chunking": False})
+    if route == "ingest" and has_pdf:
+        preflight.assert_awaited_once()
+        request = preflight.await_args.kwargs
+        assert request["url"] == DECLARED and request["headers"]["Range"] == "bytes=0-0"  # nosec B101 -- pytest preflight.
+        assert process.await_args.kwargs["file_bytes"] == b"%PDF-offline"  # nosec B101 -- pytest transfer.
+    else:
+        preflight.assert_not_awaited()
     assert landing == [LANDING]
     assert probes[0] == DECLARED
     assert all(body.closed and body.read_bytes == 5 for body in bodies)
