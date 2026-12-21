@@ -1132,7 +1132,7 @@ class AuthnzUsageRepo:
 
     async def _aggregate_usage_day(
         self, day: date | None, *, today: date | None, llm: bool, preserve_larger_counts: bool,
-    ) -> None:
+    ) -> bool:
         today = today or datetime.now(timezone.utc).date()
         day = day if isinstance(day, date) else today
         corruption: Exception | None = None
@@ -1154,20 +1154,25 @@ class AuthnzUsageRepo:
                 operation = "aggregate_llm_usage_daily_for_day" if llm else "aggregate_usage_daily_for_day"
                 _log_sqlite_corruption_skip_once(operation=operation, db_pool=self.db_pool, exc=corruption or exc)
                 if not preserve_larger_counts:
-                    return
+                    return False
             raise
+        return True
 
     async def aggregate_usage_daily_for_day(
         self, *, day: date | None = None, preserve_larger_counts: bool = False, today: date | None = None
-    ) -> None:
-        """Aggregate HTTP request counts, bytes and latency by UTC day and user."""
-        await self._aggregate_usage_day(day, today=today, llm=False, preserve_larger_counts=preserve_larger_counts)
+    ) -> bool:
+        """Roll up daily HTTP usage. Return False if corruption prevented the write."""
+        return await self._aggregate_usage_day(
+            day, today=today, llm=False, preserve_larger_counts=preserve_larger_counts,
+        )
 
     async def aggregate_llm_usage_daily_for_day(
         self, *, day: date | None = None, preserve_larger_counts: bool = False, today: date | None = None
-    ) -> None:
-        """Aggregate LLM requests, tokens, cost and latency per UTC day and model group."""
-        await self._aggregate_usage_day(day, today=today, llm=True, preserve_larger_counts=preserve_larger_counts)
+    ) -> bool:
+        """Roll up daily LLM usage. Return False if corruption prevented the write."""
+        return await self._aggregate_usage_day(
+            day, today=today, llm=True, preserve_larger_counts=preserve_larger_counts,
+        )
 
     async def prune_llm_usage_daily_before(self, cutoff_day: date) -> int:
         """
