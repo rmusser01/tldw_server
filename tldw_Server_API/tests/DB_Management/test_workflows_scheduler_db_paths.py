@@ -1,9 +1,10 @@
 import sqlite3
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management import Workflows_Scheduler_DB as scheduler_db
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import WorkflowsSchedulerDB
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
@@ -36,6 +37,41 @@ def test_scheduler_uses_dedicated_default_sqlite_path_when_global_database_url_i
         assert actual == expected
     finally:
         _close_scheduler_backend(db)
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (r"sqlite:///C:\Users\runneradmin\schedules.db", PureWindowsPath("C:/Users/runneradmin/schedules.db")),
+        ("sqlite:///d:/Other Drive/schedules.db", PureWindowsPath("d:/Other Drive/schedules.db")),
+        ("sqlite:////server/share/schedules.db", PureWindowsPath("//server/share/schedules.db")),
+        ("sqlite:///./relative.db", PureWindowsPath("C:/owner/relative.db")),
+    ],
+)
+def test_scheduler_sqlite_url_windows_paths(monkeypatch, url, expected):
+    """Resolve the configured Windows target without touching the host filesystem."""
+    class WindowsPathProbe(PureWindowsPath):
+        def resolve(self):
+            return WindowsPathProbe("C:/owner") / self
+
+    monkeypatch.setattr(scheduler_db, "Path", WindowsPathProbe)
+    monkeypatch.setattr(DatabasePaths, "resolve_workflows_scheduler_db_path", lambda _: WindowsPathProbe("C:/owner/default.db"))
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", url)
+
+    config = WorkflowsSchedulerDB.resolve_config(1)
+    assert config.backend_type == BackendType.SQLITE  # nosec B101 -- pytest scheduler backend selection.
+    assert config.sqlite_path == str(expected)  # nosec B101 -- pytest exact Windows path.
+
+
+def test_scheduler_preserves_posix_drive_like_paths_and_path_precedence(monkeypatch):
+    monkeypatch.setattr(scheduler_db, "Path", PurePosixPath)
+    monkeypatch.setattr(DatabasePaths, "resolve_workflows_scheduler_db_path", lambda _: PurePosixPath("/owner/default.db"))
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", "sqlite:///D:/data/schedules.db")
+    assert WorkflowsSchedulerDB.resolve_config(1).sqlite_path == "/D:/data/schedules.db"  # nosec B101 -- pytest POSIX root.
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", "/override/selected.db")
+    assert WorkflowsSchedulerDB.resolve_config(1).sqlite_path == "/override/selected.db"  # nosec B101 -- pytest path precedence.
 
 
 def test_scheduler_upgrade_preserves_legacy_rows_and_fences_managed_definitions(tmp_path) -> None:

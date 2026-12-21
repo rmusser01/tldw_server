@@ -13,11 +13,12 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -187,6 +188,14 @@ class WorkflowsSchedulerDB:
                     raw_path = raw_path[1:]
                 if raw_path.startswith("/") and raw_path != "/:memory:":
                     candidate = Path(raw_path)
+                    # sqlite:///D:/... includes a URL slash before the drive. Leaving
+                    # it there makes Windows resolve the drive as a directory name.
+                    if (
+                        scheme == "sqlite" and not parsed.netloc
+                        and isinstance(candidate, PureWindowsPath)
+                        and re.match(r"^/[A-Za-z]:[/\\]", raw_path)
+                    ):
+                        candidate = Path(raw_path[1:])
                 else:
                     candidate = default_path.parent / Path(raw_path or default_path.name)
                 cfg.sqlite_path = str(candidate)
