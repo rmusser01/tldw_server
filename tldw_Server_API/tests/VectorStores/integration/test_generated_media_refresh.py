@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
 
 pytestmark = pytest.mark.integration
@@ -200,8 +201,8 @@ async def test_pg_refresh_is_transactional_and_selective(pg_temp_db):
     from psycopg import sql
 
     pgvector_dsn = pg_temp_db["dsn"]
-    config = routes.VectorStoreConfig(
-        store_type=routes.VectorStoreType.PGVECTOR,
+    config = VectorStoreConfig(
+        store_type=VectorStoreType.PGVECTOR,
         connection_params={"dsn": pgvector_dsn},
         embedding_dim=2,
         user_id="1",
