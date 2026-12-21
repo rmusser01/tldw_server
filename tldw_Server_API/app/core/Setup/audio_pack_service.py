@@ -13,17 +13,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from loguru import logger
-
 from tldw_Server_API.app.core.config_sections.audio import audio_pack_asset_roots_env
 from tldw_Server_API.app.core.Setup import setup_manager
-from tldw_Server_API.app.core.Setup.audio_readiness_store import AudioReadinessStore
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     AUDIO_BUNDLE_CATALOG_VERSION,
     DEFAULT_AUDIO_RESOURCE_PROFILE,
     build_audio_selection_key,
     get_audio_bundle_catalog,
 )
+from tldw_Server_API.app.core.Setup.audio_readiness_store import AudioReadinessStore
 from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso as _utc_now
 
 CONFIG_ROOT = setup_manager.CONFIG_RELATIVE_PATH.parent
@@ -412,7 +410,14 @@ def validate_audio_pack_manifest(
             continue
         visited.add(key)
         try:
-            mode = asset_path.stat().st_mode
+            try:
+                mode = asset_path.stat().st_mode
+            except OSError as exc:
+                # Windows reports symlink loops as ERROR_CANT_RESOLVE_FILENAME.
+                if getattr(exc, "winerror", None) != 1921:
+                    raise
+                warnings.append(f"Referenced asset is not present locally: {asset_path}")
+                continue
             if not stat.S_ISREG(mode) and key not in asset_digests:
                 continue
             if not stat.S_ISREG(mode):
