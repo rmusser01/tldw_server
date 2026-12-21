@@ -404,6 +404,16 @@ ADR required — no. [ADR-095](../../ADR/095-coordinated-chroma-sdk-storage-life
 
 Use the [candidate record](../../Runbooks/research_radar_candidate_checks.md) for the target rehearsal. The [local findings](../../Runbooks/research_radar_rehearsal_2026-12-21.md#shutdown-and-integrated-preflight-review--task-16946) cover finalization, duplicate dispatch, keyboard retry and worksheet gaps. Target sign-off, manual screen-reader review and pilot approval remain separate.
 
+### TASK-16952 — Integrated worker and accessibility rehearsal
+
+ADR required — no. ADRs 343–345 and 095 govern the deployment and existing storage boundaries. No new architectural rule.
+
+- [x] Review ccce154610a and exercise real timer dispatch, worker consumption and persisted results in isolated local stores with synthetic transports.
+- [x] Run the browser checks and inspect keyboard and VoiceOver behavior on temporary data. Record any gaps separately from automated results.
+- [x] Verify cleanup, pilot integrity and the promotion decision in the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md).
+
+**Result — hold.** One real scheduled slot per authentication mode succeeded. Both keyboard fixtures passed. VoiceOver speech and the native focus sequence after evidence expansion still require independent review. The four pilot checksums were unchanged.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.

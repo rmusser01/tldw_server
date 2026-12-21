@@ -25,6 +25,10 @@ Run the [local browser fixture](research_radar.md#rehearsal-and-promotion). For 
 
 Use a clean isolated deployment of the candidate with its normal startup and authentication paths. The fixture's `TEST_MODE=1` disables normal maintenance defaults. Leave test mode off here. Before enabling the candidate, deny outbound network access except to the approved controlled services. Use an isolated provider fixture or recorded transport. If unavailable, leave provider-dependent rows open. Do not substitute a live search.
 
+Before scheduling, compare the **resolved** Scheduler, recurring schedule, Jobs and per-owner content paths across processes. In SQLite deployments, set the same absolute `JOBS_DB_PATH` for the dispatcher and poller. A SQLite `JOBS_DB_URL` alone does not select the file in [JobManager](../../tldw_Server_API/app/core/Jobs/manager.py). Separate working directories can otherwise produce independent queues. Keep all paths under the isolated deployment root. For PostgreSQL compare the database and schema identifiers without recording connection strings.
+
+Count a manual baseline separately from scheduled runs. Inspect the scheduled run's briefing receipt and artifact. A successful baseline can have no briefing occurrence. Verify the owner can read the paper and claim and the second account receives no evidence. The latest-briefing response can be HTTP 200 with a null body for an account with no matching briefing.
+
 | Required evidence | Single | Multi |
 | --- | --- | --- |
 | Record build IDs for web, API, recurring producer, Scheduler workers, Jobs, maintenance, delivery and Media indexing. Check that each reads the intended isolated stores. | Open | Open |
@@ -50,6 +54,8 @@ Use a reviewer with the platform screen reader running. On macOS enable full key
 | Reopen, choose a private destination and leave Download eligible full text unchecked. Verify the destination and checkbox state are announced. Submit. Have the operator drop the first response after commit. Hear the error, reach retry by keyboard and verify the destination and consent remain unchanged. | Open | Open |
 | Restore connectivity and retry once. Hear the result and expand View evidence. Verify the same passage and one source. Tab to Open Research Workspace and Done. Done restores focus to the paper checkbox and clears the completed selection. | Open | Open |
 | On a separate pass follow the Workspace link. Confirm the correct destination, source name, selection and actual readiness. Distinguish readable text from pending vectors. Repeat with a revoked permission and verify no private evidence is announced. | Open | Open |
+
+If keyboard focus appears to leave the dialog, record the last confirmed control and the next observed target. Check both Tab and Shift+Tab. Distinguish the focused element in the browser, the operating system's accessibility tree and what was actually spoken. A live region or a focused container alone cannot establish that the user heard an error or its recovery. Recheck the screen reader setting after restoring it.
 
 ## 4. Decision
 

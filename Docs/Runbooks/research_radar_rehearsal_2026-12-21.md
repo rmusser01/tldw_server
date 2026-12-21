@@ -72,11 +72,47 @@ The worksheet review found that aggregate totals could hide a missing day or a d
 
 All 104 focused backend checks and 12 handoff component cases passed. Chromium passed the keyboard handoff in both fixture modes. Starting at the paper button, the test now navigates with Tab and Shift+Tab, checks focus after the lost response and successful retry, verifies the original evidence and confirms focus returns to the cleared checkbox. The broader Chroma and worksheet run had 84 passes, one legacy skip, 15 expected failures and two unexpected passes in legacy tests. Both temporary servers were stopped. The paused worksheet retained all four original checksums.
 
+## Integrated worker run and accessibility review · TASK-16952
+
+**Hold.** On 2026-12-21 two temporary macOS deployments ran API revision `ccce154610a5fe939850d3579ef96872fcca4c24` with Uvicorn, normal application startup, test mode off, deferred heavy initialization and separate SQLite catalogs. Each had its own temporary home, auth store, content, Scheduler, recurring schedules, Jobs and continuation secret. The producer, Scheduler consumers, health loop and Jobs poller ran inside each application. This covers in-process workers. It leaves separate hosts and rolling upgrades open.
+
+The test harness restricted outbound Python socket connections to loopback and substituted OpenAlex, arXiv and the chat gateway with local responses. The model target was a fixture with a four-card daily ceiling and a two-card monitor limit. Delivery was unconfigured. No paid requests, messages, live searches or pilot schedules were authorized or needed.
+
+| Observation | Single-user API key | Multi-user JWT |
+| --- | --- | --- |
+| Authenticated monitor list, preview, repeated confirmation, pause, zone edit and resume | HTTP 200, same monitor ID | Form login and operations returned 200, same monitor ID |
+| Manual empty baseline followed by a real 19:01 UTC timer | Scheduled run started at 19:01:01 UTC | Scheduled run started at 19:01:01 UTC |
+| Scheduler and health | Dedicated `watchlists_radar_v1` worker started, queue drained, health loop running | Same |
+| Retained results per scheduled run | 3 works, 4 observations, 1 ready artifact with 3 selected works | Same |
+| Jobs and card verification | One completed `radar_extract_card` job at 19:01:27 UTC | One completed job at 19:01:25 UTC |
+| Owner readback | Match and briefing returned 200 with the original quote | Expired token returned 401. Fresh login restored both reads |
+| Pause and disable | Pause returned 200 and monitor listing then returned 404 | Same |
+
+Each mode made one synthetic model call. One claim matched the entire original abstract and two papers stayed metadata-only because the fixture omitted their abstracts. The second temporary JWT account received 404 for the other account's match. The nullable latest-briefing endpoint returned 200 without the paper title or claim. The JWT accounts had temporary administrator roles. Repeat with ordinary readers and revoked grants before signing off.
+
+The first inspection incorrectly looked for a briefing on the manual baseline. Reading the scheduled receipt instead verified its retained file under each isolated root. The Jobs worker used the export's default `Databases/jobs.db` despite a SQLite URL override. Both databases stayed isolated. The [candidate checklist](research_radar_candidate_checks.md) now calls for verifying the effective paths. Both services exited successfully with no unraisable Chroma exception.
+
+### A7 observations
+
+The development UI used Next.js 16.1.4 and Chromium 145.0.7632.6 on macOS 26.5.2. Browser checks used the separate local fixture with temporary principals. The [keyboard test](../../apps/tldw-frontend/e2e/workflows/research-radar.spec.ts) passed in both modes. Escape preserved the selection and returned focus to the trigger without submitting. The lost response and retry yielded identical receipts. Tab and Shift+Tab connected the Workspace link and Done, which restored focus to the unchecked paper.
+
+During the multi-user walkthrough the VoiceOver 10 setting was enabled temporarily and verified off again afterward. Keyboard navigation reached the named disclosure and supporting passage, the paper checkbox, private destination and unchecked download option. The accessibility tree exposed the connection error after the dropped response but identified focus as a generic container. Retry focused the ready list and the evidence control exposed the same passage. One forward sequence after expansion reached Chrome's tab controls. With VoiceOver off, reverse navigation from Done reached the Workspace link and Done restored checkbox focus.
+
+**A7 remains open.** The VoiceOver interface timed out. Speech, announcement timing and the system's full keyboard navigation setting were not verified. The native focus sequence needs an independent retest. Include both account modes, setup and invalid preview, Workspace navigation and revoked access. Automated focus assertions cannot substitute for those observations.
+
+### Verification and cleanup
+
+The candidate checklist suite passed 152 tests and skipped eight when Docker was unavailable inside the sandbox. The repeat with the repository's PostgreSQL fixtures passed all 56 selected card, Workspace and handoff tests, including the eight skips. That covers 160 distinct cases across both runs. The runs reported warnings but no unraisable Chroma exception. This does not qualify a PostgreSQL worker deployment.
+
+All 22 setup and handoff component tests passed. ESLint passed for the changed browser spec. Fast local CI passed. Bandit found no issues in the reviewed Python test and worksheet scope with test assertions excluded. No production code changed.
+
+The test servers stopped and the four loopback ports closed. The pilot stayed paused. Its four private file checksums matched the pre-run values.
+
 ## Still required before expansion
 
 Use a new [candidate decision record](research_radar.md#first-release-decision-record) on the integrated build. The local checks above complement the existing fixture runs.
 
-- **A1–A3.** Repeat upgrade and rollback with the integrated API, producer, queue and worker versions in both authentication modes. Verify a legacy cron firing, a time-zone edit and pause/resume. Observe two actual daily slots, missed-slot recovery and a worker restart. Reconcile provider totals on the target. Local service invocation and simulated time cannot establish deployed scheduler behavior.
+- **A1–A3.** Repeat upgrade and rollback on the intended deployment in both modes. Confirm legacy cron ingestion, missed-slot recovery and restart during a page write. Observe two actual daily slots with a consenting owner. The two parallel local runs above cover one slot per mode.
 - **A4–A6.** Rehearse a real 48-hour return, permitted and restricted imports and independently reconciled delivery with the candidate's configured workers. Verify full source processing, queue age and card retry under quota. Repeat on the target PostgreSQL deployment if applicable. The HTTP rehearsal used existing Media, synthetic evidence and SQLite.
 - **A7.** Perform the keyboard and screen-reader walkthrough with an accessibility reviewer. Earlier automated Chromium runs covered keyboard behavior with fixture principals.
 - **Pilot.** Obtain explicit opt-in, withdrawal instructions, approved dated searches spanning two disciplines, provider and cost authorization, local time and time zone. Record a separate launch decision before any live preview or schedule. No real-world performance or cost conclusions follow from this run.
