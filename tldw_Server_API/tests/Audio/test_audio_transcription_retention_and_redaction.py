@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import io
 import os
@@ -423,6 +424,43 @@ def test_audio_transcriptions_registers_retained_audio_when_retention_enabled(
         assert call_kwargs["expires_at"] is not None
         retained_path = outputs_dir / call_kwargs["storage_path"]
         assert retained_path.exists()
+
+
+@pytest.mark.parametrize("path", ["transcriptions", "transcriptions/ephemeral"])
+def test_whisper_inference_leaves_the_request_loop_free(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bypass_api_limits, path: str,
+) -> None:
+    """The model must run off the ASGI loop while the upload is still readable."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter
+
+    app = _setup_stubbed_audio_app(monkeypatch, transcript_text="silver", temp_outputs_dir=tmp_path)
+    registry = stt_provider_adapter.get_stt_provider_registry()
+    adapter = registry.get_adapter("faster-whisper")
+    infer = adapter.transcribe_batch
+    observations = []
+
+    def observe(filename, **kwargs):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        observations.append((loop is None, Path(filename).is_file()))
+        return infer(filename, **kwargs)
+
+    monkeypatch.setattr(adapter, "transcribe_batch", observe)
+    monkeypatch.setattr(registry, "get_adapter", lambda provider: adapter)
+    monkeypatch.setattr(registry, "resolve_provider_for_model", lambda model: ("faster-whisper", "tiny.en", None))
+    monkeypatch.setattr(stt_provider_adapter, "get_stt_provider_registry", lambda: registry)
+    with bypass_api_limits(app), TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/audio/{path}",
+            headers={"X-API-KEY": TEST_API_KEY},
+            files={"file": ("sample.wav", _make_wav_bytes(), "audio/wav")},
+            data={"model": "tiny.en"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["text"] == "silver"
+    assert observations == [(True, True)]
 
 
 def test_ephemeral_transcription_enforces_redaction_without_retention(

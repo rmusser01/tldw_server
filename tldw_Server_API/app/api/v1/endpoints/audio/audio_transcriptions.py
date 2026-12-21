@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette import status
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
 import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
@@ -978,7 +979,10 @@ async def create_transcription(
                                 },
                             ),
                         )
-                    artifact = adapter.transcribe_batch(
+                    # Model loading and decoding are synchronous. Keep the upload
+                    # alive until the worker returns, including on cancellation.
+                    artifact = await run_in_threadpool(
+                        adapter.transcribe_batch,
                         canonical_path,
                         model=whisper_model_name,
                         language=selected_lang_for_stt,
