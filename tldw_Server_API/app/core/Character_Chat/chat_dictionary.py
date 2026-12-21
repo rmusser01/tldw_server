@@ -380,7 +380,7 @@ class ChatDictionaryEntry:
     def should_apply(self) -> bool:
         """Check probability and timed effects to determine if replacement should occur."""
         # Check probability (0.0 - 1.0)
-        if self.probability < 1.0 and random.random() > self.probability:
+        if self.probability < 1.0 and random.random() > self.probability:  # nosec B311 - entry firing probability, not a security decision.
             return False
 
         # Check timed effects
@@ -3277,7 +3277,7 @@ class ChatDictionaryService:
                 "replacements": 0,
                 "iterations": 0,
                 "entries_used": [],
-                "token_budget_exceeded": False,
+                "token_budget_exceeded": False,  # nosec B105 - Token-budget status flags contain no credentials.
                 "token_budget_used": effective_token_budget,
             }
             explicit_dictionary_id = self._coerce_dictionary_id(dictionary_id)
