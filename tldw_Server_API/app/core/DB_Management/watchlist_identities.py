@@ -28,6 +28,7 @@ _REFERENCE_TABLES = {
         "job_id",
         (
             "deleted_jobs",
+            "watchlist_schedule_retirements",
             "scrape_runs",
             "scraped_items",
             "watchlist_content_alerts",
@@ -146,6 +147,8 @@ def ensure_watchlist_identities(backend: DatabaseBackend) -> None:
                         ident = backend.escape_identifier
                         qseq = f"{ident(seq['schema'])}.{ident(seq['name'])}"
                         state = backend.execute(f"SELECT last_value, is_called FROM {qseq}", connection=conn).first  # nosec B608
+                        if state is None:
+                            raise RuntimeError("Watchlist sequence state is unavailable")
                         if floor > state["last_value"] or (floor == state["last_value"] and not state["is_called"]):
                             advance_postgres_serial(
                                 backend,

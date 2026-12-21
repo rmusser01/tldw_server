@@ -323,7 +323,7 @@ async def main() -> None:
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    register_moderation_gateway_hooks()
+    register_moderation_gateway_hooks(worker=True)
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     previous = {}

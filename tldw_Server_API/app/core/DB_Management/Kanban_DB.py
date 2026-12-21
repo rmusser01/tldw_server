@@ -30,19 +30,19 @@ import os  # noqa: E402
 import sqlite3  # noqa: E402
 import threading  # noqa: E402
 import uuid as uuid_module  # noqa: E402
-from collections.abc import Callable, Iterator  # noqa: E402
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import TYPE_CHECKING, Any, NoReturn  # noqa: E402
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from loguru import logger  # noqa: E402
 
 from tldw_Server_API.app.core.config import settings  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
-from tldw_Server_API.app.core.DB_Management.kanban_schema import ensure_kanban_schema  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.kanban_schema import ensure_kanban_schema
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
 from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
-from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key  # noqa: E402
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
 if TYPE_CHECKING:
     # Typed so the embeddings call-graph scan follows get_vector_search().search() to the embedding seam.
@@ -83,7 +83,7 @@ def _due_filter_bound(value: str) -> str:
     """Return the UTC comparison key for a caller-supplied filter boundary."""
     key = utc_iso_sort_key(value)
     if key is None:
-        raise InputError("Expected a valid ISO date or timestamp for the card due date")  # noqa: TRY003
+        raise InputError("Expected a valid ISO date or timestamp for the card due date")
     return key
 
 
@@ -1757,7 +1757,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     (current_state["policy_id"],),
                 ).fetchone()
                 if policy_row and bool(policy_row["is_paused"]):
-                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])  # noqa: TRY003
+                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])
 
                 if int(current_state["version"]) != int(expected_version):
                     raise ConflictError("version_conflict", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
@@ -2016,7 +2016,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     (decision, reviewer_name, reason, now, card_id, transition_row["id"]),
                 )
                 if approval_update.rowcount != 1:
-                    raise ConflictError("approval_required", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
+                    raise ConflictError("approval_required", entity="card_workflow_state", entity_id=card_id)
 
                 update_cur = conn.execute(
                     """
@@ -2621,7 +2621,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 )
                 cur = conn.execute(sql, [*params, expected_version, expected_version])
                 if cur.rowcount != 1:
-                    raise ConflictError("Version conflict", entity="board", entity_id=board_id)  # noqa: TRY003
+                    raise ConflictError("Version conflict", entity="board", entity_id=board_id)
 
                 # Log activity
                 self._log_activity_internal(
@@ -3242,7 +3242,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 )
                 cur = conn.execute(sql, [*params, expected_version, expected_version])
                 if cur.rowcount != 1:
-                    raise ConflictError("Version conflict", entity="list", entity_id=list_id)  # noqa: TRY003
+                    raise ConflictError("Version conflict", entity="list", entity_id=list_id)
 
                 # Log activity with updated fields
                 updated_fields = []
@@ -3688,31 +3688,37 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     SELECT id, uuid, card_id, name, position, created_at, updated_at
                     FROM kanban_checklists
                     WHERE card_id = ?
-                    ORDER BY position ASC
+                    ORDER BY position ASC, id
                     """,
                     (card_id,),
                 ).fetchall()
 
-                checklists: list[dict[str, Any]] = []
-                for row in checklist_rows:
-                    checklist = self._row_to_checklist_dict(row)
+                checklists = [self._row_to_checklist_dict(row) for row in checklist_rows]
+                items_by_checklist: dict[int, list[dict[str, Any]]] = {cl["id"]: [] for cl in checklists}
+                if items_by_checklist:
                     item_rows = conn.execute(
                         """
                         SELECT id, uuid, checklist_id, name, position, checked, checked_at, created_at, updated_at
                         FROM kanban_checklist_items
-                        WHERE checklist_id = ?
-                        ORDER BY position ASC
+                        WHERE checklist_id IN (SELECT id FROM kanban_checklists WHERE card_id = ?)
+                        ORDER BY checklist_id, position, id
                         """,
-                        (checklist["id"],),
-                    ).fetchall()
-                    items = [self._row_to_checklist_item_dict(item) for item in item_rows]
+                        (card_id,),
+                    )
+                    for row in item_rows:
+                        items = items_by_checklist.get(row["checklist_id"])
+                        # A checklist created after the parent read belongs to the next projection.
+                        if items is not None:
+                            items.append(self._row_to_checklist_item_dict(row))
+
+                for checklist in checklists:
+                    items = items_by_checklist[checklist["id"]]
                     total = len(items)
                     checked = sum(1 for item in items if item["checked"])
                     checklist["items"] = items
                     checklist["total_items"] = total
                     checklist["checked_items"] = checked
                     checklist["progress_percent"] = round(checked / total * 100) if total > 0 else 0
-                    checklists.append(checklist)
 
                 card["checklists"] = checklists
 
@@ -3772,20 +3778,20 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     sql += " AND c.archived = 0 AND b.archived = 0 AND l.archived = 0"
 
                 cur = conn.execute(sql, params)
-                rows = cur.fetchall()
-
-                cards = []
-                for row in rows:
-                    card = self._row_to_card_dict(row)
-                    card["board_name"] = row["board_name"]
-                    card["list_name"] = row["list_name"]
-                    # Get labels for this card
-                    card["labels"] = self.get_card_labels(card["id"])
-                    cards.append(card)
-
-                return cards
+                return self._search_result_cards(conn, cur)
             finally:
                 conn.close()
+
+    def _search_result_cards(self, conn: sqlite3.Connection, rows: sqlite3.Cursor) -> list[dict[str, Any]]:
+        """Preserve the parent query order while batch-loading the result cards' labels."""
+        cards = []
+        for row in rows:
+            card = self._row_to_card_dict(row)
+            card["board_name"] = row["board_name"]
+            card["list_name"] = row["list_name"]
+            cards.append(card)
+        self._attach_card_labels(conn, cards)
+        return cards
 
     def _get_card_by_id(
         self,
@@ -4154,7 +4160,6 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         rows = cur.fetchall()
 
         cards: list[dict[str, Any]] = []
-        card_ids: list[int] = []
         for row in rows:
             card = self._row_to_card_dict(row)
             card["checklist_count"] = int(row["checklist_count"] or 0)
@@ -4162,18 +4167,22 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             card["checklist_complete"] = int(row["checklist_complete"] or 0)
             card["comment_count"] = int(row["comment_count"] or 0)
             cards.append(card)
-            card_ids.append(card["id"])
 
-        if not card_ids:
-            return cards
+        self._attach_card_labels(conn, cards)
+        return cards
 
+    def _attach_card_labels(self, conn: sqlite3.Connection, cards: list[dict[str, Any]]) -> None:
+        """Attach ordered labels to the selected cards on their existing scoped connection."""
+        if not cards:
+            return
+        card_ids = [card["id"] for card in cards]
         placeholders = ",".join("?" * len(card_ids))
         label_sql = """
             SELECT cl.card_id, l.id, l.uuid, l.board_id, l.name, l.color, l.created_at, l.updated_at
             FROM kanban_card_labels cl
             JOIN kanban_labels l ON l.id = cl.label_id
             WHERE cl.card_id IN ({placeholders})
-            ORDER BY l.name ASC
+            ORDER BY l.name ASC, l.id ASC
         """.format_map(locals())  # nosec B608
         label_rows = conn.execute(label_sql, card_ids).fetchall()
         labels_by_card: dict[int, list[dict[str, Any]]] = {}
@@ -4185,7 +4194,6 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         for card in cards:
             card["labels"] = labels_by_card.get(card["id"], [])
 
-        return cards
 
     def update_card(
         self,
@@ -4283,7 +4291,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 )
                 cur = conn.execute(sql, [*params, expected_version, expected_version])
                 if cur.rowcount != 1:
-                    raise ConflictError("Version conflict", entity="card", entity_id=card_id)  # noqa: TRY003
+                    raise ConflictError("Version conflict", entity="card", entity_id=card_id)
 
                 # Log activity
                 self._log_activity_internal(
@@ -4666,6 +4674,89 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
     # SEARCH OPERATIONS
     # =========================================================================
 
+    @staticmethod
+    def _search_label_filter(label_ids: list[int] | None) -> tuple[str, list[int]]:
+        """SQL membership predicate shared by lexical and semantic search."""
+        if not label_ids:
+            return "", []
+        unique_ids = list(dict.fromkeys(label_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        return (
+            f" AND c.id IN (SELECT card_id FROM kanban_card_labels WHERE label_id IN ({placeholders})"  # nosec B608
+            " GROUP BY card_id HAVING COUNT(DISTINCT label_id) = ?)",
+            [*unique_ids, len(unique_ids)],
+        )
+
+    @staticmethod
+    def _search_terms(query: str) -> tuple[str, str]:
+        """Literal phrase for FTS and escaped substring for archived SQLite rows."""
+        raw_query = query.strip()
+
+        # Escape FTS5 special characters by wrapping in double quotes
+        # FTS5 treats quoted strings as literal phrase matches
+        # First escape any internal double quotes
+        fts_escaped = raw_query.replace('"', '""')
+        fts_query = f'"{fts_escaped}"'
+
+        # Escape LIKE wildcards to prevent unexpected matches
+        escaped_query = raw_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_pattern = f"%{escaped_query}%"
+
+        return fts_query, like_pattern
+
+    def search_card_id_batches(
+        self,
+        board_id: int | None,
+        label_ids: list[int] | None,
+        priority: str | None,
+        include_archived: bool,
+        batch_size: int,
+        exclude_query: str | None = None,
+    ) -> Iterator[list[int]]:
+        """Page through authoritative eligible IDs without holding a DB lock during vector queries."""
+        label_sql, label_values = self._search_label_filter(label_ids)
+        conditions = ["b.user_id = ?", "b.deleted = 0", "l.deleted = 0", "c.deleted = 0", "c.id > ?"]
+        values: list[int | str] = []
+        if board_id is not None:
+            conditions.append("c.board_id = ?")
+            values.append(board_id)
+        if priority:
+            conditions.append("c.priority = ?")
+            values.append(priority)
+        if not include_archived:
+            conditions.extend(("b.archived = 0", "l.archived = 0", "c.archived = 0"))
+        if exclude_query is not None:
+            fts_query, like_pattern = self._search_terms(exclude_query)
+            nonlexical = "c.id NOT IN (SELECT rowid FROM kanban_cards_fts WHERE kanban_cards_fts MATCH ?)"
+            if include_archived:
+                # search_cards uses LIKE for a card with any archived ancestor, FTS for active cards.
+                nonlexical = (
+                    "CASE WHEN c.archived = 1 OR b.archived = 1 OR l.archived = 1 THEN NOT "
+                    "(c.title LIKE ? ESCAPE '\\' OR coalesce(c.description, '') LIKE ? ESCAPE '\\') ELSE "
+                    + nonlexical
+                    + " END"
+                )
+                values.extend([like_pattern, like_pattern])
+            conditions.append(nonlexical)
+            values.append(fts_query)
+        sql = (
+            "SELECT c.id FROM kanban_cards c JOIN kanban_lists l ON c.list_id = l.id "  # nosec B608 - fixed clauses, bound values
+            "JOIN kanban_boards b ON c.board_id = b.id WHERE "
+            + " AND ".join(conditions)
+            + label_sql
+            + " ORDER BY c.id LIMIT ?"
+        )
+        last_id = 0
+        while True:
+            with self._lock, contextlib.closing(self._connect()) as conn:
+                ids = [row[0] for row in conn.execute(sql, [self.user_id, last_id, *values, *label_values, batch_size])]
+            if not ids:
+                return
+            yield ids
+            if len(ids) < batch_size:
+                return
+            last_id = ids[-1]
+
     def search_cards(
         self,
         query: str,
@@ -4674,7 +4765,9 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         priority: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        *,
+        ids_only: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         Search cards using FTS5.
@@ -4698,37 +4791,13 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             conn = self._connect()
             try:
                 # Build the search query
-                raw_query = query.strip()
-
-                # Escape FTS5 special characters by wrapping in double quotes
-                # FTS5 treats quoted strings as literal phrase matches
-                # First escape any internal double quotes
-                fts_escaped = raw_query.replace('"', '""')
-                fts_query = f'"{fts_escaped}"'
-
-                # Escape LIKE wildcards to prevent unexpected matches
-                escaped_query = raw_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                like_pattern = f"%{escaped_query}%"
+                fts_query, like_pattern = self._search_terms(query)
 
                 # Build label filter subquery if needed
-                label_filter_sql = ""
-                label_params: list[Any] = []
-                if label_ids and len(label_ids) > 0:
-                    label_placeholders = ",".join("?" * len(label_ids))
-                    label_filter_sql = """
-                        AND c.id IN (
-                            SELECT card_id
-                            FROM kanban_card_labels
-                            WHERE label_id IN ({label_placeholders})
-                            GROUP BY card_id
-                            HAVING COUNT(DISTINCT label_id) = ?
-                        )
-                    """.format_map(locals())  # nosec B608
-                    label_params.extend(label_ids)
-                    label_params.append(len(label_ids))
+                label_filter_sql, label_params = self._search_label_filter(label_ids)
 
                 # Build common filters
-                board_filter = "AND c.board_id = ?" if board_id else ""
+                board_filter = "AND c.board_id = ?" if board_id is not None else ""
                 priority_filter = "AND c.priority = ?" if priority else ""
                 active_board_filter = "AND b.archived = 0"
                 active_list_filter = "AND l.archived = 0"
@@ -4762,7 +4831,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     """.format_map(locals())  # nosec B608
                     # Build params: FTS part + archived LIKE part
                     count_params: list[Any] = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         count_params.append(board_id)
                     if priority:
                         count_params.append(priority)
@@ -4770,7 +4839,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     count_params.append(fts_query)
                     # Archived part
                     count_params.append(self.user_id)
-                    if board_id:
+                    if board_id is not None:
                         count_params.append(board_id)
                     if priority:
                         count_params.append(priority)
@@ -4812,11 +4881,11 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                             {archived_scope_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
                         )
-                        ORDER BY search_rank, updated_at DESC
+                        ORDER BY search_rank, updated_at DESC, id
                         LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
                     search_params: list[Any] = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         search_params.append(board_id)
                     if priority:
                         search_params.append(priority)
@@ -4824,15 +4893,13 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     search_params.append(fts_query)
                     # Archived part
                     search_params.append(self.user_id)
-                    if board_id:
+                    if board_id is not None:
                         search_params.append(board_id)
                     if priority:
                         search_params.append(priority)
                     search_params.extend(label_params)
                     search_params.extend([like_pattern, like_pattern])
                     search_params.extend([limit, offset])
-
-                    cur = conn.execute(sql, search_params)
                 else:
                     # Simple FTS-only search for non-archived cards
                     count_sql = """
@@ -4846,7 +4913,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         AND kanban_cards_fts MATCH ?
                     """.format_map(locals())  # nosec B608
                     count_params = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         count_params.append(board_id)
                     if priority:
                         count_params.append(priority)
@@ -4869,29 +4936,23 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                         WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                         {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                         AND kanban_cards_fts MATCH ?
-                        ORDER BY rank
+                        ORDER BY rank, c.id
                         LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
                     search_params = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         search_params.append(board_id)
                     if priority:
                         search_params.append(priority)
                     search_params.extend(label_params)
                     search_params.extend([fts_query, limit, offset])
 
-                    cur = conn.execute(sql, search_params)
+                if ids_only:
+                    cur = conn.execute("SELECT id FROM (" + sql + ")", search_params)  # nosec B608
+                    return [{"id": row[0]} for row in cur], total
 
-                results = []
-                for row in cur.fetchall():
-                    card = self._row_to_card_dict(row)
-                    card["board_name"] = row["board_name"]
-                    card["list_name"] = row["list_name"]
-                    # Get labels for this card
-                    card["labels"] = self.get_card_labels(card["id"])
-                    results.append(card)
-
-                return results, total
+                cur = conn.execute(sql, search_params)
+                return self._search_result_cards(conn, cur), total
 
             finally:
                 conn.close()
@@ -5352,18 +5413,20 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0 AND archived = 0",
                     (list_id,)
                 )
-                return cur.fetchone()["cnt"]
+                return int(cur.fetchone()["cnt"])
             finally:
                 conn.close()
 
-    def get_card_counts_for_list_ids(self, list_ids: list[int]) -> dict[int, int]:
-        """Get non-deleted, non-archived card counts for many lists in batched queries.
+    def get_card_counts_for_list_ids(
+        self, list_ids: list[int], *, board_id: int | None = None, include_archived: bool = False
+    ) -> dict[int, int]:
+        """Count visible cards across the owner's requested lists in batches.
 
         Lists with zero cards are present with value 0. An empty id list
         returns ``{}`` without querying.
         """
         unique_ids = list(dict.fromkeys(list_ids))
-        counts = {list_id: 0 for list_id in unique_ids}
+        counts = dict.fromkeys(unique_ids, 0)
         if not unique_ids:
             return counts
         with self._lock:
@@ -5373,10 +5436,12 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     chunk = unique_ids[start:start + 900]
                     placeholders = ",".join("?" * len(chunk))
                     cur = conn.execute(
-                        "SELECT list_id, COUNT(*) as cnt FROM kanban_cards "
-                        f"WHERE list_id IN ({placeholders}) AND deleted = 0 AND archived = 0 "  # nosec B608 - placeholders only; values bound
-                        "GROUP BY list_id",
-                        tuple(chunk),
+                        "SELECT c.list_id, COUNT(*) as cnt FROM kanban_cards c "
+                        "JOIN kanban_boards b ON b.id = c.board_id "
+                        f"WHERE c.list_id IN ({placeholders}) AND c.deleted = 0 "  # nosec B608 - placeholders only
+                        "AND b.user_id = ? AND (? IS NULL OR b.id = ?) "
+                        "AND (? OR c.archived = 0) GROUP BY c.list_id",
+                        (*chunk, self.user_id, board_id, board_id, include_archived),
                     )
                     for row in cur.fetchall():
                         counts[row["list_id"]] = row["cnt"]
@@ -5393,7 +5458,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     "SELECT COUNT(*) as cnt FROM kanban_cards WHERE board_id = ? AND deleted = 0",
                     (board_id,)
                 )
-                return cur.fetchone()["cnt"]
+                return int(cur.fetchone()["cnt"])
             finally:
                 conn.close()
 
@@ -5736,14 +5801,14 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         with self._lock, self._transaction() as conn:
             card = self._get_card_by_id(conn, card_id, include_deleted=include_deleted)
             if not card:
-                raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
+                raise NotFoundError("Card not found", entity="card", entity_id=card_id)
             label = self._get_label_by_id(conn, label_id)
             if not label:
                 if not assign:
                     return False
-                raise NotFoundError("Label not found", entity="label", entity_id=label_id)  # noqa: TRY003
+                raise NotFoundError("Label not found", entity="label", entity_id=label_id)
             if assign and label["board_id"] != card["board_id"]:
-                raise InputError("Label does not belong to the card's board")  # noqa: TRY003
+                raise InputError("Label does not belong to the card's board")
 
             if assign:
                 changed = self._insert_card_label(conn, card_id, label_id, _utcnow_iso())
@@ -6749,7 +6814,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             conn.execute("BEGIN")
             board = self._get_board_by_id(conn, board_id, include_deleted=include_deleted)
             if board is None:
-                raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
+                raise NotFoundError("Board not found", entity="board", entity_id=board_id)
 
             def export_fields(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
                 fields = dict(row)
@@ -7754,7 +7819,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         ).fetchall()
         if len(cards) != len(card_ids):
             missing = card_ids - {card["id"] for card in cards}
-            raise NotFoundError(f"Cards not found: {missing}", entity="card")  # noqa: TRY003
+            raise NotFoundError(f"Cards not found: {missing}", entity="card")
 
         label_slots = ",".join("?" * len(label_ids))
         rows = conn.execute(
@@ -7768,13 +7833,13 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         labels = {row["id"]: row for row in rows}
         if len(labels) != len(label_ids):
             missing_id = min(label_ids - labels.keys())
-            raise NotFoundError(f"Label {missing_id} not found", entity="label", entity_id=missing_id)  # noqa: TRY003
+            raise NotFoundError(f"Label {missing_id} not found", entity="label", entity_id=missing_id)
 
         # Every label applies to every card, so the union must be a single board.
         boards = {card["board_id"] for card in cards}
         boards.update(label["board_id"] for label in labels.values())
         if len(boards) != 1:
-            raise InputError("Labels and cards must belong to the same board")  # noqa: TRY003
+            raise InputError("Labels and cards must belong to the same board")
         return cards, labels
 
     # =========================================================================
@@ -8205,7 +8270,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 "AND (CAST(id AS TEXT) = ? OR uuid = ? OR client_id = ?) "
                 "LIMIT 1"
             )
-            params = (linked_id, linked_id, linked_id)
+            params: tuple[str, ...] = (linked_id, linked_id, linked_id)
         elif linked_type == "note":
             db_path = DatabasePaths.get_chacha_db_path(self.user_id)
             table_name = "notes"

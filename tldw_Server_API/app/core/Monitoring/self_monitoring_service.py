@@ -331,7 +331,7 @@ class SelfMonitoringService:
                     merged[-1] = (merged[-1][0], max(merged[-1][1], end))
                 else:
                     merged.append((start, end))
-            parts = []
+            parts: list[str] = []
             offset = 0
             for start, end in merged:
                 parts.extend((text[offset:start], "[SELF-REDACTED]"))
@@ -353,7 +353,7 @@ class SelfMonitoringService:
         snippet: str | None,
     ) -> tuple[dict[str, Any], bool]:
         """Record one admitted trigger and return the action independently of notification."""
-        escalation_info = {"escalated": False, "effective_action": rule.action}
+        escalation_info: dict[str, Any] = {"escalated": False, "effective_action": rule.action}
         notify = True
         try:
             with self._db.self_monitoring_trigger_transaction() as conn:

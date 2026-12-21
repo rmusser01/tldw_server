@@ -1,5 +1,6 @@
 import type {
   DocumentProcessingMode,
+  DocumentProcessingRecoveryAction,
   DocumentProcessingStatus,
   DocumentProcessingTurnMetadata
 } from "@/db/dexie/types"
@@ -84,4 +85,33 @@ export const documentProcessingModeLabel = (
   return toDisplayText(
     t("playground:documentProcessing.addToChat", "Add to chat")
   )
+}
+
+const recoveryModes = new Map<DocumentProcessingRecoveryAction, DocumentProcessingMode>([
+  ["switch_to_add_to_chat", "add_to_chat"],
+  ["switch_to_ocr", "ocr_pages"],
+  ["switch_to_ingest", "ingest_to_library"]
+])
+
+export const documentProcessingRecoveryHint = (
+  actions: readonly DocumentProcessingRecoveryAction[] | undefined,
+  t: Translate,
+  status?: DocumentProcessingTurnMetadata["status"]
+): string => {
+  if (status === "processing") {
+    return toDisplayText(t("playground:documentProcessing.waitBeforeSend",
+      "Wait for the document to finish processing before sending."))
+  }
+  const suggestedMode = actions?.map((action) => recoveryModes.get(action)).find(Boolean)
+  if (suggestedMode) {
+    return toDisplayText(t("playground:documentProcessing.switchModeBeforeSend",
+      "Choose {{mode}} for the attachment, then try sending again.",
+      { mode: documentProcessingModeLabel(suggestedMode, t) }))
+  }
+  if (actions?.includes("retry")) {
+    return toDisplayText(t("playground:documentProcessing.retryBeforeSend",
+      "Retry preparing the document or remove it before sending."))
+  }
+  return toDisplayText(t("playground:documentProcessing.reviewBeforeSend",
+    "Review the attachment options or remove the document before sending."))
 }

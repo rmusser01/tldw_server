@@ -301,11 +301,13 @@ def test_standalone_worker_bootstraps_runtime(monkeypatch):
 
     pool = AsyncMock()
     monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
-    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", lambda: calls.append("policy"))
+    register = Mock(side_effect=lambda **kwargs: calls.append("policy"))
+    monkeypatch.setattr(gateway_hooks, "register_moderation_gateway_hooks", register)
 
     monkeypatch.setattr(llm_provider_overrides, "standalone_llm_provider_overrides", overrides)
     monkeypatch.setattr(worker, "run_telegram_ask_worker", run)
     asyncio.run(worker.main())
+    register.assert_called_once_with(worker=True)
     assert calls == ["policy", "load", "run", "cleanup"]
     pool.close.assert_awaited_once()
 
