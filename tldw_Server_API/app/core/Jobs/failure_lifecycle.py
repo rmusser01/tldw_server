@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.Utils import recovery_fence
+
 from . import manager as runtime
 
 if TYPE_CHECKING:
@@ -61,6 +63,12 @@ class FailureOperation:
     delay: int = 0
     thresh: int = 0
     transition_status: str = ""
+    retry_guard: contextlib.ExitStack = field(default_factory=contextlib.ExitStack, init=False)
+
+    def guard_retry_transition(self) -> None:
+        """Fence an actual requeue through commit, not terminal failure or quarantine."""
+        if self.transition_status != "quarantined":
+            self.retry_guard.enter_context(recovery_fence.admission())
 
 
 def _update_retry_postgres(op: FailureOperation, cur: Any) -> bool:
@@ -152,6 +160,7 @@ def _finish_retry_postgres(
     )
     _srow = cur.fetchone()
     op.transition_status = str((_srow or {}).get("status") or "")
+    op.guard_retry_transition()
     if op.transition_status == "quarantined":
         op.post_commit_cancel_uuid = (_srow or {}).get("uuid")
         op.post_commit_cancel_reason = "dependency_failed"
@@ -700,6 +709,7 @@ def _stage_retry_sqlite(manager: JobManager, op: FailureOperation, conn: Any, ro
         (op.job_id,),
     ).fetchone()
     op.transition_status = str(rowq[0] if rowq else "")
+    op.guard_retry_transition()
     if op.transition_status == "quarantined":
         op.post_commit_cancel_uuid = rowq[1]
         op.post_commit_cancel_reason = "dependency_failed"
@@ -1134,8 +1144,9 @@ def execute_failure(manager: JobManager, op: FailureOperation) -> bool:
     conn = manager._connect()
     op.hooks.initialize_diagnostics()
     try:
-        if manager.backend == "postgres":
-            return _fail_postgres(manager, op, conn)
-        return _fail_sqlite(manager, op, conn)
+        with op.retry_guard:
+            if manager.backend == "postgres":
+                return _fail_postgres(manager, op, conn)
+            return _fail_sqlite(manager, op, conn)
     finally:
         runtime._close_connection_nonfatal(conn, operation="job failure")

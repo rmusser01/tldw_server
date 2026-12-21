@@ -370,7 +370,9 @@ Notes:
 
 **POST** `/api/v1/chunking/templates/learn`
 
-Learn a minimal hierarchical boundary configuration from an example (“seed”) text. Optionally save it.
+Preview a hierarchical template generated from the example. Set `save` to true to store it. The saved rules contain no sample text.
+
+The learner keeps only the heading styles it finds outside fenced code blocks. It checks numbered chapters, numbered sections, Abstract, References and Markdown ATX headings in that order. The first four checks ignore case. For example, `# Abstract` matches the ATX rule alone. A blank example or one without supported headings yields an empty list of custom rules. The hierarchical parser still applies its built-in defaults.
 
 #### Request Body
 
@@ -390,20 +392,17 @@ Learn a minimal hierarchical boundary configuration from an example (“seed”)
 {
   "template": {
     "name": "my_seeded_template",
-    "description": "Learned template",
+    "description": "Learned from sample paper",
     "chunking": {
       "method": "sentences",
       "config": {
         "hierarchical": true,
         "hierarchical_template": {
           "boundaries": [
-            { "kind": "chapter", "pattern": "^\\s*(Chapter\\s+\\d+\\b)", "flags": "im" },
-            { "kind": "abstract", "pattern": "^\\s*Abstract\\b", "flags": "im" },
-            { "kind": "references", "pattern": "^\\s*References\\b", "flags": "im" },
             { "kind": "header_atx", "pattern": "^\\s*#{1,6}\\s+.+$", "flags": "m" }
           ]
         },
-        "classifier": { "media_types": ["document"] }
+        "classifier": { "media_types": ["document"], "title_regex": "(paper|study)" }
       }
     }
   },
