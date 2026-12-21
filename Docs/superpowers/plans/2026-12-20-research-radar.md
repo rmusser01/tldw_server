@@ -237,7 +237,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A implemented and verified locally · TASK-16936. 5B implemented and verified locally · TASK-16937. 5C implemented locally · TASK-16938. Representative provider comparison pending.
+**Status:** 5A–5D and 5F implemented locally. 5E supplies the offline journal comparison. 5G remains an offline prototype. See the [release review](#release-review--task-16943) for the decision on each scope.
 
 **ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
@@ -354,7 +354,25 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 1. [x] Verify that a proposal belongs to the same runtime account as the selected report, even with matching identifiers. Test withdrawal during recheck and keyboard focus after acceptance.
 2. [x] Calculate the four PRD pilot targets locally from anonymous counts. Distinguish missing evidence, failed thresholds and release incidents. Test exact boundaries, small days, malformed input and zero denominators.
-3. [ ] Rehearse local API, storage and browser paths. Record missing deployment, accessibility and pilot evidence by release scope.
+3. [x] Rehearse local API, storage and browser paths. Record missing deployment, accessibility and pilot evidence by release scope.
+
+**Backend rehearsal.** 481 distinct tests passed across runs. The initial 460-test command reported one failure in the exploration file and timed out during temporary PostgreSQL database teardown in the Workspace file, before the failure summary. Count 340 passes from the other completed files. The entire exploration file passed separately with the original seed. A 124-test batch then passed including exploration, remaining provider and Watchlist files and the 21 new pilot tests. A fresh 17-test Workspace and trends API batch passed on SQLite and PostgreSQL. The original exploration failure remains unexplained. Repeat the full command on the integrated candidate.
+
+**Local evidence.** The revised prototype at `a0b4b346e7c` rejects account collisions and ambiguous identifiers. A local Chromium check exercised focus, full-draft display, invalidation and reload at 390 and 1080 pixels with no network requests. The two-account and single-user fixtures each passed seven workflows after precompiling Watchlists. The final UI run passed 160 tests across nine suites after stabilizing the capability and archive waits. These fixtures substitute upstreams and principals. They cannot certify a real deployment, screen reader or restart.
+
+**Decision order.** First complete the daily reading release. Keep its optional features independently disabled. Then use the [aggregate pilot procedure](../../Runbooks/research_radar.md#measure-pilot-usefulness) and the specialized evaluations below to decide each expansion. A passing local fixture cannot grant provider rights, establish operational reliability or replace manual review.
+
+| Scope | Remaining work and evidence | Decision |
+| --- | --- | --- |
+| 1–4 · A1–A7 | Release operator and accessibility reviewer complete the [candidate record](../../Runbooks/research_radar.md#first-release-decision-record) in both real auth modes. Include staged upgrades, role revocation, crash recovery, keyboard and screen reader, then two scheduled slots and a real restart with a consenting pilot owner. Reconcile counts and receipts. | Hold shared rollout. |
+| 5A and 5B · A8–A9 | Check live and frozen authorization and local passage revocation on the candidate. Review terms, rights to display excerpts, retention, egress, redaction and costs separately for each external action. Measure yield by direction and verified passage yield. | Preserve local inspection with Radar. Keep both Firecrawl switches off. |
+| 5C · A10 | Confirm OpenAlex terms and budget across all producers and workers. Rehearse one-hop replay, incomplete pages, restart and rollback. Evaluate any new recurring provider on matched [representative captures](../../Runbooks/research_radar_coverage.md), including biomedical preprints. | Keep citation watches opt-in and off by default. No recurring Firecrawl search. |
+| 5D · A11 | Run the [paired ranking pilot](../../Design/Research_Radar_Ranking_Pilot.md) with a fixed local model, cost limit and independent held-out labels. Compare with date order and record regressions and missing labels by discipline. | Date order remains the default. |
+| 5E | Obtain real dated journal misses, complete baseline captures, incremental DOAJ coverage and an agreed budget. Review terms and implement the conditional adapter only on sufficient evidence. | No DOAJ adapter. The replay reported simulated and incomplete captures for all three providers. |
+| 5F | Check independent counts and provider coverage in two disciplines over 30 days, including backfill, suppression, latency and indexing lag. [Trend protocol](../../Runbooks/research_radar.md#publication-trends). | Keep trends off pending review. |
+| 5G | Integrate reviewed, owner-authorized comparisons for native reports. Revalidate the report and both sources together and test access loss, deletion, restore, concurrent edits and replay. [Release boundary](../../Design/Research_Radar_Review_Changes.md#release-gate). | Keep the example offline. Acceptance only creates an in-memory draft. No production writer. |
+
+**Integration check.** Before landing, rerun the ID check against current dev and open PRs. At review, other open branches also used TASK-16928–16930, 16933 and 16935–16937 and proposed ADR numbers 345–348. Resolve actual collisions in merge order using backlog-py for task edits. Reconcile proposed ADR filenames, index and links with their owners. Review proposed ADRs 343–348 before adoption. The branch was tested independently of newer dev changes.
 
 ## Verification and rollback
 
@@ -411,6 +429,8 @@ python -m pytest -q tldw_Server_API/tests/Research/test_radar_{coverage,doaj}.py
 # Stage 5G
 (cd apps/packages/ui && bunx vitest run src/components/Option/ResearchWorkspace/__tests__/ReviewChanges.test.tsx)
 bun apps/tldw-frontend/scripts/preview-radar-review.mjs > /tmp/radar-review.html
+python -m pytest -q tldw_Server_API/tests/Research/test_radar_pilot.py
+python -m Helper_Scripts.research_radar_pilot tldw_Server_API/tests/Research/fixtures/radar_pilot_simulated.json.example
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```

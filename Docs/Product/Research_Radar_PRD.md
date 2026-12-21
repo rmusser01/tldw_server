@@ -111,6 +111,8 @@ Run a proposed 30-day opt-in pilot across at least two disciplines. Compare the 
 
 These are pilot targets, not performance claims. Missing evidence links, cross-owner disclosure, lost committed work or repeated confirmed sends in the release fixtures block rollout regardless of pilot averages.
 
+Use the [candidate decision record](../Runbooks/research_radar.md#first-release-decision-record) for deployment evidence and the [offline measurement procedure](../Runbooks/research_radar.md#measure-pilot-usefulness) for aggregate pilot counts. Neither simulated results nor a successful calculation authorize release.
+
 ## Phase 5 · Explore, verify, then watch
 
 A reader checking the maize paper asks which studies measured yield under drought. From a card in Briefing or Updates, they choose **Explore papers**, enter “yield under drought”, and compare **Similar papers**, **Citing papers** and **References**. A separate action can later check a passage or start a watch. Opening a card never contacts an external provider.

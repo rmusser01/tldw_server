@@ -101,7 +101,14 @@ python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_*.py \
 python -m tldw_Server_API.tests.Watchlists.radar_rehearsal
 ```
 
-In a second shell run the browser checks.
+In a second shell run the browser checks. On a cold checkout, compilation can exceed Playwright’s server startup timeout. If this happens, start Next separately from `apps/tldw-frontend` and let the Watchlists route finish compiling before the browser run.
+
+```sh
+NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=advanced NEXT_PUBLIC_API_URL=http://127.0.0.1:18085 \
+  bun run dev:webpack -- -p 18208 -H 127.0.0.1
+```
+
+For that separate server, run `curl -fsS -o /dev/null http://127.0.0.1:18208/watchlists` in the browser test shell, then export `TLDW_WEB_AUTOSTART=false` and `TLDW_WEB_URL=http://127.0.0.1:18208`. Keep the fixture port consistent with `NEXT_PUBLIC_API_URL`.
 
 ```sh
 cd apps/tldw-frontend
@@ -113,6 +120,44 @@ bunx playwright test e2e/workflows/research-radar.spec.ts --project=chromium --w
 Repeat with `RADAR_E2E_SINGLE=1` in both shells, stopping the first fixture before restarting. Use `RADAR_E2E_PORT` to change its loopback port and adjust both URLs. For an existing frontend set `TLDW_WEB_AUTOSTART=false` and `TLDW_WEB_URL` to its local address. The fixture uses the actual academic router, catalogs, validated evidence and source registration. It substitutes temporary principals, share and quota checks, upstream results and a minimal workspace listing. It reopens the catalog between simulated dates. Browser results do not certify production authentication, live scheduling or assistive technology.
 
 Before expanding, run A1–A7 on the candidate in both authentication modes, including two real users, grant revocation, legacy upgrade and crash recovery. Exercise a screen reader with keyboard alone through preview, highlighted evidence, offline retry, destination selection and a ready source. Verify status announcements and focus recovery. Observe two daily slots and one real restart. Record duplicate alerts, missed slots, provider counts, queue age, denied imports, attempt counts and cost. Use aggregate counts only. Stop for any failed fixture, owner disclosure, missing evidence locator, unexplained omission, duplicate alert or unapproved spend. Record the candidate revision and outcomes in TASK-16935.
+
+## First release decision record
+
+**Hold shared rollout.** The daily Watchlists, cards and Workspace handoff release depends on A1–A7. Later experiments have independent switches and decisions. Keep them off during the first rehearsal. Leave extraction disabled until its model, recipient, budget and permitted input are confirmed. Exercise A4 with deterministic fixtures.
+
+Use one local record per immutable candidate. Copy the table into the deployment notes. For each row record the date, operator, result, evidence location and unresolved exceptions. Use aggregate counts and opaque labels. Exclude credentials, account identifiers, queries, quotes and paper titles. An unobserved check stays open.
+
+| Check | Required evidence before expansion |
+| --- | --- |
+| Candidate and recovery | Commit, API and worker versions, database backend, tested backups, compatible readers before writes, key availability on every worker, old feeds readable and scheduled with Radar off. Repeat on each supported backend. |
+| A1–A3 · Collection | Run the [exact fixtures](../Product/Research_Radar_PRD.md#release-acceptance) on the candidate, first with two authenticated users, then in single-user mode. Record preview side effects, active schedules, per-provider observations, unique works, missed slots, warnings and catch-up counts. Inject a pagination crash and a rate limit. Reconcile the three distinct works against four observations after replay. |
+| A4–A6 · Evidence and delivery | Check every displayed evidence locator. Record oldest queued age, model attempts and costs. After 48 hours, retry the import, revoke access, switch accounts and test a restricted paper. Confirm exactly one Media item and authorized attachment, no disclosure, one confirmed send per slot and channel, and correct retention after shared purge. |
+| A7 · Accessibility | Record browser, OS, screen reader and versions. Use only the keyboard. Navigate preview, the highlighted passage, selection, an interrupted handoff, retry and readiness. Confirm focus recovery, spoken status and retained selection. Record any step needing a pointer or visual cue. |
+| Isolated pilot and rollback | Observe at least two actual scheduled slots and one process restart with a consenting owner. Compare provider totals to the frozen corpus, reconcile external receipts, then rehearse rollback below. Record incidents, remediation and reruns. |
+
+Any failed release fixture, cross-owner disclosure, lost work, missing evidence link, unexplained omission, repeated confirmed send or unapproved spend stops promotion. Pause affected work and reconcile the incident before re-running the failed checks. A high average cannot override an incident.
+
+## Measure pilot usefulness
+
+Run the [PRD pilot](../Product/Research_Radar_PRD.md#how-we-will-assess-usefulness) separately from deployment acceptance. Agree on eligibility, indexing delay, dated searches, disciplines, period and budget in advance. Keep the original audit and per-day counts local. Copy the [synthetic example](../../tldw_Server_API/tests/Research/fixtures/radar_pilot_simulated.json.example) outside the checkout. Replace every field with observed counts and use `kind: measured` only for a real capture. Zero means checked and none observed. Leave incomplete evidence pending instead of filling in zeros.
+
+| Counts | Collection rules |
+| --- | --- |
+| `observed_days`, `disciplines` | Count distinct pilot dates and fields of study. Aim for 30 days across at least two disciplines. |
+| `eligible`, `provider_misses`, `pipeline_misses` | Deduplicate the independent reference set. Count absent from every provider separately from returned but missing from Radar within the window. Never count a loss twice. |
+| `judged_lists`, `relevant` | For each Watchlist and day, use the first ten entries in date order. Count fully judged lists of ten and relevant entries in those lists only. |
+| `smaller_lists`, `incomplete_lists`, `missing_judgments` | Count lists shorter than ten, including empty days, separately. For full lists with any missing judgments count both the affected lists and the total missing labels in their first ten. A missing run is an operational gap, never an empty success. |
+| `delivered`, `repeated` | Exclude initial history. Count delivered work alerts, then repeats of unchanged works in the same Watchlist. Track duplicated confirmed sends separately. |
+| `audited`, `unsupported` | Double-review at least 100 sampled factual claims against their citations. Count claims once after adjudication. Suppress and investigate every unsupported claim. |
+| Incident counts | Enter all seven stop conditions from the decision record. Keep costs, latency, queue age, missed slots, denied handoffs and per-discipline breakdowns alongside the report. |
+
+With the project environment active, run the following on the private copy.
+
+```sh
+python -m Helper_Scripts.research_radar_pilot /path/to/local-counts.json
+```
+
+The report includes numerators, denominators and exact target comparisons. A zero denominator produces `met: null`. Review `limitations` and `incidents` even if every numeric target is met. Exit status zero means the input was valid. The tool cannot verify the underlying observations or authorize deployment. Use the [provider comparisons](research_radar_coverage.md) and [ranking protocol](../Design/Research_Radar_Ranking_Pilot.md) for the separate optional decisions.
 
 ## Rollback
 

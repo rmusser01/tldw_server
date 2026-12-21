@@ -3,7 +3,7 @@ import { AcademicMonitors } from "../JobsTab/AcademicMonitors"
 import { WatchlistSetupWizard } from "../SetupWizard/WatchlistSetupWizard"
 import React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "../shared/__tests__/render-with-watchlists-query"
 import { DiscoverPapersTab } from "../../ResearchWorkspace/SourcesPane/DiscoverPapersTab"
 import fixture from "./research-radar-setup"
@@ -169,7 +169,8 @@ it("defers creating the Watchlist until the academic search is confirmed", async
   render(<WatchlistSetupWizard open onCancel={vi.fn()} onCreateWatchlist={create} onCreateSources={vi.fn()}
     onUpdateSource={vi.fn()} onCreateJob={vi.fn()} onUpdateJob={vi.fn()} onComplete={complete} />)
   change("Watchlist name", "New list")
-  fireEvent.click(await screen.findByRole("button", { name: "Watch academic papers" }))
+  // Both setup entry points wait for the same asynchronous Radar capability query.
+  fireEvent.click(await screen.findByRole("button", { name: "Watch academic papers" }, { timeout: 3000 }))
   change("Topic", "maize")
   fireEvent.click(screen.getByLabelText("arXiv"))
   change("ORCID", "0000-0002-1825-0097")
@@ -206,13 +207,15 @@ it("explains cancellation before deletion and requires a second confirmation for
   expect(requests("DELETE")).toHaveLength(0)
   const archived = { ...fixture.monitors.items[0], revision: 4, status: "deleted" }
   request.mockResolvedValueOnce(archived).mockResolvedValueOnce({ ...fixture.monitors, items: [archived] })
-  fireEvent.click(screen.getAllByRole("button", { name: "Delete monitor" }).at(-1)!)
+  fireEvent.click(within(screen.getByRole("tooltip")).getByRole("button", { name: "Delete monitor" }))
+  await waitFor(() => expect(requests("DELETE")[0]?.path).toBe("/api/v1/watchlists/academic/monitors/m1?revision=3"))
+  // Wait for the refetched revision before inspecting its enabled controls.
+  await screen.findByText("Purge history", {}, { timeout: 3000 })
   await waitFor(() => expect(button("Purge history")).toBeEnabled())
-  expect(requests("DELETE")[0].path).toBe("/api/v1/watchlists/academic/monitors/m1?revision=3")
   fireEvent.click(button("Purge history"))
   await screen.findByText(/Permanently remove/)
   expect(requests("POST")).toHaveLength(0)
-  fireEvent.click(screen.getAllByRole("button", { name: "Purge history" }).at(-1)!)
+  fireEvent.click(within(screen.getByRole("tooltip")).getByRole("button", { name: "Purge history" }))
   await waitFor(() => expect(requests("POST")[0]).toMatchObject({
     path: "/api/v1/watchlists/academic/monitors/m1/purge", body: { revision: 4, confirm: true }
   }))
