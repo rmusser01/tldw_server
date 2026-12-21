@@ -11,7 +11,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Optional, TypeVar
 
@@ -132,7 +132,7 @@ class ModuleMetrics:
         else:
             self.failed_requests += 1
 
-        self.last_request_time = datetime.utcnow()
+        self.last_request_time = datetime.now(timezone.utc).replace(tzinfo=None)
         self.error_rate = self.failed_requests / max(1, self.total_requests)
         self.avg_latency_ms = self.total_latency_ms / max(1, self.total_requests)
 
@@ -479,13 +479,13 @@ class BaseModule(ABC):
         try:
             # Check if we need a new health check
             if self._health.last_check:
-                time_since_check = datetime.utcnow() - self._health.last_check
+                time_since_check = datetime.now(timezone.utc).replace(tzinfo=None) - self._health.last_check
                 if time_since_check < timedelta(seconds=10):  # Cache for 10 seconds
                     return self._health
 
             # Perform health check
             checks = await self.check_health()
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
 
             # Determine overall status
             if all(checks.values()):
@@ -515,7 +515,7 @@ class BaseModule(ABC):
             self._health = ModuleHealth(
                 status=HealthStatus.UNHEALTHY,
                 message="Health check error",
-                last_check=datetime.utcnow(),
+                last_check=datetime.now(timezone.utc).replace(tzinfo=None),
             )
 
         return self._health

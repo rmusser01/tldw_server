@@ -6,7 +6,7 @@ without losing data or causing runtime detection issues.
 """
 
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -134,10 +134,12 @@ class MigrationManager:
 
                         # Record migration
                         check_migration_lock_ownership()
+                        # Preserve the legacy space-separated, offset-free UTC SQLite value.
+                        applied_at = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
                         conn.execute("""
                             INSERT INTO schema_migrations (version, name, applied_at)
                             VALUES (?, ?, ?)
-                        """, (migration.version, migration.name, datetime.utcnow()))
+                        """, (migration.version, migration.name, applied_at))
 
                         # Commit transaction
                         conn.commit()

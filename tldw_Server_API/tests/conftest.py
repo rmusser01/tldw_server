@@ -203,23 +203,18 @@ async def _close_tracked_aiosqlite_connections() -> None:
 def _run_coro_sync_best_effort(coro):
     """Run an async cleanup coroutine from sync pytest hooks/fixtures."""
     try:
-        loop = asyncio.get_event_loop_policy().get_event_loop()
-    except Exception:
-        loop = None
-    if loop is not None and not loop.is_closed():
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Own the cleanup loop without replacing a loop installed by pytest.
         try:
-            if loop.is_running():
-                from loguru import logger
-
-                logger.debug("_run_coro_sync_best_effort: loop is running; cleanup skipped")
-                return None
-            return loop.run_until_complete(coro)
+            with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+                return runner.run(coro)
         except Exception:
             return None
-    try:
-        return asyncio.run(coro)
-    except Exception:
-        return None
+
+    # A synchronous hook cannot wait on its own running loop.
+    coro.close()
+    return None
 
 
 _AUTH_ENV_BASELINE_KEYS = (
@@ -861,20 +856,6 @@ def pytest_sessionfinish(session, exitstatus):  # pragma: no cover - diagnostics
             shutdown_websearch_executor(wait=True, cancel_futures=True)
         except Exception:
             _ = None
-        try:
-            loop = asyncio.get_event_loop_policy().get_event_loop()
-        except Exception:
-            loop = None
-        if loop is not None and not loop.is_closed():
-            try:
-                if hasattr(loop, "shutdown_default_executor"):
-                    loop.run_until_complete(loop.shutdown_default_executor())
-            except Exception:
-                _ = None
-            try:
-                loop.close()
-            except Exception:
-                _ = None
         # Best-effort cleanup for lingering ThreadPoolExecutor workers (e.g., asyncio.to_thread)
         try:
             import concurrent.futures.thread as _cf_thread

@@ -2669,7 +2669,7 @@ class UnifiedAuditService:
             ts = event.timestamp
             with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
                 ts = _normalize_timestamp(ts)
-            date = ts.date() if isinstance(ts, datetime) else event.timestamp.date()
+            date = (ts.date() if isinstance(ts, datetime) else event.timestamp.date()).isoformat()
             if self._shared_mode:
                 tenant_id = self._resolve_event_tenant_id(event)
                 key = (tenant_id, date, event.category.value)
@@ -2790,7 +2790,7 @@ class UnifiedAuditService:
                 try:
                     async with db.execute(
                         "SELECT COUNT(*) FROM audit_daily_stats WHERE date < ?",
-                        (cutoff.date(),),
+                        (cutoff.date().isoformat(),),
                     ) as cur:
                         row = await cur.fetchone()
                         old_stats_count = int(row[0]) if row else 0
@@ -2806,7 +2806,7 @@ class UnifiedAuditService:
                 )
                 await db.execute(
                     "DELETE FROM audit_daily_stats WHERE date < ?",
-                    (cutoff.date(),)
+                    (cutoff.date().isoformat(),)
                 )
                 await db.commit()
 

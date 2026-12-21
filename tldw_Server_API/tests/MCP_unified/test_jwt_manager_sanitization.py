@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,6 +24,16 @@ class _LoggerStub:
 
     def warning(self, message: str, *args: Any, **kwargs: Any) -> None:
         self.warning_messages.append(message.format(*args) if args else message)
+
+
+def test_password_context_round_trip() -> None:
+    """Keep the existing MCP password scheme and reject a mismatched password."""
+    manager = JWTManager.__new__(JWTManager)
+    password = secrets.token_urlsafe(24)
+    stored = manager.hash_password(password)
+    assert jwt_manager.pwd_context.identify(stored) == "pbkdf2_sha256"
+    assert manager.verify_password(password, stored)
+    assert not manager.verify_password(password + "x", stored)
 
 
 def test_verify_password_sanitizes_verification_exception_log(monkeypatch: pytest.MonkeyPatch) -> None:

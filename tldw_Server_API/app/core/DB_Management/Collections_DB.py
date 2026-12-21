@@ -106,7 +106,7 @@ def _count_row_total(row: Any) -> int:
 
 
 def _utcnow_iso() -> str:
-    return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _output_instant(value: object) -> datetime | None:
