@@ -27,33 +27,37 @@ from pathlib import Path
 
 DEV_STATIC_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/lint/test_auth_token_parsing_ratchet.py",
+    "tldw_Server_API/tests/lint/test_core_to_api_import_boundary.py",
     "tldw_Server_API/tests/lint/test_direct_llm_adapter_calls_ratchet.py",
     "tldw_Server_API/tests/lint/test_embeddings_structure_pins.py",
     "tldw_Server_API/tests/lint/test_endpoint_auth_deps_import_boundary.py",
+    "tldw_Server_API/tests/lint/test_env_read_ratchet.py",
+    "tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py",
     "tldw_Server_API/tests/lint/test_llm_worker_hook_registration.py",
     "tldw_Server_API/tests/lint/test_no_import_time_env_writes.py",
     "tldw_Server_API/tests/lint/test_no_inline_sse_frames.py",
+    "tldw_Server_API/tests/lint/test_no_raw_sql_in_endpoints.py",
     "tldw_Server_API/tests/lint/test_owner_scope_ratchet.py",
+    "tldw_Server_API/tests/lint/test_private_coercion_ratchet.py",
     "tldw_Server_API/tests/lint/test_schemas_config_boundary.py",
     "tldw_Server_API/tests/lint/test_scope_predicate_ratchet.py",
+    "tldw_Server_API/tests/lint/test_service_singleton_ratchet.py",
+    "tldw_Server_API/tests/lint/test_test_mode_branch_ratchet.py",
 )
 
 # Pure-AST/stdlib ratchets already red on origin/dev when ADR-324 landed.
 # Reconcile each baseline/regression and move it into DEV_STATIC_LINT_TESTS.
+#
+# Intentionally main-only (not listed here):
+# - tldw_Server_API/tests/lint/test_layering_contract.py
+# - tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py
+# Both spawn subprocesses that import runtime ``tldw_Server_API.app.*`` modules,
+# so they require full app dependencies outside dev's bare-Python budget (ADR-106).
 PENDING_DEV_PROMOTION_LINT_TESTS: tuple[str, ...] = (
     "tldw_Server_API/tests/CI/test_rls_coverage_ratchet.py",
-    "tldw_Server_API/tests/lint/test_core_to_api_import_boundary.py",
     "tldw_Server_API/tests/lint/test_db_management_logic_imports.py",
     "tldw_Server_API/tests/lint/test_endpoint_monkeypatch_ratchet.py",
-    "tldw_Server_API/tests/lint/test_env_read_ratchet.py",
     "tldw_Server_API/tests/lint/test_function_size_ratchet.py",
-    "tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py",
-    "tldw_Server_API/tests/lint/test_layering_contract.py",
-    "tldw_Server_API/tests/lint/test_no_raw_sql_in_endpoints.py",
-    "tldw_Server_API/tests/lint/test_private_coercion_ratchet.py",
-    "tldw_Server_API/tests/lint/test_rag_pipeline_structure_pins.py",
-    "tldw_Server_API/tests/lint/test_service_singleton_ratchet.py",
-    "tldw_Server_API/tests/lint/test_test_mode_branch_ratchet.py",
 )
 
 
