@@ -229,3 +229,20 @@ def test_watchlist_clusters_are_scoped_per_user_in_shared_backend(shared_watchli
     # Foreign delete is a no-op; owner delete succeeds.
     assert user2_db.remove_watchlist_cluster(user1["job_id"], 101) is False
     assert user1_db.remove_watchlist_cluster(user1["job_id"], 101) is True
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_group_parent_must_belong_to_same_user(shared_watchlists_dbs, operation):
+    """Reparenting must validate the new parent before changing any fields."""
+    owner, other = shared_watchlists_dbs
+    root = owner.create_group("root", None, None)
+    child = owner.create_group("child", None, root.id)
+    foreign = other.create_group("foreign", None, None)
+    with pytest.raises(KeyError, match="group_not_found"):
+        if operation == "create":
+            owner.create_group("invalid", None, foreign.id)
+        else:
+            owner.update_group(child.id, {"name": "invalid", "parent_group_id": foreign.id})
+    assert owner.get_group(child.id) == child
+    assert owner.list_groups(None, 10, 0)[1] == 2
+    assert owner.update_group(child.id, {"parent_group_id": None}).parent_group_id is None

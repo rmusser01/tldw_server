@@ -2968,6 +2968,8 @@ class WatchlistsDatabase:
     # Groups
     # ------------------------
     def create_group(self, name: str, description: str | None, parent_group_id: int | None) -> GroupRow:
+        if parent_group_id is not None:
+            self.get_group(parent_group_id)
         # Idempotent by (user_id, name)
         try:
             res = self._execute_insert(
@@ -3019,6 +3021,8 @@ class WatchlistsDatabase:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
         if "parent_group_id" in patch:
+            if patch["parent_group_id"] is not None:
+                self.get_group(patch["parent_group_id"])
             fields.append("parent_group_id = ?")
             params.append(patch["parent_group_id"])
         if fields:
