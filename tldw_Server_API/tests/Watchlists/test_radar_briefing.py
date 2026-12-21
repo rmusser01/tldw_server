@@ -25,6 +25,53 @@ def publication(monkeypatch):
     return send
 
 
+async def test_two_missed_days_and_rate_limit_preserve_late_results(scenario, publication, monkeypatch):
+    """A3 covers overdue deduplication, provider backoff and a frozen partial briefing."""
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+    from tldw_Server_API.app.core.Third_Party import Arxiv, OpenAlex
+
+    db, store, row, sample = scenario
+    job = row["job_id"]
+    briefs = BriefingStore(db)
+    await radar.check_now(db, job, "baseline")
+    submit = AsyncMock(return_value="queued")
+    monkeypatch.setattr(research_radar_health, "submit_catchup", submit)
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 5, 7, tzinfo=timezone.utc))
+    limited = Mock(side_effect=ThirdPartyHTTPStatusError(429, retry_after="3600"))
+    with monkeypatch.context() as provider:
+        provider.setattr(OpenAlex, "fetch_json_checked", limited)
+        for count, day in enumerate(("03", "04"), start=1):
+            slot = scheduled(row, day) | {"trigger": "catchup"}
+            await research_radar_health.check_health(db)
+            await research_radar_health.check_health(db)
+            assert submit.await_count == count
+            assert submit.await_args.args[-1] == store.get(row["id"])["health"]["overdue"]["slot"] == slot["slot"]
+            check = await radar.execute(db, job, slot)
+            assert check["providers"]["openalex"]["status"] == "rate_limited"
+        publication.assert_not_awaited()
+        monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 5, 7, 30, tzinfo=timezone.utc))
+        partial = await radar.execute(db, job, scheduled(row, "05"))
+        limited.assert_called_once()
+    frozen = briefs.for_run(partial["run_id"])
+    assert frozen["status"] == "partial"
+    sample[:] = [7]
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 5, 9, tzinfo=timezone.utc))
+    assert (await radar.check_now(db, job, "recovered"))["new_count"] == 1
+    publication.assert_awaited_once()
+    for day, expected in ((6, ["Record 7"]), (7, [])):
+        if day == 7:
+            # The October 3 fixture is now outside both providers' overlap windows.
+            monkeypatch.setattr(Arxiv, "fetch_monitoring_entries", lambda *_: ([], 0))
+            monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **_: {"meta": {"count": 0}, "results": []})
+        monkeypatch.setattr(radar, "now", lambda day=day: datetime(2026, 10, day, 8, tzinfo=timezone.utc))
+        run = await radar.execute(db, job, scheduled(row, f"{day:02}"))
+        assert run["status"] == "succeeded"
+        assert [p["title"] for p in briefs.for_run(run["run_id"])["selected"]] == expected
+    assert briefs.get(frozen["id"]) == frozen
+
+
 async def test_manual_and_catchup_pool_first_match_only(scenario, publication, monkeypatch):
     db, store, row, sample = scenario
     briefs = BriefingStore(db)

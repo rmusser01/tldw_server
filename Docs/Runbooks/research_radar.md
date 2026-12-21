@@ -163,13 +163,21 @@ Count 30 consecutive local dates after the silent baseline. Use one row per day 
 | `audited`, `unsupported` | Double-review at least 100 sampled factual claims against their citations. Count claims once after adjudication. Suppress and investigate every unsupported claim. |
 | Incident counts | Enter all seven stop conditions from the decision record. Keep costs, latency, queue age, missed slots, denied handoffs and per-discipline breakdowns alongside the report. |
 
-With the project environment active, run the following on the private copy.
+### Reconcile a completed worksheet
+
+Keep the three files together. Only after the last observed day, set `status` in `enrollment.json` to `completed` if the pilot went ahead with recorded consent and launch approval. A paused or withdrawn pilot stays out of this report. Preserve any incident evidence separately and act on stop conditions immediately.
+
+- Use `YYYY-MM-DD` for local dates, `HH:MM` for local time, an IANA time zone, distinct discipline names and opaque references to at least two searches. Record a numeric budget and daily decimal costs in the same three-letter currency. A checked free day costs zero.
+- Keep the original header and day numbers. Use nonnegative integer counts and whole minutes. Only the opaque incident reference may be empty. Reconcile judged, smaller and incomplete lists, missing judgments, relevant entries, deliveries and repeats to the daily sums. Deduplicate the reference set separately.
+- Run the following on the private worksheet with the project environment active.
 
 ```sh
-python -m Helper_Scripts.research_radar_pilot /path/to/local-counts.json
+python -m Helper_Scripts.research_radar_pilot /path/to/worksheet/counts.json
 ```
 
-The report includes numerators, denominators and exact target comparisons. A zero denominator produces `met: null`. Review `limitations` and `incidents` even if every numeric target is met. Exit status zero means the input was valid. The tool cannot verify the underlying observations or authorize deployment. Use the [provider comparisons](research_radar_coverage.md) and [ranking protocol](../Design/Research_Radar_Ranking_Pilot.md) for the separate optional decisions.
+For measured input the command checks the default worksheet directory or a folder containing either companion file. It requires both files, the approval record, 30 consecutive elapsed local dates, consistent daily counts and accounting for any budget overrun. `worksheet: reconciled` indicates internal consistency. A standalone aggregate elsewhere reports `worksheet: unchecked` and cannot serve as pilot evidence. The command only reads files. It cannot authenticate consent, verify observations, schedule collection or authorize release.
+
+The report includes numerators, denominators and exact target comparisons. A zero denominator produces `met: null`. Review `limitations` and `incidents` even if every numeric target is met. Exit status zero means the input was valid. Use the [provider comparisons](research_radar_coverage.md) and [ranking protocol](../Design/Research_Radar_Ranking_Pilot.md) for the separate optional decisions.
 
 ## Rollback
 

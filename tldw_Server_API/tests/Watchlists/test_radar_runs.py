@@ -75,6 +75,19 @@ def scenario(monkeypatch, tmp_path: Path):
     return db, store, row, sample
 
 
+async def test_optional_analysis_omitted_does_not_cancel_collection(scenario):
+    """A monitor saved without the optional analysis flag still accepts abstracts."""
+    db, store, row, _ = scenario
+    body = spec(row["watchlist_id"])
+    del body["analysis_enabled"]
+    monitor = store.create(body, "no-analysis")
+    db.set_job_schedule_id(monitor["job_id"], "plain")
+    store.activate(monitor["id"], 1, "plain", "2026-10-03T07:30:00+00:00")
+    result = await radar.check_now(db, monitor["job_id"], "baseline")
+    assert result["status"] == "succeeded"
+    assert len(store.matches(watchlist_id=None, run_id=result["run_id"])) == 2
+
+
 async def test_shared_work_and_replay(scenario):
     db, store, row, sample = scenario
     first = await radar.check_now(db, row["job_id"], "one")
@@ -155,6 +168,53 @@ def test_stale_pending_snapshot_cannot_rotate_active_job(scenario, monkeypatch):
     monkeypatch.setattr(workflows_scheduler, "register_watchlist_schedule", register)
     assert monitors.attach_monitor(store, {**row, "status": "pending", "generation": None})["status"] == "active"
     register.assert_not_called()
+
+
+async def test_interrupted_second_provider_replays_in_reverse_order(scenario, monkeypatch):
+    """A2 retains the committed page and rolls back the partial page with its progress."""
+    from datetime import timedelta
+
+    db, store, row, _ = scenario
+    job = row["job_id"]
+    with monkeypatch.context() as baseline:
+        baseline.setattr(OpenAlex, "fetch_json_checked", lambda **_: {"meta": {"count": 0}, "results": []})
+        baseline.setattr(Arxiv, "fetch_monitoring_entries", lambda *_: ([], 0))
+        assert (await radar.check_now(db, job, "baseline"))["complete_empty"]
+
+    occurrence = {"generation": row["generation"], "slot": "2026-10-03", "trigger": "scheduled"}
+    observe = RadarStore._observe
+
+    def interrupt(self, conn, monitor, run_id, record, baseline):
+        added = observe(self, conn, monitor, run_id, record, baseline)
+        if record["provider"] == "arxiv":
+            raise InterruptedError("mid-page")
+        return added
+
+    with monkeypatch.context() as worker:
+        worker.setattr(RadarStore, "_observe", interrupt)
+        with pytest.raises(InterruptedError, match="mid-page"):
+            await radar.execute(db, job, occurrence)
+    remaining = store.matches(watchlist_id=row["watchlist_id"], run_id=None)
+    assert len(remaining) == 2
+    assert sum(len(store.match(m["id"])["observations"]) for m in remaining) == 2
+    assert "start" in store.progress(row, "arxiv")[1]
+    later = radar.now() + timedelta(hours=1)
+    monkeypatch.setattr(radar, "now", lambda: later)
+    assert store.reserve_overdue(row, occurrence["slot"], later)
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **_: pytest.fail("committed page requested again"))
+    read = Arxiv.fetch_monitoring_entries
+
+    def reversed_page(*args):
+        records, total = read(*args)
+        return records[::-1], total
+
+    monkeypatch.setattr(Arxiv, "fetch_monitoring_entries", reversed_page)
+    retry = await radar.execute(db, job, occurrence | {"trigger": "catchup"})
+    assert retry["status"] == "succeeded" and retry["new_count"] == 3
+    matches = store.matches(watchlist_id=None, run_id=retry["run_id"])
+    assert len(matches) == 3
+    assert sum(len(store.match(m["id"])["observations"]) for m in matches) == 4
+    assert (await radar.execute(db, job, occurrence))["run_id"] == retry["run_id"]
 
 
 async def test_committed_matches_survive_abandoned_occurrence(scenario, monkeypatch):

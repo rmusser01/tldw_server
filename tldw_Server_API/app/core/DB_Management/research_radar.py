@@ -426,7 +426,7 @@ class RadarStore(RadarCatalog):
             match,
             int(bool(added) and eligible),
         )
-        if row["spec"]["analysis_enabled"] and record.get("abstract"):
+        if row["spec"].get("analysis_enabled", False) and record.get("abstract"):
             self._sql(conn, "INSERT INTO radar_intents VALUES (?,?,?,?) ON CONFLICT DO NOTHING", match, oid, now)
         return int(bool(added) and eligible)
 

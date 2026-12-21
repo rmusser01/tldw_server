@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from Helper_Scripts.research_radar_worksheet import Enrollment, reconcile
 
 Count = Annotated[int, Field(ge=0)]
 Positive = Annotated[int, Field(gt=0)]
@@ -111,8 +115,18 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         report = assess(json.loads(args.bundle.read_text(encoding="utf-8"), object_pairs_hook=_unique_object))
-    except (ValueError, OSError, RecursionError):
-        parser.error("Invalid Radar counts. Check the pilot instructions and example.")
+        folder = args.bundle.parent
+        record = folder / "enrollment.json"
+        if report["counts"]["kind"] == "measured":
+            report["worksheet"] = "unchecked"
+            if record.exists() or (folder / "daily.csv").exists() or folder.name == ".research-radar-pilot":
+                data = json.loads(
+                    record.read_text(encoding="utf-8"), object_pairs_hook=_unique_object, parse_float=Decimal
+                )
+                reconcile(folder, Enrollment.model_validate(data), report["counts"])
+                report["worksheet"] = "reconciled"
+    except (ValueError, OSError, RecursionError, csv.Error, DecimalException, OverflowError):
+        parser.error("Invalid Radar counts or worksheet. Check approval, local dates, costs and daily totals.")
     print(json.dumps(report, indent=2, sort_keys=True))
 
 

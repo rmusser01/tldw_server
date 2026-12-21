@@ -384,6 +384,16 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 **Local result.** The [deployment record](../../Runbooks/research_radar_rehearsal_2026-12-21.md) covers real JWT and API key login paths, a committed handoff followed by a process crash and restart, role removal, source readiness and rollback. SQLite and synthetic evidence were used. Full indexing, real scheduled slots, accessibility acceptance and operational rollout remain open. The [pilot worksheet](../../Runbooks/research_radar.md#measure-pilot-usefulness) is paused pending consent, scope and launch approval.
 
+### Release gate verification · TASK-16945
+
+ADR assessment — no new decision. ADRs 021, 343, 344 and 345 govern the existing storage, worker and monitoring boundaries.
+
+- [x] Upgrade a catalog produced by the pre-Radar revision and interrupt a provider page in a temporary worker. Check replay and receipts against known records.
+- [x] Verify Workspace retrieval independently of status flags and distinguish local evidence from deployment and accessibility sign-off.
+- [x] Test the managed pilot report against unapproved or incomplete evidence, verify the private worksheet remains unchanged and record remaining gates.
+
+The [follow-up record](../../Runbooks/research_radar_rehearsal_2026-12-21.md#follow-up-verification--task-16945) covers cold restore, schedule edits, mid-page termination, rate limits, persisted retrieval, an interrupted handoff and loopback SMTP reconciliation. Shared rollout and the 30-day pilot remain on hold. The [worksheet procedure](../../Runbooks/research_radar.md#reconcile-a-completed-worksheet) distinguishes measured totals checked against enrollment and daily records from standalone analysis.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.

@@ -8,28 +8,7 @@ import json
 from pathlib import Path
 
 from Helper_Scripts.research_radar_pilot import Pilot
-
-DAYS = 30
-DAILY_FIELDS = (
-    "day",
-    "local_date",
-    "due_slots",
-    "missed_slots",
-    "overdue_warnings",
-    "oldest_pending_minutes",
-    "judged_lists",
-    "relevant",
-    "smaller_lists",
-    "incomplete_lists",
-    "missing_judgments",
-    "delivered",
-    "repeated",
-    "denied_handoffs",
-    "provider_requests",
-    "model_attempts",
-    "cost",
-    "incident_reference",
-)
+from Helper_Scripts.research_radar_worksheet import DAILY_FIELDS, DAYS
 
 GUIDE = """# Research Radar · paused
 
@@ -54,7 +33,9 @@ cannot activate a monitor.
 5. At close, deduplicate reference works across days and separate provider misses
    from pipeline losses. Adjudicate a double review of at least 100 claims.
    Complete counts.json per the runbook and set kind to measured only with real
-   evidence. Never replace unknown counts with zero. From the repository root run
+   evidence. Mark enrollment status completed only after all 30 days. Use numeric
+   costs and budget in one currency. Never replace unknown counts with zero.
+   From the repository root run
    python -m Helper_Scripts.research_radar_pilot /path/to/counts.json
    Review limitations and incidents before considering any expansion.
 """
