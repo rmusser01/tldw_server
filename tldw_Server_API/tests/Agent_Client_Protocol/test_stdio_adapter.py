@@ -277,6 +277,25 @@ async def test_prompt_deadline_keeps_session_busy_until_settlement(peer) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("peer", ["stdio"], indirect=True)
+async def test_disconnect_after_timed_out_prompt_settles_active_task_and_allows_reconnect(peer) -> None:
+    adapter = StdioAdapter()
+    await adapter.connect(AdapterConfig(AsyncMock(), "owner", {"client": peer.client}))
+    blocks = [{"type": "text", "text": "Hello"}]
+    async with asyncio.timeout(3):
+        with pytest.raises(TimeoutError):
+            await adapter.send_prompt(blocks, PromptOptions(timeout_sec=0.05))
+        _prompt = await peer.frames.get()
+        assert (await peer.frames.get())["method"] == "session/cancel"
+        assert adapter._active is not None
+        active_task = adapter._active.task
+        await adapter.disconnect()
+        assert active_task is not None and active_task.done()
+        assert adapter._active is None
+        assert adapter._client is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("peer", ["stdio"], indirect=True)
 async def test_rpc_error_releases_admission_for_next_generation(peer) -> None:
     adapter = StdioAdapter()
     await adapter.connect(AdapterConfig(AsyncMock(), "owner", {"client": peer.client}))

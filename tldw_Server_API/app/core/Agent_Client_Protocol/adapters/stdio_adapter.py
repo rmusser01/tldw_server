@@ -42,6 +42,7 @@ class StdioAdapter(ProtocolAdapter):
 
     async def disconnect(self) -> None:
         client = self._client
+        operation = self._active
         if client is not None:
             client.set_notification_handler(None)
             try:
@@ -49,6 +50,8 @@ class StdioAdapter(ProtocolAdapter):
             finally:
                 self._client = None
                 self._config = None
+            if operation is not None and operation.task is not None:
+                await asyncio.gather(operation.task, return_exceptions=True)
 
     async def send_prompt(self, messages: list[dict], options: PromptOptions | None = None) -> None:
         client, config = self._client, self._config
@@ -70,7 +73,8 @@ class StdioAdapter(ProtocolAdapter):
             finally:
                 if operation.stop_task is not None:
                     await asyncio.gather(operation.stop_task, return_exceptions=True)
-                self._active = None
+                if self._active is operation:
+                    self._active = None
 
         operation.task = asyncio.create_task(run())
         # A timed-out caller can leave an actual reply or error to be drained.
@@ -79,10 +83,10 @@ class StdioAdapter(ProtocolAdapter):
             async with asyncio.timeout(timeout if timeout > 0 else None):
                 await asyncio.shield(operation.task)
         except (TimeoutError, asyncio.CancelledError):
-            if self._active is operation:
+            if self._active is operation and self._client is not None:
                 try:
                     await self.cancel()
-                except ACPResponseError:
+                except (ACPResponseError, RuntimeError):
                     logger.warning("Could not stop interrupted ACP adapter prompt")
             raise
 
