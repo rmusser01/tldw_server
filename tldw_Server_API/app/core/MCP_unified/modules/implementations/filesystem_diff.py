@@ -6,7 +6,6 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-
 PatchLineKind = Literal["context", "add", "remove"]
 PatchFileAction = Literal["modify", "create"]
 
@@ -172,7 +171,10 @@ def _parse_hunk(lines: list[str], start_index: int) -> tuple[PatchHunk, int]:
     new_seen = 0
     index = start_index + 1
 
-    while index < len(lines) and not lines[index].startswith("@@ ") and not lines[index].startswith("--- "):
+    while index < len(lines) and not lines[index].startswith("@@ "):
+        # A deletion of "-- text" resembles a file header until the hunk is complete.
+        if old_seen == old_count and new_seen == new_count and lines[index].startswith("--- "):
+            break
         raw_line = lines[index]
         index += 1
         if raw_line == _NO_NEWLINE_MARKER:

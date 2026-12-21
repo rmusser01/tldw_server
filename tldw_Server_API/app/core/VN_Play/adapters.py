@@ -13,8 +13,11 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatConfigurationError,
     ChatRateLimitError,
 )
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_user_id, llm_call_context
+from tldw_Server_API.app.core.VN_Play.generated_outputs import generation_output_contract
 from tldw_Server_API.app.core.VN_Play.models import TurnResult
 from tldw_Server_API.app.core.VN_Play.parser import (
     NormalizedTurnResult,
@@ -124,7 +127,7 @@ class ChatVNPlayTurnAdapter:
         self.max_tokens = max_tokens
 
     async def generate_turn(self, context: Any) -> NormalizedTurnResult:
-        provider = self.provider or _session_setting(context, "provider")
+        provider = self.provider or _session_setting(context, "provider") or get_default_provider()
         model = self.model or _session_setting(context, "model")
         messages = _build_messages(context)
         kwargs: dict[str, Any] = {
@@ -140,7 +143,9 @@ class ChatVNPlayTurnAdapter:
             kwargs["max_tokens"] = self.max_tokens
 
         try:
-            response = await perform_chat_api_call_async(**kwargs, llm_surface="vn_play")
+            owner = getattr(context.session, "owner_user_id", None)
+            with llm_call_context(user_id=owner if owner is not None else current_llm_user_id(), operation="vn_play"):
+                response = await perform_chat_api_call_async(**kwargs, llm_surface="vn_play")
             raise_if_content_filtered(response)
         except LLMPolicyRefusal:
             raise  # the route answers 400; a refusal is not a provider failure
@@ -183,21 +188,23 @@ class ScriptedVNGenerationAdapter:
                 debug_metadata={"reason": "profile_snapshot_missing_provider_or_model"},
             )
 
+        system_message = request.system_message or VN_GENERATION_SYSTEM_MESSAGE
+        contract = generation_output_contract(request.output_schema)
+        if contract:
+            system_message += f"\nReturn a JSON object matching this JSON Schema.\n{contract}"
         kwargs: dict[str, Any] = {
             "provider": provider,
             "api_endpoint": provider,
             "model": model,
             "messages": [dict(message) for message in request.messages],
-            "system_message": request.system_message or VN_GENERATION_SYSTEM_MESSAGE,
+            "system_message": system_message,
             "temp": _profile_temperature(definition),
             "stream": False,
             "response_format": {"type": "json_object"},
-            "vn_output_schema": request.output_schema,
         }
         max_tokens = _profile_max_tokens(definition)
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
-        kwargs.update(_usage_context_kwargs(request.usage_context))
 
         try:
             response = await perform_chat_api_call_async(**kwargs, llm_surface="vn_play")
@@ -359,21 +366,6 @@ def _profile_max_tokens(definition: Mapping[str, Any]) -> int | None:
         if isinstance(value, int) and value > 0:
             return value
     return None
-
-
-def _usage_context_kwargs(usage_context: Mapping[str, Any]) -> dict[str, Any]:
-    allowed_keys = {
-        "vn_session_id",
-        "script_id",
-        "script_version_id",
-        "generation_id",
-        "generation_request_id",
-        "generation_revision_id",
-        "generation_profile_key",
-        "generation_profile_snapshot_id",
-        "generation_point_key",
-    }
-    return {key: usage_context[key] for key in allowed_keys if key in usage_context}
 
 
 def _generation_adapter_error(exc: Exception, *, provider: str) -> VNGenerationAdapterError:

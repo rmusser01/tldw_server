@@ -18,7 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import assert_locked, lockable, unlock_token_from  # noqa: F401
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import assert_locked, lockable, unlock_token_from  # noqa: F401 -- Register the imported fixture for pytest discovery.
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
 
 pytestmark = pytest.mark.asyncio

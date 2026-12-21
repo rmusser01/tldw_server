@@ -1,7 +1,7 @@
 ---
 id: TASK-16421
 title: The PostgreSQL deactivation producer test expects audit details without request_id
-status: To Do
+status: Done
 labels:
 - admin
 - webhooks
@@ -16,25 +16,27 @@ tldw_Server_API/tests/Admin_Webhooks/test_user_producers_postgres.py::test_postg
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The test expects request_id in the deactivation audit details and passes on PostgreSQL.
+- [x] #1 The test expects request_id in the deactivation audit details and passes on PostgreSQL.
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+PostgreSQL 16.16 using the repository fixture and a disposable database. python -m pytest -q tldw_Server_API/tests/Admin_Webhooks/test_user_producers_postgres.py reproduced 1 failure and 1 pass at 22dfbd96c3. The strict details comparison lacked request_id. After the change, 2 passed with 0 skipped. Ruff check and format, git diff --check and Bandit baseline passed (19 existing low, zero new). ADR required: no. Exercises existing contracts without changing architecture or CI policy (ADR-106).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added the request ID expected by the deactivation producer test. The same assertion still checks the entire audit details mapping. No production code changed.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

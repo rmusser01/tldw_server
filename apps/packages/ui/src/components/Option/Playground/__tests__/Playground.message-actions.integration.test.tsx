@@ -447,12 +447,19 @@ describe("native admitted continuation through the actual Playground", { timeout
   })
 })
 
+const openRuntimeInspector = async (view: Awaited<ReturnType<typeof renderPlayground>>) => {
+  await view.user.click(screen.getByTestId("playground-workbench-inspect-trigger"))
+  const inspector = within(await screen.findByTestId("playground-conversation-inspector", {}, HARNESS_WAIT))
+  await view.user.click(inspector.getByTestId("inspector-view-tab-usage"))
+  return inspector.findByTestId("playground-runtime-inspector", {}, HARNESS_WAIT)
+}
+
 describe("saved-reply action availability (CM-01)", { timeout: 60_000 }, () => {
   beforeEach(async () => { await resetPlaygroundHarness() })
 
   it("CM-01 keeps the rail Regenerate available on a saved reply that can be regenerated", async () => {
     const { view } = await renderWithAdmittedExchange()
-    const rail = screen.getByTestId("playground-runtime-inspector")
+    const rail = await openRuntimeInspector(view)
     const regenerate = within(rail).getByRole("button", { name: "Regenerate last response", hidden: true })
     expect(regenerate).toBeEnabled()
     expect(rail).not.toHaveTextContent(/unavailable for selected history/i)
@@ -475,7 +482,7 @@ describe("saved-reply action availability (CM-01)", { timeout: 60_000 }, () => {
     await moreActions(view)
     expect(screen.queryByRole("menuitem", { name: "Continue Response" })).toBeNull()
     expect(screen.getByRole("menuitem", { name: "New Branch" })).toBeInTheDocument()
-    const rail = screen.getByTestId("playground-runtime-inspector")
+    const rail = await openRuntimeInspector(view)
     expect(within(rail).getByRole("button", { name: "Regenerate last response", hidden: true })).toBeDisabled()
     expect(rail).toHaveTextContent(/can't be regenerated here/)
     expect(server.completionRequests()).toHaveLength(0)
