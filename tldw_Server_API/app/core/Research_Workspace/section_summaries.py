@@ -1725,16 +1725,32 @@ async def process_section_summary(
                     source_start=batch["start_char"],
                 )
                 passage_by_id = {passage["id"]: passage for passage in passages}
-                raw = await complete(prompt, structured=True, source_passage_ids=passage_by_id, call_context={
+                extraction_context = {
                     "stage": "extraction", "section_index": section_index + 1, "portion_index": batch_index + 1,
                     "reduction_round": 0, "reduction_group": 0,
-                })
-                if last_completion is None:
-                    raise SectionGenerationError("invalid_response_shape")
-                batch.update(_extract_batch_evidence(
-                    raw, passage_by_id, len(passages), batch, section, snapshot,
-                    section_index, batch_index, last_completion,
-                ))
+                }
+                for attempt in range(2):
+                    raw = await complete(prompt, structured=True, source_passage_ids=passage_by_id,
+                                         call_context=extraction_context)
+                    if last_completion is None:
+                        raise SectionGenerationError("invalid_response_shape")
+                    try:
+                        batch.update(_extract_batch_evidence(
+                            raw, passage_by_id, len(passages), batch, section, snapshot,
+                            section_index, batch_index, last_completion,
+                        ))
+                        break
+                    except SectionGenerationError as exc:
+                        if attempt or exc.code != "invalid_evidence_shape":
+                            raise
+                        # Never invent missing passage IDs or send the rejected output back as input.
+                        retain_failure_diagnostic(exc.code)
+                        report_progress(last_progress, f"Retrying portion {batch_index + 1} of section "
+                                        f"{section_index + 1} once to repair missing evidence links.")
+                        prompt = (
+                            "For each evidence item provide a nonempty claim and a nonempty source_span_ids "
+                            "list of exact passage IDs from this portion. Omit claims with no support.\n" + prompt
+                        )
                 batch.pop("error", None)
                 batch.pop("error_code", None)
                 previous_failure_code, consecutive_failures = None, 0

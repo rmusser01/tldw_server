@@ -349,6 +349,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v38", {4}),
     ("propositions-v39", {4}),
     ("propositions-v40", {4}),
+    ("propositions-v41", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -377,7 +378,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
     assert checks.verification_is_current(saved, text, evidence, **identity) is (
-        version in {f"propositions-v{number}" for number in range(26, 41)}
+        version in {f"propositions-v{number}" for number in range(26, 42)}
     )
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
@@ -396,7 +397,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
 
     assert sorted(calls) == expected_calls(expected)
-    assert result["context"]["support_protocol"] == "propositions-v40"
+    assert result["context"]["support_protocol"] == "propositions-v41"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
@@ -616,6 +617,57 @@ def test_stale_saved_quote_cannot_authorize_a_citation():
     evidence = section_evidence_map({"batches": [{"evidence": [{"id": "E1", "start_char": 0, "end_char": 3, "quote": "old"}]}]},
                                     {"content": "new"})
     assert evidence == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["valid", "empty", "foreign", "cancel"])
+async def test_extraction_without_passage_ids_gets_one_clean_retry(generation, monkeypatch, replacement):
+    options, source = generation
+    original = mod.perform_chat_api_call_async
+    prompts = []
+
+    async def extract(**kwargs):
+        prompt = kwargs["messages_payload"][0]["content"]
+        if "SOURCE:" not in prompt:
+            return await original(**kwargs)
+        prompts.append(prompt)
+        if len(prompts) == 2:
+            if replacement == "valid":
+                return await original(**kwargs)
+            assert replacement != "cancel"
+        ids = ["P999"] if len(prompts) == 2 and replacement == "foreign" else []
+        raw = {"summary": "Untrusted draft", "evidence": [{"claim": "Discard this claim", "source_span_ids": ids}]}
+        return {"choices": [{"message": {"content": json.dumps(raw)}, "finish_reason": "stop"}]}
+
+    def progress(*args, progress_message, **kwargs):
+        if replacement == "cancel" and "Retrying portion" in progress_message:
+            options["job_manager"].cancelled = True
+
+    async def verify(text, evidence_by_id, **kwargs):
+        assert "Discard this claim" not in text
+        return report(text, evidence=evidence_by_id)
+
+    monkeypatch.setattr(mod, "verify_section_text", verify)
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", extract)
+    monkeypatch.setattr(options["job_manager"], "update_job_progress", progress)
+    if replacement == "cancel":
+        with pytest.raises(mod.SectionSummaryCancelled):
+            await mod.process_section_summary(**options)
+        assert len(prompts) == 1
+        return
+    result = await mod.process_section_summary(**options)
+    assert result["partial"] is (replacement != "valid")
+    assert len(prompts) == 2 and "Discard this claim" not in prompts[1]
+    assert prompts[1].split("SOURCE:\n")[1] == prompts[0].split("SOURCE:\n")[1]
+    data = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+    assert data["generation_failures"][0]["error_code"] == "invalid_evidence_shape"
+    batch = data["sections"][0]["batches"][0]
+    if replacement == "valid":
+        assert batch["evidence"][0]["quote"] == source
+        assert batch["claim_verification"]["findings"][0]["status"] == "unsupported"
+    else:
+        assert batch["error_code"] == ("invalid_evidence_shape" if replacement == "empty" else "unknown_source_span")
+        assert not batch.get("evidence") and "claim_verification" not in batch
 
 
 @pytest.mark.asyncio

@@ -37,6 +37,35 @@ _CHOICE_RULES = (
      "trade-offs specific to those assessments and distinguish proposals from current law."),
 )
 
+_AUDIT_RESULTS = re.compile(
+    r"\baudit(?:s|ing|ed)? (?:of )?(?:the )?(?:[\w-]+ )?(?:outcomes?|results?)\b", re.I,
+)
+_AUDIT_REPORTS = re.compile(
+    r"\baudit(?:s|ing|ed)? (?:of )?(?:(?:the|those|these|their|its) )?"
+    r"(?:(?:monthly|quarterly|annual|financial|spending|and) ){0,4}reports?\b", re.I,
+)
+_REPORTS_AUDITED = re.compile(
+    r"\breports? (?:must |should |will )?(?:also )?(?:be|are|is) (?:also )?audited\b", re.I,
+)
+_UNWILLING = re.compile(
+    r"\brepresent(?:ing|s)? (?:the )?(?:workers|employees|people) who "
+    r"(?:(?:do not|don['’]t) (?:want|wish)|decline|refuse) to join\b", re.I,
+)
+_NONMEMBERS = re.compile(
+    r"\brepresent(?:ing|s)? (?:all )?non[- ]?members\b(?! (?:who|that|unwilling|opposed)\b)", re.I,
+)
+_OBJECT_RULES = (
+    (_AUDIT_RESULTS, "Identify exactly what is audited. A report describing outcomes can be the "
+     "reporting channel without being the subject of an audit."),
+    (_UNWILLING, "Keep any condition on the people covered by a representation duty. "
+     "Someone who has not joined may still wish to join."),
+)
+
+
+def revised_object_scope(passages: Sequence[str]) -> bool:
+    """Invalidate prior checks that did not distinguish the target from its context."""
+    return any(pattern.search(source) for pattern, _ in _OBJECT_RULES for source in passages)
+
 
 def revised_choice_scope(passages: Sequence[str]) -> bool:
     """The same source cues govern answer guidance, verification and receipt upgrades."""
@@ -63,6 +92,12 @@ def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
     """Check unsupported changes of object, scope and purpose across all cited passages."""
     if _director_mismatch(claim, passages):
         return "Check the office initials against the director named in the passage"
+    if (_AUDIT_REPORTS.search(claim) and any(_AUDIT_RESULTS.search(p) for p in passages)
+            and not any(_AUDIT_REPORTS.search(p) or _REPORTS_AUDITED.search(p) for p in passages)):
+        return "Keep the audit attached to the outcomes. Cite a separate instruction to audit the reports"
+    if (_NONMEMBERS.search(claim) and any(_UNWILLING.search(p) for p in passages)
+            and not any(_NONMEMBERS.search(p) for p in passages)):
+        return "Preserve the condition about workers who do not want to join. Nonmembership alone is broader"
     if (_JOIN_CHOICE.search(claim)
             and any(_REPRESENTATION.search(p) for p in passages)
             and not any(_JOIN_CHOICE.search(p) or _JOIN_RIGHT.search(p) for p in passages)):
@@ -92,6 +127,7 @@ def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
 # These are prompts for closer reading, never evidence of a contradiction.
 # Use the same triggers at generation, at review and when reusing a receipt.
 SOURCE_RELATIONSHIPS = (
+    *_OBJECT_RULES,
     *_CHOICE_RULES,
     (re.compile(r"\beither\b[^.!?;\n]{1,180}\bor\b", re.I),
      "Keep both alternatives. Membership in a group does not establish which alternative holds."),

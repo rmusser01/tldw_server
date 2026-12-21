@@ -20,7 +20,11 @@ The [v38 cold walkthrough and v39 follow-up](POLITICAL_PDF_LUNA_V38_20261220.md)
 
 The [policy choices fixture](../../Helper_Scripts/Evals/configs/political_pdf_policy_choices.v1.json) has SHA-256 `d8dd7dda73aed68c995894513adf11ff5f64470b0e7bd2999c900a1e08f18e39`. Run it separately with `--stages source,verification_regressions`. Its six pairs hold the passage constant while changing the object of a choice, the party under an obligation or the scope of a restriction. The labels are provisional. The original 230 controls stay fixed.
 
+Run the [audit and representation fixture](../../Helper_Scripts/Evals/configs/political_pdf_policy_objects.v1.json) separately with SHA-256 `500b88986effebe3259b35cb71ec64d168f069f4213468d2b7235b09dd92e257`. Its three pairs distinguish an audit target from its reporting channel and test the scope of representation duties on both Labor answer routes. They share evidence with prior cases, so score them as regression checks only.
+
 For a fresh run, omit saved job and artifact IDs. Each section, extraction or overview can use up to six extra verification windows in the same job. Each window checkpoints the draft, keeps terminal decisions and retries only incomplete judgments on unchanged inputs. Recovery stops at a rate limit, loss of progress, cancellation or the cap. Count any subsequent manual resumes separately. A completed generation can still need source review. In synchronous QA, an invalid or truncated judgment gets one extra attempt inside the original deadline. Duplicate statements with the same ordered citations share that attempt.
+
+Track writer retries separately. If an extraction returns a malformed evidence item, the job requests one replacement for that portion using the same source passages. The replacement has to pass the original evidence checks. A second failure keeps the portion incomplete. Unknown passage IDs, provider refusals and missing support never become approvals through this retry.
 
 ## Prepare a local configuration
 

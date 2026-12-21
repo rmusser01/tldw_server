@@ -469,12 +469,12 @@ async def test_total_deadline_preserves_completed_checks_and_cancels_remaining(m
     assert observed_outer_timeouts == [0.03]
 
 
+@pytest.mark.parametrize("maximum", [None, *range(9)])
 @given(
     st.binary(min_size=8 * 31, max_size=8 * 31),
     st.integers(min_value=1, max_value=8),
-    st.sampled_from([None, *range(9)]),
 )
-def test_splitter_preserves_every_nonwhitespace_character_and_offsets(samples, count, maximum):
+def test_splitter_preserves_every_nonwhitespace_character_and_offsets(maximum, samples, count):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
 
     # One bounded draw covers eight independently sized parts without nested list draws.
@@ -2150,6 +2150,34 @@ async def test_relationships_survive_permissive_judge(source, claim, extra, expe
     assert result["findings"][0]["status"] == expected
 
 
+_REPORTING = "States, in their annual reports, should track and audit the outcomes of spending."
+_MEMBERS = "Unions are no longer forced to represent workers who do not want to join them."
+
+
+@pytest.mark.parametrize(("source", "claim", "extra", "blocked"), [
+    (_REPORTING, "States should track and audit the quarterly and annual reports on spending.", "", True),
+    (_REPORTING, "States audit spending reports.", "", True),
+    (_REPORTING, "The audit of the annual reports covers spending.", "", True),
+    (_REPORTING, "States audit the outcomes of spending in their annual reports.", "", False),
+    (_REPORTING, "States audit annual reports.", "States also audit those annual reports.", False),
+    (_REPORTING, "States audit reports.", "These reports must also be audited.", False),
+    (_MEMBERS, "The proposal ends unions’ obligation to represent nonmembers.", "", True),
+    (_MEMBERS, "Unions need not represent non-members.", "", True),
+    (_MEMBERS, "Unions need not represent nonmembers who decline to join.", "", False),
+    (_MEMBERS, "Unions need not represent workers who refuse membership.", "", False),
+    (_MEMBERS, "Unions need not represent nonmembers.", "Unions need not represent nonmembers.", False),
+    (_MEMBERS, "Unions need not represent nonmembers.", "Nonmembers may attend meetings.", True),
+])
+def test_policy_object_is_distinct_from_context(source, claim, extra, blocked):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+    from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import scope_conflict
+
+    assert bool(scope_conflict(claim, [source, extra])) is blocked
+    assert not compatible_finding("propositions-v40", claim, {"P1": {"text": source}})
+    assert compatible_finding("propositions-v40", claim, {"P1": {"text": "Annual meetings."}})
+    assert compatible_finding("propositions-v41", claim, {"P1": {"text": source}})
+
+
 @pytest.mark.parametrize("source", [_CHOICE, _CAPACITY])
 def test_semantic_receipt_upgrade_is_source_scoped(source):
     from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
@@ -2157,5 +2185,6 @@ def test_semantic_receipt_upgrade_is_source_scoped(source):
 
     assert source_review([source])
     assert not compatible_finding("propositions-v39", "A proposal [P1]", {"P1": {"text": source}})
-    assert compatible_finding("propositions-v40", "A proposal [P1]", {"P1": {"text": source}})
+    assert compatible_finding("propositions-v40", "A proposal [P1]", {"P1": {"text": source}}) is (source == _CAPACITY)
+    assert compatible_finding("propositions-v41", "A proposal [P1]", {"P1": {"text": source}})
     assert compatible_finding("propositions-v39", "A proposal [P1]", {"P1": {"text": "A library."}})
