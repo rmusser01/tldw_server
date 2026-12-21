@@ -53,13 +53,10 @@ class _FakeLazyLogger(_FakeLogger):
     def __init__(self):
         super().__init__()
         self.debug_messages: list[str] = []
-        self.lazy_calls = 0
         self._lazy = False
 
     def opt(self, *, lazy: bool = False, **_kwargs):
         self._lazy = lazy
-        if lazy:
-            self.lazy_calls += 1
         return self
 
     def debug(self, message, *args, **_kwargs):
@@ -138,11 +135,8 @@ def test_duckduckgo_smoke_debug_logs_are_redacted(monkeypatch):
     assert "api_key=secret" in rendered_results
 
 
-def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
-    """parse_google_results lazy-logs raw results; the lazy rendering must redact."""
-    logger = _FakeLazyLogger()
-    monkeypatch.setattr(ws, "logging", logger)
-    monkeypatch.setattr(google, "logging", logger)
+def test_google_search_logs_counts_without_query_or_result_content(monkeypatch):
+    """Only bounded operational metadata belongs in the log, even at debug level."""
 
     def fake_config():
         return {
@@ -164,7 +158,7 @@ def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
         return {
             "items": [
                 {
-                    "title": "T",
+                    "title": "private-title-sentinel",
                     "link": "https://example.com/path?api_key=secret",
                     "snippet": "token=secret",
                 }
@@ -173,14 +167,29 @@ def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
 
     monkeypatch.setattr(http_client_module, "fetch_json", _fake_fetch_json)
 
-    result = ws.perform_websearch("google", "cake", "US", "en", "en", 10)
+    messages = []
+    sink = logger.add(messages.append, level="DEBUG", format="{message}")
+    try:
+        result = ws.perform_websearch("google", "private-query-sentinel", "US", "en", "en", 10)
+    finally:
+        logger.remove(sink)
 
     assert result.get("processing_error") is None
-    assert logger.lazy_calls >= 1
-    rendered = "\n".join(logger.debug_messages)
+    item = result["results"][0]
+    assert item["title"] == "private-title-sentinel"  # nosec B101 -- pytest result fidelity.
+    assert item["url"] == "https://example.com/path?api_key=secret"  # nosec B101 -- pytest result fidelity.
+    assert item["content"] == "token=secret"  # nosec B101 -- pytest result fidelity.
+    rendered = "\n".join(messages)
+    assert "Items found: 1" in rendered  # nosec B101 -- pytest live log sink.
     assert "api_key=secret" not in rendered
     assert "token=secret" not in rendered
-    assert "[REDACTED]" in rendered
+    for private in ("private-query-sentinel", "private-title-sentinel", "example.com/path", "test-key", "test-cx"):
+        assert private not in rendered  # nosec B101 -- pytest no request or result data.
+
+    # Keep the positive redaction contract independent of the no-payload logging policy.
+    sanitized = search_support._redact_websearch_log_value(item)
+    assert "secret" not in str(sanitized)  # nosec B101 -- pytest nested redaction.
+    assert "[REDACTED]" in sanitized["content"]
 
 
 @pytest.mark.parametrize(

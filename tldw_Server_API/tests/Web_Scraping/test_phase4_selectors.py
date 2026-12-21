@@ -398,7 +398,11 @@ def test_fragile_class_warnings_preserve_prefix_and_case_parity(
 def test_endpoint_uses_canonical_validation_and_preserves_diagnostics() -> None:
     from tldw_Server_API.app.api.v1.endpoints import watchlists as endpoint
 
-    assert endpoint.validate_selector_rules is selectors.validate_selector_rules
+    from tldw_Server_API.app.core.Watchlists import source_preview, source_validation
+
+    assert endpoint._core_build_source_preview_diagnostics is source_preview.build_source_preview_diagnostics  # nosec B101 -- pytest delegation.
+    assert source_preview.validate_selector_rules is selectors.validate_selector_rules
+    assert source_validation.validate_selector_rules is selectors.validate_selector_rules  # nosec B101 -- pytest canonical identity.
 
     diagnostics = endpoint._build_source_preview_diagnostics(
         fetch_mode="scrape_rules",

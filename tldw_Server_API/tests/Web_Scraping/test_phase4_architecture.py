@@ -1105,7 +1105,13 @@ def test_watchlists_endpoint_imports_validation_from_canonical_facade() -> None:
     facade_module = "tldw_Server_API.app.core.Web_Scraping.selectors"
     fetchers_module = "tldw_Server_API.app.core.Watchlists.fetchers"
 
-    assert _imported_names(ENDPOINT_PATH, facade_module) == {"validate_selector_rules"}
+    preview_module = "tldw_Server_API.app.core.Watchlists.source_preview"
+    assert not _imported_names(ENDPOINT_PATH, facade_module)  # nosec B101 -- pytest no duplicate endpoint owner.
+    assert "build_source_preview_diagnostics" in _imported_names(ENDPOINT_PATH, preview_module)  # nosec B101 -- pytest delegation.
+    for owner in ("source_preview.py", "source_validation.py"):
+        path = FETCHERS_PATH.with_name(owner)
+        assert "validate_selector_rules" in _imported_names(path, fetchers_module)  # nosec B101 -- pytest canonical route.
+    assert "validate_selector_rules" in _imported_names(FETCHERS_PATH, facade_module)  # nosec B101 -- pytest facade.
     # TASK-13950.20 E3 reads collaborators through a module alias (`_fetchers.fetch_site_items_with_rules`).
     assert _names_taken_from(ENDPOINT_PATH, fetchers_module) == {
         "fetch_rss_feed",
