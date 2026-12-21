@@ -14,7 +14,7 @@ Implements:
 """
 
 import asyncio  # noqa: E402
-import codecs  # noqa: E402
+import codecs  # noqa: E402 -- The module overview follows the future import.
 import contextvars  # noqa: E402
 import hashlib  # noqa: E402
 import inspect  # noqa: E402
@@ -5149,9 +5149,7 @@ def _fetch_httpx_response(
                                 labels=_http_metric_labels(
                                     method,
                                     response_url,
-                                    status_code=int(
-                                        resp.status_code
-                                    ),
+                                    status_code=int(resp.status_code),
                                 ),
                             )
                             get_metrics_registry().observe(
