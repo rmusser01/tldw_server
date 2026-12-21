@@ -176,6 +176,7 @@ export const createCoreSlice: StoreSlice<
         serverChatMetaLoaded: historyId ? false : state.serverChatMetaLoaded,
         serverChatLoadState: historyId ? "idle" : state.serverChatLoadState,
         serverChatLoadError: historyId ? null : state.serverChatLoadError,
+        serverChatLoadRecovery: historyId ? null : state.serverChatLoadRecovery,
         serverChatTopic: historyId ? null : state.serverChatTopic,
         serverChatClusterId: historyId ? null : state.serverChatClusterId,
         serverChatSource: historyId ? null : state.serverChatSource,

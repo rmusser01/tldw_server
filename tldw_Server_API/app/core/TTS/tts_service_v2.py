@@ -42,9 +42,9 @@ from .adapters.base import AudioFormat, TTSAdapter, TTSCapabilities, TTSRequest,
 from .adapters.omnivoice_sidecar_supervisor import OmniVoiceSidecarSupervisor
 from .adapters.pocket_tts_cpp_runtime import (
     PROVIDER_MANAGED_VOICE_TOKEN_KEY,
+    cached_custom_voice,
     cleanup_transient_voice_reference,
     get_runtime_dir,
-    materialize_custom_voice_reference,
     materialize_direct_voice_reference,
     prune_materialized_voice_cache,
     register_provider_managed_voice_path,
@@ -87,7 +87,7 @@ from .tts_exceptions import (
     is_retryable_error,
 )
 from .tts_resource_manager import get_resource_manager
-from .tts_validation import validate_text_input, validate_tts_request
+from .tts_validation import TTSInputValidator, validate_text_input, validate_tts_request
 from .utils import estimate_max_new_tokens, parse_bool
 
 #
@@ -477,7 +477,7 @@ class TTSServiceV2:
         self,
         request: TTSRequest,
         *,
-        user_id: int | None,
+        user_id: int,
         voice_manager: Any,
         metadata: Optional[Any],
     ) -> None:
@@ -489,52 +489,64 @@ class TTSServiceV2:
 
         voice_path = None
         is_transient = False
-        voice_name = request.voice or ""
-        if isinstance(voice_name, str) and voice_name.startswith("custom:"):
-            voice_id = voice_name.split("custom:", 1)[-1].strip()
-            if voice_id:
-                voice_path = await materialize_custom_voice_reference(
+        trust_token = None
+        try:
+            voice_name = request.voice or ""
+            if isinstance(voice_name, str) and voice_name.startswith("custom:"):
+                voice_id = voice_name.split("custom:", 1)[-1].strip()
+                if voice_id:
+                    if request.voice_reference is None:
+                        raise ValueError("Missing stored voice audio")
+                    async with cached_custom_voice(
+                        runtime_dir=get_runtime_dir(voice_manager=voice_manager, user_id=user_id),
+                        user_id=user_id,
+                        voice_id=voice_id,
+                        voice_bytes=request.voice_reference,
+                        cache_ttl_hours=provider_cfg.get("cache_ttl_hours"),
+                    ) as voice_path:
+                        trust_token = register_provider_managed_voice_path(voice_path)
+            elif request.voice_reference:
+                voice_path, is_transient = await materialize_direct_voice_reference(
                     voice_manager=voice_manager,
                     user_id=user_id,
-                    voice_id=voice_id,
+                    voice_reference=request.voice_reference,
+                    persist_direct_voice_references=bool(
+                        provider_cfg.get("persist_direct_voice_references", False)
+                    ),
                     cache_max_bytes=provider_cfg.get("cache_max_bytes_per_user"),
                 )
-        elif request.voice_reference:
-            voice_path, is_transient = await materialize_direct_voice_reference(
-                voice_manager=voice_manager,
-                user_id=user_id,
-                voice_reference=request.voice_reference,
-                persist_direct_voice_references=bool(
-                    provider_cfg.get("persist_direct_voice_references", False)
-                ),
+
+            if voice_path is None:
+                request.extra_params = extras
+                return
+
+            reference_text = self._extract_reference_text_from_extras(extras)
+            if reference_text is None and metadata is not None:
+                reference_text = getattr(metadata, "reference_text", None)
+
+            if trust_token is None:
+                trust_token = register_provider_managed_voice_path(voice_path)
+            runtime_dir = get_runtime_dir(voice_manager=voice_manager, user_id=user_id)
+            prune_materialized_voice_cache(
+                runtime_dir,
+                cache_ttl_hours=provider_cfg.get("cache_ttl_hours"),
                 cache_max_bytes=provider_cfg.get("cache_max_bytes_per_user"),
+                protected_paths={voice_path},
             )
-
-        if voice_path is None:
+            extras["pocket_tts_cpp_voice_path"] = str(voice_path)
+            extras[PROVIDER_MANAGED_VOICE_TOKEN_KEY] = trust_token
+            if reference_text:
+                extras["pocket_tts_cpp_reference_text"] = reference_text
+            if is_transient:
+                extras["_pocket_tts_cpp_transient_voice_path"] = str(voice_path)
+            else:
+                extras.pop("_pocket_tts_cpp_transient_voice_path", None)
             request.extra_params = extras
-            return
-
-        reference_text = self._extract_reference_text_from_extras(extras)
-        if reference_text is None and metadata is not None:
-            reference_text = getattr(metadata, "reference_text", None)
-
-        trust_token = register_provider_managed_voice_path(voice_path)
-        runtime_dir = get_runtime_dir(voice_manager=voice_manager, user_id=user_id)
-        prune_materialized_voice_cache(
-            runtime_dir,
-            cache_ttl_hours=provider_cfg.get("cache_ttl_hours"),
-            cache_max_bytes=provider_cfg.get("cache_max_bytes_per_user"),
-            protected_paths={voice_path},
-        )
-        extras["pocket_tts_cpp_voice_path"] = str(voice_path)
-        extras[PROVIDER_MANAGED_VOICE_TOKEN_KEY] = trust_token
-        if reference_text:
-            extras["pocket_tts_cpp_reference_text"] = reference_text
-        if is_transient:
-            extras["_pocket_tts_cpp_transient_voice_path"] = str(voice_path)
-        else:
-            extras.pop("_pocket_tts_cpp_transient_voice_path", None)
-        request.extra_params = extras
+        except BaseException:
+            # Until publication, normal request cleanup cannot see these resources.
+            revoke_provider_managed_voice_token(trust_token, voice_path)
+            cleanup_transient_voice_reference(voice_path, is_transient)
+            raise
 
     def _cleanup_transient_pocket_tts_cpp_voice_path(
         self,
@@ -601,15 +613,11 @@ class TTSServiceV2:
         adapter: Optional[TTSAdapter] = None
         try:
             self._apply_token_defaults(tts_request)
+            # Validate the original input before loading stored voices. Only the
+            # concrete adapter can determine provider limits and binary extras.
+            TTSInputValidator(self._get_validation_config()).validate_structure(tts_request)
             if isinstance(tts_request.voice, str) and tts_request.voice.startswith("mix:"):
                 tts_request.voice = await resolve_mix_voice(tts_request.voice, user_id)
-            # Run a generic validation pass first so provider-specific requirements
-            # can be satisfied by stored custom voice enrichment before the final check.
-            validate_tts_request(
-                tts_request,
-                provider=None,
-                config=self._get_validation_config(),
-            )
             await self._apply_custom_voice_reference(tts_request, user_id, provider_hint)
             await self._apply_fish_s2_reference_context(tts_request, user_id, provider_hint)
 
@@ -3057,7 +3065,8 @@ class TTSServiceV2:
 
             voice_manager = get_voice_manager()
             metadata = None
-            if raw_id and request.voice_reference is None:
+            # A caller-supplied clip must never seed a stored voice's cache.
+            if raw_id and (request.voice_reference is None or provider_key == "pocket_tts_cpp"):
                 request.voice_reference = await voice_manager.load_voice_reference_audio(user_id, raw_id)
 
             extras = request.extra_params or {}

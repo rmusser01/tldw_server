@@ -17,7 +17,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import manuscript_word_counts
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+
+# These revisions describe physical structures and backend-specific repair state.
+_CHACHA_PORTABLE_MARKERS = (
+    "schema_name NOT IN ('rag_char_chat_schema', 'manuscript_hierarchy_counts', 'manuscript_hierarchy_counts_postgres')"
+)
 
 _MIGRATION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -52,13 +58,16 @@ class TableMeta:
 
 
 # The PostgreSQL content database can also hold data owned by other modules.
+_ABTEST_TABLES = {
+    'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
+    'embedding_abtest_results', 'embedding_abtest_score_runs', 'embedding_abtest_score_inputs',
+}
 _EVALUATION_TABLES = {
     'datasets', 'evaluations', 'evaluation_runs', 'evaluations_unified', 'internal_evaluations',
     'evaluation_recipe_runs', 'evaluation_recipe_run_children', 'synthetic_eval_draft_samples',
     'synthetic_eval_review_actions', 'synthetic_eval_promotions', 'pipeline_presets',
     'ephemeral_collections', 'webhook_registrations', 'webhook_deliveries', 'user_rate_limits',
-    'idempotency_keys', 'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
-    'embedding_abtest_results', 'embedding_abtest_score_runs', 'evaluation_create_receipts',
+    'idempotency_keys', 'evaluation_create_receipts', *_ABTEST_TABLES,
 }
 
 
@@ -120,11 +129,17 @@ def migrate_sqlite_to_postgres(
         backend = DatabaseBackendFactory.create_backend(postgres_config)
         try:
             with backend.transaction() as pg_conn:
-                _truncate_tables(backend, pg_conn, insertion_order, tables, user_id=user_id)
+                chacha = label == "chacha"
+                hierarchy = chacha and not manuscript_word_counts.HIERARCHY_TABLES.isdisjoint(tables)
+                if hierarchy:
+                    manuscript_word_counts.begin_postgres_import(backend, pg_conn, copy_history="sync_log" in tables)
+                _truncate_tables(backend, pg_conn, insertion_order, tables, user_id=user_id, chacha=chacha)
                 for table_name in insertion_order:
                     meta = tables[table_name]
-                    _copy_table(sqlite_conn, backend, pg_conn, meta, batch_size, user_id=user_id)
+                    _copy_table(sqlite_conn, backend, pg_conn, meta, batch_size, user_id=user_id, chacha=chacha)
                 _sync_sequences(backend, pg_conn, tables)
+                if hierarchy:
+                    manuscript_word_counts.finish_postgres_import(backend, pg_conn)
         finally:
             try:
                 backend.get_pool().close_all()
@@ -291,6 +306,11 @@ def _evaluation_source_tables(
     # The fingerprint and dispatch acknowledgement share the parent key's lifetime.
     if skipped.intersection({"idempotency_keys", "evaluation_create_receipts"}):
         skipped.update({"idempotency_keys", "evaluation_create_receipts"})
+    # Replacing the parent test cascades through score runs to their input receipts.
+    # Keep the associated arms, queries and results with any skipped parent.
+    if skipped.intersection({"embedding_abtests", "embedding_abtest_score_runs", "embedding_abtest_score_inputs"}):
+        skipped.update(_ABTEST_TABLES)
+        logger.info("Skipping the A/B test family to preserve scoring receipts")
     names = {row[0].lower() for row in source.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
     unexpected = {name for name in names if not name.startswith('sqlite_')}
     unexpected -= _EVALUATION_TABLES | skipped | {'schema_version'}
@@ -525,6 +545,8 @@ def _truncate_tables(
     insertion_order: Sequence[str],
     tables: dict[str, TableMeta],
     user_id: str | None = None,
+    *,
+    chacha: bool = False,
 ) -> None:
     for table_name in reversed(list(insertion_order)):
         meta = tables.get(table_name)
@@ -542,6 +564,8 @@ def _truncate_tables(
             continue
         else:
             sql = f'DELETE FROM {table_ident}'  # nosec B608
+            if chacha and table_name == "db_schema_version":
+                sql += " WHERE " + _CHACHA_PORTABLE_MARKERS
             params = None
         try:
             backend.execute(sql, params, connection=pg_conn)
@@ -558,6 +582,7 @@ def _copy_table(
     user_id: str | None = None,
     *,
     ignore_conflicts: bool = True,
+    chacha: bool = False,
 ) -> None:
     sqlite_column_list = ', '.join(_sqlite_quote_identifier(col) for col in meta.columns)
     sqlite_table_name = _sqlite_quote_identifier(meta.source_name)
@@ -567,6 +592,8 @@ def _copy_table(
     if user_id and has_user_id:
         select_sql = f'{select_sql} WHERE {_sqlite_quote_identifier("user_id")} = ?'
         select_params = (user_id,)
+    elif chacha and meta.name == "db_schema_version":
+        select_sql += " WHERE " + _CHACHA_PORTABLE_MARKERS
     insert_table = _escape_backend_identifier(backend, meta.name)
     insert_columns = ', '.join(_escape_backend_identifier(backend, col) for col in meta.pg_columns)
     placeholders = ', '.join(['%s'] * len(meta.pg_columns))

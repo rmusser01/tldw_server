@@ -26,76 +26,8 @@ class WorkspaceProviderInstallationsRepo:
     db_pool: DatabasePool
 
     async def ensure_tables(self) -> None:
-        """Ensure workspace provider installation tables exist."""
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                await self.db_pool.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS workspace_provider_installations (
-                        id BIGSERIAL PRIMARY KEY,
-                        org_id BIGINT NOT NULL,
-                        provider TEXT NOT NULL,
-                        external_id TEXT NOT NULL,
-                        display_name TEXT NULL,
-                        installed_by_user_id BIGINT NULL,
-                        disabled BOOLEAN NOT NULL DEFAULT FALSE,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        last_health_status TEXT NULL,
-                        last_health_checked_at TIMESTAMPTZ NULL,
-                        metadata_json TEXT NULL,
-                        CONSTRAINT uq_workspace_provider_installations UNIQUE (org_id, provider, external_id)
-                    )
-                    """
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_workspace_provider_installations_org_provider
-                    ON workspace_provider_installations (org_id, provider)
-                    """
-                )
-                await self.db_pool.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_workspace_provider_installations_external_id
-                    ON workspace_provider_installations (external_id)
-                    """
-                )
-                return
-
-            await self.db_pool.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspace_provider_installations (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    org_id INTEGER NOT NULL,
-                    provider TEXT NOT NULL,
-                    external_id TEXT NOT NULL,
-                    display_name TEXT NULL,
-                    installed_by_user_id INTEGER NULL,
-                    disabled INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    last_health_status TEXT NULL,
-                    last_health_checked_at TEXT NULL,
-                    metadata_json TEXT NULL,
-                    UNIQUE (org_id, provider, external_id)
-                )
-                """
-            )
-            await self.db_pool.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_workspace_provider_installations_org_provider
-                ON workspace_provider_installations (org_id, provider)
-                """
-            )
-            await self.db_pool.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_workspace_provider_installations_external_id
-                ON workspace_provider_installations (external_id)
-                """
-            )
-        except Exception as exc:
-            logger.error(f"WorkspaceProviderInstallationsRepo.ensure_tables failed: {exc}")
-            raise
+        """Initialize the owning pool for callers constructing this repository directly."""
+        await self.db_pool.initialize()
 
     @staticmethod
     def _normalize_datetime_for_postgres(dt: datetime) -> datetime:
@@ -440,7 +372,5 @@ class WorkspaceProviderInstallationsRepo:
 
 
 async def get_workspace_provider_installations_repo() -> WorkspaceProviderInstallationsRepo:
-    pool = await get_db_pool()
-    repo = WorkspaceProviderInstallationsRepo(pool)
-    await repo.ensure_tables()
-    return repo
+    """Use the installation schema provisioned by AuthNZ pool startup."""
+    return WorkspaceProviderInstallationsRepo(await get_db_pool())

@@ -242,6 +242,11 @@ describe("CharacterControlsSheet", () => {
     )
 
     expect(screen.getByTestId("chat-character-controls-sheet")).toBeInTheDocument()
+    expect(screen.getByText("Plain chat")).toHaveClass("text-body")
+    expect(screen.getByText("Overlay")).toHaveClass("text-label")
+    expect(screen.getByText("Tracked chats")).toHaveClass("text-label")
+    expect(screen.getByText("Character sessions")).toHaveClass("text-label")
+    expect(screen.getByText("Captain Mira")).toHaveClass("text-body")
     expect(screen.getByRole("button", { name: "Apply overlay" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Start tracked character chat" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Start tracked persona chat" })).toBeInTheDocument()
@@ -279,7 +284,9 @@ describe("CharacterControlsSheet", () => {
     state.historyStatus = "idle"
     const user = userEvent.setup()
     const view = render(<CharacterControlsSheet />)
-    expect(screen.getByText("Loading character sessions...")).toBeInTheDocument()
+    expect(
+      screen.getByText("Loading character sessions...").closest(".text-caption")
+    ).toBeInTheDocument()
     expect(screen.queryByText("No character sessions yet.")).toBeNull()
     state.historyLoading = false
     state.historyStatus = "hard-error"
@@ -298,7 +305,7 @@ describe("CharacterControlsSheet", () => {
     render(<CharacterControlsSheet />)
     expect(screen.getByRole("button", { name: "Current Captain Mira, session tracked-chat-1" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Resume Captain Mira, session tracked-chat-2" })).toBeInTheDocument()
-    expect(screen.getByText("Mira II")).toBeInTheDocument()
+    expect(screen.getByText("Mira II").closest(".text-caption")).toBeInTheDocument()
     expect(screen.getAllByText(/Session tracked-chat-/)).toHaveLength(2)
     expect(screen.getAllByRole("time")).toHaveLength(2)
   })
