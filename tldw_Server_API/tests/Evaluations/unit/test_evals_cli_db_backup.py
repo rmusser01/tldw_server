@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner, Result
 
-from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+from tldw_Server_API.app.core.DB_Management.DB_Backups import restore_sqlite_database_file
+from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator, MigrationError
 from tldw_Server_API.cli.evals_cli import main
 
 
@@ -44,7 +45,13 @@ def test_live_wal_backup_restores_only_committed_evaluation_results(tmp_path: Pa
     assert list(destination.parent.iterdir()) == [destination]  # nosec B101
     with closing(sqlite3.connect(source)) as conn, conn:
         conn.execute("DELETE FROM evaluation_runs")
-    DatabaseMigrator(str(source)).rollback_to_backup(str(destination))
+    # A standalone CLI snapshot carries no source sidecar. Migration rollback
+    # must refuse it, while explicit file restore still checks the recovery fence.
+    with pytest.raises(MigrationError, match="Cannot verify backup source"):
+        DatabaseMigrator(str(source)).rollback_to_backup(str(destination))
+    assert _results(source) == []  # nosec B101
+    assert list(destination.parent.iterdir()) == [destination]  # nosec B101
+    restore_sqlite_database_file(source_db_path=str(destination), target_db_path=str(source))
     assert _results(source) == ["checkpointed", "committed in WAL"]  # nosec B101
 
 

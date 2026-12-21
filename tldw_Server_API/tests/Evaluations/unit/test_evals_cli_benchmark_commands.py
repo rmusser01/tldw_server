@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import pytest
 from click.testing import CliRunner
 from loguru import logger
 
@@ -15,6 +18,17 @@ def test_unified_cli_has_list_benchmarks_alias():
     assert result.exit_code == 0
 
 
+@pytest.fixture
+def benchmark_authnz_schema(_evaluations_authnz_db_url):
+    """Run benchmarks against a provisioned store, as required by the CLI."""
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+
+    # The suite owns this file. Keep first-use DDL separate from the real,
+    # time-bounded provider override refresh performed by each command.
+    ensure_authnz_tables(Path(_evaluations_authnz_db_url.removeprefix("sqlite:///")))
+
+
+@pytest.mark.usefixtures("benchmark_authnz_schema")
 def test_benchmark_run_command_executes(monkeypatch):
     called = {"loaded": False}
 
@@ -54,17 +68,18 @@ def test_benchmark_run_command_executes(monkeypatch):
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.cli.benchmark_cli.run_async_safely",
-        lambda coro: [{"score": 1.0, "explanation": "ok"}],
+        lambda coro: coro.close() or [{"score": 1.0, "explanation": "ok"}],
     )
 
     result = CliRunner().invoke(
         main,
         ["benchmark", "run", "bullshit_benchmark", "--limit", "1"],
     )
-    assert result.exit_code == 0
+    assert result.exit_code == 0, result.output
     assert called["loaded"] is True
 
 
+@pytest.mark.usefixtures("benchmark_authnz_schema")
 def test_benchmark_run_summary_leaves_an_unscored_item_out(monkeypatch, tmp_path):
     """An unscored item (score None) is counted apart and left out of the average and accuracy, on screen and in
     the saved results (owner, 2026-11-10; TASK-15485)."""
