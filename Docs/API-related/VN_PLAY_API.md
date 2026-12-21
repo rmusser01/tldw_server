@@ -87,6 +87,10 @@ curl -X POST "http://127.0.0.1:8000/api/v1/vn/vn-play/sessions" \
   }'
 ```
 
+Freeform turns and Story starts, choices and retries use the configured chat provider. Set `settings.provider` and `settings.model` when creating a session to select a provider and model. Omitted values use the server's default provider and the selected provider's configured model. Story responses must offer two to five choices.
+
+Scripted generation uses the published profile's provider and model. The server sends the authored prompt with the JSON Schema for `narrative_dialogue`, `choice_set` or `scene_update` in the system message. The runtime validates the returned JSON before activating a revision. A schema mismatch leaves the scene unchanged.
+
 Story/CYOA session:
 
 ```bash
@@ -238,6 +242,8 @@ The session scene version is server-authoritative. Clients must submit the versi
 - `409 turn_in_progress`: another accepted turn is still active for this session. Poll or reload the session until `active_turn_request_id` clears.
 - `409 idempotency_key_conflict`: the idempotency key was already used with a different payload. Generate a new key only if this is a genuinely new user action.
 
+Turn requests have a five-minute lease. If a worker stops responding, the next submit, retry, save or restore can retire the expired turn. Its original key then returns `409 turn_lock_abandoned`. Reload the session before submitting a new action with a fresh key. A delayed provider response cannot update the scene or release a newer turn.
+
 Model or parse failures are recorded as turn/event state and returned as `502 model_failed` or `502 parse_failed` when the accepted turn cannot complete.
 
 Validation errors returned as HTTP 400 include:
@@ -246,16 +252,22 @@ Validation errors returned as HTTP 400 include:
 - `invalid_choice_id`: Story `choice_id` is not in the persisted current `visible_choices`.
 - `retry_last_turn_not_failed`: no latest failed accepted turn is available to retry.
 
+## Scripted Story Revision History
+
+`GET /sessions/{session_id}/script/generations` lists revisions across generation points, newest revision ID first. Append `/{generation_id}/revisions` to limit the history to one generation. Both endpoints accept `offset` and `limit`. The total counts matching revisions before pagination. An offset at or beyond the total returns an empty page with no next offset.
+
 ## Events And Scene State
 
 `GET /sessions/{session_id}/events` returns append-only ordered events. Scene state is derived from these events and persisted for fast reads. Omitting branch filter query parameters preserves the legacy unbounded event list behavior.
+
+The chat adapter receives the newest 12 events in chronological order on both submission and retry. Event pages still start at the oldest matching event. Play turns and scripted actions advance the stored scene from its last applied event. If the saved position or state is missing or incompatible, the server rebuilds it from the session log.
 
 Optional branch filter query parameters:
 
 - `branch_id`: filter events to one Story branch.
 - `after_sequence`: return only events after a sequence number.
 - `limit`: bounded page size, maximum `250`. For branch-filtered requests the default is `100`; for unfiltered requests omission means unbounded.
-- `include_descendants`: include descendant branch events when `true`.
+- `include_descendants`: include descendant branch events when `true`. One limit applies across the entire selected tree in sequence order. Pass the last returned sequence number as `after_sequence` for the next page.
 
 Example:
 
@@ -299,7 +311,7 @@ Story choice selection appends `choice_selected` instead of `user_turn`. Its pay
 When a session has resolved visual state, scene responses also include render-ready asset payloads:
 
 - `background`: approved background asset payload for `current_background_item_id`, including `item_id`, `slot_key`, `content_url`, labels, dimensions, and storage metadata where available.
-- `depth`: approved depth companion payload for `current_depth_item_id`, when present.
+- `depth`: approved depth companion for the visible background. A background change resets the previous depth layer. If a saved depth ID belongs to a different background, the scene returns no depth image. Dialogue-only updates preserve the current pair.
 - `active_sprites`: approved sprite asset payloads for the current character staging.
 
 Visual directive event behavior:
@@ -307,6 +319,8 @@ Visual directive event behavior:
 - `visual_directive_requested`: appended for each model/runtime visual directive considered by the backend.
 - `visual_directive_applied`: appended when the directive resolves to an approved manifest item; replay uses this to restore background, depth, and sprite state.
 - `visual_directive_rejected`: appended when the directive cannot be resolved safely. The event payload includes `code=visual_directive_rejected`, `reason`, the original directive context, and `scene_version`.
+
+The WebUI adds pointer parallax only when an approved uploaded or estimated depth map names the visible background and both decoded images have matching dimensions. White pixels move furthest. Touch devices, reduced motion, missing WebGL 2 support, unreadable textures and images over 4096 pixels on either axis fall back to the static background. The effect never moves sprites, text or choices.
 
 Custom frontends should prefer `scene_state.background`, `scene_state.depth`, and `scene_state.active_sprites` from VN Play responses instead of calling VN asset-pack internals directly for runtime rendering.
 
@@ -499,6 +513,7 @@ Restore conflict and validation responses:
 - `404 branch_not_found`: the branch does not belong to the session/user.
 - `409 stale_scene_version`: the client restored from an old scene version.
 - `409 turn_in_progress`: a turn is currently mutating the session.
+- `409 action_request_abandoned` means an interrupted save or restore exceeded its five-minute lease. The original key keeps this result. Reload the session and use a fresh key for a new attempt. A completed action still replays its saved response.
 - `409 restore_action_in_progress`: another restore action is active for the session.
 - `409 idempotency_key_conflict`: the key was reused for a different restore payload.
 - `400 branch_restore_not_allowed`: branch restore was requested for a non-Story session.

@@ -48,13 +48,13 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import _sqlite_readonly_uri
 from tldw_Server_API.app.core.exceptions import NotesTaskContractError
 from tldw_Server_API.app.core.Flashcards.asset_refs import sanitize_flashcard_text_for_search
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
-    canonical_json_bytes as moodboard_studio_canonical_json_bytes,
-)
 from tldw_Server_API.app.core.Sync_Contracts.notes_task_contract import (
     canonical_json_bytes,
     notes_task_object_hash,
     parse_notes_task_v1,
+)
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
+    canonical_json_bytes as moodboard_studio_canonical_json_bytes,
 )
 
 if TYPE_CHECKING:
@@ -161,9 +161,9 @@ class ChaChaContext:
             return self._db.transaction(preserve_existing=True)
         return self._db.transaction()
 
-    def savepoint_transaction(self) -> Any:
+    def savepoint_transaction(self, *, conn: Any | None = None) -> Any:
         """Open a product write that can roll back independently of its caller."""
-        return self._db.savepoint_transaction()
+        return self._db.savepoint_transaction(conn=conn)
 
     def get_connection(self) -> Any:
         """Return the DB's connection for this thread."""
@@ -221,7 +221,7 @@ class ChaChaContext:
             if not isinstance(pool, PostgreSQLConnectionPool):
                 return None
             try:
-                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009
+                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009 -- PostgreSQL scope binding is absent from the shared backend interface
                 with pool.connection(timeout=1.0) as reader:
                     apply_and_verify_scope(reader, fallback_user_id=owner_id)
                     with backend.transaction(connection=reader):
@@ -301,8 +301,10 @@ class ChaChaContext:
         """Apply the PostgreSQL owner; SQLite IDs label devices. None raises on PostgreSQL."""
         if not _owner_is_scoped(self.backend_type, owner_client_id, "_selected_owner_filter", table):
             return "", ()
+        if not isinstance(owner_client_id, str):
+            raise InputError("Invalid owner identifier")
         if alias and not _SAFE_IDENTIFIER_RE.fullmatch(alias):
-            raise InputError("Invalid owner filter alias")  # noqa: TRY003
+            raise InputError("Invalid owner filter alias")
         column = f"{alias}.client_id" if alias else "client_id"
         return f" AND {column} = ?", (owner_client_id,)
 
@@ -320,7 +322,7 @@ class ChaChaContext:
                            set in the exception) or if the record is found but is soft-deleted.
         """
         if not (_SAFE_IDENTIFIER_RE.fullmatch(table_name or "") and _SAFE_IDENTIFIER_RE.fullmatch(pk_col_name or "")):
-            raise CharactersRAGDBError(  # noqa: TRY003
+            raise CharactersRAGDBError(
                 f"Unsafe identifier in version lookup: table={table_name!r}, column={pk_col_name!r}"
             )
         owner_clause, owner_params = self.owner_filter(owner_client_id, table=table_name)
@@ -329,11 +331,11 @@ class ChaChaContext:
 
         if not row:
             logger.warning(f"Record not found in {table_name} with {pk_col_name} = {pk_value} for version check.")
-            raise ConflictError(f"Record not found in {table_name}.", entity=table_name, entity_id=pk_value)  # noqa: TRY003
+            raise ConflictError(f"Record not found in {table_name}.", entity=table_name, entity_id=pk_value)
 
         if row['deleted']:
             logger.warning(f"Record in {table_name} with {pk_col_name} = {pk_value} is soft-deleted.")
-            raise ConflictError(f"Record is soft-deleted in {table_name}.", entity=table_name, entity_id=pk_value)  # noqa: TRY003
+            raise ConflictError(f"Record is soft-deleted in {table_name}.", entity=table_name, entity_id=pk_value)
 
         version: int = row["version"]
         return version
@@ -356,6 +358,8 @@ class ChaChaContext:
         """Scope both ends of the keyword relationship. None raises on PostgreSQL."""
         if not _owner_is_scoped(self.backend_type, owner_client_id, "_selected_keyword_link_filter", link_table):
             return "", ()
+        if not isinstance(owner_client_id, str):
+            raise InputError("Invalid owner identifier")
         parents = {
             "note_keywords": ("notes", "note_id"),
             "conversation_keywords": ("conversations", "conversation_id"),
@@ -364,7 +368,7 @@ class ChaChaContext:
         }
         parent_table, parent_column = parents[link_table]
         if not _SAFE_IDENTIFIER_RE.fullmatch(alias):
-            raise InputError("Invalid keyword link alias")  # noqa: TRY003
+            raise InputError("Invalid keyword link alias")
         keyword_table = self.map_table("keywords")
         return (
             f" AND EXISTS (SELECT 1 FROM {parent_table} owner_parent "  # nosec B608
@@ -396,10 +400,10 @@ class ChaChaContext:
                 except ConflictError:
                     row = None
             if row is None:
-                raise ConflictError("Referenced message not found", entity="messages", entity_id=item_id)  # noqa: TRY003
+                raise ConflictError("Referenced message not found", entity="messages", entity_id=item_id)
             return
         if table_name not in {"notes", "conversations", "keywords", "keyword_collections", "note_folders", "study_packs", "flashcards"}:
-            raise InputError("Unsupported Notes parent table")  # noqa: TRY003
+            raise InputError("Unsupported Notes parent table")
         lookup_column = "uuid" if table_name == "flashcards" else "id"
         table_name = self.map_table(table_name)
         deleted_clause = "" if include_deleted else " AND deleted = FALSE"
@@ -408,7 +412,7 @@ class ChaChaContext:
             (item_id, owner_client_id),
         ).fetchone()
         if row is None:
-            raise ConflictError("Referenced record not found", entity=table_name, entity_id=item_id)  # noqa: TRY003
+            raise ConflictError("Referenced record not found", entity=table_name, entity_id=item_id)
 
     def unique_text_match_sql(self, table_name: str, column: str) -> str:
         """Return the equality predicate for a unique text column.
@@ -425,7 +429,7 @@ class ChaChaContext:
         """Return a case-insensitive ORDER BY expression for ``column``, validated against injection."""
         column_clean = (column or '').strip()
         if not _ORDER_BY_COLUMN_RE.match(column_clean):
-            raise InputError(f"Invalid order-by column: {column!r}")  # noqa: TRY003
+            raise InputError(f"Invalid order-by column: {column!r}")
         direction_clean = (direction or '').strip()
         direction_clause = f" {direction_clean}" if direction_clean else ""
         if self.backend_type == BackendType.POSTGRESQL:

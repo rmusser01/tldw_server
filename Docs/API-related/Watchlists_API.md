@@ -113,13 +113,18 @@ Content alerts:
 
 Templates:
 - `GET /templates`
-- `GET /templates/{template_name}`
+- `GET /templates/{template_name}` (optional `version` query parameter)
+- `GET /templates/{template_name}/versions`
 - `POST /templates` (create or update)
 - `POST /templates/validate` (syntax check only)
 - `POST /templates/preview` (render against run context)
 - `POST /templates/compose/section` (manual inline section generation)
 - `POST /templates/compose/flow-check` (manual final flow-check diff)
 - `DELETE /templates/{template_name}`
+
+In multi-user mode each account has its own names, revisions and composer metadata. Manual outputs and scheduled briefings use the owner's templates. A name private to another account returns 404. Release templates are shared and read-only. Saving or deleting one returns 403. Choose a different name to save a personal copy.
+
+Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-342](../ADR/342-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
 
 Scoped list filters:
 - `GET /sources?watchlist_id=<id>`
@@ -375,6 +380,8 @@ Actions: `include`, `exclude`, `flag`
 - Job filters payload (`job_filters.require_include`)
 - Org/admin default (when the job value is unset)
 
+Organization admins can read and change the default with `GET` and `PATCH` on `/api/v1/admin/orgs/{org_id}/watchlists/settings`. Send `{"require_include_default": false}` to turn it off. The update preserves other Watchlists settings and organization metadata. If the stored metadata or its `watchlists` entry cannot be merged as a JSON object, PATCH returns HTTP 409 with `invalid_organization_metadata` and leaves the record unchanged.
+
 Decision summary:
 
 | Effective `require_include` | Any active include rule | Include match found | Result |
@@ -551,6 +558,7 @@ Outputs can render templates (Markdown or HTML). Set `template_name` to use a na
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.
 - New outputs include `metadata.watchlist_id`, `metadata.job_id`, `metadata.run_id`, `metadata.item_ids`, and `metadata.version`.
+- Concurrent manual requests for one owner's run receive distinct versions. The main report and its generated variants share that request's version. Deleting a report preserves its issued version. A failure after reservation can leave a gap.
 - `GET /outputs?watchlist_id=<id>` filters by the Watchlist's jobs. Older outputs that do not yet carry `metadata.watchlist_id` are still returned when their stored `job_id` belongs to the requested Watchlist.
 - `GET /outputs?run_id=<id>` and `GET /outputs?job_id=<id>` remain supported and can be combined with `watchlist_id`.
 

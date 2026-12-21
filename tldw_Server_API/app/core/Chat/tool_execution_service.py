@@ -94,7 +94,7 @@ def ensure_tool_autoexec_supports_request(
         raise UnsupportedMultiChoiceToolAutoexecError()
 
 
-async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
+async def run_non_stream_tool_autoexec(cst: NonStreamCall) -> None:
     """Run local tool autoexec and the auto-continue turns."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,

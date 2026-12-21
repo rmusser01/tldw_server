@@ -202,6 +202,26 @@ def test_companion_activity_create_rejects_missing_provenance(
     assert response.status_code == 422, response.text
 
 
+@pytest.mark.parametrize("tags", ["weekly", {"topic": "weekly"}])
+def test_check_in_rejects_non_list_tags_without_recording_activity(client_with_companion_db, tags: object) -> None:
+    client, db = client_with_companion_db
+    response = client.post("/api/v1/companion/check-ins", json={"summary": "Plan", "tags": tags})
+    assert response.status_code == 422, response.text  # nosec B101
+    assert response.json()["detail"][0]["loc"] == ["body", "tags"]  # nosec B101
+    assert db.list_companion_activity_events("1", limit=10, offset=0) == ([], 0)  # nosec B101
+
+
+@pytest.mark.parametrize("tags, expected", [(None, []), (["  weekly ", "  ", " plan "], ["weekly", "plan"])])
+def test_check_in_normalizes_accepted_tags(
+    client_with_companion_db, tags: list[str] | None, expected: list[str]
+) -> None:
+    client, db = client_with_companion_db
+    response = client.post("/api/v1/companion/check-ins", json={"summary": "Plan", "tags": tags})
+    assert response.status_code == 201, response.text  # nosec B101
+    rows, _ = db.list_companion_activity_events("1", limit=10, offset=0)
+    assert rows[0]["tags"] == expected  # nosec B101
+
+
 def test_companion_check_in_create_records_explicit_capture(client_with_companion_db) -> None:
     client, db = client_with_companion_db
 
@@ -408,6 +428,21 @@ def test_companion_conversation_prompts_endpoint_returns_at_most_three_prompts(
             ],
             "evidence": [{"kind": "activity_event", "source_event_id": source_event_id}],
         },
+    )
+
+    db.insert_companion_activity_events_bulk(
+        user_id="1",
+        events=[
+            {
+                "source_type": "note",
+                "event_type": "note_saved",
+                "source_id": str(i),
+                "surface": "notes",
+                "dedupe_key": f"newer-{i}",
+                "provenance": {"capture_mode": "explicit"},
+            }
+            for i in range(55)
+        ],
     )
 
     response = client.get(
@@ -758,3 +793,81 @@ async def test_reflection_retains_its_knowledge_links_across_consolidation_and_r
     after = client.get(url)
     assert after.status_code == 200  # nosec B101
     assert {c["id"] for c in after.json()["knowledge_cards"]} == referenced  # nosec B101
+
+
+def test_reflection_hydrates_ordered_evidence_once_per_type(client_with_companion_db, monkeypatch):
+    client, db = client_with_companion_db
+
+    def create_evidence(owner, count):
+        events = db.insert_companion_activity_events_bulk(
+            user_id=owner,
+            events=[
+                {
+                    "event_type": "note_saved",
+                    "source_type": "note",
+                    "source_id": str(i),
+                    "surface": "notes",
+                    "dedupe_key": str(i),
+                    "metadata": {"title": f"Note {i}"},
+                }
+                for i in range(count)
+            ],
+        )
+        cards = [
+            db.upsert_companion_knowledge_card(
+                user_id=owner, card_type="project_focus", title=f"Card {i}", summary="Topic"
+            )
+            for i in range(min(count, 3))
+        ]
+        goals = [
+            db.create_companion_goal(user_id=owner, title=f"Goal {i}", description=None, goal_type="manual")
+            for i in range(min(count, 2))
+        ]
+        return events, cards, goals
+
+    events, cards, goals = create_evidence("1", 5)
+    other_events, other_cards, other_goals = create_evidence("2", 1)
+    reflection_id = db.insert_companion_activity_event(
+        user_id="1",
+        event_type="companion_reflection_generated",
+        source_type="companion_reflection",
+        source_id="daily",
+        surface="jobs.companion",
+        dedupe_key="daily",
+        provenance={
+            "source_event_ids": [events[4], *other_events, "missing", *reversed(events[1:])],
+            "knowledge_card_ids": [*other_cards, *reversed(cards[1:]), "missing"],
+            "goal_ids": [goals[1], "missing", *other_goals],
+        },
+        metadata={
+            "title": "Daily reflection",
+            "summary": "Topic",
+            "cadence": "daily",
+            "evidence": [
+                {"kind": "activity_event", "source_event_id": events[0]},
+                {"kind": "knowledge_card", "card_id": cards[2]},
+                {"kind": "knowledge_card", "card_id": cards[0]},
+                {"kind": "goal", "goal_id": goals[0]},
+            ],
+        },
+    )
+    traces = []
+    connect = db._connect
+
+    def traced_connection():
+        connection = connect()
+        statements = []
+        traces.append(statements)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(db, "_connect", traced_connection)
+    response = client.get(f"/api/v1/companion/reflections/{reflection_id}")
+    payload = response.raise_for_status().json()
+    assert [row["id"] for row in payload["activity_events"]] == events[::-1]
+    assert [row["id"] for row in payload["knowledge_cards"]] == cards[::-1]
+    assert [row["id"] for row in payload["goals"]] == goals[::-1]
+    evidence_reads = [[sql for sql in statements if "FROM companion_" in sql] for statements in traces]
+    # One reflection lookup plus at most one connection and SELECT for each evidence type.
+    assert sum(map(len, evidence_reads)) == 4
+    assert sum(bool(reads) for reads in evidence_reads) <= 4
