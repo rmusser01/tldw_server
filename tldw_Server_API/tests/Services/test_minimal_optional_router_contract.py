@@ -11,6 +11,14 @@ from tldw_Server_API.app.api.v1.router_registry import register_router_specs
 
 pytestmark = pytest.mark.unit
 
+# Canonical routers whose route policy still gates them in the minimal app; every other one is forced on.
+POLICY_GATED = {
+    "audio", "audio_jobs", "audio_realtime", "audio_realtime_websocket", "audio_websocket", "realtime_compat",
+    "jobs_owned", "media", "media_ingest_jobs", "personal-context", "setup",
+    *(f"kanban_{part}" for part in ("boards", "cards", "checklists", "comments", "labels", "links", "lists",
+                                    "search", "workflow")),
+}
+
 
 @pytest.fixture
 def stub_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,6 +63,7 @@ def test_optional_imports_match_canonical_targets_and_metadata(monkeypatch: pyte
         assert spec.prefix == source.prefix
         assert spec.tags == aliases.get(source.name, source.tags)
         assert spec.skip_context == "in minimal test app"
+        assert (spec.route_key, spec.default_stable) == (source.route_key if source.name in POLICY_GATED else "", True)
         assert spec.skip_exceptions == (
             conditional.OptionalRouterMissingModule,
             conditional.OptionalRouterMissingAttribute,
