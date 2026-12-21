@@ -54,6 +54,10 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 - `selected_context_refs` are stored with runs and passed into dialogue orchestration, while `resolved_context_snapshot` remains empty unless a caller adds source resolution.
 - Database instances are cached per user by dependency helpers, so tests that override paths should use the existing dependency override fixtures.
 
+Answer and dialogue transitions return the projected run to the endpoint. After checking access, the endpoint serializes that result. The service reuses the answer list to render a new question or report the completed answer count.
+
+The latest `question_rendered` event for the run and step supplies the displayed question and its generation metadata. Transcripts load dialogue rounds once per run in step and round order, then use the same rows for the active prompt.
+
 ### Security And Operations
 
 - Permission boundaries live at the endpoint and dependency layer. Service code assumes it is called with a user-scoped database handle and should not open a global workflow DB.
