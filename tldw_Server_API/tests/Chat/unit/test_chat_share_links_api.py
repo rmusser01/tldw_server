@@ -26,6 +26,7 @@ pytestmark = pytest.mark.unit
 def _build_app(db: CharactersRAGDB, user_id: int = 1) -> TestClient:
     app = FastAPI()
     app.include_router(chat_router.router, prefix="/api/v1/chat")
+    app.include_router(chat_router.conversations_alias_router, prefix="/api/v1/chats")
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=user_id)
     return TestClient(app)
@@ -229,6 +230,144 @@ def test_share_link_rejects_public_projection_overflow_atomically(tmp_path):
     assert after["settings_version"] == before["settings_version"]
     assert after["history_version"] == before["history_version"]
     assert after["settings"] == before["settings"]
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def share_store(request, tmp_path, monkeypatch):
+    """Use the same real database for owner writes and the public resolver."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(str(tmp_path / "shared-images.db"), client_id="1", backend=backend)
+
+    async def owner_db(user_id, _auth_user_id):
+        assert user_id == 1
+        return db
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id", owner_db)
+    try:
+        yield db
+    finally:
+        db.close_all_connections()
+        if backend is not None:
+            backend.get_pool().close_all()
+
+
+def _png_bytes(color):
+    from io import BytesIO
+
+    from PIL import Image
+
+    output = BytesIO()
+    Image.new("RGB", (2, 2), color).save(output, format="PNG")
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1/chat", "/api/v1/chats"])
+def test_shared_images_are_ordered_once_with_text_and_citations(share_store, prefix):
+    import base64
+    from datetime import datetime
+    from unittest.mock import patch
+
+    db = share_store
+    cid = _seed_conversation_with_messages(db)
+    originals = [_png_bytes(color) for color in ("red", "green", "blue")]
+    mixed_id = db.add_message(
+        {
+            "conversation_id": cid,
+            "sender": "user",
+            "content": "Compare these",
+            "images": [(image, "image/png") for image in originals[:2]],
+        }
+    )
+    # Older messages only have a primary image and no ordered image rows.
+    legacy_id = db.add_message(
+        {
+            "conversation_id": cid,
+            "sender": "assistant",
+            "parent_message_id": mixed_id,
+            "image_data": originals[2],
+            "image_mime_type": "image/png",
+        }
+    )
+    stored = db.get_messages_for_conversation(cid)
+    links = f"{prefix}/conversations/{cid}/share-links"
+    with _build_app(db) as client:
+        created = client.post(links, json={"permission": "view"})
+        assert created.status_code == 200, created.text
+        listed = client.get(links)
+        assert listed.status_code == 200, listed.text
+        [link] = listed.json()["links"]
+        assert link["id"] == created.json()["share_id"]
+        public = f"{prefix}/shared/conversations/{link['token']}"
+        with patch.object(db, "get_message_metadata", wraps=db.get_message_metadata) as image_details:
+            response = client.get(public)
+            image_details.assert_not_called()
+        assert response.status_code == 200, response.text
+        messages = response.json()["messages"]
+        assert [msg["id"] for msg in messages] == [row["id"] for row in stored]
+        for msg, row in zip(messages, stored, strict=True):
+            assert msg["conversation_id"] == cid
+            assert msg["sender"] == msg["role"] == row["sender"]
+            assert datetime.fromisoformat(msg["timestamp"]) == datetime.fromisoformat(str(row["timestamp"]))
+            assert (
+                not {"client_id", "version", "deleted", "ranking", "last_modified", "image_data", "image_mime_type"}
+                & msg.keys()
+            )
+        question, answer, mixed, legacy = messages
+        assert question["content"] == "What is the summary?"
+        assert question["images"] == [] and not question["has_image"]
+        assert answer["content"] == "The summary is positive. [1]"
+        assert answer["rag_context"]["retrieved_documents"][0]["excerpt"] == "Positive findings."
+        assert mixed["id"] == mixed_id and mixed["content"] == "Compare these"
+        assert legacy["id"] == legacy_id and legacy["parent_message_id"] == mixed_id
+        assert mixed["has_image"] and legacy["has_image"]
+        expected = ["data:image/png;base64," + base64.b64encode(image).decode("ascii") for image in originals]
+        assert mixed["images"] == expected[:2]
+        assert legacy["images"] == expected[2:]
+        assert all(response.text.count(url.split(",")[1]) == 1 for url in expected)
+        assert client.get(public, params={"limit": 2}).json()["messages"] == messages[:2]
+        assert client.delete(f"{links}/{link['id']}").status_code == 200
+        assert client.get(public).status_code == 403
+
+
+def test_shared_images_stored_expiry_still_applies(share_store):
+    db = share_store
+    cid = _seed_conversation_with_messages(db)
+    db.add_message(
+        {"conversation_id": cid, "sender": "user", "image_data": _png_bytes("blue"), "image_mime_type": "image/png"}
+    )
+    with _build_app(db) as client:
+        created = client.post(f"/api/v1/chat/conversations/{cid}/share-links", json={"permission": "view"})
+        assert created.status_code == 200, created.text
+        settings = db.get_conversation_settings(cid)["settings"]
+        settings["knowledge_qa_share_links"][0]["expires_at"] = "2000-01-01T00:00:00+00:00"
+        assert db.upsert_conversation_settings(cid, settings)
+        for alias in ("chat", "chats"):
+            assert client.get(f"/api/v1/{alias}/shared/conversations/{created.json()['token']}").status_code == 410
+
+
+def test_shared_images_obey_the_saved_image_limits(share_store, monkeypatch):
+    from tldw_Server_API.app.api.v1.utils import chat_message_images
+
+    db = share_store
+    cid = _seed_conversation_with_messages(db)
+    db.add_message(
+        {"conversation_id": cid, "sender": "user", "image_data": _png_bytes("blue"), "image_mime_type": "image/png"}
+    )
+    db.add_message(
+        {"conversation_id": cid, "sender": "user", "image_data": _png_bytes("red"), "image_mime_type": "image/jpeg"}
+    )
+    with _build_app(db) as client:
+        created = client.post(f"/api/v1/chat/conversations/{cid}/share-links", json={"permission": "view"})
+        assert created.status_code == 200, created.text
+        public = f"/api/v1/chat/shared/conversations/{created.json()['token']}"
+        assert client.get(public).status_code == 409
+        monkeypatch.setitem(chat_message_images.settings, "MAX_MESSAGE_IMAGE_BYTES", 1)
+        assert client.get(public, params={"limit": 3}).status_code == 413
+        assert client.get(public, params={"limit": 2}).status_code == 200
 
 
 def test_share_link_resolve_rejects_malformed_token(tmp_path):

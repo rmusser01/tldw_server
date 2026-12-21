@@ -179,3 +179,18 @@ class ChatAnalyticsResponse(BaseModel):
     buckets: list[ChatAnalyticsBucket]
     pagination: ChatAnalyticsPagination
     bucket_granularity: Literal["day", "week"]
+
+
+class SharedConversationMessage(BaseModel):
+    """Public Knowledge QA message with ordered images and citation context."""
+
+    id: str
+    conversation_id: str
+    parent_message_id: str | None = None
+    sender: str
+    role: str
+    content: str
+    timestamp: datetime | str
+    has_image: bool
+    images: list[str] = Field(description="Ordered image data URLs, or an empty array for text-only messages")
+    rag_context: dict[str, Any] | None = None

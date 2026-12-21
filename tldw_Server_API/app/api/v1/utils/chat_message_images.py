@@ -74,6 +74,7 @@ def read_messages_with_images(
     offset: int = 0,
     include_deleted: bool = False,
     for_completions: bool = False,
+    include_image_details: bool = True,
     image_byte_limit: int = MAX_CHAT_ATTACHMENT_READ_BYTES,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """Read one complete attachment page after the caller verifies ownership.
@@ -85,6 +86,7 @@ def read_messages_with_images(
         offset: Number of messages to skip.
         include_deleted: Include soft-deleted message rows when requested.
         for_completions: Remove only proven generated image-text placeholders.
+        include_image_details: Read per-image options, always enabled for completions.
         image_byte_limit: Maximum aggregate raw attachment bytes for this page.
 
     Returns:
@@ -112,7 +114,8 @@ def read_messages_with_images(
             detail="Saved chat attachments could not be read completely. Retry loading the conversation.",
         ) from exc
     attachment_urls = expand_message_images(
-        db, messages, for_completions=for_completions, image_byte_limit=image_byte_limit,
+        db, messages, for_completions=for_completions,
+        include_image_details=include_image_details, image_byte_limit=image_byte_limit,
     )
     return messages, attachment_urls
 
@@ -122,12 +125,14 @@ def expand_message_images(
     messages: list[dict[str, Any]],
     *,
     for_completions: bool = False,
+    include_image_details: bool = True,
     image_byte_limit: int = MAX_CHAT_ATTACHMENT_READ_BYTES,
 ) -> dict[str, list[str]]:
     """Expand a complete authorized page without rereading its protected rows.
 
     This synchronous helper applies the same attachment bounds and saved options
-    to ordinary and protected recovery reads. Call it off the event loop.
+    to ordinary and protected recovery reads. Shared views skip per-message
+    options, while completions always read them. Call it off the event loop.
     """
     attachment_urls = {}
     decoded_total = 0
@@ -149,7 +154,7 @@ def expand_message_images(
         if encoded_total > (image_byte_limit * 4 // 3) + 1024 * len(messages):
             raise HTTPException(status_code=413, detail="Chat attachments exceed the image read limit.")
         attachment_urls[message["id"]] = urls
-        if urls:
+        if urls and (include_image_details or for_completions):
             try:
                 metadata = db.get_message_metadata(message["id"], strict=True)
             except CharactersRAGDBError as exc:
