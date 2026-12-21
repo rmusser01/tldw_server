@@ -313,3 +313,84 @@ def test_an_unresolvable_helper_argument_is_not_coverage(tmp_path):
     report = scan_source([tmp_path])
 
     assert "t_runtime" in report.uncovered  # nosec B101 - regression assertion
+
+
+def test_scanner_resolves_tuple_unpack_genexp_prefix_comp_and_helper_iterables(tmp_path):
+    """Static DDL idioms used by production PG schema modules earn coverage; runtime ones do not."""
+    tables = (
+        "t_unpack_a",
+        "t_unpack_b",
+        "t_gen_a",
+        "t_gen_b",
+        "pfx_one",
+        "pfx_two",
+        "t_helper_a",
+        "t_helper_b",
+        "t_dynamic_skip",
+    )
+    (tmp_path / "schema.sql").write_text(
+        "".join(f"CREATE TABLE {t} (id INT, owner_id TEXT);\n" for t in tables)
+    )
+    (tmp_path / "policies.py").write_text(
+        '''
+PFX_TABLES = tuple("pfx_" + suffix for suffix in ("one", "two"))
+HELPER_TABLES = ("t_helper_a", "t_helper_b")
+
+
+def _protect(ddl, names):
+    for table in names:
+        ddl.extend((
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
+            f"CREATE POLICY p ON {table} USING (owner_id = current_setting('app.current_user_id', true))",
+        ))
+    return ddl
+
+
+def build(runtime_names):
+    out = []
+    for table, col in (("t_unpack_a", "owner_id"), ("t_unpack_b", "owner_id")):
+        out.append(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
+        out.append(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+        out.append(f"CREATE POLICY p ON public.{table} USING ({col} = 'x')")
+    gen_tables = ("t_gen_a", "t_gen_b")
+    out.extend(
+        stmt
+        for table in gen_tables
+        for stmt in (
+            f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
+            f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
+            f"CREATE POLICY p ON {table} USING (owner_id = 'x')",
+        )
+    )
+    for table in PFX_TABLES:
+        out.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+        out.append(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+        out.append(f"CREATE POLICY p ON {table} USING (owner_id = 'x')")
+    _protect(out, HELPER_TABLES)
+    _protect(out, runtime_names)
+    return out
+'''
+    )
+
+    report = scan_source([tmp_path])
+
+    for covered in ("t_unpack_a", "t_unpack_b", "t_gen_a", "t_gen_b", "pfx_one", "pfx_two", "t_helper_a", "t_helper_b"):
+        assert covered in report.policy_tables, covered  # nosec B101
+    assert "t_dynamic_skip" in report.uncovered  # nosec B101
+
+
+def test_watchlist_defaults_and_exchanged_pg_tables_are_covered(report):
+    """Tables with enforced PG policies must resolve as covered without baseline entries."""
+    baseline = load_baseline(BASELINE)
+    for table in (
+        "watchlist_defaults",
+        "media_original_homes",
+        "owned_workspace_stores",
+        "research_chat_devices",
+        "research_quick_note_links",
+        "research_source_heads",
+        "research_studio_files",
+    ):
+        assert table in report.policy_tables, table  # nosec B101
+        assert table not in baseline, table  # nosec B101
