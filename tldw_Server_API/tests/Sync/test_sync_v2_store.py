@@ -6976,6 +6976,7 @@ def test_conflict_rejects_missing_dataset_and_unenrolled_domain(sync_store: Sync
 
 
 def test_key_records_store_wrapped_blobs_without_plaintext_keys(sync_store: SyncV2Store):
+    sync_store.upsert_device(_device())
     sync_store.enroll_dataset(_dataset())
 
     stored = sync_store.store_key_record(_key_record())
@@ -7002,6 +7003,7 @@ def test_key_records_store_wrapped_blobs_without_plaintext_keys(sync_store: Sync
 
 
 def test_key_records_store_epoch_and_rotation_state_metadata(sync_store: SyncV2Store):
+    sync_store.upsert_device(_device())
     sync_store.enroll_dataset(_dataset())
 
     stored = sync_store.store_key_record(
@@ -7110,11 +7112,35 @@ def test_existing_key_record_rows_receive_safe_epoch_defaults(tmp_path: Path):
     assert records[0].rewrap_status == "not_required"
 
 
-def test_key_records_are_scoped_by_user(sync_store: SyncV2Store):
+@pytest.mark.parametrize("original", [None, "workspace-old"])
+def test_reenrollment_cannot_move_dataset_between_scopes(sync_store: SyncV2Store, original):
+    workspace = {"scope_type": "workspace", "domains": ["workspaces.workspace", "workspaces.source_ref"]}
+    initial = _dataset(**workspace, workspace_id=original) if original else _dataset()
+    sync_store.enroll_dataset(initial)
+    with pytest.raises(SyncStoreError):
+        sync_store.enroll_dataset(_dataset(**workspace, workspace_id="workspace-new"))
+    assert sync_store.get_dataset("dataset-1").workspace_id == original
+
+
+@pytest.mark.parametrize("user_id", ["user-1", "user-2"])
+def test_key_record_requires_matching_device_and_personal_dataset(sync_store: SyncV2Store, user_id):
     sync_store.enroll_dataset(_dataset())
+    sync_store.upsert_device(_device(user_id="user-2"))
+    with pytest.raises(SyncStoreError):
+        sync_store.store_key_record(_key_record(user_id=user_id))
+    assert not sync_store.list_key_records("dataset-1", user_id=user_id)
+
+
+def test_key_records_are_scoped_by_user(sync_store: SyncV2Store):
+    # A workspace permits distinct accounts, each using its own registered device.
+    sync_store.upsert_device(_device())
+    sync_store.upsert_device(_device(user_id="user-2", device_id="device-2"))
+    sync_store.enroll_dataset(
+        _dataset(scope_type="workspace", workspace_id="workspace-1", domains=["workspaces.workspace"])
+    )
 
     sync_store.store_key_record(_key_record(key_record_id="key-user-1", user_id="user-1"))
-    sync_store.store_key_record(_key_record(key_record_id="key-user-2", user_id="user-2"))
+    sync_store.store_key_record(_key_record(key_record_id="key-user-2", user_id="user-2", device_id="device-2"))
 
     user_1_records = sync_store.list_key_records("dataset-1", user_id="user-1")
     user_2_records = sync_store.list_key_records("dataset-1", user_id="user-2")
@@ -7129,6 +7155,7 @@ def test_key_record_rejects_missing_dataset(sync_store: SyncV2Store):
 
 
 def test_key_record_duplicate_drift_raises(sync_store: SyncV2Store):
+    sync_store.upsert_device(_device())
     sync_store.enroll_dataset(_dataset())
 
     sync_store.store_key_record(_key_record())
@@ -7136,7 +7163,7 @@ def test_key_record_duplicate_drift_raises(sync_store: SyncV2Store):
     with pytest.raises(SyncIdempotencyConflictError):
         sync_store.store_key_record(_key_record(wrapped_key_blob="wrapped:changed"))
 
-    with pytest.raises(SyncIdempotencyConflictError):
+    with pytest.raises(SyncDatasetNotFoundError):
         sync_store.store_key_record(_key_record(user_id="user-2"))
 
 

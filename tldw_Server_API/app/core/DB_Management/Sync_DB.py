@@ -3948,6 +3948,8 @@ class SyncDatabase:
                     raise SyncStoreError(
                         f"Sync dataset already belongs to another user: {dataset.dataset_id}"
                     )
+                if existing["scope_type"] != dataset.scope_type or existing.get("workspace_id") != dataset.workspace_id:
+                    raise SyncStoreError("Sync dataset scope cannot change on re-enrollment")
                 raw_existing_metadata = existing.get("metadata_json")
                 if not isinstance(raw_existing_metadata, str):
                     raise SyncStoreError("sync_dataset_metadata_invalid")
@@ -11036,10 +11038,36 @@ class SyncDatabase:
                 raise SyncStoreError("Sync conflict is already resolved")
         return _conflict_from_row(row)
 
+    def _require_key_writer(self, record: SyncKeyRecordCreate, *, connection: Any) -> None:
+        """Serialize scoped recovery writes with dataset and device revocation.
+
+        The service authorizes workspace membership. Device identity always
+        belongs to the account writing the record, including in a workspace.
+        """
+        dataset = self._get_dataset_row_for_update(record.dataset_id, connection=connection)
+        if (
+            dataset is None
+            or dataset.get("archived_at") is not None
+            or (dataset["scope_type"] != "workspace" and dataset["owner_user_id"] != record.user_id)
+        ):
+            raise SyncDatasetNotFoundError("Sync dataset was not found or is not accessible")
+        if record.device_id is not None:
+            lock = " FOR SHARE" if self.backend_type == BackendType.POSTGRESQL else ""
+            device = _first(
+                self.execute(
+                    "SELECT device_id FROM sync_devices WHERE user_id = ? AND device_id = ? "
+                    "AND status = 'active' AND revoked_at IS NULL" + lock,  # nosec B608 - fixed backend suffix
+                    (record.user_id, record.device_id),
+                    connection=connection,
+                )
+            )
+            if device is None:
+                raise SyncStoreError("Sync device was not found or is not accessible")
+
     def store_key_record(self, record: SyncKeyRecordCreate) -> SyncKeyRecord:
         now = utcnow_iso()
         with self.backend.transaction() as conn:
-            self._require_dataset(record.dataset_id, connection=conn)
+            self._require_key_writer(record, connection=conn)
             self.execute(
                 """
                 INSERT INTO sync_key_records (
@@ -11227,7 +11255,7 @@ class SyncDatabase:
             return rows
 
         with self.backend.transaction() as conn:
-            self._require_dataset(record.dataset_id, connection=conn)
+            self._require_key_writer(record, connection=conn)
             if self.backend_type == BackendType.POSTGRESQL:
                 self.execute(
                     "LOCK TABLE sync_envelopes, sync_key_records IN SHARE ROW EXCLUSIVE MODE",
