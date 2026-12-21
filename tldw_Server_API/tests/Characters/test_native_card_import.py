@@ -47,8 +47,23 @@ def test_native_card_defaults_are_stable(source, prefix, description, personalit
 
 
 def test_incomplete_v1_still_requires_its_example():
+    card = {"name": "Guide", "description": "", "personality": "", "scenario": "", "first_mes": "Hi"}
     with pytest.raises(ValueError, match="Missing required field in V1 card: mes_example"):
-        parse_v1_card({"name": "Guide", "description": "", "personality": "", "scenario": "", "first_mes": "Hi"})
+        parse_v1_card(card)
+    assert read_card(card) == (None, ["Missing required field in V1 card: mes_example"])
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"model": "gpt-4o", "input": [{"role": "user", "content": "hi"}]},
+        {"input": {"a": 1}},
+        {"context": ["forest"], "greeting": "Hi"},
+    ],
+)
+def test_non_text_identifying_fields_are_still_rejected(payload):
+    result, errors = read_card(payload)
+    assert result is None and errors
 
 
 def test_book_validation_reports_both_bad_ids_and_a_real_duplicate():

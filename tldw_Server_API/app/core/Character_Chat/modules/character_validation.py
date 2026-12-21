@@ -357,7 +357,7 @@ def parse_textgen_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any
         if 'example_dialogue' in card_data and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['example_dialogue']
 
-        if 'context' in card_data and 'greeting' in card_data:
+        if isinstance(card_data.get('context'), str) and isinstance(card_data.get('greeting'), str):
             card_data.setdefault('mes_example', "")
 
         return parse_v1_card(card_data)
@@ -417,9 +417,9 @@ def parse_alpaca_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any]
         if 'example_dialogue' in card_data and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['example_dialogue']
 
-        # A dataset row may contain only the instruction or only the input.
-        # Supply absent V1 fields here so direct V1 parsing remains strict.
-        if 'instruction' in card_data or 'input' in card_data:
+        # A dataset row may contain only the instruction or only the input. Supply absent V1 fields
+        # here so direct V1 parsing remains strict; non-text values (e.g. a chat request) still fail.
+        if isinstance(card_data.get('instruction'), str) or isinstance(card_data.get('input'), str):
             for field in ('description', 'scenario', 'first_mes', 'mes_example'):
                 card_data.setdefault(field, "")
 
