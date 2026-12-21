@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -94,6 +96,13 @@ class PersonaVisualGenerationWorker:
         if not pack:
             raise ValueError("persona_visual_pack_not_found")
 
+        job_id = str(job.get("id") or "").strip()
+        scope = {"user_id": user_id, "persona_id": persona_id, "pack_id": pack_id, "job_id": job_id}
+        if job_id:
+            previous = await asyncio.to_thread(self._db.persona_state_store.get_generated_candidate_for_job, **scope)
+            if previous is not None:
+                return self._candidate_result(previous)
+
         backend = self._image_registry.resolve_backend(requested_backend)
         if not backend:
             raise ValueError("image_backend_unavailable")
@@ -101,7 +110,6 @@ class PersonaVisualGenerationWorker:
         if adapter is None:
             raise ValueError("image_adapter_unavailable")
 
-        job_id = str(job.get("id") or "")
         request = ImageGenRequest(
             backend=backend,
             prompt=prompt,
@@ -126,7 +134,7 @@ class PersonaVisualGenerationWorker:
             recipe_intent=recipe_intent,
         )
 
-        asset, candidate = await asyncio.to_thread(
+        candidate = await asyncio.to_thread(
             self._persist_generated_candidate,
             persona_id=persona_id,
             user_id=user_id,
@@ -139,7 +147,6 @@ class PersonaVisualGenerationWorker:
             prompt=prompt,
             generation_provenance=generation_provenance,
         )
-        asset_id = str(asset["id"])
         if recipe_intent:
             logger.bind(
                 request_id=request_id or None,
@@ -149,12 +156,20 @@ class PersonaVisualGenerationWorker:
                 persona_id=persona_id,
                 pack_id=pack_id,
             ).info("persona_visual.recipe_generation.candidate_created")
+        return self._candidate_result(candidate)
+
+    @staticmethod
+    def _candidate_result(candidate: dict[str, Any]) -> dict[str, Any]:
+        """Return the same result after the original delivery or a lost acknowledgement."""
+        assets = candidate["generated_asset_ids"]
+        if not assets:
+            raise ValueError("persona_visual_candidate_missing_asset")
         return {
             "status": "candidate_created",
             "candidate_id": str(candidate["id"]),
-            "asset_id": asset_id,
-            "pack_id": pack_id,
-            "persona_id": persona_id,
+            "asset_id": str(assets[0]),
+            "pack_id": candidate["pack_id"],
+            "persona_id": candidate["persona_id"],
         }
 
     def _persist_generated_candidate(
@@ -170,17 +185,57 @@ class PersonaVisualGenerationWorker:
         job_id: str,
         prompt: str,
         generation_provenance: dict[str, Any],
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    ) -> dict[str, Any]:
+        """Use the candidate primary key to arbitrate overlapping deliveries."""
         service = PersonaVisualService(self._db)
-        asset = service.create_generated_asset(
-            persona_id=persona_id,
-            user_id=user_id,
-            pack_id=pack_id,
-            content=content,
-            mime_type=mime_type,
-            original_filename=original_filename,
+        scope = {"user_id": user_id, "persona_id": persona_id, "pack_id": pack_id, "job_id": job_id}
+        candidate_id = (
+            uuid.uuid5(uuid.NAMESPACE_URL, "persona-visual:" + json.dumps(scope, sort_keys=True)).hex
+            if job_id
+            else None
         )
-        asset_id = str(asset["id"])
+        asset = None
+        try:
+            with self._db.transaction():
+                asset = service.create_generated_asset(
+                    persona_id=persona_id,
+                    user_id=user_id,
+                    pack_id=pack_id,
+                    content=content,
+                    mime_type=mime_type,
+                    original_filename=original_filename,
+                )
+                return self._insert_candidate(
+                    candidate_id=candidate_id,
+                    asset_id=str(asset["id"]),
+                    target_state=target_state,
+                    generation_provenance=generation_provenance,
+                    prompt=prompt,
+                    **scope,
+                )
+        except Exception:
+            # On a concurrent insert or ambiguous commit, keep only the winning file.
+            winner = self._db.persona_state_store.get_generated_candidate_for_job(**scope) if job_id else None
+            if asset and (not winner or asset["id"] not in winner["generated_asset_ids"]):
+                Path(asset["storage_path"]).unlink(missing_ok=True)
+            if winner is not None:
+                return winner
+            raise
+
+    def _insert_candidate(
+        self,
+        *,
+        candidate_id: str | None,
+        asset_id: str,
+        target_state: str | None,
+        job_id: str,
+        persona_id: str,
+        pack_id: str,
+        user_id: str,
+        generation_provenance: dict[str, Any],
+        prompt: str,
+    ) -> dict[str, Any]:
+        """Link the staged asset to its review item in the caller's transaction."""
         animation_id = f"generated-{target_state or 'candidate'}-{asset_id[:8]}"
         proposed_patch: dict[str, Any] = {
             "states": (
@@ -198,17 +253,18 @@ class PersonaVisualGenerationWorker:
             },
             "authored_triggers": [],
         }
-        candidate = self._db.create_persona_visual_candidate(
+        candidate: dict[str, Any] = self._db.create_persona_visual_candidate(
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
             job_id=job_id,
+            candidate_id=candidate_id,
             proposed_manifest_patch=proposed_patch,
             generated_asset_ids=[asset_id],
             generation_provenance=generation_provenance,
             prompt=prompt,
         )
-        return asset, candidate
+        return candidate
 
 
 class PersonaVisualPortabilityWorker:
@@ -472,6 +528,14 @@ class PersonaVisualPortabilityWorker:
         *,
         job: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._commit_import, payload, job)
+
+    def _commit_import(
+        self,
+        payload: dict[str, Any],
+        job: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Run preview reads, materialization and result publication on the same database thread."""
         user_id = _payload_text(payload, "user_id")
         preview_id = _payload_text(payload, "preview_id")
         portability_job_id = _payload_text(payload, "portability_job_id", default="")
@@ -501,25 +565,58 @@ class PersonaVisualPortabilityWorker:
             raise ValueError("persona_visual_pack_import_commit_job_not_found")
 
         job_id = str(portability_job["job_id"])
-        self._repo.update_portability_job(
-            job_id,
-            {"status": "processing", "stage": "revalidating_preview"},
-            owner_user_id=user_id,
-        )
+        if job and job.get("id") is not None and str(job["id"]) != job_id:
+            raise ValueError("persona_visual_pack_import_commit_job_not_found")
 
-        def _progress(stage: str, progress: dict[str, Any]) -> None:
-            self._repo.update_portability_job(
-                job_id,
-                {"status": "processing", "stage": stage, "progress": progress},
-                owner_user_id=user_id,
+        def update_pending(fields: dict[str, Any]) -> dict[str, Any]:
+            # A late progress or failure notification must never erase a committed result.
+            with self._db.transaction():
+                row = self._repo.get_portability_job_by_job_id(job_id, owner_user_id=user_id)
+                if not row:
+                    raise ValueError("persona_visual_pack_import_commit_job_not_found")
+                if row["pack_id"]:
+                    return row
+                # A previous worker could publish the pack and its progress callback,
+                # then lose the acknowledgement before copying the ID into the job row.
+                if row["stage"] == "completed" and preview["status"] == "imported":
+                    legacy_id = json.loads(row["progress_json"]).get("pack_id")
+                    if legacy_id and self._db.persona_state_store.get_persona_visual_pack(
+                        user_id=user_id,
+                        persona_id=target_persona_id,
+                        pack_id=legacy_id,
+                    ):
+                        return self._update_import_job(job_id, user_id, {"stage": "imported", "pack_id": legacy_id})
+                return self._update_import_job(job_id, user_id, fields)
+
+        def progress(stage: str, values: dict[str, Any]) -> None:
+            if stage != "completed":
+                update_pending({"status": "processing", "stage": stage, "progress": values})
+
+        def record_result(result: dict[str, Any]) -> None:
+            # The importer calls this under the same transaction as the manifest write.
+            receipt = {key: value for key, value in result.items() if key != "pack"}
+            row = update_pending(
+                {
+                    "stage": "imported",
+                    "pack_id": result["pack_id"],
+                    "progress": {
+                        "pack_id": result["pack_id"],
+                        "asset_count": len(result["created_records"]["asset_ids"]),
+                        "_import_receipt": receipt,
+                    },
+                }
             )
+            if row["pack_id"] != result["pack_id"]:
+                raise ValueError("persona_visual_import_already_published")
 
-        try:
-            result = await asyncio.to_thread(
-                lambda: PersonaVisualPackImporter(
+        row = update_pending({"status": "processing", "stage": "revalidating_preview"})
+        if not row["pack_id"]:
+            try:
+                result = PersonaVisualPackImporter(
                     db=self._db,
                     repo=self._repo,
                     user_id=user_id,
+                    record_result=record_result,
                 ).import_preview(
                     preview_id=preview_id,
                     target_persona_id=target_persona_id,
@@ -528,45 +625,82 @@ class PersonaVisualPortabilityWorker:
                     target_pack_id=target_pack_id,
                     title=title,
                     conflict_choice_explicit=conflict_choice_explicit,
-                    progress=_progress,
+                    progress=progress,
                 )
-            )
-        except Exception as exc:
-            self._repo.update_portability_job(
+            except Exception as exc:
+                row = update_pending(
+                    {
+                        "status": "failed",
+                        "stage": "failed",
+                        "error_code": "import_commit_failed",
+                        "error_message": str(exc),
+                    }
+                )
+                if not row["pack_id"]:
+                    raise
+                # Another delivery won publication. Its result owns the job.
+                result = self._read_import_result(row, target_mode, target_pack_id)
+        else:
+            result = self._read_import_result(row, target_mode, target_pack_id)
+        if row["status"] != "completed":
+            if preview["status"] != "imported":
+                saved = self._repo.update_import_preview(
+                    preview_id,
+                    {"status": "imported", "stage": "imported"},
+                    owner_user_id=user_id,
+                )
+                if not saved or saved["status"] != "imported":
+                    raise ValueError("persona_visual_import_preview_update_failed")
+            self._update_import_job(
                 job_id,
+                user_id,
                 {
-                    "status": "failed",
-                    "stage": "failed",
-                    "error_code": "import_commit_failed",
-                    "error_message": str(exc),
+                    "status": "completed",
+                    "stage": "completed",
+                    "error_code": None,
+                    "error_message": None,
                 },
-                owner_user_id=user_id,
             )
-            raise
+        return {**result, "portability_job_id": str(portability_job["id"]), "job_id": job_id}
 
-        self._repo.update_import_preview(
-            preview_id,
-            {"status": "imported", "stage": "imported"},
-            owner_user_id=user_id,
-        )
-        self._repo.update_portability_job(
-            job_id,
-            {
-                "status": "completed",
-                "stage": "completed",
-                "persona_id": target_persona_id,
-                "pack_id": result["pack_id"],
-                "progress": {
-                    "pack_id": result["pack_id"],
-                    "asset_count": len(result.get("created_records", {}).get("asset_ids", [])),
-                },
-            },
-            owner_user_id=user_id,
-        )
+    def _update_import_job(self, job_id: str, user_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Require a persisted transition before acknowledging the Jobs delivery."""
+        row = self._repo.update_portability_job(job_id, fields, owner_user_id=user_id)
+        if not row or row["stage"] != fields["stage"]:
+            raise ValueError("persona_visual_import_job_update_failed")
+        return row
+
+    def _read_import_result(
+        self,
+        row: dict[str, Any],
+        target_mode: str,
+        target_pack_id: str | None,
+    ) -> dict[str, Any]:
+        """Reopen the published pack without reading or validating a consumed archive."""
+        scope = {"pack_id": row["pack_id"], "persona_id": row["persona_id"], "user_id": row["owner_user_id"]}
+        store = self._db.persona_state_store
+        pack = store.get_persona_visual_pack(**scope)
+        if pack is None:
+            raise ValueError("persona_visual_import_published_pack_missing")
+        receipt = json.loads(row["progress_json"]).get("_import_receipt")
+        if receipt:
+            return {**receipt, "pack": pack}
+
+        # Completed jobs from older workers stored just the resulting pack ID and count.
+        assets = store.list_persona_visual_assets(**scope, limit=store.count_persona_visual_pack_assets(**scope))
         return {
-            **result,
-            "portability_job_id": str(portability_job["id"]),
-            "job_id": job_id,
+            "status": "imported",
+            "preview_id": row["preview_id"],
+            "pack_id": row["pack_id"],
+            "pack": pack,
+            "target_mode": target_mode,
+            "replaced_pack_id": target_pack_id,
+            "id_maps": {"packs": {}, "assets": {}},
+            "created_records": {
+                "pack_id": row["pack_id"],
+                "asset_ids": [a["id"] for a in assets],
+                "replaced_pack_id": target_pack_id,
+            },
         }
 
     def _resolve_export_staging_root(self, user_id: str) -> Path:
