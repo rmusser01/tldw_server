@@ -1539,17 +1539,12 @@
     "import_time": 0,
     "reason": null
   },
+  "core/MCP_unified/modules/health_probe.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-15721.3629: consolidated the 4 MCP_HEALTHCHECK_DB_WRITE_TEST reads from characters/chats/notes/prompts modules into one shared helper (net -3 reads)"
+  },
   "core/MCP_unified/modules/implementations/browser_cdp_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/characters_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/chats_module.py": {
     "reads": 1,
     "import_time": 0,
     "reason": null
@@ -1561,16 +1556,6 @@
   },
   "core/MCP_unified/modules/implementations/git_module.py": {
     "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/notes_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/prompts_module.py": {
-    "reads": 1,
     "import_time": 0,
     "reason": null
   },

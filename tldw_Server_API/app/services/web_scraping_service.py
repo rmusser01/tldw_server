@@ -162,6 +162,7 @@ async def process_web_scraping_task(
     priority = "normal"
     if scrape_method == "Individual URLs":
         from itertools import islice
+
         from tldw_Server_API.app.services.enhanced_web_scraping_service import _input_lines
 
         if len(list(islice((u for u in _input_lines(url_input) if u.strip()), 11))) > 10:
