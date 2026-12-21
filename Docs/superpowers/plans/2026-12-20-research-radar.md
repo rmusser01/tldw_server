@@ -326,6 +326,15 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Release pending.** Keep `RESEARCH_RADAR_TRENDS_ENABLED` off by default. Validate costs, date semantics, confirmed coverage and the sample threshold under the [pilot protocol](../../Runbooks/research_radar.md#publication-trends). Retain the existing RR-13 cap of one incoming OpenAlex hop with confirmed seed evidence, per-run work and request limits, and cycle suppression. Citation monitors are outside the trend population.
 
+**5G · RR-10 · Cited review changes** · TASK-16942 · In progress
+
+**ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../../ADR/165-studio-artifact-history.md) and [ADR-166](../../ADR/166-studio-text-history.md) retain the existing Studio authority and saved version rules. [This prototype](../../Design/Research_Radar_Review_Changes.md) creates no new storage, route, provider or publication decision.
+
+1. [x] Check the evidence roadmap and review Phase 5F. Test that each trend contributor title matches its retained observation when another Watchlist saw an earlier title.
+2. [ ] Prototype a comparison for a selected, saved report with a pinned passage and two reviewed sources. Test exact spans, citations and private workspace boundaries.
+3. [ ] Recheck the review, source versions and approvals on explicit acceptance. Test invalidation, cancellation, late responses and no saved edits.
+4. [ ] Exercise the synthetic prototype and document verification, removal and production dependencies. Keep production Studio disconnected.
+
 **Subsequent work · RR-08 through RR-10**
 
 Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.

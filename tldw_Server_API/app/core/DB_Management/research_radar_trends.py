@@ -79,20 +79,21 @@ class TrendStore(RadarCatalog):
 
     def _papers(self, conn: Any, monitor: Any, watchlist_id: int, remaining: int) -> list[dict[str, Any]]:
         """Project only publication metadata and retained evidence IDs from the active criteria."""
-        published = (
-            "CAST(o.evidence_json AS JSON) ->> 'published_at'"
+        # A shared work can retain the first title seen in a different Watchlist.
+        # The displayed title and date must describe the linked observation.
+        evidence = (
+            "CAST(o.evidence_json AS JSON) ->> 'title' AS title, CAST(o.evidence_json AS JSON) ->> 'published_at'"
             if self.db.backend.backend_type == BackendType.POSTGRESQL
-            else "json_extract(o.evidence_json, '$.published_at')"
+            else "json_extract(o.evidence_json, '$.title') AS title, json_extract(o.evidence_json, '$.published_at')"
         )
-        query = """SELECT l.match_id,l.observation_id,w.title,publication_expression AS published_at,
+        query = """SELECT l.match_id,l.observation_id,evidence_fields AS published_at,
                    EXISTS (SELECT 1 FROM radar_aliases a WHERE a.owner_id=m.owner_id AND a.work_id=m.work_id) AS identified
             FROM radar_links l JOIN radar_members m ON m.owner_id=l.owner_id AND m.id=l.match_id
             JOIN radar_observations o ON o.owner_id=l.owner_id AND o.id=l.observation_id AND o.work_id=m.work_id
-            JOIN radar_works w ON w.owner_id=m.owner_id AND w.id=m.work_id
             WHERE l.owner_id=? AND l.monitor_id=? AND l.revision=? AND m.watchlist_id=? LIMIT ?"""
         rows = self._sql(
             conn,
-            query.replace("publication_expression", published),
+            query.replace("evidence_fields", evidence),
             monitor["id"],
             monitor["revision"],
             watchlist_id,

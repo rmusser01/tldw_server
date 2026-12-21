@@ -15,10 +15,10 @@ pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_full_fixtures"]
 pytestmark = pytest.mark.integration
 
 
-def seed(db: WatchlistsDatabase) -> dict:
+def seed(db: WatchlistsDatabase, name: str = "Trends") -> dict:
     """Commit a completed, current-revision provider window."""
     store = RadarStore(db)
-    row = store.create(spec(db.create_watchlist(name="Trends").id), "trend-check")
+    row = store.create(spec(db.create_watchlist(name=name).id), f"trend-check-{name}")
     db.set_job_schedule_id(row["job_id"], "test")
     row = store.activate(row["id"], 1, "test", "2026-12-15T00:00:00+00:00")
     now = datetime.now(timezone.utc)
@@ -28,7 +28,7 @@ def seed(db: WatchlistsDatabase) -> dict:
         {
             "provider": "openalex",
             "record_id": f"W{i}",
-            "title": f"Article {i}",
+            "title": f"{name} article {i}",
             "aliases": {"openalex": f"W{i}"},
             "published_at": (now.date() - timedelta(days=1 if i < 6 else 12)).isoformat(),
         }
@@ -46,9 +46,11 @@ def test_coverage_is_owner_and_revision_scoped(database):
     """SQLite and PostgreSQL must read the same topic and omit previous criteria."""
     from tldw_Server_API.app.core.DB_Management.research_radar_trends import TrendStore
 
+    seed(database, "Earlier title")
     row = seed(database)
     store = TrendStore(database)
-    assert len(store.snapshot(row["id"])[0]["papers"]) == 11
+    papers = store.snapshot(row["id"])[0]["papers"]
+    assert {paper["title"] for paper in papers} == {f"Trends article {i}" for i in range(11)}
     with pytest.raises(KeyError):
         TrendStore(WatchlistsDatabase("2", backend=database.backend)).snapshot(row["id"])
     radar = RadarStore(database)

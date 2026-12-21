@@ -1,6 +1,6 @@
 """Publication-time controls for the opt-in RR-09 Reports comparison."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from hypothesis import given
@@ -121,9 +121,11 @@ def test_thirty_day_pagination_and_utc_dates():
     assert len({p["match_id"] for p in first["papers"] + last["papers"]}) == 30
 
 
-@given(st.datetimes(timezones=st.just(timezone.utc)), st.booleans())
-def test_ingestion_clock_and_order_cannot_move_publication(instant: datetime, reverse: bool):
+# Draw the full UTC range with one integer instead of generating each calendar field separately.
+@given(st.integers(0, (datetime.max - datetime.min) // timedelta(microseconds=1)), st.booleans())
+def test_ingestion_clock_and_order_cannot_move_publication(microseconds: int, reverse: bool):
     """Moving the discovery clock never changes the report."""
+    instant = datetime.min.replace(tzinfo=timezone.utc) + timedelta(microseconds=microseconds)
     a = topic()
     before = report(a)
     for paper in a["papers"]:
