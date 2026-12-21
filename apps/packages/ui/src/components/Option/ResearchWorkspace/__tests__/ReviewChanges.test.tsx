@@ -3,6 +3,7 @@ import React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ReviewChanges } from "../StudioPane/ReviewChanges"
+import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import { exampleReview } from "./review-changes-fixture"
 
 vi.mock("react-i18next", () => ({
@@ -31,7 +32,7 @@ describe("Review changes · private Studio prototype", () => {
     expect(screen.queryByRole("heading", { name: "Unsaved draft" })).toBeNull()
     expect(recheck).not.toHaveBeenCalled()
     accept()
-    await screen.findByRole("heading", { name: "Unsaved draft" })
+    expect(await screen.findByRole("heading", { name: "Unsaved draft" })).toHaveFocus()
     expect(screen.getByTestId("review-draft").textContent).toBe(original.replace(proposal.target.text, proposal.replacement))
     expect(recheck).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole("button", { name: "Accept into draft" })).toBeNull()
@@ -39,6 +40,22 @@ describe("Review changes · private Studio prototype", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard draft" }))
     expect(screen.queryByTestId("review-draft")).toBeNull()
     expect(review.content).toBe(original)
+  })
+
+  it("withholds an old account's proposal even when report and version identifiers collide", () => {
+    const input = exampleReview()
+    const review = bindWorkspaceArtifactOrigin(JSON.parse(JSON.stringify(input.review)), "other", input.workspaceId)
+    render(<ReviewChanges {...input} scopeKey="other" review={review} recheck={vi.fn()} />)
+    expect(screen.queryByText(input.proposal.passages[0].snippet)).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(stale)
+  })
+
+  it("does not offer two versions of the same source under whitespace aliases", () => {
+    const input = exampleReview()
+    input.proposal.passages[1].sourceId = " " + input.proposal.passages[0].sourceId
+    render(<ReviewChanges {...input} recheck={vi.fn()} />)
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.getByRole("alert")).toHaveTextContent(stale)
   })
 
   it("dismisses without rechecking or changing the selected review", () => {

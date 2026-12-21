@@ -62,8 +62,13 @@ function Comparison({ scope, current, recheck }: {
   const [initial] = useState(current)
   const [state, setState] = useState<"ready" | "checking" | "stale" | "dismissed">("ready")
   const [draft, setDraft] = useState<string | null>(null)
+  const draftHeading = useRef<HTMLHeadingElement>(null)
   const active = useRef<AbortController | null>(null)
   const changed = !sameChange(initial, current)
+
+  useEffect(() => {
+    if (draft !== null) draftHeading.current?.focus()
+  }, [draft])
 
   useEffect(() => {
     if (changed) {
@@ -115,8 +120,10 @@ function Comparison({ scope, current, recheck }: {
           </section>
         </>
       ) : (
-        <section role="status">
-          <h4 className="mb-3 font-semibold">{t("playground:studio.reviewChanges.draft", "Unsaved draft")}</h4>
+        <section>
+          <h4 ref={draftHeading} tabIndex={-1} className="mb-3 font-semibold">
+            {t("playground:studio.reviewChanges.draft", "Unsaved draft")}
+          </h4>
           <p className="whitespace-pre-wrap leading-relaxed" data-testid="review-draft">{draft}</p>
         </section>
       )}

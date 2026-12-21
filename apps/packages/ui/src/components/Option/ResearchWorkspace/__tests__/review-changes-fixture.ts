@@ -28,6 +28,7 @@ export function exampleReview() {
     }
   }
   const proposal: ReviewChange = {
+    scopeKey,
     id: "soil-comparison", workspaceId, artifactId: "literature-review", artifactVersionId: "draft-3",
     artifactRevision: 3, state: "current",
     target: { start: intro.length, end: intro.length + original.length, text: original },

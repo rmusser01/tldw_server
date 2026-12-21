@@ -3,7 +3,7 @@ import { z } from "zod"
 import { canViewStudioHistory, hasWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
 import type { GeneratedArtifact } from "@/types/workspace"
 
-const label = z.string().max(512).refine(value => !!value.trim())
+const label = z.string().min(1).max(512).refine(value => value === value.trim())
 const offset = z.int().nonnegative()
 const text = z.string().max(8192).refine(value => !!value.trim())
 const passage = z.object({
@@ -24,6 +24,8 @@ const passage = z.object({
 }).refine(row => row.end - row.start === Array.from(row.snippet).length)
 
 const change = z.object({
+  // Capture at the start of the host read. Never relabel a cached proposal on account switch.
+  scopeKey: label,
   id: label,
   workspaceId: label,
   artifactId: label,
@@ -52,7 +54,7 @@ export function checkChange(scope: ReviewScope, snapshot: ReviewSnapshot | null)
   if (!parsed.success) return null
   const proposal = parsed.data
   const { target, replacement, passages: [first, second] } = proposal
-  if (proposal.workspaceId !== scope.workspaceId ||
+  if (proposal.scopeKey !== scope.scopeKey || proposal.workspaceId !== scope.workspaceId ||
       proposal.artifactId !== review.workspaceArtifactId ||
       proposal.artifactVersionId !== review.artifactVersionId ||
       proposal.artifactRevision !== review.workspaceArtifactVersion ||

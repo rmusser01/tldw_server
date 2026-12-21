@@ -20,6 +20,12 @@ Only a completed native report draft with the current runtime account and worksp
 
 The prototype uses synthetic responses at the future reader boundary. It checks shape and consistency locally. A same-text version change, changed approval, changed run, changed source revision, changed selection, missing permission or unavailable recheck invalidates acceptance. The author must see a fresh proposal before retrying. Never append quotes, decisions or private review history to saved artifact metadata, local storage, Sync, shared views or exports.
 
+## Prototype review · TASK-16943
+
+Bind the proposal to the runtime account that initiated the comparison read. Check that binding separately from the report origin, including on acceptance. Two accounts can have identical local workspace, report and version IDs. The host must discard responses after switching accounts and must never stamp cached results with the active account. The runtime key is private to the client. It carries no server permission. Reject identifiers with surrounding whitespace so aliases cannot bypass the distinct-source check.
+
+After acceptance, move keyboard focus to the unsaved draft heading. Keep the full report available in reading order without announcing the entire document as a status update.
+
 ## Try the offline example
 
 With Bun and the frontend dependencies installed, run this from the repository root.

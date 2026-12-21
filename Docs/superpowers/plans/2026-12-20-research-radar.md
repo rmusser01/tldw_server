@@ -348,6 +348,14 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 **Success criteria and tests:** Each follow-on has a comparison against the Stage 4 baseline, a named rollback switch and its own approved release decision. No follow-on blocks Stage 4.
 
+### Release review · TASK-16943
+
+**ADR check.** ADR required: no. The private Studio prototype continues to follow [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) and ADRs 165–166. Offline counts implement the PRD measurement protocol without adding telemetry, a service, persistence or a new promotion rule. ADRs 343–348 remain proposed.
+
+1. [x] Verify that a proposal belongs to the same runtime account as the selected report, even with matching identifiers. Test withdrawal during recheck and keyboard focus after acceptance.
+2. [x] Calculate the four PRD pilot targets locally from anonymous counts. Distinguish missing evidence, failed thresholds and release incidents. Test exact boundaries, small days, malformed input and zero denominators.
+3. [ ] Rehearse local API, storage and browser paths. Record missing deployment, accessibility and pilot evidence by release scope.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.
