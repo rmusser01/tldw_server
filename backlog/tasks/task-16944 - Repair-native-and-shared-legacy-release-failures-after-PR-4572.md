@@ -20,6 +20,7 @@ Address run 48884142339 on current dev, preserving release coverage and approved
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Plan: IMPLEMENTATION_PLAN_16944_legacy.md. First batch: WinError 1921 on initial stat only; access denied remains blocking. SystemRoot-only inheritance for isolated migration probes, explicit LF bytes and real v98 upgrade fixture. Three regression failures before repair; macOS Python 3.12 four files 62 passed, targeted recheck 10 passed. Ruff, hooks and shard coverage pass; Bandit excluding B101: six existing test subprocess/XML findings, none in production. Native Windows and full release pending.
+Draft PR #5946. Old job 150350311123: seven missing profile table errors reproduced locally, one control passed. Add actual 056/061 MCP prerequisites alongside existing 015/077 for deliberately partial RBAC, session and quota schemas. Full three files: 17 passed. Ruff, diff, hooks clean; Bandit B106 unchanged fake token only. First batch release 50868030674 is not qualification of this follow-up.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
