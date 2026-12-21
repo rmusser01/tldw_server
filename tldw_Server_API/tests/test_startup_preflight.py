@@ -146,3 +146,95 @@ class TestRunPreflightChecks:
             with patch.dict("os.environ", {"TLDW_PREFLIGHT_STRICT": "true"}):
                 with pytest.raises(RuntimeError, match="Preflight checks failed"):
                     run_preflight_checks()
+
+
+@pytest.fixture
+def storage_config(tmp_path, monkeypatch):
+    """Isolate the application mount and select independent storage backends."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core import startup_preflight
+    from tldw_Server_API.app.core.AuthNZ import settings
+
+    package = tmp_path / "install"
+    package.mkdir()
+    monkeypatch.setattr(startup_preflight, "__file__", str(package / "app/core/startup_preflight.py"))
+    # The application log sink independently creates Databases/system_logs.jsonl in CWD.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "content"))
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
+    monkeypatch.delenv("CONTENT_DB_MODE", raising=False)
+    auth = SimpleNamespace(DATABASE_URL="sqlite:///:memory:", AUTH_MODE="multi_user")
+    monkeypatch.setattr(settings, "get_settings", lambda: auth)
+    for name in ("check_database_connectivity", "check_python_dependencies", "check_ffmpeg_available"):
+        monkeypatch.setattr(startup_preflight, name, lambda: {"name": "other", "status": "ok"})
+    return auth
+
+
+def test_free_space_on_relocated_data_mount(tmp_path, storage_config, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    content = tmp_path / "content"
+    seen = []
+
+    def space(path):
+        seen.append(Path(path))
+        return SimpleNamespace(free=0 if Path(path) == content else 2**32)
+
+    monkeypatch.setattr("shutil.disk_usage", space)
+    result = run_preflight_checks()
+    assert result.all_passed
+    assert content.is_dir()
+    assert seen == [content]
+    assert any(str(content) in warning for warning in result.warnings)
+    assert not (tmp_path / "install/Databases").exists()
+
+
+def test_strict_preflight_fails_on_unavailable_content_volume(tmp_path, storage_config, monkeypatch):
+    (tmp_path / "content").touch()
+    monkeypatch.setenv("TLDW_PREFLIGHT_STRICT", "true")
+    with pytest.raises(RuntimeError, match="content"):
+        run_preflight_checks()
+
+
+def test_postgres_content_and_sqlite_auth_use_only_auth_parent(tmp_path, storage_config, monkeypatch):
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    auth_root = tmp_path / "auth"
+    storage_config.DATABASE_URL = f"sqlite:///{auth_root}/users.db?cache=shared"
+    assert check_database_directories()["status"] == "ok"
+    assert auth_root.is_dir()
+    assert not (tmp_path / "content").exists()
+
+
+def test_remote_databases_skip_local_probes(storage_config, monkeypatch):
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    storage_config.DATABASE_URL = "postgresql://example.invalid/db"
+    with patch("shutil.disk_usage") as usage:
+        result = run_preflight_checks()
+    assert result.all_passed
+    usage.assert_not_called()
+
+
+def test_content_and_auth_directories_checked_independently(tmp_path, storage_config):
+    storage_config.DATABASE_URL = f"sqlite:///{tmp_path}/auth/users.db?cache=shared"
+    (tmp_path / "auth").touch()
+    result = check_database_directories()
+    assert result["status"] == "fail"
+    assert str(tmp_path / "auth") in result["message"]
+    assert "cache=shared" not in result["message"]
+
+
+def test_unwritable_volume_reports_path_and_cleans_up(tmp_path, storage_config):
+    with patch("tempfile.NamedTemporaryFile", side_effect=PermissionError):
+        result = check_database_directories()
+    assert result["status"] == "fail"
+    assert str(tmp_path / "content") in result["message"]
+    assert not list((tmp_path / "content").iterdir())
+
+
+def test_explicit_free_space_override(tmp_path):
+    with patch("shutil.disk_usage") as usage:
+        usage.return_value.free = 1024 * 1024
+        assert check_disk_space(1, path=str(tmp_path))["status"] == "ok"
+    usage.assert_called_once_with(tmp_path)

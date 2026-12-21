@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     export_prompt_keywords_to_csv,
     export_prompts_formatted,
 )
+from tldw_Server_API.app.core.Prompt_Management import Prompts_Interop
 
 
 @pytest.fixture
@@ -106,7 +107,7 @@ def test_overlapping_downloads_have_private_files_and_only_their_owners_bytes(
 
     monkeypatch.setattr(datetime, "datetime", FrozenTime)
     method = "db_export_prompt_keywords_to_csv" if kind == "keywords" else "db_export_prompts_formatted"
-    producer = getattr(prompts._Prompts_Interop, method)
+    producer = getattr(Prompts_Interop, method)
     ready = Barrier(len(owners))
     files = {}
     first_finished = Event()
@@ -120,7 +121,7 @@ def test_overlapping_downloads_have_private_files_and_only_their_owners_bytes(
             assert first_finished.wait(timeout=15)
         return result
 
-    monkeypatch.setattr(prompts._Prompts_Interop, method, hold_completed_file)
+    monkeypatch.setattr(Prompts_Interop, method, hold_completed_file)
     app = _app(stores)
 
     def read_owned_file(path, mode):
@@ -270,7 +271,7 @@ def test_response_failure_releases_its_completed_file(database, export_folder, m
     if stage == "read":
         monkeypatch.setattr(prompts, "open", interrupted, raising=False)
     else:
-        monkeypatch.setattr(prompts.base64, "b64encode", interrupted)
+        monkeypatch.setattr(base64, "b64encode", interrupted)
     route = (
         prompts.export_keywords_api(db=db)
         if kind == "keywords"
@@ -326,3 +327,15 @@ def test_markdown_field_selection_keeps_identity_and_omits_excluded_fields(datab
         content = archive.read("Readable.md").decode()
     assert "Readable" in content and identity in content
     assert "private-body" not in content and "writer" not in content
+
+
+@pytest.mark.parametrize("populated", [False, True])
+def test_unsupported_export_format_is_independent_of_database_contents(database, export_folder, populated):
+    db = database("owner")
+    if populated:
+        _add(db, "sample", "content")
+    with TestClient(_app({"owner": db}), headers={"x-fixture-owner": "owner"}) as client:
+        response = client.get(_url("xml"))
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "export_format"]
+    assert not list(export_folder.iterdir())

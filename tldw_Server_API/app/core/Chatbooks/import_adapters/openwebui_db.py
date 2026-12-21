@@ -186,7 +186,7 @@ def preview_openwebui_db(
         )
         for user in users:
             user_id = str(user["id"])
-            folders = _load_folders_for_user(conn, user_id)
+            folders = _FolderIndex(_load_folders_for_user(conn, user_id), preview=True)
             user_warnings = _PreviewWarningAccumulator(
                 MAX_PREVIEW_WARNINGS_PER_USER,
                 f"Warnings truncated (showing first {MAX_PREVIEW_WARNINGS_PER_USER} warnings for this user).",
@@ -225,9 +225,9 @@ def preview_openwebui_db(
                 )
                 user_warnings.extend(chat_warnings)
                 warnings.extend(chat_warnings)
-                folder_plan = _folder_plan_for_chat(chat_row, folders)
-                user_warnings.extend(folder_plan.warnings)
-                warnings.extend(folder_plan.warnings)
+                _, folder_warnings = folders.resolve_chat(chat_row)
+                user_warnings.extend(folder_warnings)
+                warnings.extend(folder_warnings)
                 chat_count += 1
                 message_count += len(chat_plan.messages)
                 branched_chat_count += int(chat_plan.is_branched)
@@ -240,7 +240,7 @@ def preview_openwebui_db(
                     display_label=_display_label_for_user(user),
                     email=_optional_str(user["email"]),
                     chat_count=chat_count,
-                    folder_count=len(folders),
+                    folder_count=len(folders.rows),
                     message_count=message_count,
                     branched_chat_count=branched_chat_count,
                     duplicate_chat_count=duplicate_chat_count,
@@ -274,7 +274,7 @@ def extract_openwebui_db_user(
         if user is None:
             raise ValueError("Selected OpenWebUI user was not found in the database")
 
-        folders = _load_folders_for_user(conn, selected_user_id)
+        folders = _FolderIndex(_load_folders_for_user(conn, selected_user_id))
         chats: list[OpenWebUIConversationPlan] = []
         folder_plans_by_external_ref: dict[str, OpenWebUIDatabaseFolderPlan] = {}
         warnings: list[str] = []
@@ -304,7 +304,7 @@ def extract_openwebui_db_user(
             )
             total_messages += len(chat_plan.messages)
 
-            folder_plan = _folder_plan_for_chat(chat_row, folders)
+            folder_plan = folders.plan_for_chat(chat_row)
             warnings.extend(folder_plan.warnings)
             folder_plans_by_external_ref[chat_plan.external_ref] = folder_plan
             chats.append(chat_plan)
@@ -377,76 +377,78 @@ def _conversation_plan_from_chat_row(
     )
 
 
-def _folder_plan_for_chat(
-    chat_row: sqlite3.Row,
-    folders: dict[str, sqlite3.Row],
-) -> OpenWebUIDatabaseFolderPlan:
-    chat_id = str(chat_row["id"])
-    folder_id = _optional_str(chat_row["folder_id"])
-    warnings: list[str] = []
-    if not folder_id:
-        return OpenWebUIDatabaseFolderPlan(
-            source_folder_id=None,
-            source_parent_id=None,
-            source_path=list(UNFILED_FOLDER_PATH),
+@dataclass(frozen=True)
+class _ResolvedFolder:
+    """Stable folder data. Diagnostics still need the current chat ID."""
+
+    path: tuple[str, ...] = ()
+    chat_ids: frozenset[str] = frozenset()
+    problem: str | None = None
+
+
+@dataclass
+class _FolderIndex:
+    """Resolve only folders referenced by valid chats in one source user's scan."""
+
+    rows: dict[str, sqlite3.Row]
+    preview: bool = False
+    _resolved: dict[str, _ResolvedFolder] = field(default_factory=dict, init=False)
+
+    def _resolve(self, folder: sqlite3.Row) -> _ResolvedFolder:
+        path: list[str] = []
+        current = folder
+        seen: set[str] = set()
+        while True:
+            current_id = str(current["id"])
+            if current_id in seen:
+                return _ResolvedFolder(problem=f"OpenWebUI folder cycle detected at folder {current_id}")
+            seen.add(current_id)
+            # Preview needs diagnostics only. Avoid retaining all paths in a deep tree.
+            if not self.preview:
+                path.append(str(current["name"] or current_id))
+            parent_id = _optional_str(current["parent_id"])
+            if not parent_id:
+                break
+            if parent_id not in self.rows:
+                return _ResolvedFolder(problem=f"OpenWebUI folder {current_id} references missing parent {parent_id}")
+            current = self.rows[parent_id]
+
+        return _ResolvedFolder(
+            path=tuple(reversed(path)),
+            chat_ids=frozenset(str(item) for item in _loads_json_array(folder["items"])),
         )
 
-    folder = folders.get(folder_id)
-    if folder is None:
+    def resolve_chat(self, chat_row: sqlite3.Row) -> tuple[_ResolvedFolder | None, list[str]]:
+        """Resolve a placement once, preserving the source's diagnostic precedence."""
+        folder_id = _optional_str(chat_row["folder_id"])
+        if not folder_id:
+            return None, []
+        chat_id = str(chat_row["id"])
+        if folder_id not in self.rows:
+            return None, [f"OpenWebUI chat {chat_id} references missing folder {folder_id}; routed to Unfiled."]
+        if folder_id not in self._resolved:
+            self._resolved[folder_id] = self._resolve(self.rows[folder_id])
+        folder = self._resolved[folder_id]
+        if folder.problem:
+            return folder, [f"{folder.problem}; routed chat {chat_id} to Unfiled."]
+        if chat_id not in folder.chat_ids:
+            return folder, [
+                f"OpenWebUI folder.items drift for chat {chat_id}: chat.folder_id {folder_id} is authoritative."
+            ]
+        return folder, []
+
+    def plan_for_chat(self, chat_row: sqlite3.Row) -> OpenWebUIDatabaseFolderPlan:
+        """Give each imported chat its own mutable path, metadata and warnings."""
+        resolved, warnings = self.resolve_chat(chat_row)
+        folder_id = _optional_str(chat_row["folder_id"])
+        folder = self.rows.get(folder_id) if folder_id else None
         return OpenWebUIDatabaseFolderPlan(
             source_folder_id=folder_id,
-            source_parent_id=None,
-            source_path=list(UNFILED_FOLDER_PATH),
-            warnings=[f"OpenWebUI chat {chat_id} references missing folder {folder_id}; routed to Unfiled."],
+            source_parent_id=_optional_str(folder["parent_id"]) if folder is not None else None,
+            source_path=list(resolved.path) if resolved and resolved.path else list(UNFILED_FOLDER_PATH),
+            source_meta=_loads_json_object(folder["meta"]) if folder is not None else {},
+            warnings=warnings,
         )
-
-    path: list[str] = []
-    current = folder
-    seen: set[str] = set()
-    while current is not None:
-        current_id = str(current["id"])
-        if current_id in seen:
-            return OpenWebUIDatabaseFolderPlan(
-                source_folder_id=folder_id,
-                source_parent_id=_optional_str(folder["parent_id"]),
-                source_path=list(UNFILED_FOLDER_PATH),
-                source_meta=_loads_json_object(folder["meta"]),
-                warnings=[f"OpenWebUI folder cycle detected at folder {current_id}; routed chat {chat_id} to Unfiled."],
-            )
-        seen.add(current_id)
-        path.append(str(current["name"] or current_id))
-        parent_id = _optional_str(current["parent_id"])
-        if not parent_id:
-            break
-        current = folders.get(parent_id)
-        if current is None:
-            return OpenWebUIDatabaseFolderPlan(
-                source_folder_id=folder_id,
-                source_parent_id=_optional_str(folder["parent_id"]),
-                source_path=list(UNFILED_FOLDER_PATH),
-                source_meta=_loads_json_object(folder["meta"]),
-                warnings=[
-                    f"OpenWebUI folder {current_id} references missing parent {parent_id}; routed chat {chat_id} to Unfiled."
-                ],
-            )
-
-    if not _folder_items_reference_chat(folder, chat_id):
-        warnings.append(
-            f"OpenWebUI folder.items drift for chat {chat_id}: chat.folder_id {folder_id} is authoritative."
-        )
-
-    return OpenWebUIDatabaseFolderPlan(
-        source_folder_id=folder_id,
-        source_parent_id=_optional_str(folder["parent_id"]),
-        source_path=list(reversed(path)) if path else list(UNFILED_FOLDER_PATH),
-        source_meta=_loads_json_object(folder["meta"]),
-        warnings=warnings,
-    )
-
-
-def _folder_items_reference_chat(folder: sqlite3.Row, chat_id: str) -> bool:
-    items = _loads_json_array(folder["items"])
-    return chat_id in {str(item) for item in items}
 
 
 def _loads_json_object(value: Any) -> dict[str, Any]:

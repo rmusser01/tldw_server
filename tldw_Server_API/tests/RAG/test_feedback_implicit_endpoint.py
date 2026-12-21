@@ -128,3 +128,26 @@ def test_implicit_feedback_normalizes_legacy_single_user_id(implicit_feedback_cl
     assert resp.status_code == status.HTTP_200_OK
     assert collector.calls
     assert collector.calls[0]["user_id"] == str(DatabasePaths.get_single_user_id())
+
+
+@pytest.mark.integration
+def test_feedback_write_failure_is_retryable_and_sanitized(implicit_feedback_client, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service import analytics_system
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr("tldw_Server_API.app.core.config.implicit_feedback_enabled", lambda: True)
+    system = analytics_system.UnifiedFeedbackSystem(enable_analytics=False)
+    monkeypatch.setattr(analytics_system, "UnifiedFeedbackSystem", lambda: system)
+    owner = DatabasePaths.get_user_rag_personalization_path(str(DatabasePaths.get_single_user_id()))
+    owner.write_bytes(b'{"events":')
+    url = "/api/v1/rag/feedback/implicit"
+    payload = {"event_type": "click", "doc_id": "doc-1"}
+    response = implicit_feedback_client.post(url, json=payload)
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "1"
+    assert response.json()["detail"] == "Could not save personalization feedback"
+    assert owner.read_bytes() == b'{"events":'
+    owner.write_text("{}", encoding="utf-8")
+    retry = implicit_feedback_client.post(url, json=payload)
+    assert retry.status_code == 200
+    assert retry.json() == {"ok": True}

@@ -1,11 +1,13 @@
 # paper_search_schemas.py
 # Pydantic models and FastAPI request forms for provider-specific paper search.
 
-from typing import Any, Optional
+from typing import Any, Generic, Optional
 from uuid import UUID
 
 from fastapi import Query
 from pydantic import BaseModel
+from typing_extensions import TypeVar
+
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 
 
@@ -256,17 +258,20 @@ class GenericSearchResponse(BaseModel):
     total_pages: int
 
 
-class GenericPageSearchResponse(BaseModel):
+_PaperTotal = TypeVar("_PaperTotal", default=int)
+
+
+class GenericPageSearchResponse(BaseModel, Generic[_PaperTotal]):
     query_echo: dict[str, Any]
     items: list[GenericPaper]
-    total_results: int
+    total_results: _PaperTotal
     page: int
     results_per_page: int
-    total_pages: int
+    total_pages: _PaperTotal
     pagination: PagePaginationMeta
 
 
-class FigsharePageSearchResponse(GenericPageSearchResponse):
+class FigsharePageSearchResponse(GenericPageSearchResponse[int | None]):
     """Uncounted Figshare pages expose navigation even when totals are unknown."""
 
     total_results: int | None
