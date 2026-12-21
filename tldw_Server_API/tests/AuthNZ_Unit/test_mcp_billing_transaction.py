@@ -134,7 +134,10 @@ async def test_transaction_limits_match_legacy_plan_and_status_semantics(billing
     if status is None:
         store.raw.execute("DELETE FROM org_subscriptions")
     else:
-        store.raw.execute("UPDATE org_subscriptions SET status = ?", (status,))
+        store.raw.execute(
+            "UPDATE org_subscriptions SET status = ?, trial_end = ?, current_period_end = ?",
+            (status, "2099-01-01", "2099-01-01"),
+        )
     if not free_plan:
         store.raw.execute("DELETE FROM subscription_plans WHERE name = 'free'")
     store.raw.commit()
@@ -157,7 +160,7 @@ async def test_transaction_limits_match_legacy_plan_and_status_semantics(billing
 async def test_mcp_limits_read_current_uncommitted_custom_overrides_not_cache(billing_store):
     store = billing_store
     enforcer = BillingEnforcer()
-    enforcer._limits_cache[10] = ({"llm_tokens_month": 999999}, 1e99)
+    enforcer.get_org_limits = AsyncMock(return_value={"llm_tokens_month": 999999})
     async with store.pool.transaction() as conn:
         for tokens in (30, 0, -1):
             store.raw.execute(
@@ -210,7 +213,7 @@ async def test_inactive_billing_uses_operator_limit_without_org_queries(
     monkeypatch.setattr(service, "get_org_limits", limit_lookup)
     monkeypatch.setattr(subscription_service, "_subscription_service", service)
     enforcer = BillingEnforcer()
-    enforcer._limits_cache[10] = ({"llm_tokens_month": 999999}, 1e99)
+    enforcer.get_org_limits = AsyncMock(return_value={"llm_tokens_month": 999999})
 
     assert (
         await enforcer.get_mcp_token_limit(
@@ -231,7 +234,7 @@ async def test_activation_failure_propagates_without_subscription_lookup(billing
     monkeypatch.setattr(enforcement, "billing_checks_active", activation)
     monkeypatch.setattr(billing_store.service, "get_org_limits", limit_lookup)
     enforcer = BillingEnforcer()
-    enforcer._limits_cache[10] = ({"llm_tokens_month": 999999}, 1e99)
+    enforcer.get_org_limits = AsyncMock(return_value={"llm_tokens_month": 999999})
     monkeypatch.setenv("BILLING_ENFORCEMENT_FAILURE_MODE", "open")
 
     with pytest.raises(type(failure)) as raised:
@@ -378,3 +381,29 @@ async def test_strict_repository_cancellation_propagates_without_legacy_retry(mo
         )
     repo.get_org_limits_on_connection.assert_awaited_once_with(conn, 10)
     repo.get_org_limits.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "trial", "period", "provider"),
+    [
+        ("trialing", "2001-01-01", "2099-01-01", None),
+        ("active", None, "2001-01-01", None),
+        ("canceling", None, None, None),
+        ("active", None, None, "provider"),
+    ],
+)
+async def test_expired_subscription_reads_agree(billing_store, status, trial, period, provider) -> None:
+    """Read the same free defaults in normal, transactional and batched contexts."""
+    store = billing_store
+    store.raw.execute(
+        "UPDATE org_subscriptions SET status=?, trial_end=?, current_period_end=?, stripe_subscription_id=?",
+        (status, trial, period, provider),
+    )
+    store.raw.commit()
+    legacy = await store.service.get_org_limits(10)
+    async with store.pool.transaction() as conn:
+        strict = await store.service.get_org_limits(10, conn=conn)
+        page = await store.service.get_budget_plan_contexts([10], conn=conn)
+    assert legacy == strict == page[10]["effective_limits"]
+    assert strict["api_calls_day"] == 123

@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -41,7 +42,9 @@ async def test_mcp_billing_limits_use_read_only_postgres_transaction(isolated_te
             """,
             """
             CREATE TEMP TABLE org_subscriptions (
-                org_id INTEGER, plan_id INTEGER, status TEXT, custom_limits_json JSONB
+                org_id INTEGER, plan_id INTEGER, status TEXT, custom_limits_json JSONB,
+                trial_end TIMESTAMPTZ, current_period_end TIMESTAMPTZ, stripe_subscription_id TEXT,
+                cancel_at_period_end BOOLEAN
             )
             """,
             """
@@ -51,12 +54,12 @@ async def test_mcp_billing_limits_use_read_only_postgres_transaction(isolated_te
             """,
             """
             INSERT INTO org_subscriptions VALUES
-                (10, 2, 'active', '{"llm_tokens_month": 40, "storage_mb": 777}')
+                (10, 2, 'active', '{"llm_tokens_month": 40, "storage_mb": 777}', '2099-01-01', '2099-01-01', NULL, FALSE)
             """,
         ):
             await conn.execute(sql)
         enforcer = BillingEnforcer()
-        enforcer._limits_cache[10] = ({"llm_tokens_month": 999999}, 1e99)
+        enforcer.get_org_limits = AsyncMock(return_value={"llm_tokens_month": 999999})
         for status in ("active", "trialing", "canceling", "past_due", "canceled", "pending", None):
             if status is None:
                 await conn.execute("DELETE FROM org_subscriptions")
