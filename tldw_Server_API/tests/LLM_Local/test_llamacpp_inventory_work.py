@@ -1,5 +1,6 @@
 """Bound real llama.cpp inventory work while preserving catalog and launch behavior."""
 
+import errno
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
@@ -272,3 +273,30 @@ def test_cyclic_symlinks_do_not_abort_directory_scan_or_leak_paths(tmp_path, mon
     assert result.scan_limited is False
     assert any("could not be resolved" in warning for warning in result.warnings)
     assert all(str(tmp_path) not in warning and "loop" not in warning for warning in result.warnings)
+
+
+def test_inventory_walk_rejects_unresolvable_gguf_before_non_strict_resolution(tmp_path, monkeypatch):
+    loop = Mock(path=str(tmp_path / "private-loop.gguf"))
+    loop.name = "private-loop.gguf"
+    loop.is_dir.side_effect = OSError(errno.ELOOP, "private-loop", loop.path)
+    sibling = tmp_path / "working.gguf"
+    sibling.touch()
+    with inventory.os.scandir(tmp_path) as entries:
+        working = next(entry for entry in entries if entry.name == sibling.name)
+
+    @contextmanager
+    def scan(path):
+        assert path == tmp_path  # nosec B101 - pytest assertion
+        yield iter((loop, working))
+
+    warnings = []
+    walk = inventory._InventoryWalk(10, warnings, "Model")
+    budget = walk.remaining
+    with monkeypatch.context() as patch:
+        patch.setattr(inventory.os, "scandir", scan)
+        paths = list(walk.files(tmp_path))
+
+    assert paths == [sibling]  # nosec B101 - pytest assertion
+    assert walk.remaining == budget - 2  # nosec B101 - pytest assertion
+    assert len(warnings) == 1 and "could not be resolved" in warnings[0]  # nosec B101 - pytest assertion
+    assert str(tmp_path) not in warnings[0] and "private-loop" not in warnings[0]  # nosec B101 - pytest assertion

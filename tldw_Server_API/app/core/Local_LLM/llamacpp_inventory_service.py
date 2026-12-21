@@ -522,7 +522,10 @@ class _InventoryWalk:
                         try:
                             is_dir = entry.is_dir()
                         except OSError:
-                            is_dir = False
+                            # Non-strict Path.resolve() can leave a cycle unresolved on Python 3.13.
+                            if entry.name.lower().endswith(".gguf"):
+                                self.warnings.append("An inventory path could not be resolved.")
+                            continue
                         if is_dir:
                             try:
                                 is_symlink = entry.is_symlink()
