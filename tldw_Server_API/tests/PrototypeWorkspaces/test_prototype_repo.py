@@ -987,4 +987,3 @@ async def test_transaction_preserves_domain_exceptions_and_rolls_back_on_real_sq
         assert await repo.get_workspace(created_ids[1]) is None
     finally:
         await pool.close()
-
