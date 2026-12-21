@@ -8,6 +8,7 @@ from urllib.parse import unquote
 from pydantic import Field
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
+from tldw_Server_API.app.core.Workflows.adapters._common import workflow_file_uri_path
 
 VideoFormat = Literal["mp4", "webm", "mkv", "avi", "mov"]
 VIDEO_FORMATS = {"mp4", "webm", "mkv", "avi", "mov"}
@@ -16,7 +17,7 @@ IMAGE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 
 def video_input_path(value: str) -> str:
     """Convert a catalog file URI to a path for the owner-scoped resolver."""
-    return unquote(value[7:]) if value.startswith("file://") else value
+    return workflow_file_uri_path(unquote(value)) if value.startswith("file://") else value
 
 
 def ffmpeg_time(config: dict[str, Any], key: str, default: str | None = None) -> str | None:

@@ -11,7 +11,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -725,6 +725,18 @@ def resolve_workflow_file_path(path_value: str, context: dict[str, Any], config:
     return resolved
 
 
+def workflow_file_uri_path(file_uri: str) -> str:
+    """Extract a path for the scoped resolver, preserving the caller's decoding policy."""
+    if not file_uri.startswith("file://"):
+        raise AdapterError("missing_or_invalid_file_uri")
+    raw_path = file_uri[len("file://"):]
+    # Path.as_uri() prefixes a Windows drive with a URI slash. Leave POSIX
+    # names, legacy file://C:/... inputs and network paths unchanged.
+    if re.match(r"^/[A-Za-z]:[/\\]", raw_path) and isinstance(Path(raw_path), PureWindowsPath):
+        return raw_path[1:]
+    return raw_path
+
+
 def resolve_workflow_file_uri(file_uri: str, context: dict[str, Any], config: dict[str, Any] | None = None) -> Path:
     """Resolve a `file://` URI to a safe local filesystem path.
 
@@ -739,10 +751,7 @@ def resolve_workflow_file_uri(file_uri: str, context: dict[str, Any], config: di
     Security:
         Rejects non-file URIs with `AdapterError("missing_or_invalid_file_uri")`.
     """
-    if not file_uri.startswith("file://"):
-        raise AdapterError("missing_or_invalid_file_uri")
-    raw_path = file_uri[len("file://"):]
-    return resolve_workflow_file_path(raw_path, context, config)
+    return resolve_workflow_file_path(workflow_file_uri_path(file_uri), context, config)
 
 
 def normalize_str_list(value: Any) -> list[str]:

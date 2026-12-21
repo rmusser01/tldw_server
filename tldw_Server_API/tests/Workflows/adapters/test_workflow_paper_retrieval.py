@@ -151,6 +151,24 @@ async def test_interrupted_lookup_retains_capacity_until_worker_exit(interruptio
     assert not list(workflow.directory.iterdir())
 
 
+async def test_pdf_artifact_round_trips_literal_names_to_owner(workflow, monkeypatch):
+    """Artifact readers consume native paths, including literal percent sequences."""
+    from tldw_Server_API.app.services import workflows_artifact_gc_service as gc
+
+    base = workflow.directory / "paper #1 %20"
+    step = "paper-step"
+    directory = base / step
+    monkeypatch.setattr(search, "_resolve_artifacts_dir", lambda _: directory)
+    monkeypatch.setattr(gc, "artifacts_base_dir", lambda: base)
+    result = await search.run_arxiv_download_adapter({"pdf_url": _URL}, dict(workflow.context, step_run_id=step))
+    path = Path(result["pdf_path"])
+    assert path.parent == directory  # nosec B101 -- pytest physical location.
+    uri = workflow.artifacts[0]["uri"]
+    assert uri == f"file://{path}"  # nosec B101 -- pytest exact persisted path.
+    assert gc._owned_file({"gc_step": step}, uri) == path  # nosec B101 -- pytest owner round trip.
+    assert gc._owned_file({"gc_step": "other"}, uri) is None  # nosec B101 -- pytest step boundary.
+
+
 async def test_permitted_redirect_streams_predecessor_pdf_to_local_name(workflow):
     workflow.responses.insert(0, httpx.Response(302, headers={"Location": "/document"}))
     result = await search.run_arxiv_download_adapter({}, dict(workflow.context, prev={"pdf_url": _URL}))
@@ -159,7 +177,7 @@ async def test_permitted_redirect_streams_predecessor_pdf_to_local_name(workflow
     assert path.parent == workflow.directory and path.suffix == ".pdf"
     assert "private" not in path.name
     assert path.read_bytes() == _PDF
-    assert workflow.artifacts == [{"type": "pdf", "uri": path.as_uri(), "mime_type": "application/pdf"}]
+    assert workflow.artifacts == [{"type": "pdf", "uri": f"file://{path}", "mime_type": "application/pdf"}]
     assert [request.url.path for request in workflow.requests] == ["/private-name.pdf", "/document"]
     assert all(request.headers["accept-encoding"] == "identity" for request in workflow.requests)
 

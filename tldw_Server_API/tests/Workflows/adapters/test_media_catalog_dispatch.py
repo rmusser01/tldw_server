@@ -70,7 +70,11 @@ async def test_catalog_video_command(step, options, suffix, flags, inputs, monke
     config = {"file_uri": source.as_uri(), **options, "input_path": "ignored-old-path"}
     spy = AsyncMock()
     if step == "subtitle_burn":
-        config = {"video_uri": source.as_uri(), "subtitle_uri": (inputs / "sub.srt").as_uri(), **options}
+        # Exercise filter escaping even on platforms without a drive colon.
+        subtitle = inputs / "sub.srt"
+        if not inputs.drive:
+            subtitle = subtitle.rename(inputs / "sub:titles.srt")
+        config = {"video_uri": source.as_uri(), "subtitle_uri": subtitle.as_uri(), **options}
     monkeypatch.setattr(subtitles if step == "subtitle_burn" else processing, "run_checked_async", spy)
     result = await dispatch(step, config)
     assert "error" not in result
@@ -81,7 +85,8 @@ async def test_catalog_video_command(step, options, suffix, flags, inputs, monke
         assert args[args.index(key) + 1] == value
     if step == "subtitle_burn":
         style = args[args.index("-vf") + 1]
-        assert all(term in style for term in (str(inputs / "sub.srt"), "Alignment=8", "MarginV=4"))
+        escaped = str(subtitle).replace(":", r"\:").replace("'", r"\'")
+        assert style == f"subtitles='{escaped}':force_style='FontSize=18,MarginV=4,Alignment=8'"
 
 
 async def test_catalog_concat_preserves_order_and_format(inputs, monkeypatch):
