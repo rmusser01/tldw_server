@@ -26,6 +26,7 @@ def test_uv_bootstrap_uses_configured_python_and_propagates_failure(
     assert steps.index(bootstrap) > max(
         index for index, step in enumerate(steps) if str(step.get("uses", "")).startswith("actions/setup-python@")
     )
+    assert bootstrap["working-directory"] == "${{ runner.temp }}"
     assert "run" in bootstrap, "uv bootstrap must use the configured Python's installer"
 
     bash = shutil.which("bash")
@@ -54,8 +55,10 @@ def test_uv_bootstrap_uses_configured_python_and_propagates_failure(
 
     assert result.ret == installer_exit
     assert (pytester.path / "installer-argv.txt").read_text().splitlines() == [
+        "-I",
         "-m",
         "pip",
+        "--isolated",
         "install",
         "--only-binary=:all:",
         "--index-url",

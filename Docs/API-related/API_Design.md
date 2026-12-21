@@ -140,6 +140,7 @@ This document outlines the current API design for the TL;DW Server (tldw_server)
   - `POST /api/v1/llamacpp/start_server`, `POST /api/v1/llamacpp/stop_server`
 - Research & Paper Search
   - `POST /api/v1/research/websearch`
+    - With `aggregate=true`, chunk summaries and the final report share one `[Web-Scraping]` `relevance_llm_timeout_s` budget (30 seconds by default) after relevance scoring. If that budget expires or the shared provider pool is full, the response contains ordered evidence and chunk previews with `generated=false`. A disconnect stops further report calls. An in-flight provider keeps its worker slot until it finishes.
   - `GET /api/v1/paper-search/arxiv`, `GET /api/v1/paper-search/biorxiv`, `GET /api/v1/paper-search/semantic-scholar`
 - Chatbooks
   - `POST /api/v1/chatbooks/export`, `POST /api/v1/chatbooks/import`

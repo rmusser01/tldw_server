@@ -6058,12 +6058,17 @@ describe("PlaygroundForm role-play starter", () => {
             id: item.id,
             promptText: item.promptText,
             status: "blocked",
-            blockedReason: expect.stringContaining(
+            blockedReason: "dispatch_failed",
+            blockedRecovery: expect.stringContaining(
               "uses its saved roleplay setup"
-            )
+            ),
+            sourceContext: item.sourceContext
           })
         ])
       )
+      // The mock store updates the queue without notifying subscribers.
+      view.rerender(<PlaygroundForm droppedFiles={[]} />)
+      expect(screen.getByText(/uses its saved roleplay setup/)).toBeVisible()
       expect(queuedDocumentPreparation).not.toHaveBeenCalled()
       expect(source.setSelectedModel).not.toHaveBeenCalled()
       expect(onSubmitMock).not.toHaveBeenCalled()
@@ -7796,6 +7801,8 @@ describe("Character & scene through the real form", () => {
         serverChatId: savedChatId,
         characterId: "ada"
       })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
     } finally {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
       list.mockImplementation(listed!)
@@ -7835,6 +7842,8 @@ describe("Character & scene through the real form", () => {
         serverChatId: savedChatId,
         characterId: "ada"
       })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
     } finally {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
       list.mockImplementation(listed!)
