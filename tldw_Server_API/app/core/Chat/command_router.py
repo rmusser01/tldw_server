@@ -28,9 +28,10 @@ import inspect
 import os
 import re
 import threading
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from loguru import logger
 
@@ -38,7 +39,7 @@ from tldw_Server_API.app.core.Chat.command_authorization import (
     authorize_command,
     build_command_authorization_context,
 )
-from tldw_Server_API.app.core.Chat.rate_limiter import TokenBucket
+from tldw_Server_API.app.core.Chat.rate_limiter import TokenBucket, UserCommandBuckets
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked
@@ -278,7 +279,7 @@ class CommandResult:
     metadata: dict[str, Any]
 
 
-Handler = Callable[[CommandContext, Optional[str]], CommandResult]
+Handler = Callable[[CommandContext, Optional[str]], CommandResult | Awaitable[CommandResult]]
 
 
 @dataclass
@@ -296,7 +297,7 @@ class CommandSpec:
 
 
 _registry: dict[str, CommandSpec] = {}
-_buckets: dict[tuple[str, str], TokenBucket] = {}
+_buckets = UserCommandBuckets()
 _global_buckets: dict[str, TokenBucket] = {}
 _bucket_registry_lock = threading.RLock()
 
@@ -375,18 +376,6 @@ def parse_slash_command(message: str) -> tuple[str, str | None] | None:
     if cmd in _registry:
         return cmd, args
     return None
-
-
-def _acquire_bucket(user_id: str, command: str) -> TokenBucket:
-    key = (user_id or "anonymous", command)
-    with _bucket_registry_lock:
-        bucket = _buckets.get(key)
-        if bucket is not None:
-            return bucket
-        rpm = _per_command_user_rpm()
-        bucket = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
-        _buckets[key] = bucket
-        return bucket
 
 
 def _acquire_global_bucket(command: str) -> TokenBucket:
@@ -494,8 +483,7 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
             )
         )
 
-    bucket = _acquire_bucket(ctx.user_id, cmd)
-    allowed = await bucket.consume(1)
+    allowed = await _buckets.consume(ctx.user_id, cmd, _per_command_user_rpm)
     if not allowed:
         with contextlib.suppress(_COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS):
             await global_bucket.refund(1)
@@ -516,8 +504,8 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
 
     try:
         res = spec.handler(ctx, args)
-        if inspect.isawaitable(res):  # future-proof if handlers become async
-            res = await res  # type: ignore[assignment]
+        if inspect.isawaitable(res):
+            res = await res
         if not isinstance(res, CommandResult):
             raise TypeError(f"Command handler for /{cmd} returned {type(res)}")
         # annotate result metadata with RBAC info when applicable
@@ -589,28 +577,30 @@ def _time_handler(ctx: CommandContext, args: str | None) -> CommandResult:
         )
 
 
-def _weather_handler(ctx: CommandContext, args: str | None) -> CommandResult:
-    location = (args or "").strip()
-    if not location:
-        location = _cfg_str("DEFAULT_LOCATION", "default_location", "").strip()
-    # Obtain client via test seam so monkeypatches take effect
+def _lookup_weather(ctx: CommandContext, args: str | None) -> weather_providers.WeatherResult:
+    """Resolve configuration and call the synchronous provider on a worker."""
+    location = (args or "").strip() or _cfg_str("DEFAULT_LOCATION", "default_location", "").strip()
     try:
         client = get_weather_client(ctx)
     except TypeError:
-        # Backward-compatible: some tests patch a zero-arg seam
+        # Backward-compatible with zero-argument factories.
         client = get_weather_client()
+    return client.get_current(location=location or None)
+
+
+async def _weather_handler(ctx: CommandContext, args: str | None) -> CommandResult:
+    """Keep provider failures out of the general command error formatter."""
     try:
-        result = client.get_current(location=location or None)
-        metadata = dict(getattr(result, "metadata", {}) or {})
-        if result.ok:
-            return CommandResult(ok=True, command="weather", content=result.summary, metadata=metadata)
-        metadata.setdefault("error", "unavailable")
-        return CommandResult(ok=False, command="weather", content=result.summary, metadata=metadata)
-    except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Weather provider error: {e}", exc_info=True)
+        result = await asyncio.to_thread(_lookup_weather, ctx, args)
+    except weather_providers.WEATHER_PROVIDER_ERRORS:
+        logger.warning("Weather lookup failed")
         return CommandResult(
-            ok=False, command="weather", content=f"Weather unavailable: {e}", metadata={"error": "exception"}
+            ok=False, command="weather", content="Weather information is unavailable.", metadata={"error": "exception"}
         )
+    metadata = dict(getattr(result, "metadata", {}) or {})
+    if not result.ok:
+        metadata.setdefault("error", "unavailable")
+    return CommandResult(ok=result.ok, command="weather", content=result.summary, metadata=metadata)
 
 
 def _request_meta(ctx: CommandContext) -> dict[str, Any]:
@@ -950,7 +940,7 @@ register_command(
 
 
 # --- Test seam helpers ---
-def get_weather_client(ctx: CommandContext | None = None):
+def get_weather_client(ctx: CommandContext | None = None) -> weather_providers.WeatherClient:
     """Thin wrapper to allow tests to monkeypatch the weather client at the router level.
 
     Tests expect to patch command_router.get_weather_client; delegate to the

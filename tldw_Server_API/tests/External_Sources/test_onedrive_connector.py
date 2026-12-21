@@ -436,4 +436,3 @@ async def test_onedrive_upstream_400_and_410_map_to_invalid_cursor(monkeypatch, 
     _, cursor = await connector.list_files(account, "root")
     with pytest.raises(onedrive.InvalidOneDriveCursor):
         await connector.list_files(account, "root", cursor=cursor)
-
