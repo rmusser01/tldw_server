@@ -517,6 +517,16 @@ async def dismiss_alert(
     return await _build_alert_mutation_response(alert_id=alert_id, db=db, repo=repo)
 
 
+_WEBHOOK_MASK = "<redacted>"
+
+
+def _public_notification_settings(settings: dict[str, object]) -> NotificationSettings:
+    """Report webhook presence without disclosing a credential-bearing destination."""
+    if settings.get("webhook_url"):
+        settings = {**settings, "webhook_url": _WEBHOOK_MASK}
+    return NotificationSettings.model_validate(settings)
+
+
 @router.get(
     "/monitoring/notifications/settings",
     response_model=NotificationSettings,
@@ -527,7 +537,7 @@ async def get_notifications_settings() -> NotificationSettings:
     """Return the current in-memory notification settings."""
 
     svc = get_notification_service()
-    return NotificationSettings(**svc.get_settings())
+    return _public_notification_settings(svc.get_settings())
 
 
 @router.put(
@@ -547,6 +557,10 @@ async def update_notifications_settings(
 
     svc = get_notification_service()
     data = payload.model_dump(exclude_unset=True)
+    # The admin client sends the full settings form back on unrelated edits.
+    # An explicit empty string still clears the configured destination.
+    if data.get("webhook_url") == _WEBHOOK_MASK:
+        del data["webhook_url"]
     if "file" in data:
         file_val = data.get("file")
         if file_val is None or not str(file_val).strip():
@@ -560,7 +574,7 @@ async def update_notifications_settings(
                 detail="Notification file path is outside allowed directories",
             )
     updated = svc.update_settings(**data)
-    return NotificationSettings(**updated)
+    return _public_notification_settings(updated)
 
 
 @router.post(

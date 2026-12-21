@@ -27,6 +27,7 @@ ADR required: no. ADR-017, ADR-048 and ADR-085 govern existing scoped access, up
 Invitation capacity and redemption are atomic with membership, password reset claims and history share a transaction, and sync keys recheck ownership and active devices. SQLite and PostgreSQL invitation and sync regressions passed. Verifying worker and cross-store changes.
 Register reconciled to 55 names with 12 changed, 27 scoped, 2 internal and 14 follow-ups. Additional repair for export jobs without authoritative owners. Verified the legacy companion string owner path and updated highlight fixtures to use owned items. Final focused test runs pending.
 Final tracing and tests resolved 13 of the 14 provisional follow-ups. Tests cover foreign plan references on both databases and interrupted pack import, wrong-owner restart and retry cleanup. Register now records 12 changed, 40 scoped, 2 internal and one deployment check on watchlist notification delivery. Coverage excludes physical power loss and automatic recovery of orphan files.
+Watchlist follow-up includes settings response hardening. Regression reproduced a returned destination and now passes for GET, PUT, mask round-trip and clearing. Monitoring permission and routing tests passed (21 and 29). Confirm actual file and webhook audience in deployment.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
