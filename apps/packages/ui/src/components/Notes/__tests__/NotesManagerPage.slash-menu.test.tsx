@@ -162,8 +162,13 @@ describe("NotesManagerPage slash menu", { timeout: 60_000 }, () => {
 
   it("opens nothing in Rich mode", async () => {
     renderPage()
+    // Positive control: the same text opens the menu in Markdown mode, so the
+    // absence below is about Rich mode, not about the probe.
+    type("/che")
+    await screen.findByRole("listbox", { name: "Insert block" })
     fireEvent.click(screen.getByRole("button", { name: /rich/i }))
     const rich = await screen.findByRole("textbox", { name: /note content/i })
+    expect(screen.queryByRole("listbox", { name: "Insert block" })).toBeNull()
     rich.textContent = "/che"
     fireEvent.input(rich)
     fireEvent.keyUp(rich)

@@ -37,11 +37,14 @@ export const applySlashCommand = (
   active: { start: number; end: number },
   command: SlashCommand
 ): { content: string; cursor: number } => {
+  const before = content.slice(0, active.start)
   const rest = content.slice(active.end)
+  // "Text\n---" is a setext heading, so a divider under text gets a blank line first.
+  const lead = command.id === 'divider' && /\S[^\n]*\n[ \t]*$/.test(before) ? '\n' : ''
   // A code fence must close on its own line, so text after the caret moves below it.
   const tail = command.caretBack && rest && !rest.startsWith('\n') ? '\n' + rest : rest
   return {
-    content: content.slice(0, active.start) + command.insert + tail,
-    cursor: active.start + command.insert.length - (command.caretBack ?? 0)
+    content: before + lead + command.insert + tail,
+    cursor: active.start + lead.length + command.insert.length - (command.caretBack ?? 0)
   }
 }

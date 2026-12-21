@@ -37,4 +37,19 @@ describe("slash commands", () => {
       cursor: 4
     })
   })
+  // "Intro\n---" is a setext heading: the divider needs a blank line above text.
+  it("puts a blank line before a divider that follows text", () => {
+    expect(applySlashCommand("Intro\n/div", { start: 6, end: 10 }, byId("divider"))).toEqual({
+      content: "Intro\n\n---\n",
+      cursor: 11
+    })
+    expect(applySlashCommand("Intro\n\n/div", { start: 7, end: 11 }, byId("divider"))).toEqual({
+      content: "Intro\n\n---\n",
+      cursor: 11
+    })
+    expect(applySlashCommand("/div", { start: 0, end: 4 }, byId("divider"))).toEqual({
+      content: "---\n",
+      cursor: 4
+    })
+  })
 })
