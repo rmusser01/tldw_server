@@ -177,8 +177,9 @@ class AuthnzOrgsTeamsRepo:
         context: MembershipWriteContext,
         anchor_ownership: AnchorOwnership,
         operation_time: datetime,
+        include_changed: bool = False,
     ) -> dict[str, Any]:
-        """Add one team membership without opening a transaction."""
+        """Add one team membership, optionally reporting who won a concurrent add."""
 
         result = await MembershipWriter(self.db_pool).apply_membership_mutations(
             conn=conn,
@@ -201,6 +202,8 @@ class AuthnzOrgsTeamsRepo:
         legacy = mutation_result.to_legacy_result()
         if legacy is None:  # pragma: no cover - impossible for ADD
             raise RuntimeError("Membership add produced no result")
+        if include_changed:
+            legacy["changed"] = mutation_result.changed
         return legacy
 
     async def remove_team_member_on_connection(

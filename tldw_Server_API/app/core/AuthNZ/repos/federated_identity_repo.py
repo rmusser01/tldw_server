@@ -17,6 +17,10 @@ def _normalize_status(status: str | None) -> str:
     return normalized
 
 
+class FederatedIdentityConflict(ValueError):
+    """The provider subject is unavailable for this account."""
+
+
 @dataclass
 class FederatedIdentityRepo:
     """Repository for links between external subjects and local users."""
@@ -84,12 +88,8 @@ class FederatedIdentityRepo:
         seen_at = last_seen_at or datetime.now(timezone.utc)
         normalized_subject = external_subject.strip()
 
-        existing = await self.get_by_provider_subject(
-            identity_provider_id=int(identity_provider_id),
-            external_subject=normalized_subject,
-        )
-        if existing is not None and int(existing.get("user_id") or 0) != int(user_id):
-            raise ValueError("Federated subject is already linked to a different local user")
+        if not normalized_subject:
+            raise ValueError("Federated subject must not be empty")
 
         try:
             if getattr(self.db_pool, "pool", None) is not None:
@@ -101,13 +101,14 @@ class FederatedIdentityRepo:
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     ON CONFLICT (identity_provider_id, external_subject) DO UPDATE SET
-                        user_id = EXCLUDED.user_id,
                         external_username = EXCLUDED.external_username,
                         external_email = EXCLUDED.external_email,
                         last_claims_hash = EXCLUDED.last_claims_hash,
                         last_seen_at = EXCLUDED.last_seen_at,
                         status = EXCLUDED.status,
                         updated_at = CURRENT_TIMESTAMP
+                    WHERE federated_identities.user_id = EXCLUDED.user_id
+                      AND (federated_identities.status = 'active' OR federated_identities.status = EXCLUDED.status)
                     RETURNING id, identity_provider_id, external_subject, user_id, external_username,
                               external_email, last_claims_hash, last_seen_at, status, created_at, updated_at
                     """,
@@ -120,9 +121,11 @@ class FederatedIdentityRepo:
                     self._normalize_datetime_for_postgres(seen_at),
                     status_value,
                 )
-                return self._normalize_row(row) if row else {}
+                if not row:
+                    raise FederatedIdentityConflict("Federated subject is already linked to a different local user or inactive")
+                return self._normalize_row(row)
 
-            await self.db_pool.execute(
+            cursor = await self.db_pool.execute(
                 """
                 INSERT INTO federated_identities (
                     identity_provider_id, external_subject, user_id, external_username,
@@ -130,13 +133,14 @@ class FederatedIdentityRepo:
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(identity_provider_id, external_subject) DO UPDATE SET
-                    user_id = excluded.user_id,
                     external_username = excluded.external_username,
                     external_email = excluded.external_email,
                     last_claims_hash = excluded.last_claims_hash,
                     last_seen_at = excluded.last_seen_at,
                     status = excluded.status,
                     updated_at = CURRENT_TIMESTAMP
+                WHERE federated_identities.user_id = excluded.user_id
+                  AND (federated_identities.status = 'active' OR federated_identities.status = excluded.status)
                 """,
                 (
                     int(identity_provider_id),
@@ -149,18 +153,24 @@ class FederatedIdentityRepo:
                     status_value,
                 ),
             )
+            if affected_rows(cursor) != 1:
+                raise FederatedIdentityConflict("Federated subject is already linked to a different local user or inactive")
             row = await self.db_pool.fetchone(
                 """
                 SELECT id, identity_provider_id, external_subject, user_id, external_username,
                        external_email, last_claims_hash, last_seen_at, status, created_at, updated_at
                 FROM federated_identities
-                WHERE identity_provider_id = ? AND external_subject = ?
+                WHERE identity_provider_id = ? AND external_subject = ? AND user_id = ? AND status = ?
                 """,
-                (int(identity_provider_id), normalized_subject),
+                (int(identity_provider_id), normalized_subject, int(user_id), status_value),
             )
-            return self._normalize_row(row) if row else {}
+            if not row:
+                raise FederatedIdentityConflict("Federated identity changed during sign-in")
+            return self._normalize_row(row)
+        except FederatedIdentityConflict:
+            raise
         except Exception as exc:
-            logger.error(f"FederatedIdentityRepo.upsert_identity failed: {exc}")
+            logger.bind(error_type=type(exc).__name__).error("FederatedIdentityRepo.upsert_identity failed")
             raise
 
     async def get_by_provider_subject(

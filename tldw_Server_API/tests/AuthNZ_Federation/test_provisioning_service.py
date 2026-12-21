@@ -32,7 +32,7 @@ async def test_role_grants_preserve_assignment_and_managed_ownership(
 ) -> None:
     users_repo = Mock()
     users_repo.has_role_assignment = AsyncMock(side_effect=role_reads)
-    users_repo.assign_role_if_missing = AsyncMock()
+    users_repo.assign_role_if_missing = AsyncMock(return_value=True)
     managed_repo = Mock()
     managed_repo.ensure_tables = AsyncMock()
     managed_repo.list_for_provider_user = AsyncMock(
@@ -274,7 +274,7 @@ async def test_federated_org_grant_uses_bootstrap_writer_on_caller_transaction(
 
         async def provision_org_membership_on_connection(self, **kwargs):
             observed_grants.append(kwargs)
-            return None
+            return Mock(org_membership=Mock(changed=True))
 
     class _StubUsersRepo:
         def __init__(self, db_pool=None) -> None:
@@ -405,3 +405,62 @@ async def test_role_grant_failures_do_not_render_backend_exception(
     rendered = "\n".join(logger_stub.events)
     assert secret not in rendered
     assert "RuntimeError" in rendered
+
+
+@pytest.mark.asyncio
+async def test_provider_cannot_claim_grants_created_after_lookup(monkeypatch):
+    """A different writer won all three inserts after the provider read missing rows."""
+    pool = Mock()
+
+    @asynccontextmanager
+    async def transaction(**kwargs):
+        yield object()
+
+    pool.transaction = transaction
+    users = Mock()
+    users.has_role_assignment = AsyncMock(side_effect=[False, True])
+    users.assign_role_if_missing = AsyncMock(return_value=False)
+    orgs = Mock()
+    orgs.get_org_member = AsyncMock(return_value=None)
+    orgs.get_team = AsyncMock(return_value={"org_id": 12, "is_active": True})
+    orgs.get_team_member = AsyncMock(return_value=None)
+    orgs.provision_org_membership_on_connection = AsyncMock(
+        return_value=Mock(org_membership=Mock(changed=False))
+    )
+    orgs.add_team_member_on_connection = AsyncMock(return_value={"changed": False})
+    grants = Mock()
+    grants.ensure_tables = AsyncMock()
+    grants.list_for_provider_user = AsyncMock(return_value=[])
+    grants.upsert_grant = AsyncMock()
+    monkeypatch.setattr(provisioning_module, "AuthnzUsersRepo", lambda **_: users)
+    monkeypatch.setattr(provisioning_module, "AuthnzOrgsTeamsRepo", lambda **_: orgs)
+    monkeypatch.setattr(provisioning_module, "FederatedManagedGrantRepo", lambda **_: grants)
+
+    result = await FederationProvisioningService(db_pool=pool).apply_mapped_grants(
+        provider={"id": 5, "provisioning_policy": {"mode": "jit_grant_only"}},
+        user_id=7,
+        mapped_claims={"derived_roles": ["member"], "derived_team_ids": [8], "derived_org_ids": [12]},
+    )
+    users.assign_role_if_missing.assert_awaited_once()
+    orgs.provision_org_membership_on_connection.assert_awaited_once()
+    orgs.add_team_member_on_connection.assert_awaited_once()
+    grants.upsert_grant.assert_not_awaited()
+    assert not result["applied"]
+
+
+
+@pytest.mark.asyncio
+async def test_jit_requires_verified_email_before_registration():
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.auth import _provision_federated_user
+
+    registration = Mock()
+    with pytest.raises(HTTPException) as exc:
+        await _provision_federated_user(
+            mapped_claims={"email": "alice@example.com"},
+            registration_service=registration,
+            default_role="user",
+        )
+    assert exc.value.status_code == 403
+    assert not registration.mock_calls

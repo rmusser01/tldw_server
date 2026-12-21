@@ -125,6 +125,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 )
 from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_claim_mapping
 from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityConflict
 from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
 from tldw_Server_API.app.core.AuthNZ.input_validation import get_input_validator
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
@@ -701,13 +702,16 @@ async def federation_callback(
 
     db_pool = provisioning_service.db_pool
     credential_checked_at = int(time.time())  # before the read: a take-back after it refuses the session
-    user = await provisioning_service.resolve_user_for_login(
-        provider=provider,
-        mapped_claims=mapped_claims,
-    )
+    try:
+        user = await provisioning_service.resolve_user_for_login(
+            provider=provider,
+            mapped_claims=mapped_claims,
+        )
+    except FederatedIdentityConflict:
+        raise HTTPException(status_code=403, detail="Federated account unavailable") from None
     if not user:
         policy = provider.get("provisioning_policy") or {}
-        if not bool(policy.get("jit_create")):
+        if policy.get("jit_create") is not True:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Federated account is not linked to a local user",
@@ -724,12 +728,15 @@ async def federation_callback(
         )
     assert_account_not_locked(user)
 
-    await provisioning_service.upsert_identity_link(
-        provider=provider,
-        user_id=int(user["id"]),
-        mapped_claims=mapped_claims,
-        raw_claims=claims,
-    )
+    try:
+        await provisioning_service.upsert_identity_link(
+            provider=provider,
+            user_id=int(user["id"]),
+            mapped_claims=mapped_claims,
+            raw_claims=claims,
+        )
+    except FederatedIdentityConflict:
+        raise HTTPException(status_code=403, detail="Federated account unavailable") from None
     await provisioning_service.apply_mapped_grants(
         provider=provider,
         user_id=int(user["id"]),
@@ -960,6 +967,9 @@ async def _provision_federated_user(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="OIDC claims did not resolve an email for JIT provisioning",
         )
+
+    if mapped_claims.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="Federated provisioning requires a verified email")
 
     username_base = _derive_username_from_claims(mapped_claims)
     password = registration_service.password_service.generate_secure_password(

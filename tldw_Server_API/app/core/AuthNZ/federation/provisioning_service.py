@@ -14,7 +14,10 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     TrustedMembershipReason,
     TrustedMembershipWriteContext,
 )
-from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
+from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import (
+    FederatedIdentityConflict,
+    FederatedIdentityRepo,
+)
 from tldw_Server_API.app.core.AuthNZ.repos.federated_managed_grant_repo import FederatedManagedGrantRepo
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import (
     DEFAULT_BASE_TEAM_NAME,
@@ -100,11 +103,12 @@ class FederationProvisioningService:
             )
             if existing_link:
                 user = await users_repo.get_user_by_id(int(existing_link["user_id"]))
-                if user:
-                    return user
+                if not user or existing_link.get("status") != "active":
+                    raise FederatedIdentityConflict("Linked account unavailable")
+                return user
 
         policy = provider.get("provisioning_policy") or {}
-        if bool(policy.get("allow_email_account_linking")) and email:
+        if policy.get("allow_email_account_linking") is True and email and mapped_claims.get("email_verified") is True:
             return await users_repo.get_user_by_email(email)
 
         return None
@@ -134,8 +138,8 @@ class FederationProvisioningService:
             }
 
         policy = provider.get("provisioning_policy") or {}
-        allow_email_account_linking = bool(policy.get("allow_email_account_linking"))
-        jit_create = bool(policy.get("jit_create"))
+        allow_email_account_linking = policy.get("allow_email_account_linking") is True
+        jit_create = policy.get("jit_create") is True
 
         existing_link = await links_repo.get_by_provider_subject(
             identity_provider_id=int(provider.get("id") or 0),
@@ -145,7 +149,7 @@ class FederationProvisioningService:
             user = await users_repo.get_user_by_id(int(existing_link["user_id"]))
             if user:
                 action = "subject_already_linked"
-                if not bool(user.get("is_active", True)):
+                if existing_link.get("status") != "active" or not bool(user.get("is_active", True)):
                     warnings.append("Linked local user is inactive")
                     action = "deny_inactive_user"
                 return {
@@ -155,7 +159,22 @@ class FederationProvisioningService:
                     "email_match_found": bool(email and str(user.get("email") or "").strip().lower() == email),
                     "warnings": warnings,
                 }
-            warnings.append("Federated identity link points to a missing local user")
+            return {
+                "provisioning_action": "deny_inactive_user",
+                "matched_user_id": None,
+                "identity_link_found": True,
+                "email_match_found": False,
+                "warnings": ["Federated identity link points to a missing local user"],
+            }
+
+        if email and (allow_email_account_linking or jit_create) and mapped_claims.get("email_verified") is not True:
+            return {
+                "provisioning_action": "deny_unverified_email",
+                "matched_user_id": None,
+                "identity_link_found": False,
+                "email_match_found": False,
+                "warnings": ["The provider must verify the mapped email address"],
+            }
 
         email_user = await users_repo.get_user_by_email(email) if email else None
         email_match_found = email_user is not None
@@ -449,10 +468,12 @@ class FederationProvisioningService:
                 )
                 if not has_role or grant_key in existing_managed_keys:
                     if not has_role:
-                        await users_repo.assign_role_if_missing(
+                        inserted = await users_repo.assign_role_if_missing(
                             user_id=int(user_id),
                             role_name=role_name,
                         )
+                        if not inserted:
+                            continue
                         has_role = await users_repo.has_role_assignment(
                             user_id=int(user_id),
                             role_name=role_name,
@@ -530,7 +551,7 @@ class FederationProvisioningService:
                         async with self.db_pool.transaction(
                             acquire_timeout_seconds=acquire_timeout_seconds,
                         ) as conn:
-                            await orgs_repo.provision_org_membership_on_connection(
+                            outcome = await orgs_repo.provision_org_membership_on_connection(
                                 conn=conn,
                                 org_id=int(org_id),
                                 user_id=int(user_id),
@@ -544,6 +565,8 @@ class FederationProvisioningService:
                                 ),
                                 operation_time=operation_time,
                             )
+                        if not outcome.org_membership.changed:
+                            continue
                     await managed_repo.upsert_grant(
                         identity_provider_id=provider_id,
                         user_id=int(user_id),
@@ -570,7 +593,8 @@ class FederationProvisioningService:
                         async with self.db_pool.transaction(
                             acquire_timeout_seconds=acquire_timeout_seconds,
                         ) as conn:
-                            await orgs_repo.add_team_member_on_connection(
+                            membership = await orgs_repo.add_team_member_on_connection(
+                                include_changed=True,
                                 conn=conn,
                                 team_id=int(team_id),
                                 user_id=int(user_id),
@@ -581,6 +605,8 @@ class FederationProvisioningService:
                                 ),
                                 operation_time=operation_time,
                             )
+                        if not membership["changed"]:
+                            continue
                     await managed_repo.upsert_grant(
                         identity_provider_id=provider_id,
                         user_id=int(user_id),
