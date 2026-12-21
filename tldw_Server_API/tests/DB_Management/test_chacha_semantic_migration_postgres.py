@@ -54,21 +54,19 @@ def _set_tenant_scope(backend: object, conn: object) -> None:
 
 
 def _prepare_live_v85(pg_database_config: DatabaseConfig) -> None:
+    # A newer catalog with its marker rolled back contains later fork objects.
+    # Exercise the actual v85 migration history before injecting a v86 error.
+    class LegacyV85(CharactersRAGDB):
+        _POSTGRES_SCHEMA_VERSION = 85
+
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    db = CharactersRAGDB(":memory:", client_id="owner-a", backend=backend)
+    db = LegacyV85(":memory:", client_id="owner-a", backend=backend)
     try:
-        with backend.transaction() as conn:
-            backend.execute(
-                "DROP TABLE IF EXISTS note_semantic_obsolete_vectors CASCADE",
-                connection=conn,
-            )
-            for table in reversed(_TABLES):
-                backend.execute(f"DROP TABLE {table} CASCADE", connection=conn)  # nosec B608
-            backend.execute(
-                "UPDATE db_schema_version SET version = 85 WHERE schema_name = %s",
-                (CharactersRAGDB._SCHEMA_NAME,),
-                connection=conn,
-            )
+        version = backend.execute(
+            "SELECT version FROM db_schema_version WHERE schema_name = %s",
+            (CharactersRAGDB._SCHEMA_NAME,),
+        ).scalar
+        assert int(version) == 85  # nosec B101 - pytest assertion
     finally:
         db.close_all_connections()
 
@@ -1001,9 +999,20 @@ def test_postgres_v86_live_migration_failure_rolls_back_to_v85(
         schema_sql._MIGRATION_SQL_V85_TO_V86_POSTGRES + "\nTHIS IS AN INJECTED MIGRATION FAILURE;",
     )
 
+    execute = backend.execute
+    reached_injection = False
+
+    def observe_statement(query, *args, **kwargs):
+        nonlocal reached_injection
+        if "THIS IS AN INJECTED MIGRATION FAILURE" in query:
+            reached_injection = True
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "execute", observe_statement)
     try:
         with pytest.raises(CharactersRAGDBError, match="Unexpected database initialization error"):
             CharactersRAGDB(":memory:", client_id="owner-a", backend=backend)
+        assert reached_injection  # nosec B101 - pytest assertion
 
         version = backend.execute(
             "SELECT version FROM db_schema_version WHERE schema_name = %s",

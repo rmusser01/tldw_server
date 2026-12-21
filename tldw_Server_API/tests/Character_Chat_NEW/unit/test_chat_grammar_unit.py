@@ -19,6 +19,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 @pytest.mark.unit
 def test_postgres_constructor_initializes_grammars_via_transient_transaction(monkeypatch):
     """PostgreSQL CharactersRAGDB construction must not pin _local.conn or leak a checkout."""
+    from tldw_Server_API.tests.DB_Management.test_document_generator_schema import _FakePgCatalogBackend
+
+    document_catalog = _FakePgCatalogBackend()
     backend = PostgreSQLBackend(
         DatabaseConfig(
             backend_type=BackendType.POSTGRESQL,
@@ -33,6 +36,7 @@ def test_postgres_constructor_initializes_grammars_via_transient_transaction(mon
         "peak_checkouts": 0,
         "created_table": False,
         "acquired_lock": False,
+        "checked_auxiliary": False,
     }
 
     @contextmanager
@@ -45,15 +49,28 @@ def test_postgres_constructor_initializes_grammars_via_transient_transaction(mon
             state["active_checkouts"] -= 1
 
     def _execute(query, params=None, connection=None, **_kwargs):
-        _ = params
         if connection is None:
             raise AssertionError("ensure_chat_grammars_table must pass the transient connection")
+        if "idx_persona_setup_events_event_key" in query and "pg_catalog.pg_class" in query:
+            # The auxiliary schema is current. Only chat grammars need the repair path.
+            state["checked_auxiliary"] = True
+            return QueryResult(rows=[{"ready": True}], rowcount=1)
+        if "AS has_issues" in query and "conversation_feedback" in query:
+            return QueryResult(rows=[{"object_count": len(params[0]), "has_issues": True}], rowcount=1)
+        if "SELECT version FROM db_schema_version" in query and params[0] in {
+            "manuscript_hierarchy_counts_postgres", "chat_document_generator", "manuscript_versions",
+        }:
+            return QueryResult(rows=[{"version": 1}], rowcount=1)
         if "AS ready" in query:
             return QueryResult(rows=[{"ready": False}], rowcount=1)
         if "pg_advisory_xact_lock" in query:
             state["acquired_lock"] = True
         if "CREATE TABLE IF NOT EXISTS chat_grammars" in query:
             state["created_table"] = True
+        if "LOCK TABLE generation_jobs" in query or any(
+            name in query for name in ("FROM pg_class c ", "FROM information_schema.columns", "FROM pg_policies", "FROM pg_index i ")
+        ):
+            return document_catalog.execute(query, params, connection)
         return QueryResult(rows=[], rowcount=0)
 
     def _forbid_pool():
@@ -66,6 +83,7 @@ def test_postgres_constructor_initializes_grammars_via_transient_transaction(mon
 
     db = CharactersRAGDB(":memory:", client_id="owner", backend=backend)
 
+    assert state["checked_auxiliary"] is True  # nosec B101 - pytest assertion
     assert state["peak_checkouts"] == 1  # nosec B101
     assert state["active_checkouts"] == 0  # nosec B101
     assert state["acquired_lock"] is True  # nosec B101

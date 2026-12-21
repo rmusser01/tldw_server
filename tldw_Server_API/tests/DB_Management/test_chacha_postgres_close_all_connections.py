@@ -18,16 +18,25 @@ async def test_an_mcp_tool_call_leaves_the_shared_content_pool_open(pg_database_
     """Every handle built without a backend shares one cached content pool in PostgreSQL mode."""
     shared = DatabaseBackendFactory.create_backend(pg_database_config)
     monkeypatch.setattr(chacha_module, "get_content_backend", lambda _config: shared)
+    pool = shared.get_pool()
     cached = CharactersRAGDB(tmp_path / "cached.db", client_id="1")
     try:
         assert cached.backend is shared
         module = FlashcardsModule(ModuleConfig(name="flashcards"))
         context = SimpleNamespace(db_paths={"chacha": str(tmp_path / "mcp.db")}, metadata={})
 
+        with pytest.raises(ValueError, match="Flashcards require a user ID for shared storage"):
+            await module.execute_tool("flashcards.decks.list", {"limit": 5}, context=context)
+        assert pool.get_stats()["closed"] is False  # nosec B101 - pytest assertion
+        assert cached.get_character_card_by_name("nobody") is None  # nosec B101 - pytest assertion
+        cached.close_connection()
+
         # The module opens a handle per call and closes it with close_all_connections().
+        context.user_id = "1"
         listed = await module.execute_tool("flashcards.decks.list", {"limit": 5}, context=context)
 
         assert listed["total"] == 0
+        assert pool.get_stats()["closed"] is False  # nosec B101 - pytest assertion
         assert cached.get_character_card_by_name("nobody") is None
     finally:
         cached.close_connection()
