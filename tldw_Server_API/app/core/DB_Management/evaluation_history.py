@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
@@ -35,7 +36,10 @@ JSON_FIELDS = ("input_data", "results", "metadata")
 def _utc_key(value: Any) -> str | None:
     """Compare offset, naive SQLite and historical Unix timestamps at microsecond precision."""
     try:
-        instant = parse_iso_utc(value)
+        # fromisoformat accepts any single separator, so a Unix value like
+        # 65770801.000001 can otherwise become a date in the year 6577.
+        decimal_epoch = isinstance(value, str) and re.fullmatch(r"[0-9]{8}\.[0-9]+", value.strip())
+        instant = None if decimal_epoch else parse_iso_utc(value)
         if instant is None:
             if not isinstance(value, (int, float, str)) or isinstance(value, bool):
                 return None

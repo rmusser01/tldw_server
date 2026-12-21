@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import json
+import os
 import sqlite3
 import tracemalloc
 from contextlib import closing
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from click.testing import CliRunner
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -92,7 +93,7 @@ def test_selected_store_filters_native_utc_dates_before_limit(tmp_path, monkeypa
     command = ["--config", str(config), "export", "evaluations", str(output), "--days", "1", "--limit", "5"]
     result = CliRunner().invoke(main, command)
     assert result.exit_code == 0, result.output  # nosec B101 - pytest assertion
-    assert [r["evaluation_id"] for r in json.loads(output.read_text())] == [  # nosec B101 - pytest assertion
+    assert [r["evaluation_id"] for r in json.loads(output.read_text(encoding="utf-8"))] == [  # nosec B101 - pytest assertion
         "now",
         "epoch",
         "epoch-string",
@@ -101,7 +102,7 @@ def test_selected_store_filters_native_utc_dates_before_limit(tmp_path, monkeypa
     ]
     result = invoke(db, "evaluations", output, "--days", 0)
     assert result.exit_code == 0, result.output  # nosec B101 - pytest assertion
-    assert [r["evaluation_id"] for r in json.loads(output.read_text())] == ["now"]  # nosec B101 - pytest assertion
+    assert [r["evaluation_id"] for r in json.loads(output.read_text(encoding="utf-8"))] == ["now"]  # nosec B101 - pytest assertion
 
 
 def test_unlimited_export_streams_all_tied_rows_and_honors_zero_limits(tmp_path):
@@ -118,15 +119,15 @@ def test_unlimited_export_streams_all_tied_rows_and_honors_zero_limits(tmp_path)
     finally:
         tracemalloc.stop()
     assert result.exit_code == 0, result.output  # nosec B101 - pytest assertion
-    rows = json.loads(output.read_text())
+    rows = json.loads(output.read_text(encoding="utf-8"))
     assert [r["evaluation_id"] for r in rows] == [f"id-{i:04d}" for i in reversed(range(count))]  # nosec B101 - pytest assertion
     assert peak < 6_000_000  # nosec B101 - pytest assertion
     assert invoke(db, "evaluations", output, "--limit", 2).exit_code == 0  # nosec B101 - pytest assertion
-    assert [r["evaluation_id"] for r in json.loads(output.read_text())] == ["id-1206", "id-1205"]  # nosec B101 - pytest assertion
+    assert [r["evaluation_id"] for r in json.loads(output.read_text(encoding="utf-8"))] == ["id-1206", "id-1205"]  # nosec B101 - pytest assertion
     assert invoke(db, "evaluations", output, "--limit", 0).exit_code == 0  # nosec B101 - pytest assertion
-    assert json.loads(output.read_text()) == []  # nosec B101 - pytest assertion
+    assert json.loads(output.read_text(encoding="utf-8")) == []  # nosec B101 - pytest assertion
     assert invoke(db, "evaluations", output, "--format", "csv", "--limit", 0).exit_code == 0  # nosec B101 - pytest assertion
-    with output.open(newline="") as handle:
+    with output.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         assert "evaluation_id" in reader.fieldnames and list(reader) == []  # nosec B101 - pytest assertion
 
@@ -152,13 +153,13 @@ def test_export_import_round_trip_reopened_store_with_metric_rows_and_original_i
     output = tmp_path / "bundle.json"
     result = invoke(source, "evaluations", output)
     assert result.exit_code == 0, result.output  # nosec B101 - pytest assertion
-    assert [r["evaluation_id"] for r in json.loads(output.read_text())] == [key]  # nosec B101 - pytest assertion
+    assert [r["evaluation_id"] for r in json.loads(output.read_text(encoding="utf-8"))] == [key]  # nosec B101 - pytest assertion
     result = invoke(target, "import", output, "--type", "evaluations")
     assert result.exit_code == 0 and "Imported 1 evaluations" in result.output  # nosec B101 - pytest assertion
     reopened = asyncio.run(EvaluationManager(db_path=target).get_history())["items"]
     restored = next(r for r in reopened if r["evaluation_id"] == key)
     assert {k: v for k, v in restored.items() if k != "id"} == {  # nosec B101 - pytest assertion
-        k: v for k, v in json.loads(output.read_text())[0].items() if k != "id"
+        k: v for k, v in json.loads(output.read_text(encoding="utf-8"))[0].items() if k != "id"
     }
     result = invoke(target, "import", output, "--type", "evaluations")
     assert result.exit_code == 0 and "Imported 0 evaluations" in result.output  # nosec B101 - pytest assertion
@@ -232,7 +233,7 @@ def test_late_corrupt_source_preserves_previous_output_and_selected_database(tmp
     seed(db, [("corrupt", NOW.isoformat())], payload="{")
     output.write_text("previous complete export", encoding="utf-8")
     result = invoke(db, "evaluations", output)
-    assert result.exit_code == 1 and output.read_text() == "previous complete export"  # nosec B101 - pytest assertion
+    assert result.exit_code == 1 and output.read_text(encoding="utf-8") == "previous complete export"  # nosec B101 - pytest assertion
     result = invoke(db, "evaluations", db)
     assert result.exit_code == 1 and identities(db) == [("corrupt",)]  # nosec B101 - pytest assertion
 
@@ -244,9 +245,9 @@ def test_empty_database_exports_readable_file_without_initializing_history(tmp_p
     result = invoke(db, "evaluations", output, "--format", format_name)
     assert result.exit_code == 0 and "Exported 0" in result.output, result.output  # nosec B101 - pytest assertion
     if format_name == "csv":
-        assert "evaluation_id" in next(csv.reader(output.read_text().splitlines()))  # nosec B101 - pytest assertion
+        assert "evaluation_id" in next(csv.reader(output.read_text(encoding="utf-8").splitlines()))  # nosec B101 - pytest assertion
     else:
-        assert json.loads(output.read_text()) == []  # nosec B101 - pytest assertion
+        assert json.loads(output.read_text(encoding="utf-8")) == []  # nosec B101 - pytest assertion
     assert db.stat().st_size == 0  # nosec B101 - pytest assertion
 
 
@@ -270,7 +271,7 @@ def test_csv_json_cells_and_read_snapshot_across_concurrent_changes(tmp_path, mo
     monkeypatch.setattr(csv.DictWriter, "writerow", append_during_export)
     result = invoke(db, "evaluations", output, "--format", "csv")
     assert result.exit_code == 0, result.output  # nosec B101 - pytest assertion
-    with output.open(newline="") as handle:
+    with output.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert [r["evaluation_id"] for r in rows] == [f"id-{i:04d}" for i in reversed(range(300))]  # nosec B101 - pytest assertion
     assert json.loads(rows[0]["input_data"]) == record()["input_data"]  # nosec B101 - pytest assertion
@@ -313,18 +314,22 @@ def test_replacing_an_export_preserves_private_permissions_and_link_target(tmp_p
     seed(db, [("private", NOW.isoformat())])
     output.write_text("old", encoding="utf-8")
     output.chmod(0o600)
+    # Windows chmod controls only the read-only flag. Compare its actual mode
+    # across replacement while still requiring exactly 0600 on POSIX.
+    expected_mode = output.stat().st_mode & 0o777 if os.name == "nt" else 0o600
     alias = tmp_path / "latest.json"
     alias.symlink_to(output)
     result = invoke(db, "evaluations", alias)
     assert result.exit_code == 0 and alias.is_symlink(), result.output  # nosec B101 - pytest assertion
-    assert [r["evaluation_id"] for r in json.loads(output.read_text())] == ["private"]  # nosec B101 - pytest assertion
-    assert output.stat().st_mode & 0o777 == 0o600  # nosec B101 - pytest assertion
+    assert [r["evaluation_id"] for r in json.loads(output.read_text(encoding="utf-8"))] == ["private"]  # nosec B101 - pytest assertion
+    assert output.stat().st_mode & 0o777 == expected_mode  # nosec B101 - pytest assertion
 
 
 @given(
     st.datetimes(min_value=datetime(1971, 1, 1), max_value=datetime(2037, 12, 31)),
     st.integers(min_value=-720, max_value=840),
 )
+@example(naive=datetime(1972, 2, 1, 5, 40, 1, 1), offset_minutes=0)
 def test_history_order_keys_agree_for_equivalent_sqlite_and_unix_timestamps(naive, offset_minutes):
     instant = naive.replace(tzinfo=timezone.utc)
     shifted = instant.astimezone(timezone(timedelta(minutes=offset_minutes)))
@@ -332,6 +337,11 @@ def test_history_order_keys_agree_for_equivalent_sqlite_and_unix_timestamps(naiv
     values = (naive.isoformat(" "), shifted.isoformat(), instant.timestamp(), str(instant.timestamp()))
     assert all(_utc_key(value) == expected for value in values)  # nosec B101 - pytest assertion
     assert _utc_key(instant + timedelta(microseconds=1)) > expected  # nosec B101 - pytest assertion
+
+
+def test_compact_calendar_dates_still_sort_as_dates():
+    assert _utc_key("20241231") == _utc_key("2024-12-31")  # nosec B101 - pytest assertion
+    assert _utc_key("20241231T010203.456789Z") == _utc_key("2024-12-31 01:02:03.456789")  # nosec B101 - pytest assertion
 
 
 def test_round_trip_metric_types_stored_by_the_native_history_writer(tmp_path):

@@ -20,7 +20,7 @@ FRONTEND = Path(__file__).resolve().parents[4] / "apps/packages/ui/src/db/dexie/
 
 def node_vectors(values):
     """Execute the actual frontend canonicalizer after erasing its two type annotations."""
-    source = FRONTEND.read_text()
+    source = FRONTEND.read_text(encoding="utf-8")
     canonicalizer = source.split("export const canonicalHistoryJson = ", 1)[1].split("\nexport const historyDigest", 1)[
         0
     ]
@@ -48,7 +48,7 @@ process.stdout.write(JSON.stringify(values.map(value => {
     completed = subprocess.run(  # nosec B603
         [node, "-e", script],
         input=json.dumps(values, ensure_ascii=True),
-        text=True,
+        encoding="utf-8",
         capture_output=True,
         check=True,
         timeout=10,

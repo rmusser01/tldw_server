@@ -199,14 +199,14 @@ def test_markdown_extracts_one_complete_readable_member_per_prompt(tmp_path, dat
         destination = tmp_path / "unpacked"
         for member in names:
             archive.extract(member, destination)
-    contents = [member.read_text() for member in destination.iterdir()]
+    contents = [member.read_text(encoding="utf-8") for member in destination.iterdir()]
     assert len(contents) == len(titles)
     for index, (title, identity) in enumerate(identities.items()):
         matching = [body for body in contents if identity in body]
         assert len(matching) == 1
         assert title in matching[0] and f"body-{index}" in matching[0]
         assert ("## Description" in matching[0]) == (template == "Detailed Template")
-    assert identities["A_B-2"] in (destination / "A_B-2.md").read_text()
+    assert identities["A_B-2"] in (destination / "A_B-2.md").read_text(encoding="utf-8")
     assert list(export_folder.iterdir()) == [Path(path)]
 
 
