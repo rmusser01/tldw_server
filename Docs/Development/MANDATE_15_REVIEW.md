@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [passage boundary review](PDF_CONTIGUOUS_EVIDENCE_REVIEW.md) compares three passes per writer on identical initial Mandate passages and shows where the cited text still loses conditions or broadens a role.
+
 The [comparison and summary review](PDF_COMPARISON_ROLES_REVIEW.md) reports three fresh passes per writer, with separate counts for completeness, citation support and length. The linked bank includes five new comparison and summary pairs.
 
 The [named row and comparison review](PDF_NAMED_ROWS_REVIEW.md) pairs three passes per writer with a separate five-document panel. Check comparison length alongside completeness and passage support. Record reports with no answer as misses and exclude them from word counts.
