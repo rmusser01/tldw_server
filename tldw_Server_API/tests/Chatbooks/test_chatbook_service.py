@@ -668,8 +668,9 @@ class TestChatbookService:
         assert any("exceeds MAX_MESSAGE_IMAGE_BYTES" in warning for warning in status.warnings)
         assert status.successful_items == 1
 
-    def test_import_dictionary_preserves_max_replacements_zero(self, service, mock_db, tmp_path):
-        """Dictionary imports should preserve max_replacements=0 (unlimited)."""
+    @pytest.mark.parametrize("limit_field", [{"max_replacements": 0}, {}], ids=["zero", "missing"])
+    def test_import_dictionary_preserves_max_replacements_zero(self, service, mock_db, tmp_path, limit_field):
+        """An entry imported with max_replacements=0 or without it is unlimited, as the API defaults."""
         dict_id = "dict-max"
         dict_dir = tmp_path / "content" / "dictionaries"
         dict_dir.mkdir(parents=True, exist_ok=True)
@@ -683,7 +684,7 @@ class TestChatbookService:
                     "replacement": "hi",
                     "type": "literal",
                     "probability": 1.0,
-                    "max_replacements": 0,
+                    **limit_field,
                 }
             ],
         }

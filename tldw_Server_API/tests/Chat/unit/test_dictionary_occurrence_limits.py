@@ -115,3 +115,17 @@ def test_persisted_occurrences_match_http_stats_and_usage(
     assert service.get_entry(entry)["usage_count"] == 2  # nosec B101
     activity, total = service.list_transform_activity(dictionary_id)
     assert total == 1 and activity[0]["replacements"] == 2  # nosec B101
+
+
+@pytest.mark.integration
+def test_json_import_without_a_limit_replaces_every_occurrence(
+    dictionary_processor: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
+) -> None:
+    """A JSON entry that omits max_replacements is unlimited, as entries created through the API are."""
+    service, _client = dictionary_processor
+    dictionary_id = service.import_from_json(
+        {"name": "Imported without limits", "entries": [{"pattern": "brb", "replacement": "be right back"}]}
+    )
+    assert service.process_text("brb brb brb", dictionary_id=dictionary_id) == (  # nosec B101
+        "be right back be right back be right back"
+    )

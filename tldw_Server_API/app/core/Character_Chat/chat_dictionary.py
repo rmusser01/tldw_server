@@ -409,6 +409,8 @@ class ChatDictionaryEntry:
         """
         Apply one pass using the supplied remaining count or the configured limit.
 
+        A count or limit of 0 means unlimited; callers with no allowance left skip the call.
+
         Returns:
             Tuple of (modified text, number of replacements made)
         """
@@ -3891,7 +3893,7 @@ class ChatDictionaryService:
                     probability=probability,
                     timed_effects=timed_effects,
                     group=e.get("group") or e.get("group_name"),
-                    max_replacements=e.get("max_replacements", 1),
+                    max_replacements=e.get("max_replacements", 0),
                     enabled=e.get("enabled", True),
                     case_sensitive=e.get("case_sensitive", True),
                     record_snapshot=False,
