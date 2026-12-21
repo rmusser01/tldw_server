@@ -64,6 +64,19 @@ Leave `RESEARCH_RADAR_RANKING_ENABLED` unset outside an approved pilot. Apply th
 
 **Rollback.** Return to date order. Clear judgments on a per-Watchlist basis if desired. Unset the ranking switch and restart the APIs. Confirm ranking and new votes are unavailable. The [reset endpoint](../API-related/Watchlists_API.md#rate-and-rank-papers-in-updates) still permits erasure while Radar is running. Keep the additive table. No scheduler, monitoring checkpoint or briefing rollback is necessary.
 
+## Publication trends
+
+Keep `RESEARCH_RADAR_TRENDS_ENABLED` unset by default. For an isolated pilot, enable Radar as above and set `RESEARCH_RADAR_TRENDS_ENABLED=1` on the API readers. Restart them and verify `settings.trends_enabled` on the monitor list. This feature adds no schedules, database migration, provider requests or model calls.
+
+1. Select a Watchlist with an active topic monitor and open **Reports → Publication trends**. Select a topic and 7 or 30 days per period. Read the UTC dates above the supporting papers. Compare counts and the topic's share of all distinct papers across active topics. Overlap between topics means shares need not sum to 100%. An arXiv date can describe a preprint submission.
+2. Open a contributing title to inspect the saved evidence. Use **Open original paper** when that version includes an HTTPS address without embedded credentials. Pages show 20 papers at a time. This is a live view. Changing criteria, adding topics or purging evidence can change counts. Frozen briefings stay unchanged.
+3. If change is withheld, inspect **Setup & Health** for every active topic in the Watchlist. Check missing providers, overdue work, initial history, query changes, interruptions and incomplete pages. The latest 128 retained runs must prove complete non-baseline coverage across both periods for each current revision. Wait for completed windows and at least five topic papers in each period. Resolve ambiguous identifiers or missing dates before treating the comparison as reliable. A zero baseline has no relative change.
+4. For a 409, check [the report bounds](../API-related/Watchlists_API.md#publication-trends). A report over those limits does not silently sample the corpus. Keep citation activity separate. Follow the one-hop [citation watch procedure](#citation-watches) for confirmed seed edges and per-run limits.
+
+**Pilot gate.** Recheck against independently counted papers and completed provider windows in at least two disciplines over 30 days. Test a large historical import and changed ingestion timestamps. Record latency, missing publication dates, indexing lag, provider outages and suppressed comparisons. Treat a percentage as a descriptive count change within the selected corpus. It cannot establish statistical significance or field-wide growth.
+
+**Rollback.** Unset the trends flag on every API instance and restart. Refresh the monitor list, verify that the panel is hidden and the endpoint returns 404, then confirm that saved reports, daily briefings, chronological Updates and existing watches still work.
+
 ## Diagnose and recover
 
 | Symptom | Check and action |

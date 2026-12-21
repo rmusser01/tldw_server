@@ -311,14 +311,20 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Decision.** The repository contains no matched journal pilot with an agreed budget. Leave DOAJ unregistered. Collect representative evidence under the PRD measurement protocol before revisiting step 4. The [design](../../Design/Research_Radar_Journal_Coverage.md) records the decision and rollback.
 
-**5F · RR-09 · Publication trends** · TASK-16941 · In progress
+**5F · RR-09 · Publication trends** · TASK-16941 · Implemented locally, pilot pending
 
 **ADR check.** ADR required: yes. Proposed [ADR-348](../../ADR/348-research-radar-publication-trends.md) defines the comparison population, publication clock and evidence required to show changes. Keep [ADR-346](../../ADR/346-research-radar-citation-watches.md) for recurring citation watches.
 
 1. [x] Review 5E. Reproduce and block an unverified alias bridging a baseline and candidate hit.
-2. [ ] Test equal UTC windows, deduplication, sample size, incomplete providers, historical backfill and ingestion-time invariance. Implement bounded reads, the comparison and the disabled-by-default API.
-3. [ ] Add Reports controls, coverage warnings and contributing papers. Test opt-in, switching accounts and incomplete data.
-4. [ ] Verify backend, UI, citation safety, generated contracts, release gate and rollback.
+2. [x] Test equal UTC windows, deduplication, sample size, incomplete providers, historical backfill and ingestion-time invariance. Implement bounded reads, the comparison and the disabled-by-default API.
+3. [x] Add Reports controls, coverage warnings and contributing papers. Test opt-in, switching accounts and incomplete data.
+4. [x] Verify backend, UI, citation safety, generated contracts, release gate and rollback.
+
+**Implementation · TASK-16941.** Reports compares a selected active topic with distinct current-revision topic works in its Watchlist. The [API contract](../../API-related/Watchlists_API.md#publication-trends) documents the 7- and 30-day UTC periods, membership deduplication, contributor pages and coverage checks. Five works in each period is a provisional minimum. Every provider must have complete non-baseline windows. Historical issues entirely outside both periods cannot suppress a comparison. Unknown dates and conflicts affecting either period withhold change.
+
+**Local verification · TASK-16941.** All 115 focused backend cases passed, including both Watchlists storage backends, the journal review regression, a 10,000-paper historical import, date-order invariance and the existing one-hop citation safeguards. All 236 UI cases passed. The new Chromium Reports scenario passed with both single-user and multi-user rehearsal accounts. Keyboard interaction opened the saved observation for an incomplete comparison and triggered no write. The fixture uses temporary principals and simulated provider data. No live pilot or production authentication was tested.
+
+**Release pending.** Keep `RESEARCH_RADAR_TRENDS_ENABLED` off by default. Validate costs, date semantics, confirmed coverage and the sample threshold under the [pilot protocol](../../Runbooks/research_radar.md#publication-trends). Retain the existing RR-13 cap of one incoming OpenAlex hop with confirmed seed evidence, per-run work and request limits, and cycle suppression. Citation monitors are outside the trend population.
 
 **Subsequent work · RR-08 through RR-10**
 
@@ -326,7 +332,7 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 - [x] **5D · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
 - [x] **5E · RR-08 · Offline evaluation implemented.** Measure known journal misses using matched captures. Real pilot and provider decision remain gated as described above. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
-- [ ] **5F · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
+- [x] **5F · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
 - [ ] **5G · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
 
 **Success criteria and tests:** Each follow-on has a comparison against the Stage 4 baseline, a named rollback switch and its own approved release decision. No follow-on blocks Stage 4.
@@ -379,11 +385,17 @@ python -m pytest -q tldw_Server_API/tests/Watchlists/test_radar_{ranking,ranking
 # Stage 5E
 python -m pytest -q tldw_Server_API/tests/Research/test_radar_*.py tldw_Server_API/tests/Watchlists/test_radar_{ranking,ranking_api,api}.py
 python -m Helper_Scripts.research_radar_journal_coverage tldw_Server_API/tests/Research/fixtures/radar_journals_simulated.json.example
+# Stage 5F
+python -m pytest -q tldw_Server_API/tests/Research/test_radar_{coverage,doaj}.py \
+  tldw_Server_API/tests/Watchlists/test_radar_{trends,trends_api,api,citations}.py
+(cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadar src/components/Option/Watchlists/OutputsTab/__tests__)
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```
 
 Run repository lint, formatting, type checks, OpenAPI generation and route-policy tests on the changed scope. Run `python -m bandit -r` on touched Python paths in the activated environment and resolve new findings. Require zero failing release fixtures, no cross-owner leaks and no missing evidence locators on displayed extractions. Record counts for duplicate alerts, missed slots, queued age, denied handoffs and cost. Keep sensitive content out of diagnostics.
+
+**Trends rollback.** Unset `RESEARCH_RADAR_TRENDS_ENABLED` and restart API readers. Verify the report disappears, its route returns 404, and existing Watchlists and saved reports still work. See [the runbook](../../Runbooks/research_radar.md#publication-trends).
 
 **Ranking rollback.** Keep Updates in date order. Unset `RESEARCH_RADAR_RANKING_ENABLED` and restart the API fleet. Verify new votes and ranking are disabled while feedback erasure still works. Keep saved briefings and date cursors intact.
 

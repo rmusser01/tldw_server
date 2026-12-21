@@ -30,6 +30,7 @@ import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { ReplacementReportNotice } from "../shared/ReplacementReportNotice"
 import { useWatchlistsStore } from "@/store/watchlists"
+import { AcademicTrends } from "./AcademicTrends"
 import {
   createWatchlistOutput,
   getWatchlistOutputEvidence,
@@ -1033,6 +1034,8 @@ export const OutputsTab: React.FC = () => {
       >
         {outputsLiveAnnouncement}
       </div>
+
+      {selectedWatchlistId != null && <AcademicTrends watchlistId={selectedWatchlistId} />}
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">

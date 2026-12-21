@@ -22,6 +22,17 @@ export type Observation = {
   abstract?: string | null
 }
 
+/** Only present HTTPS links without credentials on retained papers. */
+export function paperUrl(value?: string | null) {
+  if (!value) return
+  try {
+    const url = new URL(value)
+    if (url.protocol === "https:" && !url.username && !url.password) return url.href
+  } catch {
+    return undefined
+  }
+}
+
 export type Paper = {
   id: string
   work_id: string
@@ -87,3 +98,41 @@ export const getPaper = (id: string, signal: AbortSignal) =>
 
 export const retryAnalysis = (id: string) =>
   bgRequest<Paper["card"]>({ method: "POST", path: `${root}/matches/${encodeURIComponent(id)}/retry` })
+
+export type PublicationPeriod = {
+  start: string
+  end: string
+  count: number
+  corpus: number
+  share: number | null
+}
+
+export type PublicationTrends = {
+  monitor_id: string
+  days: number
+  minimum_sample: number
+  previous: PublicationPeriod
+  current: PublicationPeriod
+  relative_change: number | null
+  warnings: string[]
+  incomplete_providers: string[]
+  excluded: number
+  papers: { match_id: string; observation_id: string; title: string; published_at: string }[]
+  next_offset: number | null
+}
+
+/** Load one live comparison in the same account as its retained evidence. */
+export async function getPublicationTrends(id: string, days: number, offset: number, signal: AbortSignal) {
+  const { resolveServicePromptScope } = await import("@/services/service-prompts")
+  const { requestScopeFields } = await import("@/services/tldw/domains/service-prompts")
+  const scope = await resolveServicePromptScope({ signal })
+  signal.throwIfAborted()
+  const result = await bgRequest<PublicationTrends>({
+    ...requestScopeFields(scope),
+    path: `/api/v1/watchlists/academic/monitors/${encodeURIComponent(id)}/trends?days=${days}&offset=${offset}`,
+    method: "GET", abortSignal: signal
+  })
+  signal.throwIfAborted()
+  if (result.monitor_id !== id || result.days !== days) throw new Error("Unexpected publication comparison")
+  return result
+}

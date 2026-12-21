@@ -38,7 +38,7 @@ export async function importRadarPapers(
 
 /** Rebuild the path from the confirmed version, never follow an arbitrary response URL. */
 export async function getRadarObservation(scope: ServicePromptRequestScope, row: RadarSelection, signal: AbortSignal) {
-  const data = await bgRequest<{ id: string; record: { title: string; abstract?: string | null } }>({
+  const data = await bgRequest<{ id: string; record: { title: string; abstract?: string | null; url?: string | null } }>({
     ...requestScopeFields(scope),
     path: `/api/v1/watchlists/academic/matches/${encodeURIComponent(row.match_id)}/observations/${encodeURIComponent(row.observation_id)}`,
     method: "GET",

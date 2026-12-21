@@ -332,3 +332,26 @@ test("explicit ratings enable a local ranking check and reset only after confirm
   expect(posts).toHaveLength(3)
   expect(posts[2]).toEqual({ path: academic + "/feedback/reset", body: { watchlist_id: 1, confirm: true } })
 })
+
+test("Reports explains missing publication coverage and opens a retained paper", async ({ page }) => {
+  test.skip(!api, "Requires the local Research Radar rehearsal API")
+  expect(isLocalE2eServerUrl(api)).toBe(true)
+  await shell(page)
+  const methods: string[] = []
+  await page.route(/\/api\/v1\/watchlists\/academic\/.*/, async route => {
+    const url = new URL(route.request().url())
+    methods.push(route.request().method())
+    const response = await route.fetch({ url: new URL(url.pathname + url.search, api).href })
+    await route.fulfill({ response })
+  })
+  await page.goto("/watchlists?tab=outputs", { waitUntil: "domcontentloaded" })
+  const trends = page.getByRole("button", { name: "Publication trends" })
+  await expect(trends).toBeVisible({ timeout: 90_000 })
+  await trends.press("Enter")
+  await expect(page.getByText("Change withheld")).toBeVisible()
+  await expect(page.getByText(/Incomplete coverage.*OpenAlex/)).toBeVisible()
+  await page.getByLabel("Days per period").selectOption("30")
+  await page.getByRole("button", { name: paper, exact: true }).press("Enter")
+  await expect(page.getByText("Measured maize growth in 20 plots.")).toBeVisible()
+  expect(methods.every(method => method === "GET")).toBe(true)
+})

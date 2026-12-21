@@ -18,6 +18,7 @@ export interface RadarSettings extends RadarTarget {
   cards_per_day: number
   citations_enabled?: boolean
   ranking_enabled?: boolean
+  trends_enabled?: boolean
   exploration_enabled?: boolean
   inspection_enabled?: boolean
   external_passages_enabled?: boolean

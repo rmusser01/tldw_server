@@ -5,7 +5,7 @@ import { useWatchlistsStore } from "@/store/watchlists"
 import { useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useResearchRadar } from "@/hooks/useResearchRadar"
 import {
-  getCardSummary, getPaper, getPapers, getSelection, retryAnalysis,
+  getCardSummary, getPaper, getPapers, getSelection, paperUrl, retryAnalysis,
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
 import { AcademicCitationWatch } from "./AcademicCitationWatch"
@@ -14,16 +14,6 @@ import { AcademicInspection } from "./AcademicInspection"
 import { AcademicExploration } from "./AcademicExploration"
 import { usePaperSelection } from "./AcademicHandoffDialog"
 import { isRadarProvider, providerNames, radarError, radarStatus } from "../shared/radar-labels"
-
-function paperUrl(value?: string | null) {
-  if (!value) return
-  try {
-    const url = new URL(value)
-    if (url.protocol === "https:" && !url.username && !url.password) return url.href
-  } catch {
-    return undefined
-  }
-}
 
 function verified(claim: Paper["card"]["claims"][number], source: Observation) {
   // Python evidence offsets count Unicode code points, including astral characters.
