@@ -336,6 +336,8 @@ class PromptsDatabase:
 
         # Initialize thread-local storage for connections
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._open_connections: set[sqlite3.Connection] = set()
 
         # Flag to track successful initialization before logging completion
         initialization_successful = False
@@ -385,13 +387,10 @@ class PromptsDatabase:
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                 logging.warning(f"Thread-local connection to {self.db_path_str} was closed. Reopening.")
                 is_closed = True
-                try:
-                    conn.close()
-                except _PROMPTS_NONCRITICAL_EXCEPTIONS as e:
-                    logging.warning(f"Failed to close database connection: {e}")
-                self._local.conn = None
+                self.close_connection()
 
         if is_closed:
+            conn = None
             try:
                 conn = sqlite3.connect(
                     self.db_path_str,
@@ -419,28 +418,46 @@ class PromptsDatabase:
                     deterministic=True,
                 )
                 self._local.conn = conn
+                with self._connections_lock:
+                    self._open_connections.add(conn)
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
             except sqlite3.Error as e:
                 logging.error(f"Failed to connect to database at {self.db_path_str}: {e}", exc_info=True)
-                self._local.conn = None
                 raise DatabaseError(f"Failed to connect to database '{self.db_path_str}': {e}") from e  # noqa: TRY003
+            finally:
+                if conn is not None and getattr(self._local, "conn", None) is not conn:
+                    self._close_handle(conn)
         return self._local.conn
 
     def get_connection(self) -> sqlite3.Connection:
         return self._get_thread_connection()
 
-    def close_connection(self):
-        if hasattr(self._local, 'conn') and self._local.conn is not None:
-            try:
-                conn = self._local.conn
-                self._local.conn = None
-                conn.close()
-                logging.debug(f"Closed connection for thread {threading.current_thread().name}.")
-            except sqlite3.Error as e:
-                logging.warning(f"Error closing connection: {e}")
-            finally:
-                if hasattr(self._local, 'conn'): self._local.conn = None  # noqa: E701
+    def close_connection(self) -> None:
+        """Release only this thread's handle, including temporary setup connections."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            self._local.conn = None
+            with self._connections_lock:
+                self._open_connections.discard(conn)
+            self._close_handle(conn)
+
+    @staticmethod
+    def _close_handle(conn: sqlite3.Connection) -> None:
+        """A failed close must not prevent the remaining handles from closing."""
+        try:
+            conn.close()
+        except sqlite3.Error as exc:
+            logging.warning("Error closing prompt connection: {}", type(exc).__name__)
+
+    def close_all_connections(self) -> None:
+        """Release every thread's handle once the last borrower has finished."""
+        with self._connections_lock:
+            connections = self._open_connections
+            self._open_connections = set()
+            self._local = threading.local()
+        for conn in connections:
+            self._close_handle(conn)
 
     # Simple alias for test fixtures and callers expecting a generic close()
     def close(self):
@@ -579,6 +596,8 @@ class PromptsDatabase:
                     logging.error(f"Rollback FAILED: {type(rb_err).__name__}", exc_info=False)
                     if getattr(self._local, "conn", None) is conn:
                         self._local.conn = None
+                    with self._connections_lock:
+                        self._open_connections.discard(conn)
                     try:
                         conn.close()
                     except Exception as close_err:  # noqa: BLE001
@@ -2691,13 +2710,22 @@ class PromptsDatabase:
                 raise DatabaseError("Failed to check prompt ids") from e
         return existing
 
-    def search_prompts(self,
-                       search_query: Optional[str],
-                       search_fields: Optional[list[str]] = None,  # e.g. ['name', 'details', 'keywords']
-                       page: int = 1,
-                       results_per_page: int = 20,
-                       include_deleted: bool = False
-                       ) -> tuple[list[dict[str, Any]], int]:
+    def search_prompts(
+        self,
+        search_query: Optional[str],
+        search_fields: Optional[list[str]] = None,  # e.g. ['name', 'details', 'keywords']
+        page: int = 1,
+        results_per_page: int = 20,
+        include_deleted: bool = False,
+        *,
+        offset: Optional[int] = None,
+        allowed_prompt_ids: Optional[list[int]] = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Search visible prompts using either page numbering or an explicit row offset.
+
+        The scope applies to both the count and the page. An empty list denies
+        all prompts, while None leaves the library unrestricted.
+        """
         if page < 1: raise ValueError("Page must be >= 1")  # noqa: E701, TRY003
         if results_per_page < 1: raise ValueError("Results per page must be >= 1")  # noqa: E701, TRY003
 
@@ -2710,7 +2738,10 @@ class PromptsDatabase:
         elif not search_fields:
             search_fields = []
 
-        offset = (page - 1) * results_per_page
+        if offset is None:
+            offset = (page - 1) * results_per_page
+        elif offset < 0:
+            raise ValueError("Offset must be nonnegative")  # noqa: TRY003 -- match page validation errors
 
         base_select = "SELECT p.*"
         count_select = "SELECT COUNT(p.id)"
@@ -2721,6 +2752,13 @@ class PromptsDatabase:
 
         if not include_deleted:
             conditions.append("p.deleted = 0")
+
+        if allowed_prompt_ids is not None:
+            if not allowed_prompt_ids:
+                return [], 0
+            # One bound array avoids exceeding SQLite's variable limit on large scopes.
+            conditions.append("p.id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(allowed_prompt_ids))
 
         # Handle field-prefixed query patterns
         # Case-insensitive prefix handling for field-specific filters
@@ -2738,11 +2776,11 @@ class PromptsDatabase:
             author_value = author_value.strip()
             # Exact author match (case-insensitive)
             cond = "p.author = ? COLLATE NOCASE"
-            conditions = ["p.deleted = 0", cond] if not include_deleted else [cond]
+            conditions.append(cond)
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
             count_sql = f"{count_select} {from_clause} {where_clause}"
-            params = [author_value]
+            params.append(author_value)
             try:
                 total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
                 results_list = []
@@ -2779,17 +2817,15 @@ class PromptsDatabase:
                 if not prompt_ids:
                     return [], 0
                 id_placeholders = ','.join('?' * len(prompt_ids))
-                conditions = []
-                if not include_deleted:
-                    conditions.append("p.deleted = 0")
+                params.extend(prompt_ids)
                 conditions.append(f"p.id IN ({id_placeholders})")
                 where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
                 results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
                 count_sql = f"{count_select} {from_clause} {where_clause}"
-                total_matches = self.execute_query(count_sql, tuple(prompt_ids)).fetchone()[0]
+                total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
                 results_list = []
                 if total_matches > 0:
-                    paginated_params = tuple(prompt_ids + [results_per_page, offset])
+                    paginated_params = tuple(params + [results_per_page, offset])
                     results_cursor = self.execute_query(results_sql, paginated_params)
                     results_list = [dict(row) for row in results_cursor.fetchall()]
                     if results_list:
@@ -2911,9 +2947,8 @@ class PromptsDatabase:
                     naive_cond, naive_params = self._build_prompt_like_conditions(search_query, search_fields)
                     if naive_cond is None:
                         return [], 0
-                    naive_conditions = [naive_cond]
-                    if not include_deleted:
-                        naive_conditions.insert(0, "p.deleted = 0")
+                    naive_conditions = [*conditions, naive_cond]
+                    naive_params = [*params, *naive_params]
                     naive_where = f"WHERE {' AND '.join(naive_conditions)}"
                     count_sql = f"{count_select} {from_clause} {naive_where}"
                     total_matches = self.execute_query(count_sql, tuple(naive_params)).fetchone()[0]

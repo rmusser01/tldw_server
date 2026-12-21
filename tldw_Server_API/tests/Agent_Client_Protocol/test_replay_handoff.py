@@ -369,4 +369,3 @@ async def test_initial_replay_unwraps_mirrored_update_permission_and_ask_user_fr
     finally:
         ws.disconnect.set()
         await asyncio.wait_for(task, 2)
-
