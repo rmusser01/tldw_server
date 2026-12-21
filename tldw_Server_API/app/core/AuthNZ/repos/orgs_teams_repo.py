@@ -1415,6 +1415,85 @@ class AuthnzOrgsTeamsRepo:
             )
             raise
 
+    async def _read_directory_page(
+        self, query: str, *, scope_id: int, item_key: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Read the count and bounded page from the same database snapshot."""
+        rows = await self.db_pool.fetchall(query, scope_id, limit, offset)
+        # An empty page still has one count row with NULLs on the right of the join.
+        total = int(rows[0]["total"])
+        items = []
+        for row in rows:
+            if row[item_key] is not None:
+                item = dict(row)
+                del item["total"]
+                items.append(item)
+        return items, total
+
+    async def list_teams_page(self, org_id: int, *, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+        """List an organization's teams, breaking creation-time ties by team ID."""
+        return await self._read_directory_page(
+            """
+            SELECT counts.total, page.*
+            FROM (SELECT COUNT(*) AS total FROM public.teams WHERE org_id = $1) counts
+            LEFT JOIN (
+                SELECT id, org_id, name, slug, description, COALESCE(is_active, TRUE) AS is_active,
+                       created_at, updated_at
+                FROM public.teams WHERE org_id = $1
+                ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3
+            ) page ON TRUE
+            ORDER BY page.created_at DESC, page.id DESC
+            """
+            if self._is_postgres()
+            else """
+            SELECT counts.total, page.*
+            FROM (SELECT COUNT(*) AS total FROM main.teams WHERE org_id = ?1) counts
+            LEFT JOIN (
+                SELECT id, org_id, name, slug, description, COALESCE(is_active, TRUE) AS is_active,
+                       created_at, updated_at
+                FROM main.teams WHERE org_id = ?1
+                ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3
+            ) page ON TRUE
+            ORDER BY page.created_at DESC, page.id DESC
+            """,
+            scope_id=org_id,
+            item_key="id",
+            limit=limit,
+            offset=offset,
+        )
+
+    async def list_team_members_page(
+        self, team_id: int, *, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List a team's members, breaking join-time ties by user ID."""
+        return await self._read_directory_page(
+            """
+            SELECT counts.total, page.*
+            FROM (SELECT COUNT(*) AS total FROM public.team_members WHERE team_id = $1) counts
+            LEFT JOIN (
+                SELECT user_id, role, status, added_at
+                FROM public.team_members WHERE team_id = $1
+                ORDER BY added_at DESC, user_id DESC LIMIT $2 OFFSET $3
+            ) page ON TRUE
+            ORDER BY page.added_at DESC, page.user_id DESC
+            """
+            if self._is_postgres()
+            else """
+            SELECT counts.total, page.*
+            FROM (SELECT COUNT(*) AS total FROM main.team_members WHERE team_id = ?1) counts
+            LEFT JOIN (
+                SELECT user_id, role, status, added_at
+                FROM main.team_members WHERE team_id = ?1
+                ORDER BY added_at DESC, user_id DESC LIMIT ?2 OFFSET ?3
+            ) page ON TRUE
+            ORDER BY page.added_at DESC, page.user_id DESC
+            """,
+            scope_id=team_id,
+            item_key="user_id",
+            limit=limit,
+            offset=offset,
+        )
+
     async def list_team_members(self, team_id: int) -> list[dict[str, Any]]:
         """
         List members of a team ordered by ``added_at`` descending.
