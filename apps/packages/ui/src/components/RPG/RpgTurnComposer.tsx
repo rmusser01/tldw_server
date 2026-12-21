@@ -1,3 +1,4 @@
+import { useGeneration, GenerationBlocked } from "./generation"
 import { RpgVoice } from "./RpgVoice"
 import { ContactNames } from "./NpcCodex"
 import { rpg, type RpgEvent, type RpgSession } from "@/services/tldw/rpg"
@@ -19,6 +20,7 @@ import {
   parseRoleplayResumeCompletionReceipt,
   parseRoleplayResumeIntent,
   requireRoleplayResumeDetail,
+  readRoleplayResumeMetadata,
   sameRoleplayFence,
   type RoleplayResumeCompletionReceipt,
   type RoleplayResumeCompletionRequest,
@@ -76,7 +78,11 @@ class SessionChanged extends Error {}
 class ReplyUnconfirmed extends Error {}
 
 /** Check the linked chat without dispatching a second generation. */
-async function readChatFence(chatId: string, scope: ServicePromptSnapshot) {
+async function readChatFence(
+  chatId: string,
+  scope: ServicePromptSnapshot,
+  onModel?: (model: string) => void
+) {
   const { scopeSignal: signal, requestScope } = scope
   const chat = await tldwClient.getChat(chatId, {
     signal,
@@ -85,7 +91,12 @@ async function readChatFence(chatId: string, scope: ServicePromptSnapshot) {
     requireRoleplayResume: true
   })
   signal.throwIfAborted()
-  return requireRoleplayResumeDetail(chatId, chat)
+  const fence = requireRoleplayResumeDetail(chatId, chat)
+  onModel?.(
+    readRoleplayResumeMetadata(chat).resume_completion?.model ??
+      "Linked character chat"
+  )
+  return fence
 }
 
 async function waitForSavedReply(
@@ -141,6 +152,8 @@ export function RpgTurnComposer({
   suppressChoices,
   defaultGm = false
 }: Props) {
+  const { reserve } = useGeneration()
+  const linkedModel = useRef("Linked character chat")
   const selectedFrom = useRef<string | null>()
   const [draft, setDraft] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
@@ -223,7 +236,10 @@ export function RpgTurnComposer({
             .lookup(sessionId, draft.trim().slice(0, 500), signal)
             .then(gmEvidence)
         : continuation?.evidence,
-      continuation?.fence ?? readChatFence(chatId, scope)
+      continuation?.fence ??
+        readChatFence(chatId, scope, (model) => {
+          linkedModel.current = model
+        })
     ])
     signal.throwIfAborted()
     if (
@@ -418,8 +434,12 @@ export function RpgTurnComposer({
         }
 
         if (!pending.current) {
-          pending.current = await prepareTurn(current, scope, freshSession)
+          const turn = await prepareTurn(current, scope, freshSession)
           signal.throwIfAborted()
+          // A retry uses the same message IDs and the existing reservation.
+          if (reserve) await reserve("narration", linkedModel.current, signal)
+          signal.throwIfAborted()
+          pending.current = turn
         } else if (!pending.current.append || pending.current.gm) {
           await readSession(
             signal,
@@ -471,7 +491,12 @@ export function RpgTurnComposer({
     } catch (cause) {
       if (controller.signal.aborted) return
       const status = Number((cause as { status?: number })?.status)
-      if (cause instanceof SessionChanged || (current && status === 409)) {
+      if (cause instanceof GenerationBlocked) {
+        setError(cause.message)
+      } else if (
+        cause instanceof SessionChanged ||
+        (current && status === 409)
+      ) {
         if (current || pending.current?.watchOnly) resetAction()
         setError("The session or linked chat changed. Refresh before sending.")
         onRefresh()

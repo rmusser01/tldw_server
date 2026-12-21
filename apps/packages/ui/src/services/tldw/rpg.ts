@@ -61,7 +61,23 @@ export type PartyView = {
   round: number | null
   current: string | null
 }
+export type GenerationKind = "narration" | "extraction" | "imagery" | "voice"
+export type GenerationConfig = {
+  budget_cents: number | null
+  extraction_model: string
+  image_backend: string
+  transcription_model: string
+  speech_model: string
+  rates: Record<GenerationKind, number>
+}
+export type GenerationUsage = Partial<
+  Record<
+    GenerationKind,
+    { requests: number; estimated_cents: number; last_model: string }
+  >
+>
 export type RpgCampaign = {
+  generation?: { config: GenerationConfig; usage: GenerationUsage } | null
   custom_rules?: CustomDefinition | null
   id: number
   title: string
@@ -231,6 +247,21 @@ export const rpg = {
     write<RpgCampaign>("/api/v1/rpg/campaigns", key, {
       title,
       default_adapter_key: adapter
+    }),
+  updateGeneration: (
+    key: string,
+    campaign: RpgCampaign,
+    change:
+      | { generation_config: GenerationConfig }
+      | { generation_request: { kind: GenerationKind; model: string } },
+    signal?: AbortSignal
+  ) =>
+    bgRequest<RpgCampaign>({
+      path: `/api/v1/rpg/campaigns/${campaign.id}`,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+      body: { ...change, expected_version: campaign.version },
+      abortSignal: signal
     }),
   configure: (
     key: string,

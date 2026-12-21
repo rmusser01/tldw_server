@@ -1435,3 +1435,29 @@ def test_npc_intent_requires_the_proposal_review_route():
                           json={"expected_last_event_sequence": 2})
     assert applied.status_code == 200, applied.text
     assert applied.json()["committed_events"][0]["event_payload"] == action
+
+
+def test_campaign_generation_policy_and_usage():
+    client = TestClient(app)
+    cid, _ = _create_campaign_and_session(client, "usage")
+    path = f"/api/v1/rpg/campaigns/{cid}"
+
+    def patch(version, key, **body):
+        return client.patch(path, headers=_headers(**{"Idempotency-Key": key}),
+                            json={"expected_version": version, **body})
+
+    settings = {"budget_cents": 1, "rates": {"extraction": 1}, "extraction_model": "local"}
+    req = {"kind": "extraction", "model": "local"}
+    assert patch(1, "invalid", generation_config=settings, generation_request=req).status_code == 422
+    assert patch(1, "inject", generation_request={**req, "estimated_cents": 0}).status_code == 422
+    assert patch(1, "save", generation_config=settings).status_code == 200
+    for _ in range(2):
+        res = patch(2, "reserve", generation_request=req)
+        assert res.status_code == 200 and res.json()["generation"]["usage"]["extraction"]["requests"] == 1
+    assert patch(3, "limit", generation_request=req).status_code == 400
+    assert patch(3, "rename", title="Text play continues").status_code == 200
+    detail = client.get(path, headers=_headers()).json()
+    assert detail["generation"]["config"]["extraction_model"] == "local"
+    assert detail["generation"]["usage"]["extraction"]["estimated_cents"] == 1
+    campaigns = client.get("/api/v1/rpg/campaigns", headers=_headers()).json()["items"]
+    assert next(row for row in campaigns if row["id"] == cid)["generation"] == detail["generation"]

@@ -1,3 +1,4 @@
+import { useGeneration, useCampaignModel } from "./generation"
 import { useEffect, useRef, useState } from "react"
 import { ChevronDown } from "lucide-react"
 import { Button } from "@/components/Common/Button"
@@ -109,7 +110,8 @@ function DecisionEditor({
     }
   )
   const [direction, setDirection] = useState("")
-  const [model, setModel] = useState("")
+  const { reserve } = useGeneration()
+  const [model, setModel] = useCampaignModel("extraction_model")
   const [provider, setProvider] = useState("")
   const [intent, setIntent] = useState<RpgEvent>()
   const [status, setStatus] = useState<
@@ -150,6 +152,7 @@ function DecisionEditor({
           npcId,
           direction: direction.trim(),
           model: model.trim(),
+          ...(reserve ? { reserve } : {}),
           provider: provider.trim()
         },
         signal

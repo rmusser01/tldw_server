@@ -1,3 +1,4 @@
+import { useGeneration, useCampaignModel } from "./generation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Mic } from "lucide-react"
 import { useAudioRecorder } from "@/hooks/useAudioRecorder"
@@ -87,9 +88,10 @@ function VoiceControls({
   scope
 }: Props & { scope: ServicePromptSnapshot }) {
   const recorder = useAudioRecorder()
-  const [model, setModel] = useState("")
+  const { reserve } = useGeneration()
+  const [model, setModel] = useCampaignModel("transcription_model")
   const [voice, setVoice] = useState("")
-  const [speechModel, setSpeechModel] = useState("kokoro")
+  const [speechModel, setSpeechModel] = useCampaignModel("speech_model")
   const [transcript, setTranscript] = useState<string>()
   const [busy, setBusy] = useState<"transcribing" | { reply: string }>()
   const [error, setError] = useState("")
@@ -176,6 +178,9 @@ function VoiceControls({
     setError("")
     clearRecording()
     try {
+      if (reserve)
+        await reserve("voice", model.trim() || "Default transcription", signal)
+      if (signal.aborted || scope.scopeSignal.aborted) return
       const result = await tldwClient.transcribeAudio(blob, {
         model: model.trim() || undefined,
         ephemeral: true,
@@ -206,6 +211,8 @@ function VoiceControls({
       setError("Could not play the reply. Check the speech model and voice.")
     }
     try {
+      if (reserve) await reserve("voice", speechModel.trim(), request.signal)
+      if (request.signal.aborted || scope.scopeSignal.aborted) return
       const buffer = await tldwClient.synthesizeSpeech(reply, {
         requestScope: scope.requestScope,
         signal: request.signal,

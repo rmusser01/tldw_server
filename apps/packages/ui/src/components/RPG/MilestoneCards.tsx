@@ -1,3 +1,4 @@
+import { useGeneration, useCampaignModel } from "./generation"
 import { useEffect, useRef, useState } from "react"
 import { ChevronDown } from "lucide-react"
 import { Button } from "@/components/Common/Button"
@@ -156,7 +157,8 @@ type Provider = { scope: ServicePromptSnapshot; models: ImageBackend[] }
 
 function Illustration({ session, source }: Card) {
   const [provider, setProvider] = useState<Provider | null>()
-  const [backend, choose] = useState("")
+  const { reserve } = useGeneration()
+  const [backend, choose] = useCampaignModel("image_backend")
   const [approved, approve] = useState(false)
   const [busy, setBusy] = useState(false)
   const [image, setImage] = useState("")
@@ -230,6 +232,8 @@ function Illustration({ session, source }: Card) {
     try {
       await assertCurrent(session, signal)
       if (signal.aborted) return
+      if (reserve) await reserve("imagery", backend, signal)
+      signal.throwIfAborted()
       const result = await tldwClient.createImageArtifact(
         { backend, prompt, persist: false, format: "png" },
         { requestScope: provider.scope.requestScope, signal }

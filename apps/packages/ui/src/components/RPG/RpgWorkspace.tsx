@@ -1,3 +1,4 @@
+import { GenerationProvider, useGeneration } from "./generation"
 import { actionChoices } from "./gm-turn"
 import { AdventureBriefing } from "./AdventureBriefing"
 import { CampaignJournal } from "./CampaignJournal"
@@ -200,12 +201,13 @@ function Campaigns({ mode }: { mode: OwnerMode }) {
     </section>
   )
   return (
-    <Sessions
-      key={active.id}
-      campaign={active}
-      campaignControls={campaignControls}
-      mode={mode}
-    />
+    <GenerationProvider campaign={active} key={active.id}>
+      <Sessions
+        campaign={active}
+        campaignControls={campaignControls}
+        mode={mode}
+      />
+    </GenerationProvider>
   )
 }
 
@@ -325,6 +327,7 @@ function Sessions({
     campaign.status === "active" && active?.status === "active" ? 5000 : false
   )
   const session = detail.data
+  const { controls } = useGeneration()
   const archived = campaign.status === "archived"
   const write = useRpgWrite()
   const showForm = !archived && (creating || (!active && sessions.isSuccess))
@@ -334,6 +337,7 @@ function Sessions({
       {campaignControls}
       <section className={panel}>
         <CustomRules campaign={campaign} readOnly={archived} />
+        {controls}
         <ReadStatus query={sessions} label="sessions" />
         {archived && (
           <p role="status" className="text-text-muted">

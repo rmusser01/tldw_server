@@ -257,3 +257,20 @@ it("restores numeric chapter order when storage sorts keys as strings", async ()
   expect(selected.map((row) => row.text)).toEqual(["Earlier", "Later"])
   expect(renderEdition(selected, "audio")).toMatch(/Earlier[\s\S]*Later/)
 })
+
+it("reserves each chapter separately and stops before the first over-budget call", async () => {
+  const reserve = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValue(new Error("budget"))
+  await expect(
+    narrateEdition(head, rows, { ...settings, reserve }, signal)
+  ).rejects.toThrow("budget")
+  expect(reserve).toHaveBeenCalledTimes(2)
+  expect(reserve).toHaveBeenCalledWith(
+    "voice",
+    settings.model.trim(),
+    expect.any(AbortSignal)
+  )
+  expect(api.speak).toHaveBeenCalledOnce()
+})

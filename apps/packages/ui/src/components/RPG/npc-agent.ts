@@ -28,6 +28,7 @@ export async function generateIntent(
   session: RpgSession,
   state: World,
   options: {
+    reserve?: import("./generation").Reserve
     npcId: string
     model: string
     provider: string
@@ -69,6 +70,8 @@ export async function generateIntent(
   try {
     const signal = AbortSignal.any([cancel, scope.scopeSignal])
     await assertCurrent(session, signal)
+    signal.throwIfAborted()
+    if (options.reserve) await options.reserve("extraction", model, signal)
     signal.throwIfAborted()
     const result = await tldwClient.createChatCompletion(
       {

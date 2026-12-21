@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.RPG.events import (
     journal_payload,
     validate_event_envelope,
 )
+from tldw_Server_API.app.core.RPG.generation import GenerationConfig, GenerationRequest
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, resolve_command
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
@@ -681,6 +682,8 @@ class RPGService:
         status: str | None = None,
         expected_version: int,
         idempotency_key: str,
+        generation_config: GenerationConfig | None = None,
+        generation_request: GenerationRequest | None = None,
         change_rules: bool = False,
         custom_rules: dict[str, Any] | None = None,
     ) -> CampaignUpdateResult:
@@ -693,6 +696,8 @@ class RPGService:
                 "title": title,
                 "description": description,
                 **({"custom_rules": selected} if change_rules else {}),
+                **({"generation_config": generation_config.model_dump()} if generation_config else {}),
+                **({"generation_request": generation_request.model_dump()} if generation_request else {}),
                 "status": status,
                 "expected_version": expected_version,
                 "source_type": "user",
@@ -704,6 +709,8 @@ class RPGService:
             title=title,
             description=description,
             change_rules=change_rules,
+            generation_config=generation_config,
+            generation_request=generation_request,
             custom_rules=selected,
             status=status,
             expected_version=expected_version,

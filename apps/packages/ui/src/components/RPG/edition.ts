@@ -128,7 +128,11 @@ export function renderEdition(rows: EditionRow[], format: EditionFormat) {
 export async function narrateEdition(
   session: RpgSession,
   rows: EditionRow[],
-  settings: { model: string; voice: string },
+  settings: {
+    model: string
+    voice: string
+    reserve?: import("./generation").Reserve
+  },
   cancel: AbortSignal
 ) {
   if (!rows.length || !settings.model.trim())
@@ -140,6 +144,9 @@ export async function narrateEdition(
     let size = 0
     for (const [i, row] of rows.entries()) {
       await assertCurrent(session, signal)
+      if (settings.reserve)
+        await settings.reserve("voice", settings.model.trim(), signal)
+      signal.throwIfAborted()
       const buffer = await tldwClient.synthesizeSpeech(chapter(row, i), {
         model: settings.model.trim(),
         voice: settings.voice.trim() || undefined,

@@ -129,3 +129,21 @@ it("discards a late response on account change", async () => {
   ).rejects.toThrow()
   expect(api.release).toHaveBeenCalledOnce()
 })
+
+it("checks extraction capacity before sending any private facts", async () => {
+  const reserve = vi.fn().mockRejectedValue(new Error("budget"))
+  await expect(
+    generateIntent(
+      session,
+      state,
+      { ...options, reserve },
+      new AbortController().signal
+    )
+  ).rejects.toThrow("budget")
+  expect(reserve).toHaveBeenCalledWith(
+    "extraction",
+    "local",
+    expect.any(AbortSignal)
+  )
+  expect(api.complete).not.toHaveBeenCalled()
+})

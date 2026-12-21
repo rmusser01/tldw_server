@@ -1,3 +1,4 @@
+import { useGeneration, useCampaignModel } from "./generation"
 import { useEffect, useRef, useState } from "react"
 import { ChevronDown } from "lucide-react"
 import { Button } from "@/components/Common/Button"
@@ -48,7 +49,8 @@ function ExportControls({ session, state }: Props) {
   const [first, setFirst] = useState("1")
   const [last, setLast] = useState(String(head))
   const [format, setFormat] = useState<EditionFormat>("journal")
-  const [model, setModel] = useState("kokoro")
+  const { reserve } = useGeneration()
+  const [model, setModel] = useCampaignModel("speech_model")
   const [voice, setVoice] = useState("")
   const [rows, setRows] = useState<EditionRow[]>()
   const [error, setError] = useState("")
@@ -89,7 +91,12 @@ function ExportControls({ session, state }: Props) {
       }
       const archive = format === "archive"
       const file = audio
-        ? await narrateEdition(session, rows, { model, voice }, signal)
+        ? await narrateEdition(
+            session,
+            rows,
+            { model, voice, ...(reserve ? { reserve } : {}) },
+            signal
+          )
         : new Blob([preview], {
             type: archive ? "application/json" : "text/plain;charset=utf-8"
           })
