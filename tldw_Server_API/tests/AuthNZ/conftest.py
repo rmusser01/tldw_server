@@ -491,7 +491,7 @@ async def reset_singletons(request):
     from tldw_Server_API.app.services.org_invite_service import reset_invite_service
     from tldw_Server_API.app.core.Billing.enforcement import reset_billing_enforcer
     from tldw_Server_API.app.core.Billing.subscription_service import reset_subscription_service
-    from tldw_Server_API.app.core.Audit.unified_audit_service import shutdown_audit_service
+    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import shutdown_all_audit_services
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import reset_api_key_manager
     from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
 
@@ -525,7 +525,7 @@ async def reset_singletons(request):
         await _reset_storage_service()
     except Exception:
         _ = None
-    await shutdown_audit_service()
+    await shutdown_all_audit_services()
     await reset_api_key_manager()
     await reset_users_db()
 
@@ -619,12 +619,11 @@ async def reset_singletons(request):
         await reset_invite_service()
         await reset_subscription_service()
         reset_billing_enforcer()
-        await shutdown_audit_service()
+        await shutdown_all_audit_services()
         await reset_api_key_manager()
         await reset_users_db()
         try:
-            from tldw_Server_API.app.main import app as _app
-            _app.dependency_overrides.clear()
+            _clear_loaded_app_overrides()
         except Exception:
             _ = None
 
@@ -1367,7 +1366,7 @@ async def _isolated_auth_test_client(
     from tldw_Server_API.app.core.AuthNZ.rate_limiter import reset_rate_limiter
     from tldw_Server_API.app.core.AuthNZ.lockout_tracker import reset_lockout_tracker
     from tldw_Server_API.app.services.registration_service import reset_registration_service
-    from tldw_Server_API.app.core.Audit.unified_audit_service import shutdown_audit_service
+    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import shutdown_all_audit_services
     from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
     from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
@@ -1382,7 +1381,7 @@ async def _isolated_auth_test_client(
     reset_settings()
     app_services().jwt_service = None
     await reset_registration_service()
-    await shutdown_audit_service()
+    await shutdown_all_audit_services()
     await reset_users_db()
 
     # Run the same Postgres compatibility DDL used by production bootstrap,
@@ -1421,7 +1420,7 @@ async def _isolated_auth_test_client(
         except Exception:
             _ = None
         await reset_registration_service()
-        await shutdown_audit_service()
+        await shutdown_all_audit_services()
         await reset_users_db()
 
 
@@ -2089,9 +2088,17 @@ def api_key_headers():
     return {"X-API-KEY": settings.get("SINGLE_USER_API_KEY", "test-api-key")}
 
 
+def _clear_loaded_app_overrides() -> None:
+    """Clear the current singleton, without creating a new app during teardown."""
+    import sys
+
+    main = sys.modules.get("tldw_Server_API.app.main")
+    if main is not None:
+        main.app.dependency_overrides.clear()
+
+
 @pytest.fixture(autouse=True)
 def clear_app_overrides():
     """Clear FastAPI app dependency overrides after each test."""
     yield
-    from tldw_Server_API.app.main import app
-    app.dependency_overrides.clear()
+    _clear_loaded_app_overrides()
