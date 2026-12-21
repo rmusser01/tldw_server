@@ -4,7 +4,7 @@ import asyncio
 import sqlite3
 import threading
 from contextlib import asynccontextmanager, contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -84,6 +84,28 @@ async def test_rejected_managed_schedule_edit_preserves_confirmed_batches(privat
     assert store.dispatch_already_confirmed(schedule, first)  # nosec B101
 
 
+def _shared_sqlite_url(path: Path | PureWindowsPath) -> str:
+    # A Windows drive belongs in the path, never the URL authority.
+    target = path.as_posix()
+    if not target.startswith("/"):
+        target = "/" + target
+    return f"sqlite://{target}"
+
+
+async def test_shared_sqlite_fixture_preserves_windows_drive(monkeypatch):
+    from tldw_Server_API.app.core.DB_Management import Workflows_Scheduler_DB as scheduler_db
+
+    path = PureWindowsPath("C:/Shared Stores/scheduler.sqlite")
+    monkeypatch.setattr(scheduler_db, "Path", PureWindowsPath)
+    monkeypatch.setattr(
+        DatabasePaths, "resolve_workflows_scheduler_db_path", lambda uid: path.parent / str(uid) / "private.db"
+    )
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", _shared_sqlite_url(path))
+    for owner in (11, 22, 33):
+        assert WorkflowsSchedulerDB.resolve_config(owner).sqlite_path == str(path)  # nosec B101 -- pytest shared drive.
+
+
 @pytest.mark.parametrize("override", ["path", "url"])
 async def test_shared_sqlite_store_is_opened_once_and_paged_once_per_scan(
     private_stores, monkeypatch, tmp_path, override,
@@ -92,7 +114,7 @@ async def test_shared_sqlite_store_is_opened_once_and_paged_once_per_scan(
     if override == "path":
         monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(shared_path))
     else:
-        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", f"sqlite://{shared_path}")
+        monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", _shared_sqlite_url(shared_path))
     for owner in (11, 22, 33):
         (private_stores / str(owner)).mkdir()
 

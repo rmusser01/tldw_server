@@ -151,7 +151,8 @@ async def test_expired_workflow_file_is_hidden_and_retried_after_unlink_failure(
             step_run_id="step", tenant_id="default", run_id="run", step_id="out", name="out", step_type="pdf",
         )
         (tmp_path / "step").mkdir()
-        path = tmp_path / "step" / "report.txt"
+        # The workflow writer stores the native path literally, including percent signs.
+        path = tmp_path / "step" / "report #1 %20.txt"
         path.write_bytes(b"report")
         db.add_artifact(
             artifact_id="report",
@@ -159,7 +160,7 @@ async def test_expired_workflow_file_is_hidden_and_retried_after_unlink_failure(
             run_id="run",
             step_run_id="step",
             type="text",
-            uri=path.as_uri(),
+            uri=f"file://{path}",
             mime_type="text/plain",
             metadata={"workdir": str(tmp_path)},
         )
