@@ -318,3 +318,23 @@ def test_seed_cache_respects_mode_change_without_local_discovery(seeded_db, monk
             assert db.get_output_template_by_name("briefing_markdown").body
             with pytest.raises(KeyError):
                 db.get_output_template_by_name("seeded")
+
+
+def test_warm_owner_detects_indexed_only_template_overwrite_even_with_static_dir_stamp(seeded_db):
+    """Indexed-only templates (.meta.json + .rev, no .md) must invalidate warm caches even on same-tick dir stamps."""
+    template_store.save_template("indexed_only", "md", "Version one", overwrite=True)
+    with CollectionsDatabase.for_user(918) as db:
+        assert db.get_output_template_by_name("indexed_only").body == "Version one"
+    original_stamp = template_store._file_stamp
+    dir_path = seeded_db.resolve()
+    frozen_dir_stamp = original_stamp(dir_path)
+
+    def freeze_dir(path: Path):
+        if path.resolve() == dir_path:
+            return frozen_dir_stamp
+        return original_stamp(path)
+
+    template_store.save_template("indexed_only", "md", "Version two", overwrite=True)
+    with patch.object(template_store, "_file_stamp", side_effect=freeze_dir):
+        with CollectionsDatabase.for_user(918) as db:
+            assert db.get_output_template_by_name("indexed_only").body == "Version two"
