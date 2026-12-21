@@ -13,9 +13,10 @@ import threading
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar, cast
 from urllib.parse import urljoin
 
 import aiofiles
@@ -162,6 +163,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     auth_subprotocol,
 )
 from tldw_Server_API.app.core.AuthNZ.websocket_session_auth import cookie_websocket_rejection_code
+from tldw_Server_API.app.core.config_sections.jobs import persona_visual_portability_worker_enabled
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -181,7 +183,7 @@ from tldw_Server_API.app.core.MCP_unified import MCPRequest
 from tldw_Server_API.app.core.MCP_unified.auth_scope import project_authenticated_execution_scope
 from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
 from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
-from tldw_Server_API.app.core.Persona import live_conversation  # noqa: F401  tests read it here
+from tldw_Server_API.app.core.Persona import live_conversation as live_conversation
 from tldw_Server_API.app.core.Persona import live_stream_state as _live_state
 from tldw_Server_API.app.core.Persona.buddy import (
     build_persona_buddy_summary,
@@ -208,7 +210,7 @@ from tldw_Server_API.app.core.Persona.exemplar_ingestion import (
     build_transcript_exemplar_candidates,
 )
 from tldw_Server_API.app.core.Persona.exemplar_runtime import (
-    resolve_persona_exemplar_runtime_context,  # noqa: F401  read through _PersonaStreamDeps
+    resolve_persona_exemplar_runtime_context,  # noqa: F401 -- resolved dynamically by _PersonaStreamDeps
 )
 from tldw_Server_API.app.core.Persona.live_control import (
     create_or_resume_live_session,
@@ -228,7 +230,7 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _PERSONA_STATE_MEMORY_TYPES,
     _bounded_client_message_id,
     _bounded_label,
-    _chunk_persona_audio_bytes,  # noqa: F401  tests read it here
+    _chunk_persona_audio_bytes,  # noqa: F401 -- tests import this helper through the endpoint module
     _clamp_persona_live_float,
     _clamp_persona_live_int,
     _coerce_bool,
@@ -239,20 +241,20 @@ from tldw_Server_API.app.core.Persona.live_stream_helpers import (
     _get_persona_state_rows,
     _increment_persona_metric,
     _log_persona_setting_fallback,
-    _match_persona_wake_phrase,  # noqa: F401  tests read it here
+    _match_persona_wake_phrase,  # noqa: F401 -- tests import this helper through the endpoint module
     _normalize_persisted_persona_session_preferences,
-    _normalize_persona_wake_phrase,  # noqa: F401  tests read it here
+    _normalize_persona_wake_phrase,  # noqa: F401 -- tests import this helper through the endpoint module
     _normalize_ws_identifier,
     _persona_int_setting,
-    _persona_live_voice_commit_message,  # noqa: F401  tests read it here
-    _persona_visual_override_payload_from_tool_result,  # noqa: F401  tests read it here
+    _persona_live_voice_commit_message,  # noqa: F401 -- tests import this helper through the endpoint module
+    _persona_visual_override_payload_from_tool_result,  # noqa: F401 -- tests import this helper through the endpoint module
     _redacted_id_for_logs,
     _runtime_safe_denial_plan,
-    _send_persona_live_audio_pair,  # noqa: F401  tests read it here
+    _send_persona_live_audio_pair,  # noqa: F401 -- tests import this helper through the endpoint module
     _send_voice_session_unavailable,
 )
 from tldw_Server_API.app.core.Persona.live_stt import (
-    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401  read through _PersonaStreamDeps
+    create_persona_live_stt_transcriber as _create_persona_live_stt_transcriber,  # noqa: F401 -- resolved dynamically by _PersonaStreamDeps
 )
 from tldw_Server_API.app.core.Persona.live_voice_runtime import (
     persona_live_voice_registry,
@@ -266,7 +268,7 @@ from tldw_Server_API.app.core.Persona.runtime_explorer import (
     RuntimeExplorerConfig,
     RuntimeScorer,
 )
-from tldw_Server_API.app.core.Persona.session_manager import get_session_manager
+from tldw_Server_API.app.core.Persona.session_manager import get_session_manager as get_session_manager
 from tldw_Server_API.app.core.Persona.session_materialization import (
     ensure_default_persona_profile,
     materialize_persona_session,
@@ -328,9 +330,9 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_persona_session_started,
 )
 from tldw_Server_API.app.core.Skills.context_integration import (
-    handle_skill_tool_call,  # noqa: F401  read through _PersonaStreamDeps
+    handle_skill_tool_call,  # noqa: F401 -- resolved dynamically by _PersonaStreamDeps
 )
-from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
+from tldw_Server_API.app.core.Streaming.streams import WebSocketStream as WebSocketStream
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -731,7 +733,10 @@ def _apply_persona_runtime_explorer_to_plan(
     return base_plan
 
 
-async def _run_persona_db_call(func, *args, **kwargs):
+_DBResult = TypeVar("_DBResult")
+
+
+async def _run_persona_db_call(func: Callable[..., _DBResult], *args: Any, **kwargs: Any) -> _DBResult:
     """Offload synchronous persona DB calls from async HTTP handlers."""
     return await asyncio.to_thread(func, *args, **kwargs)
 
@@ -1745,7 +1750,7 @@ def _persona_visual_pack_to_response(
         renderer_type=str(pack.get("renderer_type") or "sprite_frames"),
         status=str(pack.get("status") or "draft"),
         manifest_version=int(pack.get("manifest_version") or 1),
-        manifest=pack.get("manifest") if isinstance(pack.get("manifest"), dict) else {},
+        manifest=pack["manifest"] if isinstance(pack.get("manifest"), dict) else {},
         companion_behavior=(
             pack.get("companion_behavior")
             if isinstance(pack.get("companion_behavior"), dict)
@@ -1797,7 +1802,7 @@ def _persona_visual_candidate_to_response(
         job_id=candidate.get("job_id"),
         status=str(candidate.get("status") or "review"),
         proposed_manifest_patch=(
-            candidate.get("proposed_manifest_patch")
+            candidate["proposed_manifest_patch"]
             if isinstance(candidate.get("proposed_manifest_patch"), dict)
             else {}
         ),
@@ -1807,7 +1812,7 @@ def _persona_visual_candidate_to_response(
             for asset in (generated_assets or [])
         ],
         generation_provenance=(
-            candidate.get("generation_provenance")
+            candidate["generation_provenance"]
             if isinstance(candidate.get("generation_provenance"), dict)
             else {}
         ),
@@ -2190,6 +2195,8 @@ def _compose_persona_visual_import_commit_response(
     job: dict[str, Any] | None,
     persona_id: str,
 ) -> PersonaVisualPortabilityJobResponse:
+    progress = dict(_persona_visual_json_field(portability_job, "progress_json", {}))
+    progress.pop("_import_receipt", None)
     visual_status = str(portability_job["status"])
     job_status = visual_status or str((job or {}).get("status") or "queued")
     return PersonaVisualPortabilityJobResponse(
@@ -2201,7 +2208,7 @@ def _compose_persona_visual_import_commit_response(
         status=job_status,
         visual_status=visual_status,
         stage=str(portability_job["stage"]),
-        progress=_persona_visual_json_field(portability_job, "progress_json", {}),
+        progress=progress,
         warnings=_persona_visual_json_field(portability_job, "warnings_json", []),
         archive_sha256=portability_job.get("archive_sha256"),
         canonical_payload_fingerprint=portability_job.get("canonical_payload_fingerprint"),
@@ -3200,7 +3207,7 @@ async def get_persona_visual_starter_pack(
     starter_pack_id: str,
     _current_user: User = Depends(get_request_user),
     starter_service: PersonaVisualStarterCatalogService = Depends(get_persona_visual_starter_catalog_service),
-) -> PersonaVisualStarterPackDetailResponse:
+) -> dict[str, Any]:
     """Return one bundled Persona Visual starter pack fixture preview."""
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
@@ -3574,7 +3581,7 @@ def _video_job_response(job: dict[str, Any], persona_id: str) -> PersonaVideoJob
 
 
 def _video_creator_blockers(*, check_tools: bool = True) -> list[str]:
-    if os.getenv("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+    if not persona_visual_portability_worker_enabled():
         return ["enable_persona_visual_portability_worker"]
     return visual_conversion_blockers() if check_tools else []
 
@@ -4934,12 +4941,13 @@ async def start_persona_visual_pack_import_preview(
             target_persona_id=persona_id,
         )
         job_id = str(job.get("id") or "")
-        preview = await _run_persona_db_call(
+        updated_preview = await _run_persona_db_call(
             repo.update_import_preview,
             str(preview["id"]),
             {"job_id": job_id, "status": str(job.get("status") or "queued")},
             owner_user_id=user_id,
-        ) or preview
+        )
+        preview = updated_preview or preview
         portability_job = await _run_persona_db_call(
             repo.create_portability_job,
             owner_user_id=user_id,
@@ -5597,7 +5605,8 @@ async def import_persona_exemplars(
         )
         if exemplars is None:
             raise HTTPException(status_code=404, detail="Persona profile not found")
-        return exemplars
+        # The store applies the supplied projection before committing the whole batch.
+        return cast(list[PersonaExemplarResponse], exemplars)
     except NotFoundError as exc:
         raise HTTPException(status_code=500, detail="Failed to load imported persona exemplar") from exc
     except HTTPException:
@@ -6290,22 +6299,22 @@ async def get_persona_voice_analytics(
                     else bool(item.get("auto_commit_enabled"))
                 ),
                 vad_threshold=(
-                    float(item.get("vad_threshold"))
+                    float(item["vad_threshold"])
                     if item.get("vad_threshold") is not None
                     else None
                 ),
                 min_silence_ms=(
-                    int(item.get("min_silence_ms"))
+                    int(item["min_silence_ms"])
                     if item.get("min_silence_ms") is not None
                     else None
                 ),
                 turn_stop_secs=(
-                    float(item.get("turn_stop_secs"))
+                    float(item["turn_stop_secs"])
                     if item.get("turn_stop_secs") is not None
                     else None
                 ),
                 min_utterance_secs=(
-                    float(item.get("min_utterance_secs"))
+                    float(item["min_utterance_secs"])
                     if item.get("min_utterance_secs") is not None
                     else None
                 ),
@@ -6433,22 +6442,22 @@ async def update_persona_live_voice_session_analytics(
                 else bool(row.get("auto_commit_enabled"))
             ),
             vad_threshold=(
-                float(row.get("vad_threshold"))
+                float(row["vad_threshold"])
                 if row.get("vad_threshold") is not None
                 else None
             ),
             min_silence_ms=(
-                int(row.get("min_silence_ms"))
+                int(row["min_silence_ms"])
                 if row.get("min_silence_ms") is not None
                 else None
             ),
             turn_stop_secs=(
-                float(row.get("turn_stop_secs"))
+                float(row["turn_stop_secs"])
                 if row.get("turn_stop_secs") is not None
                 else None
             ),
             min_utterance_secs=(
-                float(row.get("min_utterance_secs"))
+                float(row["min_utterance_secs"])
                 if row.get("min_utterance_secs") is not None
                 else None
             ),
@@ -7500,25 +7509,25 @@ async def persona_stream(
             await st.ws.close(code=1000)
         return
 
-    st.stream: _streams.WebSocketStream | None = None
-    st.persona_scope_db: CharactersRAGDB | None = None
-    st.auth_watchdog_task: asyncio.Task | None = None
-    st.auth_watchdog_stop: asyncio.Event | None = None
-    st.auth_revoked_event: asyncio.Event | None = None
-    st.persona_live_stt_state_by_session: dict[str, dict[str, Any]] = {}
-    st.persona_live_voice_configs: dict[str, dict[str, Any]] = {}
+    st.stream = None
+    st.persona_scope_db = None
+    st.auth_watchdog_task = None
+    st.auth_watchdog_stop = None
+    st.auth_revoked_event = None
+    st.persona_live_stt_state_by_session = {}
+    st.persona_live_voice_configs = {}
     st.voice_connection_id = str(uuid.uuid4())
-    st.owned_turn_tasks: set[asyncio.Task] = set()
-    st.turn_locks: dict[str, asyncio.Lock] = {}
+    st.owned_turn_tasks = set()
+    st.turn_locks = {}
     # One per session: held across each read-then-save of the session's preferences.
-    st.preference_locks: dict[str, asyncio.Lock] = {}
-    st.owned_control_tasks: set[asyncio.Task] = set()
-    st.persona_voice_prepare_tasks: set[asyncio.Task[None]] = set()
+    st.preference_locks = {}
+    st.owned_control_tasks = set()
+    st.persona_voice_prepare_tasks = set()
     st.persona_voice_initialization_pending = threading.Event()
-    st.persona_retired_recognizers: list[Any] = []
-    st.persona_live_wake_state_by_session: dict[str, dict[str, Any]] = {}
-    st.persona_live_summary_sessions_seen: set[str] = set()
-    st.observed_live_control_session_ids: set[str] = set()
+    st.persona_retired_recognizers = []
+    st.persona_live_wake_state_by_session = {}
+    st.persona_live_summary_sessions_seen = set()
+    st.observed_live_control_session_ids = set()
     st.live_control_stream_user_id = ""
     try:
         user_id, credentials_supplied, auth_ok = await _resolve_authenticated_user_id(st.ws)
@@ -7563,7 +7572,7 @@ async def persona_stream(
         st.session_manager = _session_manager.get_session_manager()
         st.default_session_id = uuid.uuid4().hex
         st.persona_id = "research_assistant"
-        st.ws_event_seq_by_session: dict[str, int] = defaultdict(int)
+        st.ws_event_seq_by_session = defaultdict(int)
 
         _emit_notice = st._emit_notice
 

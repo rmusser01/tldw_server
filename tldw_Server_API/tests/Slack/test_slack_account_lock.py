@@ -12,7 +12,7 @@ import time
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ import account_lock
-from tldw_Server_API.tests.Slack.test_slack_policy_hardening import (  # noqa: F401  (fixtures)
+from tldw_Server_API.tests.Slack.test_slack_policy_hardening import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _post_command,
     _sign,
     slack_policy_client,

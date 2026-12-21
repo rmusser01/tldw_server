@@ -767,7 +767,9 @@ def _run_rag_evaluation(
         api_key=api_key or _get_api_key_from_config(config, provider),
     )
     inputs = {"query": query, "contexts": [context], "response": response}
-    result = asyncio.run(evaluator.evaluate(**inputs, api_name=provider, model=model))
+    result = asyncio.run(
+        evaluator.evaluate(query=query, contexts=[context], response=response, api_name=provider, model=model)
+    )
     if result.get("failed_metrics"):
         raise click.ClickException("RAG evaluation failed for " + ", ".join(result["failed_metrics"]))
     return _history_result("rag", inputs, result, provider, model, manager)
@@ -797,7 +799,9 @@ def _run_quality_evaluation(
     manager = _history_manager(config) if save else None
     result = asyncio.run(
         ResponseQualityEvaluator().evaluate(
-            **inputs,
+            prompt=text,
+            response=response,
+            custom_criteria=extra,
             api_name=provider,
             api_key=api_key or _get_api_key_from_config(config, provider),
             model=model,

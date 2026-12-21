@@ -120,12 +120,13 @@ async def _execute_async_strategy(
     max_claims: int,
     language: str | None,
 ) -> list[str]:
+    value: list[str] | Awaitable[list[str]]
     if strategy in (extract_heuristic_claims_texts, extract_ner_claims_texts):
         value = await asyncio.to_thread(strategy, text, max_claims, language)
     else:
         value = strategy(text, max_claims, language)
     if inspect.isawaitable(value):
-        value = await value  # type: ignore[assignment]
+        value = await value
     return _coerce_claim_texts(value, max_claims)
 
 

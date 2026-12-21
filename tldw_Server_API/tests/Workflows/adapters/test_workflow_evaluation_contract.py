@@ -223,4 +223,3 @@ async def test_response_quality_unavailable_preserves_metadata_without_crashing(
     assert result["passed"] is False
     assert result["unavailable_metrics"] == ["relevance", "completeness", "clarity", "accuracy"]
     assert result["details"] == unavailable_details
-

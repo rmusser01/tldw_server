@@ -341,7 +341,9 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
         else:
             by_position[position] = entry.get("user_answer", entry) if isinstance(entry, dict) else entry
 
-    results, points_earned, points_possible = [], 0, 0
+    results = []
+    points_earned: float = 0
+    points_possible: float = 0
     for i, q in enumerate(questions):
         if not isinstance(q, dict):
             continue
@@ -356,7 +358,7 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
         points_possible += pts
         if points_possible > sys.float_info.max:
             return {"error": "invalid_quiz_points", "score": 0, "results": []}
-        credit = 0
+        credit: float = 0
         if _missing_quiz_answer(correct):
             explanation = "Missing answer key."
         elif _missing_quiz_answer(user_ans):

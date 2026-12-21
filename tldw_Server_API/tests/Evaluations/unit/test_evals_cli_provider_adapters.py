@@ -351,4 +351,3 @@ def test_quality_cli_fails_and_does_not_save_on_unavailable_or_invalid_ratings(
     assert batch.exit_code != 0
     (row,) = json.loads(output.read_text())
     assert row["status"] == "failed" and row["evaluation_index"] == 1
-

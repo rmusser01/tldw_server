@@ -7,12 +7,12 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from tldw_Server_API.app.core.Sync_Contracts.blob_keys import (
+from tldw_Server_API.app.core.Utils.sync_wire.blob_keys import (
     SyncBlobStoreError,
     legacy_storage_key,
     namespace_storage_key,
 )
-from tldw_Server_API.app.core.Sync_Contracts.errors import SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 
 
 def refuse():
