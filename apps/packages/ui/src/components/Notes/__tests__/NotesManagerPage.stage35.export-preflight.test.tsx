@@ -231,7 +231,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
 
     expect(
       mockBgRequest.mock.calls.some(([request]) =>
-        String(request?.path || "").includes("limit=100")
+        /^\/api\/v1\/notes\/\?.*limit=100/.test(String(request?.path || ""))
       )
     ).toBe(false)
     expect(mockMessageSuccess).not.toHaveBeenCalled()
@@ -283,7 +283,7 @@ describe("NotesManagerPage stage 35 export preflight", () => {
     await waitFor(() => {
       expect(
         mockBgRequest.mock.calls.some(([request]) =>
-          String(request?.path || "").includes("limit=100")
+          /^\/api\/v1\/notes\/\?.*limit=100/.test(String(request?.path || ""))
         )
       ).toBe(true)
     })

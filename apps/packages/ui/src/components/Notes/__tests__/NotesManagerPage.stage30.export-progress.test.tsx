@@ -338,7 +338,7 @@ describe("NotesManagerPage stage 30 export progress", () => {
     )
     const exportRequests = () =>
       mockBgRequest.mock.calls.filter(([request]) =>
-        String(request?.path || "").includes("limit=100")
+        /^\/api\/v1\/notes\/\?.*limit=100/.test(String(request?.path || ""))
       ).length
 
     renderPage()
