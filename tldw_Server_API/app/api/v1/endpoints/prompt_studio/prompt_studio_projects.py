@@ -76,13 +76,21 @@ router = APIRouter(
 ########################################################################################################################
 # Project CRUD Endpoints
 
+async def _rl_create_project(
+    user_context: dict = Depends(get_prompt_studio_user),
+    security_config: SecurityConfig = Depends(get_security_config),
+) -> bool:
+    return await check_rate_limit("create_project", user_context=user_context, security_config=security_config)
+
 # Compatibility: simple POST on base path returns project object directly
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_project_simple(
     project_data: ProjectCreate,
     request: Request,
     user_context: dict = Depends(get_prompt_studio_user),
-    db: PromptStudioDatabase = Depends(get_prompt_studio_db)
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    _: bool = Depends(_rl_create_project),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     """
     Compatibility helper to support POST without trailing slash returning a plain project object.
@@ -94,19 +102,15 @@ async def create_project_simple(
         request=request,
         user_context=user_context,
         db=db,
-    )  # type: ignore[arg-type]
+        _=_,
+        idempotency_key=idempotency_key,
+    )
     # Unwrap StandardResponse regardless of Pydantic/dict
     obj = resp.model_dump() if hasattr(resp, "model_dump") else resp if isinstance(resp, dict) else {}
     data = obj.get("data", obj)
     if hasattr(data, "model_dump"):
         return data.model_dump()
     return data
-
-async def _rl_create_project(
-    user_context: dict = Depends(get_prompt_studio_user),
-    security_config: SecurityConfig = Depends(get_security_config),
-) -> bool:
-    return await check_rate_limit("create_project", user_context=user_context, security_config=security_config)
 
 @router.post(
     "/",

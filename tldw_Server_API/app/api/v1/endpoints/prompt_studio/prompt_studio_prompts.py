@@ -381,9 +381,10 @@ async def create_prompt_simple(
     prompt_data: PromptCreate,
     db: PromptStudioDatabase = Depends(get_prompt_studio_db),
     security_config: SecurityConfig = Depends(get_security_config),
-    user_context: dict = Depends(get_prompt_studio_user)
+    user_context: dict = Depends(get_prompt_studio_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    resp = await create_prompt(prompt_data, db, security_config, user_context)  # type: ignore[arg-type]
+    resp = await create_prompt(prompt_data, db, security_config, user_context, idempotency_key=idempotency_key)
     # Unwrap StandardResponse regardless of Pydantic/dict
     obj = resp.model_dump() if hasattr(resp, "model_dump") else resp if isinstance(resp, dict) else {}
     data = obj.get("data", obj)
