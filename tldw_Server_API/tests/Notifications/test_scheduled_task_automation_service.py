@@ -301,7 +301,8 @@ def test_preview_mode_linkage_invariants_are_persisted_as_invalid(tmp_path):
     }  # nosec B101
 
 
-def test_agent_task_preview_redacts_raw_message_in_responses_and_storage(tmp_path):
+def test_agent_task_preview_redacts_raw_message_in_responses_and_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
     service, repo = _service(tmp_path)
 
     preview = service.create_preview(
@@ -575,7 +576,8 @@ def test_mark_solved_and_reopen_reject_archived_and_disabled_definitions(tmp_pat
         service.reopen_definition(owner_id=OWNER_ID, actor=ACTOR, definition_id=disabled.id)
 
 
-def test_mark_solved_and_reopen_reject_non_recurring_question_families(tmp_path):
+def test_mark_solved_and_reopen_reject_non_recurring_question_families(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
     service, _repo = _service(tmp_path)
     definition = _create_definition(
         service,
@@ -1444,7 +1446,8 @@ def test_same_key_different_payload_conflict_for_create_update_duplicate_and_lif
         )
 
 
-def test_agent_task_raw_sentinel_absent_from_all_response_and_repository_surfaces(tmp_path):
+def test_agent_task_raw_sentinel_absent_from_all_response_and_repository_surfaces(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
     service, repo = _service(tmp_path)
     preview = service.create_preview(
         owner_id=OWNER_ID,

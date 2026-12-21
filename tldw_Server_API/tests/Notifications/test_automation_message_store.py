@@ -129,7 +129,23 @@ def _service_with_store(
     )
 
 
-def test_agent_preview_stores_message_and_row_keeps_only_metadata(tmp_path):
+def test_docker_refuses_agent_authoring_before_storing_any_message(tmp_path, monkeypatch):
+    """Strict networking alone does not qualify a shared-kernel container."""
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "docker")
+    store = _store(tmp_path)
+    service, repo = _service_with_store(tmp_path, store)
+
+    with pytest.raises(ScheduledTaskAutomationError) as refused:
+        service.create_preview(owner_id=OWNER_ID, actor=ACTOR, payload=_agent_preview_payload())
+
+    assert refused.value.code == "agent_automation_unsupported"  # nosec B101 -- pytest admission contract.
+    assert refused.value.reason == "execution_certification_unsupported"  # nosec B101 -- pytest bounded reason.
+    assert not store.db_path.exists()  # nosec B101 -- pytest no message store opened.
+    assert repo.list_previews(owner_id=OWNER_ID, limit=10, offset=0) == ([], 0)  # nosec B101 -- pytest no preview.
+
+
+def test_agent_preview_stores_message_and_row_keeps_only_metadata(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
     store = _store(tmp_path)
     service, repo = _service_with_store(tmp_path, store)
 
@@ -180,7 +196,9 @@ def test_recurring_question_preview_never_touches_the_store(tmp_path):
     assert spy.calls == []  # nosec B101
 
 
-def test_store_failure_refuses_authoring_without_persisting(tmp_path):
+def test_store_failure_refuses_authoring_without_persisting(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
+
     class DownStore(AutomationMessageStore):
         def store_message(self, *args: Any, **kwargs: Any) -> None:
             raise AutomationMessageStoreError("store down")
@@ -202,7 +220,8 @@ def test_store_failure_refuses_authoring_without_persisting(tmp_path):
     assert rows == [] and total == 0  # nosec B101
 
 
-def test_invalid_preview_never_touches_the_store(tmp_path):
+def test_invalid_preview_never_touches_the_store(tmp_path, monkeypatch):
+    monkeypatch.setenv("ACP_SANDBOX_RUNTIME", "firecracker")
     store = _store(tmp_path)
     service, repo = _service_with_store(tmp_path, store)
 
