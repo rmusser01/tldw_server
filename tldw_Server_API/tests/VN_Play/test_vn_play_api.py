@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Generator, Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
-from tldw_Server_API.app.api.v1.endpoints import vn_play as vn_play_endpoint
 from tldw_Server_API.app.api.v1.endpoints.vn_play import (
     _service as vn_play_service_dependency,
     router as vn_play_router,
@@ -38,7 +37,11 @@ from tldw_Server_API.app.core.VN_Play.adapters import (
 )
 from tldw_Server_API.app.core.VN_Play.constants import MODE_SCRIPTED_STORY
 from tldw_Server_API.app.core.VN_Play.models import TurnResult
-from tldw_Server_API.app.core.VN_Play.service import VNPlayService, VNPlayTurnContext
+from tldw_Server_API.app.core.VN_Play.service import (
+    DeterministicVNPlayTurnAdapter,
+    VNPlayService,
+    VNPlayTurnContext,
+)
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
 from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentityResolvedAsset
 
@@ -72,7 +75,7 @@ def ready_pack_id() -> int:
 
 
 @pytest.fixture
-def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
+def registered_client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(vn_play_router, prefix="/api/v1")
 
@@ -87,6 +90,20 @@ def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
 
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def client(registered_client: TestClient, chacha_db: CharactersRAGDB) -> TestClient:
+    """Keep the branch and checkpoint smoke tests explicitly deterministic."""
+
+    def smoke_service() -> VNPlayService:
+        service = vn_play_service_dependency(db=chacha_db, current_user=User(id=42, username="user-42"))
+        service.adapter = DeterministicVNPlayTurnAdapter()
+        return service
+
+    app = cast(FastAPI, registered_client.app)
+    app.dependency_overrides[vn_play_service_dependency] = smoke_service
+    return registered_client
 
 
 @pytest.fixture
@@ -522,6 +539,82 @@ def test_create_session_endpoint_returns_scene_state(
     body = response.json()
     assert body["mode"] == "freeform"
     assert body["scene_state"]["scene_version"] == 0
+
+
+@pytest.mark.parametrize("mode", ["freeform", "story"])
+def test_registered_turn_persists_provider_result(
+    registered_client: TestClient, character_id: int, vn_transport: Any, mode: str
+) -> None:
+    client = registered_client
+    settings = {"provider": "openai", "model": "gpt-4.1-mini"} if mode == "story" else {}
+    session = client.post(
+        "/api/v1/vn-play/sessions",
+        json={
+            "mode": mode,
+            "title": "Archive",
+            "primary_character_id": character_id,
+            "vn_asset_pack_id": 10,
+            "settings": settings,
+        },
+    ).json()
+    path = f"/api/v1/vn-play/sessions/{session['id']}"
+    choices = [{"id": "open", "text": "Enter"}, {"id": "wait", "text": "Wait"}]
+    answer: dict[str, Any] = {"narration": "A hidden door appears."}
+    turn: dict[str, Any] = {"client_scene_version": 0, "idempotency_key": "first"}
+    if mode == "story":
+        answer["choices"] = choices
+        endpoint = "story/start"
+    else:
+        turn["input_text"] = "Look around"
+        endpoint = "turn"
+    vn_transport.replies.append(answer)
+    response = client.post(f"{path}/{endpoint}", json=turn)
+
+    assert response.status_code == 200, response.text
+    events = client.get(f"{path}/events").json()
+    model = next(event for event in events if event["event_type"] == "model_turn")
+    assert model["event_payload"]["narrative_text"] == "A hidden door appears."
+    assert vn_transport.owners == [42]
+    assert vn_transport.payloads[0]["model"] == settings.get("model", "gpt-4o-mini")
+    if mode == "story":
+        assert response.json()["current_scene"]["visible_choices"] == choices
+        vn_transport.replies.append({"narration": "You step inside.", "choices": choices})
+        selected = client.post(
+            f"{path}/turn",
+            json={"client_scene_version": 1, "choice_id": "open", "idempotency_key": "enter"},
+        )
+        assert selected.status_code == 200, selected.text
+        assert selected.json()["current_scene"]["active_branch_node_id"] is not None
+        assert vn_transport.owners == [42, 42]
+
+
+def test_registered_turn_provider_failure_can_be_retried(
+    registered_client: TestClient, character_id: int, vn_transport: Any
+) -> None:
+    client = registered_client
+    session = client.post(
+        "/api/v1/vn-play/sessions",
+        json={"mode": "freeform", "title": "Archive", "primary_character_id": character_id, "vn_asset_pack_id": 10},
+    ).json()
+    path = f"/api/v1/vn-play/sessions/{session['id']}"
+    vn_transport.replies.extend([503, {"narration": "The library opens."}])
+    response = client.post(
+        f"{path}/turn",
+        json={"input_text": "Look around", "client_scene_version": 0, "idempotency_key": "first"},
+    )
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "model_failed"
+    assert response.json()["detail"]["retryable"] is True
+    failed = client.get(path).json()
+    assert failed["scene_version"] == 0
+    assert failed["active_turn_request_id"] is None
+    retried = client.post(f"{path}/retry-last-turn", json={"client_scene_version": 0, "idempotency_key": "retry"})
+    assert retried.status_code == 200, retried.text
+    events = client.get(f"{path}/events").json()
+    assert [e["event_payload"]["narrative_text"] for e in events if e["event_type"] == "model_turn"] == [
+        "The library opens."
+    ]
+    assert sum(e["event_type"] == "user_turn" for e in events) == 1
 
 
 def test_story_choice_turn_returns_branch_state(
