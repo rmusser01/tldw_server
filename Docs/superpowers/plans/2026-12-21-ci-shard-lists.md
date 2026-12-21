@@ -49,9 +49,17 @@ bash steps.
   import it as `from Helper_Scripts.ci import full_suite_shards`, after putting the repo root
   (`Path(__file__).resolve().parents[2]`) on `sys.path` when it's missing, as
   `Helper_Scripts/ci/route_auth_ratchet.py` does (around line 203).
-- **One PR.** It deviates from the spec's two-PR split: a stacked second PR costs a full extra queue
-  wait, and the queue's rebase of the first PR makes the second conflict. The cutover is still the
-  last, generated commit, and the owner's near-front refresh rule still applies (Task 7).
+- **One PR.** It deviates from the spec's two-PR split. The spec's second PR would be generated on dev
+  after the first lands, so the split costs a second full queue wait (about five days at today's
+  pace) and buys no safety: the cutover needs the same refresh rule either way (Task 7). The cutover is
+  still the last, generated commit. The owner was told on 2026-12-21.
+- **Job id in the run step.** The resolver gets the job id from a literal `SHARD_JOB` env value, not
+  `$GITHUB_JOB`. Releases run `ci.yml` through `workflow_call` from `publish-docker.yml` and
+  `publish-pypi.yml` (the `qualify:` job), and whether `GITHUB_JOB` is then the called job's id is
+  unverified. A wrong id would fail every release shard.
+- **Bandit.** The port script's `subprocess` use needs the repo's annotation form, for example
+  `import subprocess  # nosec B404 - runs git only, with fixed argument lists`, or the local gate's
+  blocking bandit phase fails.
 - **Running pytest.** Always under the disk guard, from the worktree root:
   `zsh ~/.cache/claude-tools/disk_guard.zsh "$TMPDIR/pt-shards" -- env PYTHONPATH=. /Users/macbook-dev/Documents/GitHub/tldw_server/.venv/bin/python -m pytest -q -p no:cacheprovider --basetemp="$TMPDIR/pt-shards" <targets>`.
   If the guard refuses (below 100 GiB free), stop and report. Never run unguarded.
@@ -191,6 +199,7 @@ bash steps.
     | 7 | `tldw_Server_API/tests/Docs` in `s1` without `full_history` | `"needs full_history"` |
     | 7 | the same with `full_history: true`, but `s1` also runs in `job-b`, whose checkout ignores it | `"checkout"` |
     | 8 | a row that still has `paths` | `"still has paths"` |
+    | 9 | job-b's env `SHARD_JOB` missing, or not naming `job-b` | `"job-b: SHARD_JOB"` |
 
     Rule 3 (an empty selection) is already pinned by Task 1.
   - `test_merged_workflow_fills_each_job_independently`: with the shared row list, job-a's `acp` row
@@ -204,6 +213,9 @@ bash steps.
     and a `with.fetch-depth` string containing `matrix.shard.full_history`.
   - Rule 7 applies to a shard when any of its resolved arguments starts with
     `tldw_Server_API/tests/Docs`.
+  - Rule 9: each full-suite job's `env.SHARD_JOB` must be its own job id, or an expression containing
+    `'<job id>'`. That covers the shared release env, which maps `matrix.os` to the two job ids.
+  - Add rule 9 to the spec's list in `validate`'s docstring.
 
 - [ ] **Step 4: Run the tests again.** Tasks 1 and 2 pass.
 
@@ -240,15 +252,23 @@ when an expected text count is wrong. It makes five edits.
 3. **`fetch-depth`.** It replaces
    `${{ contains(matrix.shard.paths, 'tldw_Server_API/tests/Docs') && '0' || '1' }}` with
    `${{ matrix.shard.full_history == true && '0' || '1' }}`. It expects exactly 2.
-4. **Env lines.** It deletes the `TEST_PATHS: ${{ matrix.shard.paths }}` lines. It expects exactly 5.
+4. **Env lines.** It replaces each `TEST_PATHS: ${{ matrix.shard.paths }}` line (exactly 5) with
+   `SHARD_JOB: <job id>`, the id of the job that owns that `env:` block. The block anchored
+   `&release_os_env` (around line 5815) is shared with `*release_os_env` (around line 5996), so its
+   value is
+   `${{ matrix.os == 'windows-latest' && 'full-suite-windows-313-release-shards' || 'full-suite-os-313-release-shards' }}`.
+   It's built from each aliasing job's single `matrix.os` value, and `migrate` raises unless every
+   job using the anchor has exactly one `os` value.
 5. **Run steps.** Each step whose script contains
-   `# TEST_PATHS is a matrix-provided list of pytest path arguments.` (exactly 5) gets these lines
-   right after its `mkdir -p "$RESULTS_DIR"` line, at the script's indent:
+   `# TEST_PATHS is a matrix-provided list of pytest path arguments.` (exactly 5) gets these lines at
+   the script's indent. They go right after the nearest `mkdir -p "$RESULTS_DIR"` line *before the
+   marker, inside the same `run: |` block*. The file has ten such mkdir lines, because each marker step
+   is followed by a legacy-free step that starts the same way.
 
    ```bash
-   TEST_PATHS="$(python Helper_Scripts/ci/full_suite_shards.py paths --job "$GITHUB_JOB" --shard "$SHARD_NAME")"
+   TEST_PATHS="$(python Helper_Scripts/ci/full_suite_shards.py paths --job "$SHARD_JOB" --shard "$SHARD_NAME")"
    TEST_PATHS="${TEST_PATHS%$'\r'}"
-   [ -n "$TEST_PATHS" ] || { echo "::error::no test paths for $GITHUB_JOB/$SHARD_NAME"; exit 1; }
+   [ -n "$TEST_PATHS" ] || { echo "::error::no test paths for $SHARD_JOB/$SHARD_NAME"; exit 1; }
    ```
 
    That marker comment becomes
@@ -261,20 +281,27 @@ when an expected text count is wrong. It makes five edits.
 The data text is the spec's header comment, `version: 1`, the `jobs` list in file order, and one entry
 per shard name in first-seen order. Every list item sits on its own `      - ` line. For each shard:
 
-- `paths` is the de-duplicated token list most jobs share, with ties going to the first job in file
-  order;
+- `paths` is chosen by first taking the set of arguments most jobs share, with ties going to the
+  first job in file order. The list is then that set in the order of the first job, in file order,
+  that has it. That keeps `linux-312`'s order for `ai-chunking-templates`. For `platform-acp` it gives
+  `linux-313`'s three files, plus `paths_by_job` for `linux-312`.
 - any job whose de-duplicated list is a different set gets a `paths_by_job` entry;
 - a job whose list is the same set in a different order gets no entry, only a note
   (`"<job>/<shard>: order differs, using <first job>'s"`).
-
-`ci.yml` comments stay where they are (builder's call: a selection comment next to its row name in
-`ci.yml` still reads correctly).
+- A comment block directly above a shard's first-seen row is copied into that shard's data entry, for
+  example the notes at `ci.yml` around lines 631 and 1983–1985. It also stays in `ci.yml`.
 
 **What `equivalence` checks.** For every full-suite job and every old row, the old de-duplicated
 tokens must equal the new `shard_paths`. If they're the same set in another order, that's a note;
 otherwise it's a problem. It also checks, as problems:
-- each job's rows minus `paths` and `full_history` are unchanged;
-- each job's row count is unchanged.
+- each job's row count is unchanged;
+- the whole workflow is otherwise unchanged. Normalize both documents:
+  - the old one: drop the full-suite rows' `paths` and the `TEST_PATHS` env entries;
+  - the new one: drop `full_history`, the `SHARD_JOB` env entries and the three resolver lines,
+    restore the marker comment and the old `fetch-depth` expression, and drop the added
+    shard-coverage comment.
+
+  The two must then be equal.
 
 - [ ] **Step 1: Write the failing tests** against the fixture. The fixture includes:
   - two Linux jobs plus a `&native_os_shards` job with an alias job;
@@ -297,7 +324,8 @@ otherwise it's a problem. It also checks, as problems:
       assert "matrix.shard.paths" not in new_ci
 
   def test_majority_list_becomes_paths():  # acp-like: paths == 3 files, paths_by_job == {"job-a": [dir]}
-  def test_run_steps_resolve_before_set_e():  # in every step with the resolver, its line index < "set +e" (if present) and < the "$TEST_PATHS" line
+  def test_run_steps_resolve_before_set_e():  # in every step whose script contains "$TEST_PATHS": the resolver line comes before "set +e" (if present) and before the "$TEST_PATHS" line; parsed workflow has exactly 6 such steps (5 blocks + the alias), raw text has exactly 5
+  def test_shard_job_env_names_each_job():  # SHARD_JOB literal per job; the shared release env holds the matrix.os expression; validate rule 9 passes
   def test_migrate_refuses_unexpected_counts():  # fixture minus one fetch-depth line -> ShardsError "fetch-depth: expected 2, found 1"
   def test_migrate_refuses_already_migrated_input():  # migrate_text(new_ci) -> ShardsError "no paths"
   ```
@@ -310,8 +338,8 @@ otherwise it's a problem. It also checks, as problems:
 
 - [ ] **Step 5: Dry run on the real file.** Run
   `python Helper_Scripts/ci/full_suite_shards.py migrate --ci-file "$TMPDIR/ci-copy.yml" --shards-file "$TMPDIR/shards.yml"`
-  on a copy of `.github/workflows/ci.yml`. It passes when the exit code is 0 and the only note is
-  `ai-chunking-templates` (on up to five jobs). Fix anything else before going on, and leave the real
+  on a copy of `.github/workflows/ci.yml`. It passes when the exit code is 0 and the notes are exactly
+  `ai-chunking-templates` on the five jobs other than `linux-312`. Fix anything else before going on, and leave the real
   `ci.yml` untouched.
 
 - [ ] **Step 6: Commit** "Generate the shard data file from ci.yml and prove equivalence".
@@ -346,11 +374,13 @@ otherwise it's a problem. It also checks, as problems:
     selected, it's `0`.
   - `test_guard_reports_validation_problems`: data file with an unused shard, `main == 1`, and
     `"unused: not run by any job"` is printed.
-  - `test_guard_without_data_file_is_unchanged`: today's real repo, `main([]) == 0`.
+  - `test_guard_without_data_file_is_unchanged`: a tmp old-schema repo (rows with `paths`, no data
+    file) gives today's result, `0` when covered and `1` with the file named when not.
 
 - [ ] **Step 2: Run them and see them fail.**
 
-- [ ] **Step 3: Implement the guard change.** Add `"Helper_Scripts/ci/check_shard_coverage.py"` to
+- [ ] **Step 3: Implement the guard change.** Run `validate` before `merged_workflow`, so problems
+  print instead of surfacing as a `ShardsError` traceback. Add `"Helper_Scripts/ci/check_shard_coverage.py"` to
   `GUARD_SCRIPTS`. Switch the four loaders to `load_ci_workflow`, or to `merged_workflow` where the
   file is already parsed.
 
@@ -382,7 +412,10 @@ otherwise it's a problem. It also checks, as problems:
 **What `port` does.** It works in a temporary `git worktree` under `$TMPDIR` and never moves `branch`.
 
 1. Read `orig` (the branch head) and `mb = merge-base(branch, base)`.
-   - If `ci.yml` is unchanged between `mb` and `branch`, the result is "nothing".
+   - If `git log --no-merges mb..branch -- .github/workflows/ci.yml` is empty, the result is
+     "nothing". A net-zero diff isn't enough, because the commits still touch `ci.yml`.
+   - If any non-merge commit in `mb..branch` touches another file under `.github/workflows/`, it's
+     manual.
    - If `ci.yml` at `mb` has no full-suite `paths`, it's manual: "branch was cut after the cutover".
 2. Compute `path_deltas(ci@mb, ci@branch)` from per-job, per-row de-duplicated tokens. These cases
    go to `manual`:
@@ -391,8 +424,9 @@ otherwise it's a problem. It also checks, as problems:
    - an argument was added to or removed from only some of the jobs that run the row;
    - a delta's shard is absent from the data file at `base`.
 3. Replay. Run `git worktree add --detach <tmp> <base>`. For each commit in
-   `rev-list --reverse --no-merges mb..branch`, take its diff excluding `.github/workflows/ci.yml` and
-   run `git apply --3way --index`. Skip it if the diff is empty; abort as manual ("conflict in
+   `rev-list --reverse --no-merges mb..branch`, take
+   `git diff --binary --full-index --no-color --no-ext-diff c^ c -- . ':!.github/workflows/ci.yml'`
+   and run `git apply --3way --index`. Without `--binary --full-index`, binary files fail on git 2.39. Skip it if the diff is empty; abort as manual ("conflict in
    <files>") if the apply fails. Otherwise `git commit -C <c>`.
 4. Check against `git merge-tree --write-tree base branch`. If it reports conflicts in any file other
    than `ci.yml`, the result is manual. Otherwise
@@ -400,14 +434,17 @@ otherwise it's a problem. It also checks, as problems:
    must pass; if it doesn't, the result is manual ("replay differs from merge").
 5. Apply `edit_data_text` and commit with the message "Move shard selections to full_suite_shards.yml".
 6. Run the guard in the worktree; on failure, the result is manual.
-7. On success, run `git branch -f port/<branch> HEAD`, print
+7. Before calling it ported, assert that `git log --no-merges <base>..HEAD -- .github/workflows` is
+   empty; otherwise it's manual. On success, run `git branch -f port/<branch> HEAD`, print
    `git push --force-with-lease=refs/heads/<branch>:<orig> origin port/<branch>:refs/heads/<branch>`,
    and return ported. Remove the worktree on every path.
 
 **What `edit_data_text` does.** It splits with `keepends=True`. To add, it finds the `  <shard>:`
 line, then its `    paths:` line, and inserts `      - <arg>` after the last item using the line
-ending of the line before it. To remove, it deletes that item line. It raises `ShardsError` when a
-block or item isn't found.
+ending of the line before it. To remove, it deletes that item line. An add that's already present,
+or a remove that's already absent, is skipped, because dev already has that change. A missing shard
+block raises `ShardsError`. A delta on a shard that has `paths_by_job` is manual (`path_deltas`
+reports it), because putting it into `paths` alone would silently miss the overridden job.
 
 - [ ] **Step 1: Write the failing tests.**
   - Fixture repos are built in `tmp_path` with `git -c user.name=t -c user.email=t@t`:
@@ -417,9 +454,17 @@ block or item isn't found.
   - Assert every outcome from `PortResult`, and that `rev-parse branch == orig` afterwards.
 
   ```python
-  def test_port_moves_an_added_path_into_the_data_file():  # adds test file + arg in every job of s1 -> "ported"; data file at port tip lists it under s1.paths; `git diff base port -- .github/workflows` is empty; no commit in base..port touches .github/workflows
+  # Every "ported" test asserts: the port tree equals `git merge-tree --write-tree base branch` outside
+  # ci.yml and the data file, and `git log base..port -- .github/workflows` is empty.
+  def test_port_moves_an_added_path_into_the_data_file():  # adds a test file, a binary fixture (NUL bytes) and the arg in every job of s1 -> "ported"; data file lists it under s1.paths; the test file and fixture are on the port tip
   def test_port_drops_a_commit_that_only_touched_ci_yml():  # branch: commit 1 test file, commit 2 ci.yml only -> port has exactly 2 commits over base (commit 1 + data commit)
-  def test_port_keeps_a_resolved_dev_merge_or_reports_manual():  # branch merges an older dev commit with a hand-resolved conflict in a .py file -> status "ported" with port tree == merge-tree outside ci.yml/data file, or "manual" with "replay differs from merge"; never ported with a different tree
+  def test_port_with_a_clean_dev_merge_is_ported():
+  def test_port_with_a_hand_resolved_merge_is_manual():  # reasons contain "conflict in"
+  def test_port_with_an_evil_merge_is_manual():  # merge commit carries an extra change of its own -> reasons contain "replay differs from merge"
+  def test_net_zero_ci_edit_is_still_ported():  # add then remove an arg -> not "nothing"; no workflow commits remain
+  def test_other_workflow_file_edit_is_manual():
+  def test_delta_already_on_dev_is_skipped():
+  def test_delta_on_a_paths_by_job_shard_is_manual():
   def test_partial_job_add_is_manual():  # arg added only to the linux job of a shared row
   def test_non_path_ci_change_is_manual():  # branch also edits a step name
   def test_untouched_ci_yml_is_nothing():
@@ -465,7 +510,8 @@ block or item isn't found.
 
 - [ ] **Step 4: Verify.** Run under the guard:
   - `tldw_Server_API/tests/CI`;
-  - `tldw_Server_API/tests/Notes_Graph/integration/test_semantic_vectors_pg.py`;
+  - `tldw_Server_API/tests/Notes_Graph/integration/test_semantic_vectors_pg.py::test_notes_graph_ci_shard_requires_pgvector_service_and_failure_flag`,
+    with `TLDW_TEST_NO_DOCKER=1` so that it can't start a Postgres container;
   - `python Helper_Scripts/ci/check_shard_coverage.py`, which must exit 0 with the same
     `new_uncovered=0` and baseline count as before;
   - `python Helper_Scripts/ci/run_local_ci.py --fast --base origin/dev`, which must pass;
@@ -493,11 +539,22 @@ block or item isn't found.
   - that `linux-313`, macOS and Windows are first exercised live at the next release run;
   - the owner's Change summary.
 
-  Then arm it with `gh pr merge <n> --auto --merge`.
-- [ ] **Step 4: Refresh near the front.** About 10 positions from the front, merge dev in
-  (`git merge origin/dev`). If `ci.yml` conflicts, take dev's version (`git checkout --theirs`), then
-  re-run `migrate` (which regenerates the data file too) and re-apply the Task 6 hand edits. Re-run
-  Task 6 Step 4, then push without force (owner rule, 2026-12-21).
+  Arm it with `gh pr merge <n> --auto --merge` right after opening, while its required checks are
+  still pending. If `mergeStateStatus` is already `CLEAN`, `--auto` would merge at once
+  (`Docs/Development/CI_REQUIRED_GATES.md` around lines 351–353), so wait for a new check run before
+  arming.
+- [ ] **Step 4: Refresh only when no PR ahead touches workflows.** Any PR that lands ahead of the
+  cutover after a refresh and edits `ci.yml` paths makes it DIRTY. Any other workflow change ahead
+  makes the queue's rebase fail with a workflow refusal. Either way it's evicted at the front.
+  - Watch the line: every armed PR whose arm time is earlier than this PR's.
+  - Refresh once none of the PRs still ahead touches `.github/workflows/`, checked with read-only,
+    paginated file lists (17 PRs show 100+ files). Most such PRs are evicted on the way and go to
+    the back.
+  - To refresh, merge dev in (`git merge origin/dev`). Always take dev's `ci.yml`
+    (`git checkout origin/dev -- .github/workflows/ci.yml`), re-run `migrate` (which regenerates the
+    data file too), re-apply the Task 6 hand edits, and re-run Task 6 Step 4. Then push without
+    force (owner rule, 2026-12-21).
+  - After each landing ahead, re-check, and refresh again if a workflow change landed.
 - [ ] **Step 5: After it merges.**
   - For each of my own open PRs that still edits `ci.yml` paths, run `port_shard_edits.py`, then run
     the local gate and push with lease. That's only if the owner allows it for armed PRs; otherwise

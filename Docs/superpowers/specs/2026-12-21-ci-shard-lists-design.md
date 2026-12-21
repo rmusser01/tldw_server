@@ -223,8 +223,8 @@ shards:
   collection order, and only on the jobs other than `linux-312`. The move PR says so. (My call: no
   ordering contract is known for it, and `paths_by_job` for an order difference would keep the
   duplication alive.)
-- Comments in `ci.yml` that explain what a shard selects move to its entry in the data file. Comments
-  that explain run settings stay in `ci.yml`.
+- A comment block directly above a shard's row in `ci.yml` is copied into its entry in the data
+  file, and also stays in `ci.yml`.
 
 ### `ci.yml`
 
@@ -237,20 +237,24 @@ shards:
 - **Resolving the paths.** In each of the five run steps, before `set +e` and without `export`:
 
   ```bash
-  TEST_PATHS="$(python Helper_Scripts/ci/full_suite_shards.py paths --job "$GITHUB_JOB" --shard "$SHARD_NAME")"
+  TEST_PATHS="$(python Helper_Scripts/ci/full_suite_shards.py paths --job "$SHARD_JOB" --shard "$SHARD_NAME")"
   TEST_PATHS="${TEST_PATHS%$'\r'}"
-  [ -n "$TEST_PATHS" ] || { echo "::error::no test paths for $GITHUB_JOB/$SHARD_NAME"; exit 1; }
+  [ -n "$TEST_PATHS" ] || { echo "::error::no test paths for $SHARD_JOB/$SHARD_NAME"; exit 1; }
   ```
 
   The details matter:
-  - `GITHUB_JOB` is the runner's job-id variable. `${{ github.job }}` is empty in a job-level `env`.
+  - `SHARD_JOB` is a literal job id in each job's `env`. It replaces the `TEST_PATHS` env line.
+    - The `&release_os_env` block is shared by the two 3.13 release jobs, so there it maps
+      `matrix.os` to their two ids.
+    - Neither `$GITHUB_JOB` nor `${{ github.job }}` is used. Releases run `ci.yml` through
+      `workflow_call`, and whether those then name the called job is unverified. `${{ github.job }}`
+      is also empty in a job-level `env`.
   - The assignment comes before `set +e`, and isn't prefixed with `export` (which would hide a failing
     command substitution), so a resolver failure stops the step under the default `-e`.
   - The `\r` strip is defence in depth for Windows, as in the `setup-python-deps` action.
   - The empty check enforces the first anti-goal even if the resolver misbehaves.
   - The step keeps today's unquoted `$TEST_PATHS` in the pytest command, so word splitting and glob
     expansion behave exactly as before.
-  - The `TEST_PATHS` job `env` line goes away.
 - **Unchanged.** The `media-legacy-free` step, which hard-codes its paths, stays as it is.
 
 ### `Helper_Scripts/ci/full_suite_shards.py`
@@ -276,7 +280,8 @@ The file uses only the standard library and PyYAML. It has:
   6. `full_history` that isn't a YAML boolean;
   7. a shard that selects `tldw_Server_API/tests/Docs` without `full_history: true` in every job that
      runs it, or in a job whose checkout step doesn't read `matrix.shard.full_history`;
-  8. a full-suite row in `ci.yml` that still has a `paths` key.
+  8. a full-suite row in `ci.yml` that still has a `paths` key;
+  9. a full-suite job whose `env.SHARD_JOB` is neither its own id nor an expression naming it.
 - A CLI with `paths --job --shard` and `validate`. `paths` writes LF-only bytes
   (`sys.stdout.buffer.write`), because Python's text stdout on Windows writes `\r\n`, and bash command
   substitution strips only the `\n`. Without this, the last argument of every Windows shard would
