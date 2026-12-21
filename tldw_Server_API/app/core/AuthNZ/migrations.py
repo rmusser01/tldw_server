@@ -6595,7 +6595,23 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Seed workspace source indexing permission", migration_114_workspace_source_index),
     ]
+
+
+def migration_114_workspace_source_index(conn: sqlite3.Connection) -> None:
+    """Grant indexing only on first creation, preserving operator edits on replay."""
+    permission = conn.execute(
+        "INSERT OR IGNORE INTO permissions (name, description, category) VALUES (?, ?, ?)",
+        ("workspaces.sources.index", "Index an owned workspace source for vector search", "workspaces"),
+    )
+    if permission.rowcount == 1:
+        conn.execute(
+            "INSERT INTO role_permissions (role_id, permission_id) "
+            "SELECT id, ? FROM roles WHERE name = 'admin'",
+            (permission.lastrowid,),
+        )
+    conn.commit()
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:

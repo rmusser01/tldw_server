@@ -71,6 +71,61 @@ def validate_vector_claim(
         raise VectorClaimUnavailable
 
 
+def read_vector_execution(
+    manager: JobManager, attempt: ResourceAttempt, *, phase: Literal["reserved", "dispatched", "reconciling"],
+) -> tuple[dict[str, Any], float] | None:
+    """Read the exact reservation and elapsed budget under the live Jobs locks.
+
+    A recovery lease never confers dispatch permission. Removed sources can
+    still need proof settlement, but cannot authorize more provider traffic.
+    """
+    from .vector_capabilities import vector_worker_available
+    from .workspace_vector import _job_payload
+
+    if attempt.binding.scope.resource != vector.RESOURCE:
+        return None
+    with manager._vector_store() as store, manager._resource_mutation(
+        store.executor, postgres=store.postgres, read_only=True,
+        where="id=%s AND uuid=%s" if store.postgres else "id=? AND uuid=?",
+        params=(attempt.job_id, attempt.job_uuid),
+    ) as mutation:
+        if (
+            not manager._resource_attempt_matches(mutation, attempt)
+            or mutation.vector_phase(attempt.job_id) != phase
+            or mutation.heads[attempt.binding.scope]["generation"] != attempt.binding.generation
+        ):
+            return None
+        row = mutation.rows[attempt.job_id]
+        payload = _job_payload(row)
+        if row["job_type"] != vector.JOB_TYPE or row["domain"] != vector.DOMAIN:
+            return None
+        if phase != "reconciling" and not vector_worker_available(
+            store, queue=row["queue"], deployment_id=payload["deployment_id"], worker_id=attempt.worker_id,
+        ):
+            raise ValueError("vector_worker_unavailable")
+
+        if store.postgres:
+            query = (
+                "SELECT EXTRACT(EPOCH FROM clock_timestamp()-j.started_at) AS elapsed, v.removed_at "
+                "FROM jobs j JOIN workspace_vector_attempts v ON v.job_uuid=j.uuid "
+                "WHERE j.uuid=%s AND v.media_generation=%s AND j.leased_until>clock_timestamp()"
+            )
+        else:
+            query = (
+                "SELECT (JULIANDAY('now')-JULIANDAY(j.started_at))*86400 AS elapsed, v.removed_at "
+                "FROM jobs j JOIN workspace_vector_attempts v ON v.job_uuid=j.uuid "
+                "WHERE j.uuid=? AND v.media_generation=? AND JULIANDAY(j.leased_until)>JULIANDAY('now')"
+            )
+        current = store.execute(query, (attempt.job_uuid, payload["media_generation"])).fetchone()
+        if current is None:
+            return None
+        if phase == "reconciling":
+            return payload, 0.0
+        if current["removed_at"] is not None or current["elapsed"] is None:
+            raise ValueError("vector_source_unavailable")
+        return payload, max(0.0, float(current["elapsed"]))
+
+
 def advance_vector_attempt(
     manager: JobManager, attempt: ResourceAttempt, target: Literal["dispatched", "publishing", "completed", "failed"]
 ) -> bool:

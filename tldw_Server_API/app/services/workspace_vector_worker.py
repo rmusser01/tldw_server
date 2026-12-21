@@ -1,0 +1,173 @@
+"""Reserved, serial workspace vector consumer owned by the normal ingest worker."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import uuid4
+
+from loguru import logger
+
+from tldw_Server_API.app.core import workspace_vector_contract as vector
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceBinding, ResourceScope
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
+
+_HEARTBEAT_SECONDS = 15
+_POLL_SECONDS = 2
+
+
+@dataclass(frozen=True)
+class VectorRoute:
+    """Identity shared by presence, claims and the final dispatch guard."""
+
+    queue: str
+    worker_id: str
+    deployment_id: str
+    lease_seconds: int
+
+
+async def _renew(manager: JobManager, attempt: ResourceAttempt, seconds: int) -> float:
+    """Never extend an expired or reassigned lease, even with relaxed Jobs defaults."""
+    deadline = await asyncio.to_thread(
+        manager.renew_owned_job_lease, attempt.job_id, seconds=seconds,
+        worker_id=attempt.worker_id, lease_id=attempt.lease_id,
+    )
+    if deadline is None or deadline <= time.monotonic():
+        raise WorkerLeaseLost("Vector attempt lease lost")
+    return deadline
+
+
+async def _keep_lease(manager: JobManager, attempt: ResourceAttempt, seconds: int, deadline: float) -> None:
+    """Renew halfway through the actual (possibly capped) database lease."""
+    while True:
+        await asyncio.sleep(max(0, deadline - time.monotonic()) / 2)
+        deadline = await _renew(manager, attempt, seconds)
+
+
+async def dispatch(
+    job: dict[str, Any], manager: JobManager, route: VectorRoute, *, reconciliation: bool,
+) -> None:
+    """Run only the exact acquired attempt. Execution alone may settle it."""
+    from tldw_Server_API.app.core.Workspaces.vector_execution import execute_vector_attempt
+
+    payload = vector.validate_vector_payload(job["payload"])
+    if (
+        route.queue != vector.resolve_vector_queue()
+        or job["domain"] != vector.DOMAIN
+        or job["job_type"] != vector.JOB_TYPE
+        or job["resource"] != vector.RESOURCE
+        or job["queue"] != route.queue
+        or job["worker_id"] != route.worker_id
+        or payload["deployment_id"] != route.deployment_id
+        or payload["owner_user_id"] != job["owner_user_id"]
+        or job.get("vector_phase", "reserved") != ("reconciling" if reconciliation else "reserved")
+    ):
+        raise ValueError("Invalid vector delivery")
+    attempt = ResourceAttempt(
+        job["id"], job["uuid"], route.worker_id, job["lease_id"],
+        ResourceBinding(
+            ResourceScope(vector.DOMAIN, job["owner_user_id"], vector.RESOURCE),
+            job["resource_authority_uuid"], job["resource_generation"],
+        ),
+    )
+    if not await asyncio.to_thread(manager.validate_resource_attempt, attempt):
+        raise WorkerLeaseLost("Invalid vector authority")
+    deadline = await _renew(manager, attempt, route.lease_seconds)
+    async with asyncio.TaskGroup() as group:
+        renewal = group.create_task(_keep_lease(manager, attempt, route.lease_seconds, deadline))
+        try:
+            await execute_vector_attempt(attempt, manager=manager, reconciliation=reconciliation)
+        finally:
+            renewal.cancel()
+
+
+async def _wait(stop: asyncio.Event, seconds: float) -> None:
+    """Wake idle polling and heartbeats immediately on drain."""
+    try:
+        await asyncio.wait_for(stop.wait(), seconds)
+    except TimeoutError:
+        return
+
+
+Handler = Callable[[dict[str, Any], VectorRoute, bool], Awaitable[None]]
+
+
+async def _consume(manager: JobManager, route: VectorRoute, stop: asyncio.Event, handler: Handler) -> None:
+    """Alternate recovery and ordinary claims without generic SDK retry or settlement."""
+    recovery_first = True
+    while not stop.is_set() and not JobManager._ACQUIRE_GATE_ENABLED:
+        try:
+            for reconciliation in (recovery_first, not recovery_first):
+                if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
+                    return
+                claim = manager.acquire_vector_reconciliation if reconciliation else manager.acquire_vector_job
+                with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
+                    job = await asyncio.to_thread(
+                        claim, worker_id=route.worker_id, queue=route.queue,
+                        deployment_id=route.deployment_id, lease_seconds=route.lease_seconds,
+                    )
+                if job is not None:
+                    recovery_first = not reconciliation
+                    await handler(job, route, reconciliation)
+                    break
+            else:
+                await _wait(stop, _POLL_SECONDS)
+        except Exception:  # noqa: BLE001 - never feed provider errors to generic retry or logs
+            logger.warning("Workspace vector delivery interrupted; leaving recovery to Jobs")
+            await _wait(stop, _POLL_SECONDS)
+
+
+async def _heartbeat(manager: JobManager, route: VectorRoute) -> None:
+    """Order even an interrupted registration before the final withdrawal."""
+    with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
+        registration = asyncio.create_task(asyncio.to_thread(
+            manager.register_vector_worker, worker_id=route.worker_id,
+            queue=route.queue, deployment_id=route.deployment_id,
+        ))
+        try:
+            await asyncio.shield(registration)
+        except asyncio.CancelledError:
+            # A cancelled to_thread call can otherwise resurrect withdrawn presence.
+            await registration
+            raise
+
+
+async def run(
+    manager: JobManager, stop: asyncio.Event, handler: Handler, *, override: str | None, lease_seconds: int,
+) -> None:
+    """Advertise only after preflight; isolate vector failures from ordinary ingestion."""
+    try:
+        queue = vector.resolve_vector_queue(override)
+        from tldw_Server_API.app.core.Workspaces.vector_execution import execute_vector_attempt
+        from tldw_Server_API.app.core.Workspaces.vector_policy import vector_deployment_id
+
+        if not callable(execute_vector_attempt):
+            raise RuntimeError("Missing vector execution")
+        deployment = await asyncio.to_thread(vector_deployment_id)
+        if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
+            return
+        route = VectorRoute(queue, uuid4().hex, deployment, max(1, lease_seconds))
+        async with asyncio.TaskGroup() as group:
+            try:
+                await _heartbeat(manager, route)
+                consumer = group.create_task(_consume(manager, route, stop, handler))
+                consumer.add_done_callback(lambda _: stop.set())
+                while not stop.is_set():
+                    await _wait(stop, _HEARTBEAT_SECONDS)
+                    if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
+                        break
+                    # Never keep advertising a stale override snapshot or changed storage.
+                    if await asyncio.to_thread(vector_deployment_id) != deployment:
+                        raise RuntimeError("Vector deployment changed")
+                    if not stop.is_set():
+                        await _heartbeat(manager, route)
+            finally:
+                stop.set()
+                with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
+                    await asyncio.to_thread(manager.withdraw_vector_worker, worker_id=route.worker_id, queue=route.queue)
+    except Exception:  # noqa: BLE001 - optional consumer startup and drain isolation
+        logger.warning("Workspace vector consumer unavailable; continuing media ingest")

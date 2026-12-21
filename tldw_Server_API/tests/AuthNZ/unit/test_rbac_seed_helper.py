@@ -433,6 +433,8 @@ def _migrate_version_089_database(db_path: Path) -> None:
     from tldw_Server_API.app.core.AuthNZ.migrations import (
         get_authnz_migrations,
         migration_015_create_llm_usage_tables,
+        migration_056_create_mcp_hub_policy_tables,
+        migration_061_add_mcp_path_scope_objects_and_assignment_workspaces,
         migration_077_create_sharing_tables,
         migration_090_seed_notification_permissions,
     )
@@ -451,6 +453,9 @@ def _migrate_version_089_database(db_path: Path) -> None:
 
     with sqlite3.connect(db_path) as conn:
         migration_015_create_llm_usage_tables(conn)
+        # The v89 fixture must include the profile columns upgraded by v113.
+        migration_056_create_mcp_hub_policy_tables(conn)
+        migration_061_add_mcp_path_scope_objects_and_assignment_workspaces(conn)
         migration_077_create_sharing_tables(conn)
         conn.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
@@ -461,6 +466,18 @@ def _migrate_version_089_database(db_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         notification_migration.apply(conn)
     manager.migrate()
+
+
+def test_migration_114_only_grants_workspace_index_to_legacy_admin(tmp_path: Path) -> None:
+    db_path = tmp_path / "authnz-v089.db"
+    _create_version_089_rbac_database(db_path)
+    _migrate_version_089_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT r.name FROM role_permissions rp JOIN roles r ON r.id=rp.role_id "
+            "JOIN permissions p ON p.id=rp.permission_id WHERE p.name=?",
+            ("workspaces.sources.index",),
+        ).fetchall() == [("admin",)]
 
 
 def test_migration_090_seeds_notification_permissions_and_interactive_role_grants(tmp_path: Path) -> None:

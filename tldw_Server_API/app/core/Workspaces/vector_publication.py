@@ -1,0 +1,239 @@
+"""Synchronous, provider-free workspace vector publication and settlement."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from functools import lru_cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from tldw_Server_API.app.core import config
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+from tldw_Server_API.app.core.DB_Management.media_db.api import VectorSnapshot
+from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import (
+    VectorProof,
+    VectorProvenance,
+    VectorSearchUnavailable,
+    VectorSpace,
+)
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import PublicationAttempt, PublicationOutcome
+from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceScope, settings_fingerprint
+from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
+from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN, RESOURCE, validate_vector_payload
+
+
+def _storage() -> dict[str, Any]:
+    """Use retrieval's owner root and native backend without a fallback."""
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import _use_in_memory
+    from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config
+
+    storage = _user_embedding_config()
+    settings = storage.get("chroma_client_settings", {})
+    if (
+        config.settings.get("RAG", {}).get("vector_store_type", "chromadb") != "chromadb"
+        or settings.get("backend", "persistent") != "persistent"
+        or _use_in_memory(settings)
+        or is_truthy(str(settings.get("allow_stub_fallback", "")))
+        or not storage.get("USER_DB_BASE_DIR")
+    ):
+        raise ChromaStorageError("vector_unsupported_client", retryable=False)
+    return storage
+
+
+@lru_cache(maxsize=4)
+def _probe(base: Path, device: int, inode: int, timeout: float) -> str:
+    """Exercise SDK startup, lock, journal and supported existing-store round trip once per root."""
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    with TemporaryDirectory(dir=base) as directory:
+        probe = {
+            "USER_DB_BASE_DIR": directory,
+            "chroma_client_settings": {"backend": "persistent", "storage_lock_timeout": timeout},
+        }
+        with ChromaDBManager("1", probe) as manager, manager.storage_access(), manager.media_publication_database():
+            if not manager.is_persistent:
+                raise ChromaStorageError("vector_unsupported_client", retryable=False)
+        with journal.existing_publication_session("1", probe) as existing:
+            if existing is None:
+                raise ChromaStorageError("vector_configuration", retryable=False)
+    return settings_fingerprint({"profile": "media-chroma-v3", "base": str(base), "device": device, "inode": inode})
+
+
+def vector_storage_id() -> str:
+    """Return an opaque capability identity for a compatible persistent deployment."""
+    storage = _storage()
+    base = Path(storage["USER_DB_BASE_DIR"]).resolve(strict=True)
+    stat = base.stat()
+    return _probe(
+        base, stat.st_dev, stat.st_ino, float(storage.get("chroma_client_settings", {}).get("storage_lock_timeout", 5))
+    )
+
+
+def _validate(snapshot: VectorSnapshot, space: VectorSpace) -> None:
+    """Enforce hard input ceilings and the same active route as generation-bound retrieval."""
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+
+    if resolve_vector_space(get_embedding_config(), space.provider, space.model, space.dimensions) != space:
+        raise VectorSearchUnavailable("media_vector_route_changed")
+    if not 1 <= len(snapshot.chunks) <= 1024 or len({chunk.id for chunk in snapshot.chunks}) != len(snapshot.chunks):
+        raise ValueError("media_vector_input_invalid")
+    total = 0
+    for chunk in snapshot.chunks:
+        if not chunk.text.strip() or len(chunk.text) > 32768:
+            raise ValueError("media_vector_input_invalid")
+        size = len(chunk.text.encode("utf-8"))
+        total += size
+        if size > 32768 or total > 4 * 1024 * 1024:
+            raise ValueError("media_vector_input_invalid")
+
+
+def preflight_vectors(owner: str, snapshot: VectorSnapshot, space: VectorSpace) -> VectorProof | None:
+    """Check existing capacity and return only evidence matching the requested snapshot and route."""
+    _validate(snapshot, space)
+    with journal.existing_publication_session(owner, _storage()) as manager:
+        proof = journal.inspect_publication(manager, snapshot.media_id, len(snapshot.chunks), space.dimensions)
+    if (
+        proof
+        and proof.media_uuid == snapshot.media_uuid
+        and proof.input_revision == snapshot.input_revision
+        and proof.chunks == len(snapshot.chunks)
+        and VectorSpace.from_proof(proof) == space
+    ):
+        return proof
+    return None
+
+
+def _identity(attempt: ResourceAttempt, payload: dict[str, Any]) -> tuple[str, str]:
+    """Pin the admitted command and Jobs authority, excluding mutable lease identity."""
+    command = validate_vector_payload(payload)
+    owner = command["owner_user_id"]
+    if attempt.binding.scope != ResourceScope(DOMAIN, owner, RESOURCE):
+        raise ValueError("media_vector_owner_mismatch")
+    return owner, settings_fingerprint({"payload": command, "authority_uuid": attempt.binding.authority_uuid})
+
+
+def prepare_publication(
+    attempt: ResourceAttempt, payload: dict[str, Any], snapshot: VectorSnapshot, space: VectorSpace
+) -> None:
+    """Persist the resolved numeric target before Jobs records possible paid dispatch."""
+    owner, command = _identity(attempt, payload)
+    if payload["media_uuid"] != snapshot.media_uuid:
+        raise ValueError("media_vector_source_changed")
+    _validate(snapshot, space)
+    target = PublicationAttempt(
+        owner, _storage(), snapshot.media_id, payload["media_generation"], attempt.job_uuid, attempt.binding.generation
+    )
+    with journal.existing_publication_session(owner, target.config) as manager:
+        journal.inspect_publication(manager, snapshot.media_id, len(snapshot.chunks), space.dimensions)
+        with journal.locked_projection(owner, target.media_id) as (_, current):
+            if current() != snapshot:
+                raise ValueError("media_vector_source_changed")
+        journal.record_preparation(
+            manager, target, command, snapshot.input_revision, settings_fingerprint(asdict(space))
+        )
+
+
+def _target(
+    attempt: ResourceAttempt, payload: dict[str, Any], *, for_write: bool
+) -> tuple[PublicationAttempt, str, str]:
+    """Never rediscover a dispatched target from a potentially deleted source."""
+    owner, command = _identity(attempt, payload)
+    return journal.prepared_target(
+        owner,
+        _storage(),
+        attempt.job_uuid,
+        payload["media_generation"],
+        attempt.binding.generation,
+        command,
+        for_write=for_write,
+    )
+
+
+def publish_vectors(
+    attempt: ResourceAttempt,
+    payload: dict[str, Any],
+    snapshot: VectorSnapshot,
+    space: VectorSpace,
+    embeddings: list[list[float]],
+) -> PublicationOutcome:
+    """After the Jobs cutoff, stage status and certify only the resulting Media revision."""
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    target, revision, route = _target(attempt, payload, for_write=True)
+    _validate(snapshot, space)
+    if (
+        target.media_id != snapshot.media_id
+        or snapshot.media_uuid != payload["media_uuid"]
+        or revision != snapshot.input_revision
+        or route != settings_fingerprint(asdict(space))
+    ):
+        raise ValueError("media_vector_source_changed")
+    if len(embeddings) != len(snapshot.chunks) or any(len(values) != space.dimensions for values in embeddings):
+        raise ValueError("media_vector_dimension_invalid")
+    metadata = [
+        {
+            "media_id": str(target.media_id),
+            "kind": "chunk",
+            "chunk_index": i,
+            "chunk_id": chunk.id,
+            "embedding_provider": space.provider,
+            "embedding_model": space.model,
+        }
+        for i, chunk in enumerate(snapshot.chunks)
+    ]
+    with ChromaDBManager(target.owner, target.config) as manager, manager.storage_access():
+        with journal.locked_projection(target.owner, target.media_id) as (db, current):
+            if current() != snapshot:
+                raise ValueError("media_vector_source_changed")
+            # The sync trigger requires version+1. This projection rolls back if publication fails.
+            mark_media_as_processed(db, target.media_id)
+            projected = current()
+            if projected.media_uuid != snapshot.media_uuid or projected.chunks != snapshot.chunks:
+                raise ValueError("media_vector_source_changed")
+            proof = manager.publish_media_vectors(
+                target.media_id,
+                target.generation,
+                texts=[chunk.text for chunk in snapshot.chunks],
+                embeddings=embeddings,
+                metadatas=metadata,
+                model=space.model,
+                provenance=VectorProvenance(
+                    snapshot.media_uuid,
+                    projected.input_revision,
+                    space.space_fingerprint,
+                    target.job_uuid,
+                    target.resource_authority,
+                    tuple(str(chunk.id) for chunk in snapshot.chunks),
+                    space.provider,
+                ),
+            )
+    return PublicationOutcome(True, proof.generation, proof.chunks)
+
+
+def recover_publication(attempt: ResourceAttempt, payload: dict[str, Any]) -> PublicationOutcome:
+    """Undo and fence, or finish interrupted status projection for the exact committed generation."""
+    target, revision, _ = _target(attempt, payload, for_write=False)
+    outcome = journal.reconcile_generation(target)
+    if not outcome.committed:
+        return outcome
+    with journal.existing_publication_session(target.owner, target.config) as manager:
+        if manager is None:
+            return outcome
+        proof = journal.current_publication(manager, target.media_id)
+        if not proof or proof.generation != target.generation or proof.job_uuid != target.job_uuid:
+            return outcome
+        with journal.locked_projection(target.owner, target.media_id) as (db, current):
+            try:
+                before = current()
+            except InputError:
+                return outcome
+            if before.input_revision == revision and revision != proof.input_revision:
+                mark_media_as_processed(db, target.media_id)
+                if current().input_revision != proof.input_revision:
+                    raise ChromaStorageError("media_vector_projection_changed", retryable=False)
+    return outcome

@@ -330,6 +330,9 @@ FLASHCARDS_ADMIN = "flashcards.admin"
 # Embeddings permissions
 EMBEDDINGS_ADMIN = "embeddings.admin"
 
+# Workspace permissions
+WORKSPACES_SOURCES_INDEX = "workspaces.sources.index"
+
 # Claims permissions
 CLAIMS_REVIEW = "claims.review"
 CLAIMS_ADMIN = "claims.admin"

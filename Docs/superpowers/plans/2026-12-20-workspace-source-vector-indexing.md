@@ -19,7 +19,7 @@ Do not change ADR-022 or activate ADR-060.
 ## Global Constraints
 
 - TASK-12020.45. Stages 1-2 **Complete**; Stage 3 **In Progress**; later stages **Not Started**.
-  Tasks 1 through 4 are authorized. Update using backlog-py and record each checkpoint,
+  Tasks 1 through 5 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
 - Paths below: A = `tldw_Server_API/app`, T = `tldw_Server_API/tests`,

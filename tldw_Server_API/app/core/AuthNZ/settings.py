@@ -373,6 +373,7 @@ class Settings(BaseSettings):
             "media.create",
             "media.update",
             "media.delete",
+            "workspaces.sources.index",
             "claims.review",
             "claims.admin",
             "moderation.review.read",

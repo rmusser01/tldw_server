@@ -1668,6 +1668,15 @@ scopes:
     ownership_predicates:
       - same_org
     doc_url: https://docs.example.com/privileges/acp-runs-aggregate
+  - id: workspaces.sources.index
+    description: Index an owned workspace source for vector search.
+    resource_tags: [workspaces, sources, embeddings]
+    sensitivity_tier: restricted
+    rate_limit_class: standard
+    default_roles: [admin]
+    feature_flag_id: null
+    ownership_predicates: []
+    doc_url: null
   - id: sharing.create
     description: Share workspaces with teams or organizations.
     resource_tags:

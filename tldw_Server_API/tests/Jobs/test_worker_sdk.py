@@ -1,6 +1,9 @@
 import asyncio
 import gc
 import sqlite3
+import sys
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -9,6 +12,127 @@ from tldw_Server_API.app.core.Jobs import worker_sdk as worker_sdk_module
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.migrations import ensure_jobs_tables
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
+    DEPLOYMENT,
+    acquire,
+    admit,
+    vector_queue,
+)
+from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
+
+pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
+USE_SHARED_JOBS_POSTGRES = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconcile", [False, True])
+async def test_vector_consumer_only_executes_under_owner_and_never_auto_settles(
+    vector_manager, monkeypatch, reconcile,
+):
+    """Run the normal worker against real Jobs leases, including restricted PostgreSQL."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+    from tldw_Server_API.app.services import media_ingest_jobs_worker as worker
+    from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
+
+    jm = vector_manager
+    route = vector_queue("default")
+    admit(jm)
+    if reconcile:
+        previous = acquire(jm)
+        assert jm.mark_vector_dispatched(previous)
+        assert jm.begin_vector_publication(previous)
+        sql(jm, "UPDATE jobs SET leased_until='2000-01-01' WHERE uuid=?", (previous.job_uuid,))
+    jm.withdraw_vector_worker(worker_id="indexer", queue=route)
+    if jm.backend == "postgres":
+        from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_rls_policies_pg
+        from tldw_Server_API.tests.Jobs.test_jobs_rls_postgres import _dsn_or_skip
+
+        admin, restricted = _dsn_or_skip(monkeypatch)
+        ensure_jobs_rls_policies_pg(admin)
+        jm = JobManager(backend="postgres", db_url=restricted, enforce_leases=True)
+
+    assert jm.should_enforce_leases()
+    stop = asyncio.Event()
+    seen = []
+    renewed = []
+    original = jm.renew_owned_job_lease
+    validate = jm.validate_resource_attempt
+    jobs_scopes = []
+
+    def record_scope(operation):
+        jobs_scopes.append((
+            operation, jm._RLS_IS_ADMIN.get(), jm._RLS_DOMAIN_ALLOWLIST.get(), jm._RLS_OWNER_USER_ID.get(),
+        ))
+
+    def validated(attempt):
+        record_scope("validate")
+        return validate(attempt)
+
+    register = jm.register_vector_worker
+    loop = asyncio.get_running_loop()
+    executing = asyncio.Event()
+    refreshed = asyncio.Event()
+    extended = asyncio.Event()
+
+    def heartbeat(**kwargs):
+        register(**kwargs)
+        if executing.is_set():
+            loop.call_soon_threadsafe(refreshed.set)
+
+    def renew(job_id, **kwargs):
+        record_scope("renew")
+        deadline = original(job_id, **kwargs)
+        renewed.append((job_id, kwargs["lease_id"], deadline))
+        if len(renewed) == 1 and deadline is not None:
+            # Shorten the scheduling hint, not the database lease.
+            return min(deadline, time.monotonic() + 0.5)
+        loop.call_soon_threadsafe(extended.set)
+        return deadline
+
+    async def execute(attempt, *, manager, reconciliation=False):
+        scope = get_scope()
+        seen.append((
+            attempt, reconciliation, manager is jm, validate(attempt),
+            manager._RLS_IS_ADMIN.get(), manager._RLS_OWNER_USER_ID.get(),
+            scope.user_id, scope.is_admin, worker.current_llm_user_id(),
+        ))
+        executing.set()
+        await asyncio.wait_for(asyncio.gather(extended.wait(), refreshed.wait()), timeout=5)
+        stop.set()
+        if not reconciliation:
+            raise RuntimeError("ambiguous dispatch")
+        return None
+
+    monkeypatch.setattr(jm, "renew_owned_job_lease", renew)
+    monkeypatch.setattr(jm, "validate_resource_attempt", validated)
+    monkeypatch.setattr(jm, "register_vector_worker", heartbeat)
+    assert worker.workspace_vector_worker._HEARTBEAT_SECONDS == 15
+    monkeypatch.setattr(worker.workspace_vector_worker, "_HEARTBEAT_SECONDS", 0.1)
+    monkeypatch.setattr(worker, "_jobs_manager", lambda: jm)
+    modules = "tldw_Server_API.app.core.Workspaces."
+    monkeypatch.setitem(sys.modules, modules + "vector_policy", SimpleNamespace(vector_deployment_id=lambda: DEPLOYMENT))
+    monkeypatch.setitem(sys.modules, modules + "vector_execution", SimpleNamespace(execute_vector_attempt=execute))
+    with jm.scoped_rls_context(is_admin=True, domain_allowlist="media_ingest", owner_user_id=None):
+        watchdog = loop.call_later(8, stop.set)
+        try:
+            await asyncio.wait_for(worker.run_media_ingest_jobs_worker(stop), timeout=12)
+        finally:
+            watchdog.cancel()
+        assert len(seen) == 1
+        attempt = seen[0][0]
+        assert seen[0][1:] == (reconcile, True, True, False, "1", 1, False, 1)
+        assert refreshed.is_set() and len(renewed) >= 2
+        for job_id, lease_id, deadline in renewed:
+            assert (job_id, lease_id) == (attempt.job_id, attempt.lease_id)
+            assert deadline is not None
+        if reconcile:
+            assert attempt.binding == previous.binding and attempt.lease_id != previous.lease_id
+        assert set(jobs_scopes) == {
+            ("validate", False, "media_ingest", "1"), ("renew", False, "media_ingest", "1"),
+        }
+        assert validate(attempt)
+        assert not jm.vector_worker_available(queue=route, deployment_id=DEPLOYMENT)
+        assert jm._RLS_IS_ADMIN.get()
 
 try:
     import psycopg

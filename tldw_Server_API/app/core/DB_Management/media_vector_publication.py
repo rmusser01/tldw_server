@@ -7,11 +7,11 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .chroma_storage_errors import ChromaStorageError
 from .db_path_utils import DatabasePaths
@@ -19,10 +19,15 @@ from .media_vector_proof import (
     VectorCandidate,
     VectorProof,
     VectorProvenance,
+    VectorSearchUnavailable,
     page_size,
     validate_candidate,
     verify_generation,
 )
+
+if TYPE_CHECKING:
+    from .backends.postgresql_backend import PostgreSQLBackend
+    from .media_db.api import VectorSnapshot
 
 _T = TypeVar("_T")
 
@@ -47,7 +52,7 @@ def journal_path(chroma_path: Path) -> Path:
 
 def _initialize(db: sqlite3.Connection) -> None:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2):
+    if version not in (0, 1, 2, 3):
         raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
     if version == 0:
         # Reclaim transient copies of documents and vectors after settlement.
@@ -90,7 +95,7 @@ def reserve_media_generation(user_id, config) -> int:
     path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=config["USER_DB_BASE_DIR"])
     path.parent.mkdir(parents=True, exist_ok=True)
     with _database(journal_path(path)) as db, db:
-        return db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0]
+        return cast(int, db.execute("UPDATE sequence SET value=value+1 WHERE id=1 RETURNING value").fetchone()[0])
 
 
 @contextmanager
@@ -102,7 +107,7 @@ def media_status_current(user_id, config, media_id: int, generation: int):
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media_id,)).fetchone()
         abandoned = (
-            db.execute("PRAGMA user_version").fetchone()[0] == 2
+            db.execute("PRAGMA user_version").fetchone()[0] >= 2
             and db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media_id, generation)).fetchone()
         )
         if (row and row[0] > generation) or abandoned:
@@ -114,10 +119,27 @@ def media_status_current(user_id, config, media_id: int, generation: int):
 def _upgrade(db: sqlite3.Connection) -> None:
     """Upgrade only inside the owner storage session, after any v1 undo."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 2:
+    if version == 3:
         return
-    if version != 1 or db.execute("SELECT 1 FROM pending").fetchone() or db.execute("SELECT 1 FROM prior").fetchone():
+    if (
+        version not in (1, 2)
+        or db.execute("SELECT 1 FROM pending").fetchone()
+        or db.execute("SELECT 1 FROM prior").fetchone()
+    ):
         raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+    if version == 1:
+        _upgrade_v1(db)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE prepared(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
+            "authority INTEGER NOT NULL, command TEXT NOT NULL, revision TEXT NOT NULL, space TEXT NOT NULL)"
+        )
+        db.execute("PRAGMA user_version=3")
+
+
+def _upgrade_v1(db: sqlite3.Connection) -> None:
+    """Migrate legacy undo and publication records before installing dispatch bindings."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("ALTER TABLE pending ADD COLUMN generation INTEGER NOT NULL")
@@ -173,20 +195,28 @@ def _rows(page: dict[str, Any]) -> Iterator[tuple[str, str]]:
         yield key, _canonical_row(doc, vector, metadata)
 
 
+def _undo_rows(target: Any, media_id: int, bounded: bool) -> Iterator[tuple[str, str]]:
+    """Apply the same rollback budget before dispatch and immediately before mutation."""
+    count = size = 0
+    for page in _target_pages(target, media_id):
+        for key, data in _rows(page):
+            count += 1
+            size += len(data.encode("utf-8"))
+            if bounded and (count > 1024 or size > 128 * 1024 * 1024):
+                raise ChromaStorageError("media_vector_undo_limit", retryable=False)
+            yield key, data
+
+
 def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -> None:
     """Capture old rows and reject ID collisions before the first native mutation."""
     media_id = candidate.media_id
     bounded = candidate.provenance is not None or not candidate.texts
-    count = size = 0
+    count = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
-        for page in _target_pages(target, media_id):
-            for key, data in _rows(page):
-                count += 1
-                size += len(data.encode("utf-8"))
-                if bounded and (count > 1024 or size > 128 * 1024 * 1024):
-                    raise ChromaStorageError("media_vector_undo_limit", retryable=False)
-                db.execute("INSERT INTO prior VALUES (?,?)", (key, data))
+        for key, data in _undo_rows(target, media_id, bounded):
+            count += 1
+            db.execute("INSERT INTO prior VALUES (?,?)", (key, data))
         for ids in _pages(candidate.ids, page_size(target)):
             for key in target.get(ids=ids, include=[])["ids"]:
                 if not db.execute("SELECT 1 FROM prior WHERE id=?", (key,)).fetchone():
@@ -215,7 +245,7 @@ def _restore(db: sqlite3.Connection, collection: Any, media_id: int) -> None:
     size = page_size(collection)
     version = db.execute("PRAGMA user_version").fetchone()[0]
     count = db.execute("SELECT count(*) FROM prior").fetchone()[0]
-    if version == 2:
+    if version >= 2:
         attempted, expected = db.execute("SELECT attempted, prior_count FROM pending").fetchone()
         if expected != count or attempted < 0:
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
@@ -259,12 +289,12 @@ def recover_media_publication(path: Path, client: Any = None) -> None:
         version = reader.execute("PRAGMA user_version").fetchone()[0]
         if version == 0 and not reader.execute("SELECT 1 FROM sqlite_master").fetchone():
             return
-        if version not in (1, 2):
+        if version not in (1, 2, 3):
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
         rows = reader.execute("SELECT name, media, collection_id FROM pending LIMIT 2").fetchall()
         if len(rows) > 1 or (not rows and reader.execute("SELECT 1 FROM prior").fetchone()):
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
-    if not rows and (version == 2 or client is None):
+    if not rows and (version == 3 or client is None):
         return
     if client is None:
         raise ChromaStorageError("media_vector_recovery_required", retryable=True)
@@ -540,7 +570,7 @@ def read_session_proofs(manager: Any, identity: str | None, ids: list[int]) -> d
         return {}
     result = {}
     with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (2, 3):
             return {}
         for batch in _pages(ids, _BATCH):
             placeholders = ",".join("?" for _ in batch)
@@ -602,6 +632,151 @@ def _existing_collection(manager: Any, owner: str) -> Any:
         return manager.get_existing_collection_strict(media_embedding_collection(owner))
     except NotFoundError:
         return None
+
+
+@contextmanager
+def existing_publication_session(owner: str, config: dict[str, Any]) -> Iterator[Any]:
+    """Hold the owner guard even for an absent store; never create an index to inspect it."""
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    with ChromaDBManager.existing_media_writer(owner, config) as manager:
+        if manager is None:
+            path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=config["USER_DB_BASE_DIR"])
+            recover_media_publication(path)
+            yield None
+        else:
+            if not manager.is_persistent:
+                raise ChromaStorageError("vector_unsupported_client", retryable=False)
+            with manager.storage_access():
+                yield manager
+
+
+def current_publication(manager: Any, media_id: int) -> VectorProof | None:
+    """Check live collection identity under the recovery guard, without rescanning vectors."""
+    collection = _existing_collection(manager, str(manager.user_id))
+    if collection is None:
+        return None
+    return read_session_proofs(manager, str(collection.id), [media_id]).get(media_id)
+
+
+def inspect_publication(manager: Any, media_id: int, chunks: int, dimensions: int) -> VectorProof | None:
+    """Check native width, undo budget and ID ownership under existing_publication_session."""
+    if manager is None:
+        return None
+    owner = str(manager.user_id)
+    collection = _existing_collection(manager, owner)
+    if collection is None:
+        return None
+    from .chroma_existing_state import preflight_existing_chroma
+    from .chroma_read_validation import ChromaPreflightLimits
+
+    catalog = preflight_existing_chroma(manager.user_chroma_path, limits=ChromaPreflightLimits())
+    state = catalog.collections[collection.name]
+    if state.collection_id != str(collection.id):
+        raise ChromaStorageError("media_vector_collection_changed", retryable=True)
+    if (
+        state.dimension not in (None, dimensions)
+        or (collection.metadata or {}).get("embedding_dimension", dimensions) != dimensions
+    ):
+        raise VectorSearchUnavailable("media_vector_dimension_invalid")
+    previous = {key for key, _ in _undo_rows(collection, media_id, True)}
+    ids = [f"media_{media_id}_chunk_{i}" for i in range(chunks)]
+    for page in _pages(ids, page_size(collection)):
+        if not previous.issuperset(collection.get(ids=page, include=[])["ids"]):
+            raise ChromaStorageError("media_vector_id_collision", retryable=False)
+    return read_session_proofs(manager, state.collection_id, [media_id]).get(media_id)
+
+
+def _check_generation(db: sqlite3.Connection, media: int, generation: int) -> None:
+    """Refuse a stale or unreserved generation before charging or provisioning."""
+    if db.execute("SELECT value FROM sequence WHERE id=1").fetchone()[0] < generation:
+        raise ChromaStorageError("media_vector_unreserved_generation", retryable=False)
+    head = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media,)).fetchone()
+    if (head and head[0] >= generation) or db.execute(
+        "SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media, generation)
+    ).fetchone():
+        raise MediaGenerationSuperseded(head[1] if head else 0)
+
+
+def record_preparation(manager: Any, attempt: PublicationAttempt, command: str, revision: str, space: str) -> None:
+    """Record an immutable dispatch target under the owner's existing publication guard."""
+    database = manager.media_publication_database() if manager else _absent_database(attempt.owner, attempt.config)
+    with database as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        _check_generation(db, attempt.media_id, attempt.generation)
+        values = (
+            attempt.job_uuid,
+            attempt.media_id,
+            attempt.generation,
+            attempt.resource_authority,
+            command,
+            revision,
+            space,
+        )
+        row = db.execute(
+            "SELECT job, media, generation, authority, command, revision, space FROM prepared WHERE job=? OR generation=?",
+            (attempt.job_uuid, attempt.generation),
+        ).fetchone()
+        if row is None:
+            db.execute("INSERT INTO prepared VALUES (?,?,?,?,?,?,?)", values)
+        elif row != values:
+            raise ChromaStorageError("media_vector_receipt_mismatch", retryable=False)
+
+
+def prepared_target(
+    owner: str, config: dict[str, Any], job: str, generation: int, authority: int, command: str, *, for_write: bool
+) -> tuple[PublicationAttempt, str, str]:
+    """Resolve without mutable Media or Jobs rows. Missing evidence must block settlement."""
+    path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=config["USER_DB_BASE_DIR"])
+    journal = journal_path(path)
+    if not _journal_exists(journal):
+        raise ChromaStorageError("media_vector_preparation_missing", retryable=False)
+    with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 3:
+            raise ChromaStorageError("media_vector_preparation_missing", retryable=False)
+        row = db.execute(
+            "SELECT media, revision, space FROM prepared WHERE job=? AND generation=? AND authority=? AND command=?",
+            (job, generation, authority, command),
+        ).fetchone()
+        if not row:
+            raise ChromaStorageError("media_vector_receipt_mismatch", retryable=False)
+        if for_write:
+            _check_generation(db, row[0], generation)
+        return PublicationAttempt(owner, config, row[0], generation, job, authority), row[1], row[2]
+
+
+@contextmanager
+def locked_projection(owner: str, media_id: int) -> Iterator[tuple[Any, Callable[[], VectorSnapshot]]]:
+    """Lock the exact owned input through journal commit and the Media status transaction."""
+    from .media_db import api as media
+    from .media_db.repositories.chunks_repository import ChunksRepository
+    from .scope_context import get_scope
+
+    scope = get_scope()
+    if scope is None or scope.is_admin or str(scope.user_id) != owner:
+        raise ValueError("media_vector_owner_mismatch")
+    with (
+        media.managed_media_database(
+            owner, db_path=str(DatabasePaths.get_media_db_path(owner)), initialize=False
+        ) as db,
+        db.transaction() as conn,
+    ):
+        if db.backend_type.name == "POSTGRESQL":
+            backend = cast("PostgreSQLBackend", db.backend)
+            backend.apply_and_verify_scope(conn, fallback_user_id=owner)
+            db._fetchone_with_connection(conn, "SELECT id FROM Media WHERE id=? FOR UPDATE", (media_id,))
+            db._fetchall_with_connection(
+                conn,
+                "SELECT id FROM UnvectorizedMediaChunks WHERE media_id=? AND deleted=0 ORDER BY id LIMIT 1025 FOR UPDATE",
+                (media_id,),
+            )
+        repository = ChunksRepository(db)
+
+        def snapshot() -> VectorSnapshot:
+            """Recompute the digest on this checkout, including uncommitted status changes."""
+            return repository._read_vector_input(conn, media_id, int(owner))
+
+        yield db, snapshot
 
 
 def delete_media_generation(
