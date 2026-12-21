@@ -1,3 +1,4 @@
+import { GenerationBlocked } from "../generation"
 import "@testing-library/jest-dom/vitest"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -308,6 +309,16 @@ it.each([
     expect(request).not.toHaveBeenCalled()
   }
 )
+
+it("leaves a budget block to the campaign notice and allows retry", async () => {
+  generateIntent.mockRejectedValueOnce(new GenerationBlocked("Over budget"))
+  mount()
+  start()
+  await waitFor(() => expect(button("Draft decision")).toBeEnabled())
+  expect(screen.queryByRole("alert")).toBeNull()
+  click("Draft decision")
+  expect(await screen.findByText(/Who goes there/)).toBeVisible()
+})
 
 it("keeps the inputs for a manual retry after a failed provider response", async () => {
   generateIntent.mockRejectedValueOnce(new Error("Private details"))

@@ -1,4 +1,4 @@
-import { useGeneration, useCampaignModel } from "./generation"
+import { GenerationBlocked, useGeneration, useCampaignModel } from "./generation"
 import { useEffect, useRef, useState } from "react"
 import { ChevronDown } from "lucide-react"
 import { Button } from "@/components/Common/Button"
@@ -162,8 +162,10 @@ function DecisionEditor({
         setIntent(result)
         setStatus("idle")
       }
-    } catch {
-      if (!signal.aborted) setStatus("failed")
+    } catch (error) {
+      // A reservation failure already has an actionable campaign notice.
+      if (!signal.aborted)
+        setStatus(error instanceof GenerationBlocked ? "idle" : "failed")
     } finally {
       if (request.current === controller) request.current = undefined
     }
