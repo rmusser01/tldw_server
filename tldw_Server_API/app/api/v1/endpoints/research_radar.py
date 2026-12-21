@@ -61,6 +61,7 @@ from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     RadarRankingConsent,
     RadarRankingRequest,
     RadarRankingResult,
+    RadarTrends,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_cursor_pagination_meta, build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.research_radar_errors import radar_errors
@@ -73,6 +74,7 @@ from tldw_Server_API.app.core.DB_Management.research_radar_briefings import Brie
 from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
 from tldw_Server_API.app.core.DB_Management.research_radar_handoff import HandoffStore
 from tldw_Server_API.app.core.DB_Management.research_radar_ranking import RankingStore
+from tldw_Server_API.app.core.DB_Management.research_radar_trends import TrendStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Research.discovery import exploration
 from tldw_Server_API.app.core.Third_Party import firecrawl_research
@@ -82,6 +84,7 @@ from tldw_Server_API.app.core.Watchlists import (
     academic_monitor,
     academic_passages,
     academic_ranking,
+    academic_trends,
 )
 from tldw_Server_API.app.services import research_radar_monitors
 
@@ -170,6 +173,7 @@ def list_monitors(
         "settings": {
             **academic_cards.settings(),
             "ranking_enabled": academic_ranking.enabled(),
+            "trends_enabled": academic_trends.enabled(),
             "citations_enabled": academic_monitor.citations_enabled(),
             "exploration_enabled": exploration.enabled(),
             "external_passages_enabled": firecrawl_research.inspection_enabled(),
@@ -562,3 +566,31 @@ async def rank_updates(
             return await academic_ranking.rank(RankingStore(db), payload.watchlist_id, notes, payload.workspace_id)
         except PermissionError:
             raise HTTPException(403, "radar_ranking_forbidden") from None
+
+
+@router.get(
+    "/monitors/{monitor_id}/trends",
+    response_model=RadarTrends,
+    dependencies=[Depends(require_expected_user), *_read],
+)
+def publication_trends(
+    monitor_id: ResourceID,
+    db: OwnerDB,
+    response: Response,
+    days: int = Query(7, ge=7, le=30),
+    offset: int = Query(0, ge=0, le=20000),
+) -> dict[str, Any]:
+    """Read a bounded publication comparison without starting a monitoring or citation run."""
+    response.headers["Cache-Control"] = "no-store"
+    if not academic_trends.enabled():
+        raise HTTPException(404, "radar_trends_disabled")
+    if days not in (7, 30):
+        raise HTTPException(422, "invalid_trend_period")
+    with radar_errors():
+        return academic_trends.compare(
+            TrendStore(db).snapshot(monitor_id),
+            monitor_id,
+            days=days,
+            today=datetime.now(timezone.utc).date(),
+            offset=offset,
+        )

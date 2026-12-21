@@ -852,3 +852,15 @@ Supported fields include:
 - `limit`, `pagination`, `alternates`
 
 Full rules live in `tldw_Server_API/app/core/Watchlists/fetchers.py`.
+
+### Publication trends
+
+`GET /api/v1/watchlists/academic/monitors/{monitor_id}/trends?days=7&offset=0` requires Watchlists read access. Assert the current account with `X-TLDW-Expected-User-ID` as for retained observations. Check `settings.trends_enabled` on the monitor list first. Responses are private and use `Cache-Control: no-store`.
+
+- Select an active topic in an active owned Watchlist. Citation monitors are excluded. `days` accepts 7 (default) or 30. Each half ends on the day before the next begins. The latest period ends yesterday in UTC.
+- `previous` and `current` have inclusive `start` and `end`, distinct topic `count`, Watchlist `corpus` and fractional `share`. The denominator is the union of the current revisions of active topics in this Watchlist. Works shared across topics count once in the denominator. Share is null when that denominator is zero.
+- `relative_change` is the count difference divided by the previous count. A value of 0.25 means a 25% increase. Null means withheld. Check `warnings` for `coverage`, `unresolved`, `small_sample` and `zero_baseline`, then inspect `incomplete_providers`, `excluded` and `minimum_sample`. Reported dates come from retained provider metadata. An arXiv submission may precede journal publication.
+- `papers` lists up to 20 contributing works, newest publication first with membership ID breaking ties. Retrieve the retained version using `GET /matches/{match_id}/observations/{observation_id}` under the same prefix. Use `next_offset` until null. This is a live read. Restart at zero if the daily boundary or monitor state changes during paging.
+- A disabled feature or unavailable topic returns 404. Invalid periods or offsets return 422. The report fails closed with 409 above 50 active monitors or 20,000 current topic observation links per Watchlist. Coverage checks use the latest 128 retained runs per topic. A missing window withholds the change even when counts are available.
+
+See [the pilot and rollback procedure](../Runbooks/research_radar.md#publication-trends).

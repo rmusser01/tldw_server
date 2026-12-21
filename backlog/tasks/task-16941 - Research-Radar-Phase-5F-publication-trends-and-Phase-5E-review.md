@@ -19,7 +19,7 @@ Implement RR-09 from Docs/superpowers/plans/2026-12-20-research-radar.md in the 
 <!-- AC:BEGIN -->
 - [x] #1 Review Phase 5E and fix reproduced coverage issues
 - [x] #2 Record the ADR assessment, design and rollout gate
-- [ ] #3 Compare equal publication windows with stable counts, shares, contributing papers and coverage warnings
+- [x] #3 Compare equal publication windows with stable counts, shares, contributing papers and coverage warnings
 - [ ] #4 Provide an opt-in, owner-scoped Reports view with tests
 - [ ] #5 Verify backfills, citation safeguards, contracts and rollback
 <!-- AC:END -->
@@ -29,6 +29,7 @@ Implement RR-09 from Docs/superpowers/plans/2026-12-20-research-radar.md in the 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Plan: Docs/superpowers/plans/2026-12-20-research-radar.md (RR-09). ADR required: yes. Proposed Docs/ADR/348-research-radar-publication-trends.md defines the denominator, publication windows and when comparisons can support a direction. Reuse ADRs 343, 344 and 346. Review journal identity ambiguity first, then implement the opt-in read model, API, Reports view and verification.
 Reproduced false DOAJ review readiness across an uncurated arXiv bridge. Blocked review until independent resolution. Added regression coverage, pilot guidance, ADR-348 and staged plan. Checked both coverage suites, lint, formatting and Bandit.
+Publication report uses current active topic revisions, UTC days, distinct memberships, complete non-baseline windows and minimum samples of five. Verified SQLite/PostgreSQL, permission boundaries, date stability, retained evidence and citation safeguards. Addressed old-only unresolved works during review. Fast local CI and OpenAPI drift checks passed. Rollout switch RESEARCH_RADAR_TRENDS_ENABLED remains off by default.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

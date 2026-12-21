@@ -2162,6 +2162,7 @@ export type ApiPath =
   | "/api/v1/watchlists/academic/monitors/{monitor_id}"
   | "/api/v1/watchlists/academic/monitors/{monitor_id}/briefing"
   | "/api/v1/watchlists/academic/monitors/{monitor_id}/purge"
+  | "/api/v1/watchlists/academic/monitors/{monitor_id}/trends"
   | "/api/v1/watchlists/academic/preview"
   | "/api/v1/watchlists/academic/ranking"
   | "/api/v1/watchlists/briefings/latest"

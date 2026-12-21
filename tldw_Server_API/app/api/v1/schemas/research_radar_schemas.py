@@ -76,6 +76,7 @@ class RadarSettings(BaseModel):
     model: str
     cards_per_day: int
     ranking_enabled: bool = False
+    trends_enabled: bool = False
     citations_enabled: bool = False
     exploration_enabled: bool = False
     inspection_enabled: bool = True
@@ -534,3 +535,38 @@ class RadarRankingResult(BaseModel):
     precision_at_10: float | None = None
     chronological_precision_at_10: float | None = None
     items: list[RankedPaper] = Field(max_length=10)
+
+
+class TrendPeriod(BaseModel):
+    """Inclusive UTC publication bounds and the distinct Watchlist denominator."""
+
+    start: str
+    end: str
+    count: int
+    corpus: int
+    share: float | None
+
+
+class TrendPaper(BaseModel):
+    """Reference to a contributing publication and its exact retained evidence."""
+
+    match_id: str
+    observation_id: str
+    title: str
+    published_at: str
+
+
+class RadarTrends(BaseModel):
+    """Live comparison with the reasons a change estimate may be withheld."""
+
+    monitor_id: str
+    days: int
+    minimum_sample: int
+    previous: TrendPeriod
+    current: TrendPeriod
+    relative_change: float | None
+    warnings: list[Literal["coverage", "unresolved", "zero_baseline", "small_sample"]]
+    incomplete_providers: list[str]
+    excluded: int
+    papers: list[TrendPaper]
+    next_offset: int | None
