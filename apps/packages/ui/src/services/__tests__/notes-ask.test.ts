@@ -1,0 +1,75 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const { ragSearch, getCurrentUser } = vi.hoisted(() => ({
+  ragSearch: vi.fn(),
+  getCurrentUser: vi.fn()
+}))
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { ragSearch } }))
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser } }))
+
+import { askNotes, formatAskInsert } from "../notes-ask"
+
+const reply = {
+  generated_answer: "Ferns need shade [1].",
+  documents: [{ id: "c1", content: "…", metadata: { note_id: "n2", title: "Ferns" } }]
+}
+
+describe("askNotes", () => {
+  beforeEach(() => {
+    ragSearch.mockReset().mockResolvedValue(reply)
+    getCurrentUser.mockReset().mockResolvedValue({ id: 1 })
+  })
+
+  it("scopes a note question to that note and asks for a generated, cited answer", async () => {
+    await askNotes("Light?", { kind: "note", noteId: "n1" })
+    const [query, options] = ragSearch.mock.calls[0]
+    expect(query).toBe("Light?")
+    expect(options).toMatchObject({ sources: ["notes"], include_note_ids: ["n1"], enable_generation: true })
+  })
+
+  it("sends no note filter for all notes", async () => {
+    await askNotes("Light?", { kind: "all" })
+    expect(ragSearch.mock.calls[0][1]).not.toHaveProperty("include_note_ids")
+  })
+
+  it("passes the abort signal on", async () => {
+    const { signal } = new AbortController()
+    await askNotes("Light?", { kind: "all" }, { signal })
+    expect(ragSearch.mock.calls[0][1].signal).toBe(signal)
+  })
+
+  it("returns the answer and its sources", async () => {
+    await expect(askNotes("Light?", { kind: "all" })).resolves.toEqual({
+      answer: "Ferns need shade [1].",
+      sources: [{ index: 1, noteId: "n2", title: "Ferns", excerpt: "…" }]
+    })
+  })
+
+  it("rejects when the search rejects, or comes back empty", async () => {
+    ragSearch.mockRejectedValueOnce(new Error("boom"))
+    await expect(askNotes("Light?", { kind: "all" })).rejects.toThrow("boom")
+    ragSearch.mockResolvedValueOnce({ documents: [] })
+    await expect(askNotes("Light?", { kind: "all" })).rejects.toThrow("No answer came back")
+  })
+
+  it("drops the answer when the account changed meanwhile", async () => {
+    getCurrentUser.mockResolvedValueOnce({ id: 1 }).mockResolvedValueOnce({ id: 2 })
+    await expect(askNotes("Light?", { kind: "all" })).rejects.toMatchObject({ name: "AbortError" })
+  })
+})
+
+describe("formatAskInsert", () => {
+  const sources = [
+    { index: 1, noteId: "n2", title: "Ferns", excerpt: "" },
+    { index: 2, noteId: "n1", title: "Self", excerpt: "" },
+    { index: 3, noteId: null, title: "Web", excerpt: "" }
+  ]
+  it("quotes the question, then the answer, then links to other notes", () => {
+    expect(formatAskInsert("Light?", "Ferns need shade [1].", sources, "n1")).toBe(
+      "**Q:** Light?\n\nFerns need shade [1].\n\nSources: [1] [[id:n2]]"
+    )
+  })
+  it("leaves out Sources when none remain", () => {
+    expect(formatAskInsert("Light?", "Yes.", sources.slice(1), "n1")).toBe("**Q:** Light?\n\nYes.")
+  })
+})

@@ -41,6 +41,7 @@ import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionLis
 import type { NotesSlashMenu } from '@/components/Notes/hooks/useNotesSlashMenu'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
+import NotesAskPanel from '@/components/Notes/NotesAskPanel'
 import { useComposerCombobox } from '@/hooks/useComposerCombobox'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type {
@@ -271,6 +272,10 @@ export interface NotesEditorPaneProps {
   canSearchMoreNotes?: boolean
   onGenerateQuiz?: () => void
   onChatAboutNote?: () => void
+  /** Insert the Ask tab's answer into the note. */
+  onInsertAskAnswer?: (markdown: string) => void
+  /** Open a note the Ask tab cites. */
+  onOpenNote?: (noteId: string) => void
 
   // Metrics
   metricSummaryText: string
@@ -493,6 +498,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   canSearchMoreNotes = false,
   onGenerateQuiz,
   onChatAboutNote,
+  onInsertAskAnswer,
+  onOpenNote,
   metricSummaryText,
   provenanceSummaryText,
   onRestoreSourceHistory,
@@ -1128,7 +1135,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canCreateStudyPack={!editorDisabled && selectedId != null && !isDirty && Boolean(title.trim())}
         onGenerateFlashcards={handleGenerateFlashcardsFromNote}
         onGenerateQuiz={onGenerateQuiz}
-        onChatAboutNote={onChatAboutNote}
+        onChatAboutNote={selectedId != null ? () => {
+          setInspectorTab('ask')
+          setInspectorOpen(true)
+        } : undefined}
         onCreateStudyPack={handleCreateStudyPackFromNote}
         onOpenNotesStudio={handleOpenNotesStudio}
         onInsertUploadedAttachment={openUploadedAttachments}
@@ -2109,6 +2119,18 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           hasLinks={selectedId != null}
           hasTasks={selectedId != null && (noteTasks.length > 0 || Boolean(onOpenTasksWorkspace))}
           hasFiles={selectedId != null && Boolean(attachmentsSlot)}
+          hasAsk={selectedId != null}
+          askContent={
+            selectedId != null ? (
+              <NotesAskPanel
+                noteId={String(selectedId)}
+                isOnline={isOnline}
+                onInsert={(markdown) => onInsertAskAnswer?.(markdown)}
+                onOpenInChat={() => onChatAboutNote?.()}
+                onOpenNote={onOpenNote}
+              />
+            ) : null
+          }
           hasSources={hasSourceHistory}
           outlineContent={
             shouldShowToc ? (

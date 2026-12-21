@@ -3138,6 +3138,26 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     navigate(`/chat?${params.toString()}`)
   }, [ed.content, ed.selectedId, ed.title, navigate])
 
+  // Insert an Ask answer, never replacing anything: at the Markdown caret, else at the end.
+  // ponytail: the rich editor appends at the end; mapping its caret to Markdown is not worth it yet.
+  const handleInsertAskAnswer = React.useCallback((markdown: string) => {
+    if (editorDisabled) return
+    const current = ed.contentRef.current
+    const textarea = ed.editorInputMode === 'wysiwyg' ? null : ed.contentTextareaRef.current
+    const at = textarea?.selectionEnd ?? current.length
+    const before = current.slice(0, at)
+    const after = current.slice(at)
+    const lead = before.trim().length > 0 ? (before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n') : ''
+    const next = `${before}${lead}${markdown}${after.startsWith('\n') || after.length === 0 ? '' : '\n\n'}${after}`
+    flushSync(() => {
+      ed.setContentDirty(next)
+      if (ed.editorInputMode === 'wysiwyg') {
+        ed.replaceWysiwygHtml(markdownToWysiwygHtml(next))
+        ed.setWysiwygSessionDirty(true)
+      }
+    })
+  }, [ed, editorDisabled])
+
   const handleGenerateQuizFromNote = React.useCallback(() => {
     const params = new URLSearchParams()
     if (ed.selectedId != null) params.set('sourceId', String(ed.selectedId))
@@ -3937,6 +3957,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         onSearchManualLinks={setManualLinkSearchQuery}
         canSearchMoreNotes={list.total > 1}
         onChatAboutNote={handleChatAboutNote}
+        onInsertAskAnswer={handleInsertAskAnswer}
+        onOpenNote={(noteId) => { void ed.handleSelectNote(noteId) }}
         onGenerateQuiz={handleGenerateQuizFromNote}
         onOpenTasksWorkspace={() => {
           list.setListViewMode('tasks')

@@ -201,6 +201,8 @@ describe("ADR-142 Notes UX Remediation", () => {
         hasTasks
         hasSources
         hasFiles
+        hasAsk
+        askContent={<div data-testid="ask-slot">Ask body</div>}
         outlineContent={<div data-testid="outline-slot">Outline body</div>}
         linksContent={<div data-testid="links-slot">Links body</div>}
       />
@@ -214,6 +216,10 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     fireEvent.click(screen.getByTestId("notes-inspector-tab-links"))
     expect(onTabChange).toHaveBeenCalledWith("links")
+
+    // Ask is in the tab strip but only its own tab shows it.
+    expect(screen.getByTestId("notes-inspector-tab-ask")).toHaveTextContent("Ask")
+    expect(screen.queryByTestId("ask-slot")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-inspector-close"))
     expect(onClose).toHaveBeenCalledTimes(1)

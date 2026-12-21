@@ -3,7 +3,7 @@ import { Button, Typography } from 'antd'
 import { PanelRightClose } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-export type NotesInspectorTab = 'all' | 'outline' | 'links' | 'tasks' | 'sources' | 'files'
+export type NotesInspectorTab = 'all' | 'outline' | 'links' | 'tasks' | 'sources' | 'files' | 'ask'
 
 export interface NotesInspectorRailProps {
   open: boolean
@@ -15,11 +15,13 @@ export interface NotesInspectorRailProps {
   hasTasks: boolean
   hasSources: boolean
   hasFiles: boolean
+  hasAsk?: boolean
   outlineContent?: React.ReactNode
   linksContent?: React.ReactNode
   tasksContent?: React.ReactNode
   sourcesContent?: React.ReactNode
   filesContent?: React.ReactNode
+  askContent?: React.ReactNode
 }
 
 export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
@@ -32,11 +34,13 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
   hasTasks,
   hasSources,
   hasFiles,
+  hasAsk = false,
   outlineContent,
   linksContent,
   tasksContent,
   sourcesContent,
   filesContent,
+  askContent,
 }) => {
   const { t } = useTranslation(['option'])
 
@@ -49,6 +53,7 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
     { id: 'tasks', label: t('option:notesSearch.inspectorTabTasks', { defaultValue: 'Tasks' }), visible: hasTasks },
     { id: 'sources', label: t('option:notesSearch.inspectorTabSources', { defaultValue: 'Sources' }), visible: hasSources },
     { id: 'files', label: t('option:notesSearch.inspectorTabFiles', { defaultValue: 'Files' }), visible: hasFiles },
+    { id: 'ask', label: t('option:notesSearch.inspectorTabAsk', { defaultValue: 'Ask' }), visible: hasAsk },
   ]
   const tabs = allTabs.filter((tab) => tab.visible)
   const effectiveTab: NotesInspectorTab = tabs.some((tab) => tab.id === activeTab)
@@ -111,6 +116,8 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
         {hasTasks && showSection('tasks') && tasksContent}
         {hasFiles && showSection('files') && filesContent}
         {hasSources && showSection('sources') && sourcesContent}
+        {/* Ask is a conversation, not a summary: only its own tab shows it. */}
+        {hasAsk && effectiveTab === 'ask' && askContent}
       </div>
     </aside>
   )

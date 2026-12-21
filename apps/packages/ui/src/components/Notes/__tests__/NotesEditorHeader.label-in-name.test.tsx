@@ -60,6 +60,45 @@ describe("NotesEditorHeader label in name", () => {
     expect(item).toHaveAccessibleName(expect.stringContaining("Save & new"))
   })
 
+  it("offers Ask about this note in place of Chat about this note", async () => {
+    const onAsk = vi.fn()
+    render(
+      <NotesEditorHeader
+        title="Label note"
+        selectedId="note-1"
+        backlinkConversationId={null}
+        backlinkConversationLabel={null}
+        backlinkMessageId={null}
+        sourceLinks={[]}
+        editorDisabled={false}
+        openingLinkedChat={false}
+        editorMode="edit"
+        hasContent
+        canSave
+        canGenerateFlashcards
+        canExport
+        isSaving={false}
+        canDelete
+        isDirty
+        onOpenLinkedConversation={() => undefined}
+        onOpenSourceLink={() => undefined}
+        onChangeEditorMode={() => undefined}
+        onCopy={() => undefined}
+        onGenerateFlashcards={() => undefined}
+        onExport={() => undefined}
+        onSave={() => undefined}
+        onSaveAndNew={() => undefined}
+        onChatAboutNote={onAsk}
+        onDelete={() => undefined}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ask about this note" }))
+    expect(onAsk).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("menuitem", { name: "Chat about this note" })).not.toBeInTheDocument()
+  })
+
   it("calls a saved note without a title \"Untitled note\", not by its id (R2-WRI-07)", () => {
     render(
       <NotesEditorHeader

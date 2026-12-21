@@ -319,8 +319,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
       if (onChatAboutNote) {
         aiChildren.push({
           key: 'chat-about-note',
-          label: t('option:notesSearch.chatAboutNoteAction', {
-            defaultValue: 'Chat about this note'
+          label: t('option:notesSearch.askAboutNoteAction', {
+            defaultValue: 'Ask about this note'
           }),
           icon: (<MessageSquareIcon className="w-4 h-4" />),
           disabled: !hasContent
