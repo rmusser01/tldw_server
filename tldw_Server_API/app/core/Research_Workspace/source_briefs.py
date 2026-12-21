@@ -140,11 +140,16 @@ def evidence_plan(raw: str, sources: dict[str, str]) -> list[dict[str, str]]:
     return selected
 
 
+_REQUEST_STOP = {
+    "and", "the", "what", "how", "that", "from", "with", "for", "this", "which", "any",
+    "their", "include", "summarize", "explain", "give", "describe", "report", "cite",
+    "about", "into", "these", "general", "reader", "summary", "words", "source", "each",
+}
+
+
 def _mentions(question: str, sources: dict[str, str]) -> dict[str, str]:
     """Find distinctive requested terms and phrases with a unique source."""
-    stop = {"and", "the", "what", "how", "that", "from", "with", "for", "this", "which", "any",
-            "their", "include", "summarize", "explain", "give", "describe", "report", "cite",
-            "about", "into", "these", "general", "reader", "summary", "words", "source", "each"}
+    stop = _REQUEST_STOP
     tokens = re.findall(r"\b\w+\b|[.,;!?]", question.casefold())[:256]
     pairs = {f"{a} {b}" for a, b in zip(tokens, tokens[1:])
              if min(len(a), len(b)) >= 3 and a.isalpha() and b.isalpha() and a not in stop and b not in stop}
@@ -163,11 +168,13 @@ def _mentions(question: str, sources: dict[str, str]) -> dict[str, str]:
 
 
 def _continuations(
-    sources: dict[str, str], spans: dict[str, dict[str, Any]] | None,
+    question: str, sources: dict[str, str], spans: dict[str, dict[str, Any]] | None,
 ) -> list[tuple[str, str]]:
-    """Find interrupted prose using exact positions in one snapshot, never ID order."""
+    """Find dependent prose using exact positions in one snapshot, never ID order."""
     if not spans:
         return []
+    # Look for a requested detail in a dependent opening sentence, never elsewhere in the hit.
+    terms = {w for w in re.findall(r"\b[a-z]{4,}\b", question.casefold())[:256] if w not in _REQUEST_STOP}
     ends: dict[tuple, str | None] = {}
     starts: dict[tuple, str | None] = {}
     for key, text in sources.items():
@@ -182,11 +189,21 @@ def _continuations(
                 or "|" in text):
             continue
         origin = (source, version, media, heading)
-        if re.search(r"[\w,]\s*$", text):
-            boundary = (origin, end)
+        tail = text.rstrip()
+        opening = text.lstrip()
+        if not tail:
+            continue
+        # A finished sentence and a soft wrap need different evidence of continuity.
+        if tail[-1].isalnum() or tail[-1] in ",.!?":
+            boundary = (origin, end, tail[-1] in ".!?")
             ends[boundary] = key if boundary not in ends else None
-        if text.lstrip()[:1].islower():
-            boundary = (origin, start)
+        follow_up = bool(re.match(r"(?:He|She|They|It|His|Her|Their|Its|These|This)\b", opening))
+        if follow_up:
+            sentence = re.split(r"[.!?\n]", opening[:480], maxsplit=1)[0]
+            if len(terms.intersection(re.findall(r"\b\w+\b", sentence.casefold()))) < 2:
+                continue
+        if follow_up or opening[:1].islower():
+            boundary = (origin, start, follow_up)
             starts[boundary] = key if boundary not in starts else None
     return [(left, right) for boundary, right in starts.items() if right and (left := ends.get(boundary))]
 
@@ -199,7 +216,7 @@ def writer_sources(
     extra = [key for key in _mentions(question, sources) if key not in selected]
     selected.update(extra[:2])
     # Work from a fixed selection. A chain of lowercase fragments must not expand the entire input.
-    partners = [b if a in selected else a for a, b in _continuations(sources, spans)
+    partners = [b if a in selected else a for a, b in _continuations(question, sources, spans)
                 if (a in selected) != (b in selected)]
     selected.update(list(dict.fromkeys(partners))[:2])
     return {key: value for key, value in sources.items() if key in selected}
@@ -260,13 +277,14 @@ def candidate_prompt(
     """Write against complete selected passages, including their original qualifications."""
     selected = writer_sources(question, plan, sources, spans=spans)
     data: dict[str, Any] = {"outline": plan, "requested_phrases": _mentions(question, selected), "passages": selected}
-    joins = [(a, b) for a, b in _continuations(sources, spans) if a in selected and b in selected]
+    joins = [(a, b) for a, b in _continuations(question, sources, spans) if a in selected and b in selected]
     combine = ""
     if joins:
         data["continuations"] = joins
         combine = (
             " Read each continuation pair in source order. If a claim spans both excerpts, cite both IDs. "
-            "Check the completed sentence and its aftermath for requested details absent from the outline."
+            "Check the next sentence for requested details absent from the outline. Resolve pronouns "
+            "using the preceding excerpt. If the referent is uncertain, say so."
         )
     return (
         question + "\n" + _draft_budget(question) + writing_rules(question) + combine

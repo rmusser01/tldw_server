@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import
     PDFProcessingCancelled,
     check_pdf_job,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.pdf_reading_order import restore_column_order
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.pdf_table_references import restore_table_references
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
@@ -937,7 +938,7 @@ def process_pdf(
 
             if isinstance(content, list):
                 native_pages = {
-                    i: page["text"] for i, page in enumerate(content, 1)
+                    i: restore_column_order(page) for i, page in enumerate(content, 1)
                     if result["parser_used"] == "pymupdf4llm" and _parser_page_number(page.get("metadata")) == i
                 }
                 repaired = restore_table_references(path_for_processing, native_pages)

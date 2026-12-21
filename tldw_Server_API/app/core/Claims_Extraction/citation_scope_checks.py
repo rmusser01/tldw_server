@@ -3,6 +3,8 @@
 import re
 from collections.abc import Sequence
 
+from .citation_syntax import CITATION_RUN
+
 _PROGRAM = r"\b(programs?|initiatives?|projects?|campaigns?|measures?)\s+"
 _GOAL = re.compile(_PROGRAM + r"(?:aimed at|with the (?:goal|aim) of)\s+([a-z]{3,}ing)\b", re.I)
 _RESULT = re.compile(_PROGRAM + r"([a-z]{3,}ing)\b", re.I)
@@ -117,8 +119,62 @@ def _director_mismatch(claim: str, passages: Sequence[str]) -> bool:
                    or re.search(r"\b" + re.escape(initials) + r"\b", source) for source in passages)
 
 
+_BOUNDED_OPTIONS = re.compile(
+    r"\b(?:on the (?P<side>[a-z-]{4,}) side|(?:for|among) (?P<group>[a-z-]{4,}) [a-z-]+s)[,:]"
+    r"[^.!?;\n]{1,200}?\b(?P<options>either [^.!?;\n]{3,120}? or (?:[\w-]+ ){1,3}[\w-]+)", re.I,
+)
+_EXAMPLES = re.compile(r"\b(?:like|including|such as) ([A-Z][^.!?;\n]{3,160}?) (?:that|who|which) either\b")
+_MANAGEMENT = r"\b(?:manag(?:e[sd]?|ing)|overse(?:e[sd]?|eing)|administer(?:s|ed|ing)?)\b"
+_LIMITED_DUTY = re.compile(
+    _MANAGEMENT + r"[^.!?;\n]{0,140}?\b([a-z-]{4,}) (?:polic(?:y|ies)|guidelines|standards|criteria)\b", re.I,
+)
+_JOINT_PREMISE = re.compile(r"\bto\s+[^.!?;\n]{1,100}\band\b[^.!?;\n]{1,100}\bis to\b", re.I)
+_BOUNDARY_RULES = (
+    (_BOUNDED_OPTIONS, "Check the group named before the alternatives. Keep that limit on the joint claim."),
+    (_LIMITED_DUTY, "Responsibility for policy or standards alone does not confer control of the activity."),
+    (_JOINT_PREMISE, "A warning based on two actions together requires both premises."),
+)
+
+
+def revised_boundary_scope(passages: Sequence[str]) -> bool:
+    """Identify evidence subject to the updated scope checks for receipt reuse."""
+    return any(pattern.search(source) for pattern, _ in _BOUNDARY_RULES for source in passages)
+
+
+def _lost_boundary(claim: str, passages: Sequence[str]) -> str | None:
+    """Reject copied alternatives or duties that have lost a unique source restriction."""
+    claim = CITATION_RUN.sub("", claim).strip().replace("’", "'")
+    passages = [p.replace("’", "'") for p in passages]
+    lowered = claim.casefold()
+    for passage in passages:
+        for match in _BOUNDED_OPTIONS.finditer(passage):
+            group = (match["side"] or match["group"]).casefold()
+            options = match["options"].casefold()
+            if options not in lowered or re.search(rf"\b{re.escape(group)}\b", lowered):
+                continue
+            # Retained named examples can narrow the subject even without the lead-in.
+            examples = _EXAMPLES.search(match[0])
+            if examples and examples[1].casefold() in lowered:
+                continue
+            if sum(p.casefold().count(options) for p in passages) == 1:
+                return "Keep the group that qualifies both alternatives, or cite independent support"
+        for duty in _LIMITED_DUTY.finditer(passage):
+            if duty[1].casefold() not in lowered:
+                continue
+            name = re.escape(duty[1])
+            # Restrict this guard to a direct object or list item, never a longer noun phrase.
+            direct = _MANAGEMENT + rf"(?: the)?(?: [^.!?;\n]{{1,140}}(?:,| and))? {name}(?=\s*[,.;!?]|\s+and\b|$)"
+            if not re.search(direct, claim, re.I):
+                continue
+            if sum(len(re.findall(rf"\b{name}\b", p, re.I)) for p in passages) == 1:
+                return "Keep the stated scope of the duty. Cite authority over the activity itself"
+    return None
+
+
 def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
     """Check unsupported changes of object, scope and purpose across all cited passages."""
+    if conflict := _lost_boundary(claim, passages):
+        return conflict
     if _director_mismatch(claim, passages):
         return "Check the office initials against the director named in the passage"
     if (_AUDIT_REPORTS.search(claim) and any(_AUDIT_RESULTS.search(p) for p in passages)
@@ -144,6 +200,7 @@ def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
 SOURCE_RELATIONSHIPS = (
     *_OBJECT_RULES,
     *_CHOICE_RULES,
+    *_BOUNDARY_RULES,
     (re.compile(r"\beither\b[^.!?;\n]{1,180}\bor\b", re.I),
      "Keep both alternatives. Membership in a group does not establish which alternative holds."),
     (re.compile(r"\b(?:outside|within the|except for|apart from) [\w-]+", re.I),

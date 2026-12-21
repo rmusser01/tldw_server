@@ -2118,8 +2118,24 @@ _CAPACITY = (
 )
 
 
+_BOUNDARY = "Among coastal clients, grants benefit firms that either own their premises or rent local space."
+_DUTY = "The council manages admissions policy, security and scheduling."
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("source", "claim", "extra", "expected"), [
+    (_BOUNDARY, "Grants benefit firms that either own their premises or rent local space", "", "unsupported"),
+    (_BOUNDARY, "Coastal firms that either own their premises or rent local space benefit", "", "supported"),
+    (_BOUNDARY, "Grants benefit firms that either own their premises or rent local space",
+     "Grants benefit firms that either own their premises or rent local space.", "supported"),
+    (_DUTY, "The council manages admissions", "", "unsupported"),
+    (_DUTY, "The council manages admissions policy", "", "supported"),
+    (_DUTY, "The council manages security", "", "supported"),
+    (_DUTY, "The council manages admissions policy and scheduling", "", "supported"),
+    ("The panel oversees hiring standards.", "The panel oversees hiring", "", "unsupported"),
+    ("The panel oversees hiring standards.", "The panel oversees hiring standards", "", "supported"),
+    ("The panel administers grading criteria.", "The panel administers grading", "", "unsupported"),
+    (_DUTY, "The council manages admissions", "The council manages admissions.", "supported"),
     (_CHOICE, "Workers could choose who represents them", "", "supported"),
     (_CHOICE, "Unions need not represent workers who do not want to join them", "", "supported"),
     (_CHOICE, "Workers can choose whether to join the union representing them", "", "unsupported"),
@@ -2188,3 +2204,30 @@ def test_semantic_receipt_upgrade_is_source_scoped(source):
     assert compatible_finding("propositions-v40", "A proposal [P1]", {"P1": {"text": source}}) is (source == _CAPACITY)
     assert compatible_finding("propositions-v41", "A proposal [P1]", {"P1": {"text": source}})
     assert compatible_finding("propositions-v39", "A proposal [P1]", {"P1": {"text": "A library."}})
+
+
+def test_follow_up_scope_invalidates_only_affected_receipts():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+
+    for text in (_BOUNDARY, _DUTY, "To skip cleaning and leave drains blocked is to risk flooding."):
+        cited = {"P1": {"text": text}}
+        for number in (40, 41, 42):
+            assert not compatible_finding(f"propositions-v{number}", "Proposal [P1]", cited)
+        assert compatible_finding("propositions-v43", "Proposal [P1]", cited)
+    assert compatible_finding("propositions-v42", "Proposal [P1]", {"P1": {"text": "Simple prose."}})
+
+
+@pytest.mark.parametrize(("example", "reject"), [
+    ("such as Bay’s Lab and Port House", False),
+    ("including Bay's Lab and Port House", False),
+    ("like Inland Clinic and County Hall", True),
+    ("", True),
+])
+def test_scope_allows_the_cited_examples_to_identify_a_group(example, reject):
+    """Exact examples can carry context. Unrelated examples cannot stand in for a group."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import scope_conflict
+
+    options = "either own their premises or rent local space"
+    source = f"Among coastal clients, grants benefit firms like Bay’s Lab and Port House that {options}."
+    claim = f"Grants benefit firms {example} that {options}."
+    assert bool(scope_conflict(claim, [source])) == reject

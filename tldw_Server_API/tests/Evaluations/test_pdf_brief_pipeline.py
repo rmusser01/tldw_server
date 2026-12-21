@@ -255,3 +255,32 @@ def test_brief_does_not_guess_which_overlapping_continuation_is_correct():
     assert list(writer_sources(QUESTION, [ROW], sources, spans=spans)) == ["P1"]
     plan = [ROW, dict(ROW, source="P2")]
     assert '"continuations"' not in candidate_prompt(QUESTION, plan, sources, spans=spans)
+
+
+@pytest.mark.parametrize(("next_line", "include"), [
+    ("She later joined the harbor acoustics group for sonar acoustic trials.", True),
+    ("They also ran sonar (autonomous survey) trials at the coast.", True),
+    ("The team ran sonar acoustic trials. A new project followed.", False),
+    ("She handled correspondence. Other teams ran sonar acoustic trials.", False),
+    ("She led unrelated fieldwork.", False),
+    ("### They studied sonar acoustic trials", False),
+])
+def test_complete_sentence_follow_up_uses_a_requested_detail(next_line, include):
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    question = "Describe the engineer's career and the sonar trials."
+    sources = {"P1": "Ellis worked at the coastal center. ", "P8": next_line}
+    spans = {}
+    for key, text in sources.items():
+        start = 20 if key == "P1" else 20 + len(sources["P1"])
+        spans[key] = {"source_id": "archive", "navigation_version": "v2", "text": text,
+                      "start_char": start, "end_char": start + len(text)}
+    selected = writer_sources(question, [ROW], sources, spans=spans)
+    assert ("P8" in selected) is include
+    if include:
+        prompt = candidate_prompt(question, [ROW], sources, spans=spans)
+        assert "P8" in prompt and '"continuations"' in prompt
+        reverse = writer_sources(question, [dict(ROW, source="P8")], sources, spans=spans)
+        assert reverse == sources
+    spans["P8"]["navigation_version"] = "newer"
+    assert list(writer_sources(question, [ROW], sources, spans=spans)) == ["P1"]
