@@ -305,7 +305,7 @@ class ToolExecutionRuntime:
             )
             rate_key = f"{key_owner}:tool:{tool_name}:cat:{category}"
             try:
-                await self.rate_limiter.check_rate_limit(rate_key, category=category)
+                admission = await self.rate_limiter.check_rate_limit(rate_key, category=category)
             except RateLimitExceeded:
                 raise
             except asyncio.CancelledError:
@@ -319,10 +319,9 @@ class ToolExecutionRuntime:
                     error_type=_safe_exception_family(exc),
                     fail_closed=policy.rate_limit_fail_closed,
                 )
-                if policy.rate_limit_fail_closed is True:
-                    raise ExpectedToolFailure(
-                        ExpectedToolFailureReason.RATE_LIMIT_UNAVAILABLE,
-                    ) from None
+                admission = "unavailable"
+            if admission == "unavailable" and policy.rate_limit_fail_closed is True:
+                raise ExpectedToolFailure(ExpectedToolFailureReason.RATE_LIMIT_UNAVAILABLE) from None
 
         async def _run_failure_observers(
             error: Exception,

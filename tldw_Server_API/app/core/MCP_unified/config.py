@@ -6,6 +6,7 @@ No hardcoded secrets allowed.
 """
 
 import json
+import os
 import secrets
 import sys
 from functools import lru_cache
@@ -13,7 +14,7 @@ from ipaddress import ip_address, ip_network
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 
 try:
     from pydantic import field_validator  # v2
@@ -263,8 +264,36 @@ class MCPConfig(BaseSettings):
 
     # Rate Limiting Configuration
     rate_limit_enabled: bool = Field(default=True, validation_alias="MCP_RATE_LIMIT_ENABLED")
-    rate_limit_requests_per_minute: int = Field(default=60, validation_alias="MCP_RATE_LIMIT_RPM")
-    rate_limit_burst_size: int = Field(default=10, validation_alias="MCP_RATE_LIMIT_BURST")
+    # Keep the old constructor fields for callers during migration. Neither is a policy.
+    rate_limit_requests_per_minute: int | str = Field(
+        default=60,
+        validation_alias="MCP_RATE_LIMIT_RPM",
+        union_mode="left_to_right",
+        exclude=True,
+        repr=False,
+        deprecated="Use mcp.default.requests.rpm",
+    )
+    rate_limit_burst_size: int | str = Field(
+        default=10,
+        validation_alias="MCP_RATE_LIMIT_BURST",
+        union_mode="left_to_right",
+        exclude=True,
+        repr=False,
+        deprecated="Use mcp.default.requests.burst",
+    )
+    # Capture any documented category alias from .env for one migration warning.
+    legacy_category_rate: str | None = Field(
+        default=None,
+        exclude=True,
+        repr=False,
+        validation_alias=AliasChoices(
+            "MCP_RATE_LIMIT_RPM_READ",
+            "MCP_RATE_LIMIT_BURST_READ",
+            "MCP_RATE_LIMIT_RPM_INGESTION",
+            "MCP_RATE_LIMIT_BURST_INGESTION",
+        ),
+        deprecated="Use the Resource Governor mcp.<category> policy",
+    )
 
     # WebSocket Configuration
     ws_max_connections: int = Field(default=1000, validation_alias="MCP_WS_MAX_CONNECTIONS")
@@ -553,6 +582,16 @@ def get_config() -> MCPConfig:
         _reset_config_warnings()
         config = MCPConfig()
         config.configure_logging()
+        legacy_fields = {"rate_limit_requests_per_minute", "rate_limit_burst_size", "legacy_category_rate"}
+        if legacy_fields & config.model_fields_set or any(
+            key.upper().startswith(("MCP_RATE_LIMIT_RPM_", "MCP_RATE_LIMIT_BURST_")) for key in os.environ
+        ):
+            _add_config_warning(
+                code="deprecated_mcp_rate_limits",
+                message="MCP_RATE_LIMIT_RPM and MCP_RATE_LIMIT_BURST, including category variants, are deprecated and ignored.",
+                next_action="Set requests.rpm and requests.burst in Resource Governor policies mcp.default and mcp.<category>.",
+            )
+            logger.warning("Legacy MCP rate settings ignored. Configure the Resource Governor mcp.* policies.")
         # Load tool category map from YAML file if provided
         try:
             if config.tool_category_map_file:
