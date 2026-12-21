@@ -274,3 +274,13 @@ it("reserves each chapter separately and stops before the first over-budget call
   )
   expect(api.speak).toHaveBeenCalledOnce()
 })
+
+it("checks disclosure after reserving each chapter", async () => {
+  const reserve = async () => {
+    api.session.mockResolvedValue({ ...head, last_event_sequence: 17 })
+  }
+  await expect(
+    narrateEdition(head, rows, { ...settings, reserve }, signal)
+  ).rejects.toThrow(/session changed/i)
+  expect(api.speak).not.toHaveBeenCalled()
+})

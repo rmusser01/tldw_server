@@ -221,6 +221,24 @@ describe("linked RPG actions", () => {
     expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(2)
     expect(api.updateGeneration).toHaveBeenCalledOnce()
   })
+  it("stops before saving GM instructions for a changed session after reservation", async () => {
+    api.updateGeneration.mockImplementation(async () => {
+      api.session.mockResolvedValue({ ...session, last_event_sequence: 8 })
+      return {
+        ...campaign,
+        version: 8,
+        generation: { config: generationDefaults, usage: {} }
+      }
+    })
+    render(withBudget(5))
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Check the water" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await screen.findByText(/session or linked chat changed/i)
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+    expect(api.completeCharacterChatTurn).not.toHaveBeenCalled()
+  })
   it("records the linked model before sending and stops if the campaign changed", async () => {
     api.updateGeneration.mockRejectedValue({ status: 409 })
     render(withBudget(5))

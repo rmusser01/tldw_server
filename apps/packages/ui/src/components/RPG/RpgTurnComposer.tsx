@@ -437,7 +437,11 @@ export function RpgTurnComposer({
           const turn = await prepareTurn(current, scope, freshSession)
           signal.throwIfAborted()
           // A retry uses the same message IDs and the existing reservation.
-          if (reserve) await reserve("narration", linkedModel.current, signal)
+          if (reserve) {
+            await reserve("narration", linkedModel.current, signal)
+            if (turn.gm)
+              await readSession(signal, turn.gm.session.last_event_sequence)
+          }
           signal.throwIfAborted()
           pending.current = turn
         } else if (!pending.current.append || pending.current.gm) {

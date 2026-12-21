@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, expect, it, vi } from "vitest"
 import { RpgWorkspace } from "../RpgWorkspace"
+import { GenerationProvider, generationDefaults } from "../generation"
 import { MilestoneCards } from "../MilestoneCards"
 
 const api = vi.hoisted(() => ({
@@ -327,3 +328,69 @@ it.each(["Castle", "Castle\n  at\t dawn"])(
     )
   }
 )
+
+const cache = () => new QueryClient()
+function configured(
+  client: QueryClient,
+  image_backend: string,
+  version: number
+) {
+  return (
+    <QueryClientProvider client={client}>
+      <GenerationProvider
+        campaign={{
+          id: 9,
+          title: "Sea",
+          default_adapter_key: "fate",
+          version,
+          status: "active",
+          generation: {
+            config: { ...generationDefaults, image_backend },
+            usage: {}
+          }
+        }}
+      >
+        <MilestoneCards state={state} session={session} />
+      </GenerationProvider>
+    </QueryClientProvider>
+  )
+}
+
+it("does not transfer consent to a different default image backend", async () => {
+  api.getImageBackends.mockResolvedValue([
+    { id: "ink", name: "Ink", is_configured: true },
+    { id: "oil", name: "Oil", is_configured: true }
+  ])
+  const client = cache()
+  const view = render(configured(client, "ink", 1))
+  click("Milestone cards")
+  click("Illustrate card")
+  await screen.findByLabelText("Image backend")
+  approve()
+  expect(button("Generate image")).toBeEnabled()
+  view.rerender(configured(client, "oil", 2))
+  expect(screen.getByLabelText("Image backend")).toHaveValue("oil")
+  expect(screen.getByRole("checkbox", { name: /approve/i })).not.toBeChecked()
+  expect(button("Generate image")).toBeDisabled()
+})
+
+it("stops before sending a card withdrawn during reservation", async () => {
+  let withdrawn = false
+  api.request.mockImplementation(async ({ method }) => {
+    if (method === "PATCH") {
+      withdrawn = true
+      return {
+        id: 9,
+        version: 2,
+        generation: { config: generationDefaults, usage: {} }
+      }
+    }
+    return withdrawn ? { ...session, last_event_sequence: 8 } : session
+  })
+  render(configured(cache(), "ink", 1))
+  click("Milestone cards")
+  await generate()
+  await screen.findByText(/Could not illustrate/)
+  expect(withdrawn).toBe(true)
+  expect(api.createImageArtifact).not.toHaveBeenCalled()
+})

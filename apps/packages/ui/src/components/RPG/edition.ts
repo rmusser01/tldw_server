@@ -144,8 +144,10 @@ export async function narrateEdition(
     let size = 0
     for (const [i, row] of rows.entries()) {
       await assertCurrent(session, signal)
-      if (settings.reserve)
+      if (settings.reserve) {
         await settings.reserve("voice", settings.model.trim(), signal)
+        await assertCurrent(session, signal)
+      }
       signal.throwIfAborted()
       const buffer = await tldwClient.synthesizeSpeech(chapter(row, i), {
         model: settings.model.trim(),

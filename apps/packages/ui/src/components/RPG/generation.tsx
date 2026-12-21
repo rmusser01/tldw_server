@@ -89,6 +89,11 @@ export function GenerationProvider({
         !result.generation
       )
         throw new Error("Campaign changed")
+      // A list read that began before this PATCH could overwrite the saved
+      // settings while the next reservation already uses the new version.
+      await cache.cancelQueries({ queryKey: key, exact: true })
+      if (revision !== getAuthConnectionRevision())
+        throw new Error("Account changed")
       current.current = result
       cache.setQueryData<InfiniteData<RpgPage<RpgCampaign>>>(
         key,

@@ -71,7 +71,10 @@ export async function generateIntent(
     const signal = AbortSignal.any([cancel, scope.scopeSignal])
     await assertCurrent(session, signal)
     signal.throwIfAborted()
-    if (options.reserve) await options.reserve("extraction", model, signal)
+    if (options.reserve) {
+      await options.reserve("extraction", model, signal)
+      await assertCurrent(session, signal)
+    }
     signal.throwIfAborted()
     const result = await tldwClient.createChatCompletion(
       {

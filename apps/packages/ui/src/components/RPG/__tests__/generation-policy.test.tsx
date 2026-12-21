@@ -92,3 +92,59 @@ it("applies saved defaults and debits the next chapter from the updated campaign
     body: { generation_request: { kind: "voice", model: "local" } }
   })
 })
+
+it("keeps the saved campaign defaults when a background list read arrives late", async () => {
+  const cache = new QueryClient()
+  function Controls() {
+    const [model] = useCampaignModel("speech_model")
+    return (
+      <>
+        {useGeneration().controls}
+        <output>{model}</output>
+      </>
+    )
+  }
+  function Workspace() {
+    const campaign = useRpgList(["campaigns"], rpg.campaigns).items[0]
+    return campaign ? (
+      <GenerationProvider campaign={campaign}>
+        <Controls />
+      </GenerationProvider>
+    ) : null
+  }
+  const original = { id: 7, version: 1, status: "active" }
+  const list = { items: [original], total_count: 1 }
+  let finish!: () => void
+  request.mockReset()
+  request
+    .mockResolvedValueOnce(list)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(list)
+        })
+    )
+    .mockImplementation(async ({ body }) => ({
+      ...original,
+      version: 2,
+      generation: { config: body.generation_config, usage: {} }
+    }))
+  render(
+    <QueryClientProvider client={cache}>
+      <Workspace />
+    </QueryClientProvider>
+  )
+  fireEvent.click(await screen.findByText("Generation settings"))
+  const reading = cache.refetchQueries({ queryKey: ["rpg"] })
+  fireEvent.change(screen.getByLabelText("Default speech model"), {
+    target: { value: "speaking" }
+  })
+  fireEvent.click(screen.getByText("Save generation settings"))
+  await screen.findByText("speaking")
+  await act(async () => {
+    finish()
+    await reading
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  expect(screen.getByText("speaking")).toBeTruthy()
+})

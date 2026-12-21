@@ -159,7 +159,9 @@ function Illustration({ session, source }: Card) {
   const [provider, setProvider] = useState<Provider | null>()
   const { reserve } = useGeneration()
   const [backend, choose] = useCampaignModel("image_backend")
-  const [approved, approve] = useState(false)
+  const [approvedBackend, approve] = useState<string>()
+  const approved = approvedBackend === backend
+  const configured = provider?.models.some((model) => model.id === backend)
   const [busy, setBusy] = useState(false)
   const [image, setImage] = useState("")
   const [error, setError] = useState("")
@@ -213,8 +215,7 @@ function Illustration({ session, source }: Card) {
     setBusy(false)
   }
 
-  const allowed =
-    provider?.models.some((model) => model.id === backend) && approved && !busy
+  const allowed = configured && approved && !busy
   async function generate() {
     if (
       !allowed ||
@@ -227,12 +228,15 @@ function Illustration({ session, source }: Card) {
     request.current = controller
     const { signal } = controller
     setBusy(true)
-    approve(false)
+    approve(undefined)
     setError("")
     try {
       await assertCurrent(session, signal)
       if (signal.aborted) return
-      if (reserve) await reserve("imagery", backend, signal)
+      if (reserve) {
+        await reserve("imagery", backend, signal)
+        await assertCurrent(session, signal)
+      }
       signal.throwIfAborted()
       const result = await tldwClient.createImageArtifact(
         { backend, prompt, persist: false, format: "png" },
@@ -284,7 +288,7 @@ function Illustration({ session, source }: Card) {
           disabled={busy}
           onChange={(event) => {
             choose(event.target.value)
-            approve(false)
+            approve(undefined)
           }}
         >
           <option value="">Choose a backend</option>
@@ -299,8 +303,10 @@ function Illustration({ session, source }: Card) {
         <input
           type="checkbox"
           checked={approved}
-          disabled={!backend || busy}
-          onChange={(event) => approve(event.target.checked)}
+          disabled={!configured || busy}
+          onChange={(event) =>
+            approve(event.target.checked ? backend : undefined)
+          }
         />{" "}
         I approve sending this prompt for one image. The provider may charge me
         even if I cancel.

@@ -147,3 +147,18 @@ it("checks extraction capacity before sending any private facts", async () => {
   )
   expect(api.complete).not.toHaveBeenCalled()
 })
+
+it("rechecks the NPC profile before dispatch after a slow reservation", async () => {
+  const reserve = async () => {
+    api.head.mockRejectedValueOnce(new Error("edited"))
+  }
+  await expect(
+    generateIntent(
+      session,
+      state,
+      { ...options, reserve },
+      new AbortController().signal
+    )
+  ).rejects.toThrow("edited")
+  expect(api.complete).not.toHaveBeenCalled()
+})
