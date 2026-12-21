@@ -11,14 +11,13 @@ from tldw_Server_API.app.core.Web_Scraping.crawl.checkpoints import CheckpointSt
 from tldw_Server_API.app.core.Web_Scraping.crawl.engine import run_crawl
 from tldw_Server_API.app.core.Web_Scraping.crawl.models import (
     CheckpointLimits,
-    CheckpointScope,
     CheckpointState,
     FrontierSnapshot,
 )
 from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import CrawlContext
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import BudgetSnapshot, WorkHandle
-from tldw_Server_API.tests.Web_Scraping.phase5_fakes import make_harness
+from tldw_Server_API.tests.Web_Scraping.phase5_fakes import checkpoint_scope_for_test_directory, make_harness
 from tldw_Server_API.tests.Web_Scraping.test_phase5_default_batch import batch as batch
 from tldw_Server_API.tests.Web_Scraping.test_phase5_frontier import BASE, entry, page, plan
 
@@ -70,7 +69,7 @@ async def test_crawl_instance_route_agent_is_not_overridden_by_composition_defau
 async def test_overflow_checkpoint_reopen_preserves_known_exhaustion_before_any_work(tmp_path):
     resolved = plan(max_pages=3)
     resolved = replace(resolved, limits=replace(resolved.limits, transfer_bytes=100))
-    scope = CheckpointScope("owner", "crawl", root=tmp_path)
+    scope = checkpoint_scope_for_test_directory(tmp_path)
     path = tmp_path / "overflow.json"
     store = CheckpointStore.open(path, scope=scope, limits=CheckpointLimits())
     context = CrawlContext(resolved.limits, clock=lambda: 0)
@@ -112,7 +111,7 @@ async def test_overflow_checkpoint_reopen_preserves_known_exhaustion_before_any_
 @pytest.mark.parametrize("reason, complete", [(None, True), ("cancelled", True), ("execution_failed", False)])
 async def test_periodic_cancelled_and_unknown_history_remain_resumable(tmp_path, reason, complete):
     resolved = plan(max_pages=1)
-    scope = CheckpointScope("owner", "crawl", root=tmp_path)
+    scope = checkpoint_scope_for_test_directory(tmp_path)
     store = CheckpointStore.open(tmp_path / "continue.json", scope=scope, limits=CheckpointLimits())
     store.save(
         CheckpointState(
@@ -151,7 +150,7 @@ async def test_periodic_cancelled_and_unknown_history_remain_resumable(tmp_path,
 
 async def test_known_exhaustion_resume_preserves_committed_partial_outcome(tmp_path):
     resolved = plan(max_pages=3)
-    scope = CheckpointScope("owner", "crawl", root=tmp_path)
+    scope = checkpoint_scope_for_test_directory(tmp_path)
     path = tmp_path / "partial.json"
     store = CheckpointStore.open(path, scope=scope, limits=CheckpointLimits())
     store.save(

@@ -10,9 +10,10 @@ import pytest
 from tldw_Server_API.app.core.Web_Scraping.contracts.execution import DiscoveredLink, DiscoveryResult, PageData
 from tldw_Server_API.app.core.Web_Scraping.crawl import engine
 from tldw_Server_API.app.core.Web_Scraping.crawl.checkpoints import CheckpointError, CheckpointStore
-from tldw_Server_API.app.core.Web_Scraping.crawl.models import CheckpointLimits, CheckpointScope, CrawlLimits
+from tldw_Server_API.app.core.Web_Scraping.crawl.models import CheckpointLimits, CrawlLimits
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import CrawlContext
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import WorkHandle
+from tldw_Server_API.tests.Web_Scraping.phase5_fakes import checkpoint_scope_for_test_directory
 from tldw_Server_API.tests.Web_Scraping.test_phase5_frontier import BASE, plan
 
 pytestmark = pytest.mark.asyncio
@@ -20,7 +21,7 @@ pytestmark = pytest.mark.asyncio
 
 def opened(tmp_path):
     return CheckpointStore.open(
-        tmp_path / "progress.json", scope=CheckpointScope("owner", "crawl", root=tmp_path), limits=CheckpointLimits()
+        tmp_path / "progress.json", scope=checkpoint_scope_for_test_directory(tmp_path), limits=CheckpointLimits()
     )
 
 

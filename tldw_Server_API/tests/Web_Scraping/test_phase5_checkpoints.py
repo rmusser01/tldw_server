@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Web_Scraping.crawl.models import (
 )
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import CrawlContext
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import BudgetSnapshot, ParentStop, WorkHandle
+from tldw_Server_API.tests.Web_Scraping.phase5_fakes import checkpoint_scope_for_test_directory
 from tldw_Server_API.tests.Web_Scraping.test_phase5_frontier import BASE, entry, page, plan
 
 pytestmark = pytest.mark.unit
@@ -35,8 +36,9 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 def store(tmp_path, request):
-    local = getattr(request, "param", False)
-    scope = CheckpointScope("owner", "crawl", root=None if local else tmp_path, trusted_local_path=local)
+    scope = checkpoint_scope_for_test_directory(tmp_path)
+    if getattr(request, "param", False):
+        scope = CheckpointScope("owner", "crawl", trusted_local_path=True)
     value = CheckpointStore.open(tmp_path / "progress.json", scope=scope, limits=CheckpointLimits())
     yield value
     value.close()
@@ -261,11 +263,16 @@ async def test_cancellation_during_actual_filesystem_syscall_holds_lock_and_rest
     original = getattr(os, filesystem)
     original_close = store.close
     intercepted = False
+    local_target = tmp_path.resolve() / "progress.json"
 
     def held(*args, **kwargs):
         nonlocal intercepted
-        target = str(args[0])
-        matches = filesystem != "open" or (target == "progress.json" and args[1] & os.O_ACCMODE == os.O_RDONLY)
+        # The confined store opens a basename under dir_fd. The trusted-local
+        # store opens the absolute file. Windows does not expose O_ACCMODE.
+        target = local_target if kwargs.get("dir_fd") is None else Path("progress.json")
+        matches = filesystem != "open" or (
+            Path(args[0]) == target and args[1] & (os.O_WRONLY | os.O_RDWR) == os.O_RDONLY
+        )
         if matches and not intercepted:
             intercepted = True
             assert context.owned_handles(), "I/O dispatch preceded physical registration"
@@ -455,7 +462,7 @@ def test_roundtrip_property_preserves_ordered_url_identities_without_refunding_u
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         value = CheckpointStore.open(
-            root / "progress.json", scope=CheckpointScope("owner", "crawl", root=root), limits=CheckpointLimits()
+            root / "progress.json", scope=checkpoint_scope_for_test_directory(root), limits=CheckpointLimits()
         )
         try:
             expected = replace(

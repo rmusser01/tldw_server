@@ -24,6 +24,16 @@ ENHANCED = f"{PREFIX}.enhanced_web_scraping.EnhancedWebScraper"
 SERVICE = "tldw_Server_API.app.services.enhanced_web_scraping_service.WebScrapingService"
 
 
+def checkpoint_scope_for_test_directory(root: Path, namespace: str = "crawl"):
+    """Use only test-owned local paths where confined service storage is unavailable."""
+    from tldw_Server_API.app.core.Web_Scraping.crawl import checkpoints
+    from tldw_Server_API.app.core.Web_Scraping.crawl.models import CheckpointScope
+
+    if checkpoints._DESCRIPTOR_PATHS:
+        return CheckpointScope("owner", namespace, root=root)
+    return CheckpointScope("owner", namespace, trusted_local_path=True)
+
+
 def bind_enhanced_capabilities(scraper, dependencies):
     """Bind fixture routing/extraction at the instance boundary now used by crawls."""
 

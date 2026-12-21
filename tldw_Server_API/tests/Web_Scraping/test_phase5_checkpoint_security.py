@@ -193,12 +193,47 @@ def test_service_root_rejects_symlinks_and_escape(tmp_path, location):
         CheckpointStore.open(path, scope=scope, limits=CheckpointLimits())
 
 
+def test_service_checkpoint_support_matches_native_operations():
+    available = os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")
+    assert checkpoints._DESCRIPTOR_PATHS is available  # nosec B101 -- pytest require native confinement where supported.
+
+
+def test_checkpoint_service_requires_native_no_follow_descriptors(tmp_path, monkeypatch):
+    """Untrusted paths cannot silently inherit the trusted-local writer."""
+    root = tmp_path / "service"
+    root.mkdir()
+    path = root / "progress.json"
+    monkeypatch.setattr(checkpoints, "_DESCRIPTOR_PATHS", False)
+    scope = CheckpointScope("owner", "crawl", root=root)
+    for candidate in (path, Path("progress.json")):
+        with pytest.raises(CheckpointError, match="^checkpoint_failed$"):
+            CheckpointStore.open(candidate, scope=scope, limits=CheckpointLimits())
+    assert not list(root.iterdir())  # nosec B101 -- pytest no data or lock created.
+    local = CheckpointScope("owner", "crawl", trusted_local_path=True)
+    value = CheckpointStore.open(path, scope=local, limits=CheckpointLimits())
+    try:
+        expected = state(value)
+        value.save(expected)
+        assert value.load(plan=expected.plan, scope=local) == expected  # nosec B101 -- pytest local round trip.
+        with pytest.raises(CheckpointError, match="^checkpoint_failed$"):
+            value.load(plan=expected.plan, scope=scope)
+        with pytest.raises(CheckpointError, match="^checkpoint_in_use$"):
+            CheckpointStore.open(path, scope=local, limits=CheckpointLimits())
+    finally:
+        value.close()
+
+
 def test_trusted_root_alias_is_canonicalized_but_descendants_are_not(tmp_path):
     alias = tmp_path / "alias"
     root = tmp_path / "actual"
     root.mkdir()
     alias.symlink_to(root, target_is_directory=True)
     scope = CheckpointScope("owner", "crawl", root=alias)
+    if not checkpoints._DESCRIPTOR_PATHS:
+        with pytest.raises(CheckpointError, match="^checkpoint_failed$"):
+            CheckpointStore.open(alias / "progress.json", scope=scope, limits=CheckpointLimits())
+        assert not list(root.iterdir())  # nosec B101 -- pytest alias cannot grant access.
+        return
     value = CheckpointStore.open(alias / "progress.json", scope=scope, limits=CheckpointLimits())
     value.close()
 
@@ -227,11 +262,9 @@ def test_stable_lock_inode_and_same_process_exclusion(store, tmp_path):
     assert lock.stat().st_ino == before
 
 
-def _contender(path, root, connection):
+def _contender(path, scope, connection):
     try:
-        value = CheckpointStore.open(
-            path, scope=CheckpointScope("owner", "crawl", root=root), limits=CheckpointLimits()
-        )
+        value = CheckpointStore.open(path, scope=scope, limits=CheckpointLimits())
     except CheckpointError as exc:
         connection.send(exc.code)
     else:
@@ -244,7 +277,7 @@ def _contender(path, root, connection):
 def test_cross_process_exclusion_is_native_not_only_registry(store, tmp_path):
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe(duplex=False)
-    process = ctx.Process(target=_contender, args=(tmp_path / "progress.json", tmp_path, child))
+    process = ctx.Process(target=_contender, args=(tmp_path / "progress.json", store.scope, child))
     process.start()
     child.close()
     try:
@@ -349,6 +382,17 @@ def test_open_parent_substitution_is_detected_before_load_write_or_clear(tmp_pat
     directory = root / "crawl"
     directory.mkdir(parents=True)
     scope = CheckpointScope("owner", "crawl", root=root)
+    if not checkpoints._DESCRIPTOR_PATHS:
+        # No safe initial handle can exist. Require refusal both before and after substitution.
+        with pytest.raises(CheckpointError, match="^checkpoint_failed$"):
+            CheckpointStore.open(directory / "progress.json", scope=scope, limits=CheckpointLimits())
+        moved = tmp_path / "moved"
+        directory.rename(moved)
+        directory.symlink_to(moved, target_is_directory=True)
+        with pytest.raises(CheckpointError, match="^checkpoint_failed$"):
+            CheckpointStore.open(directory / "progress.json", scope=scope, limits=CheckpointLimits())
+        assert not list(moved.iterdir())  # nosec B101 -- pytest no lock or data after substitution.
+        return
     value = CheckpointStore.open(directory / "progress.json", scope=scope, limits=CheckpointLimits())
     value.save(state(value))
     moved = tmp_path / "moved"
@@ -369,7 +413,25 @@ def test_late_symlink_is_refused_without_touching_victim(store, tmp_path, target
     store.save(state(store))
     victim = tmp_path / "victim"
     victim.write_text("untouched")
-    (tmp_path / target).unlink()
+    try:
+        (tmp_path / target).unlink()
+    except PermissionError as exc:
+        if os.name != "nt" or target != "progress.json.lock" or exc.winerror not in {5, 32}:
+            raise
+        # Windows can forbid deleting the held lock. Verify exclusion while held
+        # and reject the replaced inode on the next real acquisition.
+        path = tmp_path / "progress.json"
+        before = path.read_bytes()
+        with pytest.raises(CheckpointError, match="^checkpoint_in_use$"):
+            CheckpointStore.open(path, scope=store.scope, limits=store.limits)
+        store.close()
+        (tmp_path / target).unlink()
+        (tmp_path / target).symlink_to(victim)
+        with pytest.raises(CheckpointError, match="^checkpoint_failed$"):
+            CheckpointStore.open(path, scope=store.scope, limits=store.limits)
+        assert path.read_bytes() == before  # nosec B101 -- pytest original data intact.
+        assert victim.read_text() == "untouched"  # nosec B101 -- pytest link target intact.
+        return
     (tmp_path / target).symlink_to(victim)
     for operation in (lambda: store.save(state(store)), store.clear):
         with pytest.raises(CheckpointError):
@@ -377,12 +439,12 @@ def test_late_symlink_is_refused_without_touching_victim(store, tmp_path, target
     assert victim.read_text() == "untouched"
 
 
-def _fork_contender(inherited, path, root, connection):
+def _fork_contender(inherited, path, scope, connection):
     inherited.close()
     try:
         inherited.save(state(inherited))
     except CheckpointError:
-        _contender(path, root, connection)
+        _contender(path, scope, connection)
     else:
         connection.send("inherited-write")
         connection.close()
@@ -411,7 +473,7 @@ def _assert_fork_checkpoint_in_fresh_directory():
 def _assert_fork_child_cannot_write_or_unlock_parent_store(store, tmp_path):
     ctx = multiprocessing.get_context("fork")
     parent, child = ctx.Pipe(duplex=False)
-    process = ctx.Process(target=_fork_contender, args=(store, tmp_path / "progress.json", tmp_path, child))
+    process = ctx.Process(target=_fork_contender, args=(store, tmp_path / "progress.json", store.scope, child))
     process.start()
     child.close()
     try:

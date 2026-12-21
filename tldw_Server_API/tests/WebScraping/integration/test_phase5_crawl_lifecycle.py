@@ -11,11 +11,12 @@ import pytest
 from tldw_Server_API.app.core.Web_Scraping import enhanced_web_scraping as enhanced
 from tldw_Server_API.app.core.Web_Scraping.contracts.requests import CrawlRequest
 from tldw_Server_API.app.core.Web_Scraping.crawl.checkpoints import CheckpointError, CheckpointStore
-from tldw_Server_API.app.core.Web_Scraping.crawl.models import CheckpointLimits, CheckpointScope, CrawlLimits
+from tldw_Server_API.app.core.Web_Scraping.crawl.models import CheckpointLimits, CrawlLimits
 from tldw_Server_API.app.core.Web_Scraping.orchestration import article, crawl
 from tldw_Server_API.app.core.Web_Scraping.orchestration.executor import ExtractionExecutorManager
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop
 from tldw_Server_API.app.services.enhanced_web_scraping_service import WebScrapingService
+from tldw_Server_API.tests.Web_Scraping.phase5_fakes import checkpoint_scope_for_test_directory
 from tldw_Server_API.tests.Web_Scraping.test_phase4_article_orchestration import _allowed_target
 from tldw_Server_API.tests.WebScraping.integration.test_phase5_enhanced_browser_native import _legacy_allowed, _sites
 
@@ -123,7 +124,7 @@ async def test_shutdown_retains_live_thread_capacity_and_resume_exclusion(native
     monkeypatch.setattr(
         article, "_build_default_dependencies", lambda cookies: replace(build(cookies), extract=extract)
     )
-    scope = CheckpointScope("owner", "native", root=tmp_path)
+    scope = checkpoint_scope_for_test_directory(tmp_path, "native")
     path = tmp_path / "progress.json"
     store = CheckpointStore.open(path, scope=scope, limits=CheckpointLimits())
     task = shutdown = None
