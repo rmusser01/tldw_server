@@ -694,6 +694,35 @@ def test_pdf_input_is_repeatable_without_bridge_text_or_duplicate_evidence(runne
     assert runner_module.ordered_qa_ranges([(5, 9), (0, 5)]) == [(0, 5), (5, 9)]
 
 
+@pytest.mark.parametrize("gap", [" ", "\n", "\n\n", "\r\n"])
+def test_canonical_soft_wrap_keeps_both_ids_and_exact_quotes(runner_module, gap):
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    lead = "The youngest plants are"
+    rest = "sensitive to cold."
+    content = lead + gap + rest
+    page = {"start_char": 0, "end_char": len(content)}
+    hits = [(0, len(lead)), (content.index(rest), len(content))]
+    ranges = runner_module.restore_hit_whitespace(hits, content, [page], len(content))
+    spans = {f"P{i}": {"text": content[a:b], "start_char": a, "end_char": b, "source_id": "b", "navigation_version": "v1"}
+             for i, (a, b) in enumerate(ranges, 1)}
+    sources = {key: row["text"] for key, row in spans.items()}
+    assert writer_sources("Explain cold sensitivity", [{"source": "P2"}], sources, spans=spans) == {
+        "P1": lead + gap, "P2": rest,
+    }
+    assert hits[0] == (0, len(lead))
+
+
+@pytest.mark.parametrize("gap,split,spare", [
+    (" x", False, 5), ("\n\n\n", False, 5), ("\f", False, 5), ("\n", True, 5), ("\n\n", False, 1),
+])
+def test_retrieval_never_restores_missing_words_or_crosses_pages_or_budget(runner_module, gap, split, spare):
+    content = "ice" + gap + "forms"
+    hits = [(0, 3), (3 + len(gap), len(content))]
+    pages = [{"start_char": a, "end_char": b} for a, b in (hits if split else [(0, len(content))])]
+    assert runner_module.restore_hit_whitespace(hits, content, pages, 8 + spare) == hits
+
+
 def test_repeated_qa_separates_input_changes_from_decision_changes_and_unfinished_checks():
     from Helper_Scripts.Evals.qa_stability import compare
 

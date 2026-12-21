@@ -25,11 +25,11 @@ def _prose_box(box: Any, size: int) -> tuple[int, int, float, float, float, floa
 
 def restore_column_order(page: dict[str, Any]) -> str:
     """Swap only consecutive, aligned columns joined by an interrupted left-to-right sentence."""
-    text = page["text"]
+    text: str = page["text"]
     boxes = page.get("page_boxes")
     if not isinstance(boxes, list):
         return text
-    result = []
+    result: list[str] = []
     cursor = 0
     for first, second in zip(boxes, boxes[1:]):
         right = _prose_box(first, len(text))

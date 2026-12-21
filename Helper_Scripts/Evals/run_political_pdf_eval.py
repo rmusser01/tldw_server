@@ -306,6 +306,26 @@ def ordered_qa_ranges(fragments: list[tuple[int, int]]) -> list[tuple[int, int]]
     return ordered
 
 
+def restore_hit_whitespace(
+    ranges: list[tuple[int, int]], content: str, page_map: list[dict], budget: int,
+) -> list[tuple[int, int]]:
+    """Restore trimmed line breaks between ordered hits from one verified snapshot.
+
+    Preserve separate citation IDs. Only the canonical slice can establish a
+    whitespace gap and only the two words on the same page can be neighbors.
+    """
+    remaining = budget - sum(end - start for start, end in ranges)
+    result = ranges.copy()
+    for index, ((start, end), (following, _)) in enumerate(zip(ranges, ranges[1:])):
+        gap = following - end
+        if not 0 < gap <= min(remaining, 2) or not re.fullmatch(r"[ \t\r\n]+", content[end:following]):
+            continue
+        if any(page["start_char"] < end and following < page["end_char"] for page in page_map):
+            result[index] = (start, following)
+            remaining -= gap
+    return result
+
+
 def result_documents(body: dict) -> list[dict]:
     """Read the public RAG result list without dropping raw response evidence."""
     return body.get("results", body.get("documents", [])) if isinstance(body, dict) else []
@@ -738,7 +758,7 @@ class Runner:
         # Retain the raw input budget and original search receipt. Only the canonical
         # single-document prompt is deduplicated, before splitting and assigning IDs.
         if context == "retrieved":
-            fragments = ordered_qa_ranges(fragments)
+            fragments = restore_hit_whitespace(ordered_qa_ranges(fragments), content, page_map, BATCH_CHARS)
         passages = []
         for start, end in fragments:
             _, split = build_section_extraction_prompt(case["id"], "", content[start:end], focused_qa=True)
