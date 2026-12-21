@@ -54,10 +54,21 @@ def _seed(db, total):
 
 
 @pytest.fixture
-def importer(monkeypatch):
+def importer(monkeypatch, tmp_path):
     recorded = []
     loop_thread = threading.get_ident()
     adapter = SimpleNamespace(_initialized=True, config=SimpleNamespace(embedding_dim=2))
+
+    # Exercise real owner-scoped model binding with a fresh, empty store.
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.vector_store_meta_db._db_path", lambda uid: tmp_path / f"{uid}.db"
+    )
+
+    async def get_collection_stats(store_id):
+        assert store_id == "vs-test"
+        return {"count": 0, "metadata": {}}
+
+    adapter.get_collection_stats = get_collection_stats
 
     async def initialize():
         pass
