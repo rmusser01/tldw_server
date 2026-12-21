@@ -835,7 +835,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* Pagination Footer */}
       {hasNotes && (
         <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
-          {/* Wraps and shows fewer page buttons; the page size lives in the Filter & sort panel so the footer fits (R2-ORG-02, RN-NAV-01). */}
+          {/* Wraps and shows fewer page buttons; the page size lives in the Filter & sort panel so the footer fits (R2-ORG-02, RN-NAV-01).
+              Trash has no such panel, so its footer keeps the size changer. */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
             <div>
               {t('option:notesSearch.showingRange', {
@@ -853,7 +854,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               onChange={(p, ps) => {
                 onChangePage(p, ps)
               }}
-              showSizeChanger={false}
+              showSizeChanger={isTrashView}
+              pageSizeOptions={['20', '50', '100']}
               showLessItems
             />
           </div>

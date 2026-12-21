@@ -139,7 +139,6 @@ import {
   syncEditableCheckboxes,
   revealTextareaOffset,
   extractMarkdownHeadings,
-  LARGE_NOTES_PAGINATION_THRESHOLD,
   TRASH_LOOKUP_PAGE_SIZE,
   TRASH_LOOKUP_MAX_PAGES,
   sortNotesByPinnedIds,
@@ -3340,8 +3339,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     return { countText, detailsText: details.join(' + ') }
   }, [kw.keywordTokens, list, t])
 
-  const showLargeListPaginationHint =
-    list.listMode === 'active' && list.listViewMode !== 'moodboard' && list.total >= LARGE_NOTES_PAGINATION_THRESHOLD
   const showEditorEmptyState =
     ed.selectedId == null &&
     !hasActiveDraft &&
@@ -3707,7 +3704,6 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         capsLoading={capsLoading}
         capabilities={capabilities || null}
         queuedOfflineDraftCount={ed.queuedOfflineDraftCount}
-        showLargeListPaginationHint={showLargeListPaginationHint}
         conversationLabelById={conversationLabelById}
         importSubmitting={imp.importSubmitting}
         exportProgress={exp.exportProgress}

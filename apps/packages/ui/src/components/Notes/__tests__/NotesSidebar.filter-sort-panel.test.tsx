@@ -48,8 +48,24 @@ describe('NotesSidebar Filter & sort panel', () => {
     expect(screen.getByTestId('notes-active-filter-summary')).toBeVisible()
   })
 
+  // The toggle's aria-label hides its badge, so the count is its description.
+  it('announces the active filter count with the toggle', () => {
+    render(<NotesSidebar {...buildNotesSidebarProps({ keywordTokens: ['rag'] })} />)
+    const toggle = screen.getByTestId('notes-filter-sort-toggle')
+    expect(toggle).toHaveAccessibleName('Filter and sort')
+    expect(toggle).toHaveAccessibleDescription('Active filters: 1')
+  })
+
+  it('names the open panel as a region for landmark navigation', () => {
+    render(<NotesSidebar {...buildNotesSidebarProps()} />)
+    fireEvent.click(screen.getByTestId('notes-filter-sort-toggle'))
+    expect(screen.getByRole('region', { name: 'Filter and sort' })).toBe(
+      screen.getByTestId('notes-filter-sort-panel')
+    )
+  })
+
   it('no longer shows the paging hint', () => {
-    render(<NotesSidebar {...buildNotesSidebarProps({ showLargeListPaginationHint: true })} />)
+    render(<NotesSidebar {...buildNotesSidebarProps()} />)
     expect(screen.queryByText('Showing notes in pages for faster loading.')).not.toBeInTheDocument()
   })
 
@@ -61,7 +77,7 @@ describe('NotesSidebar Filter & sort panel', () => {
     const select = screen.getByTestId('notes-page-size-select')
     expect(select).toBeVisible()
     fireEvent.mouseDown(within(select).getByRole('combobox'))
-    fireEvent.click(document.querySelectorAll('.ant-select-item-option')[1])
+    fireEvent.click(screen.getByTitle('50 / page'))
     expect(setPageSize).toHaveBeenCalledWith(50)
     expect(setPage).toHaveBeenCalledWith(1)
   })

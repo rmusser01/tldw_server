@@ -13,7 +13,6 @@ type NotesActionsMenuProps = {
   capsLoading: boolean
   capabilities: ServerCapabilities | null
   importInProgress?: boolean
-  syncFolderInProgress?: boolean
   exportInProgress?: boolean
   touchTargetClass?: string
   onImportNotes?: () => void
@@ -34,7 +33,6 @@ export const NotesActionsMenu: React.FC<NotesActionsMenuProps> = ({
   capsLoading,
   capabilities,
   importInProgress = false,
-  syncFolderInProgress = false,
   exportInProgress = false,
   touchTargetClass = '',
   onImportNotes,
@@ -66,12 +64,9 @@ export const NotesActionsMenu: React.FC<NotesActionsMenuProps> = ({
     Boolean(capabilities?.hasNotes) &&
     Boolean(capabilities?.hasIngestionSources) &&
     capabilities?.canCreateLocalDirectoryIngestionSource !== false
-  const syncFolderDisabled = !canSyncFolder || syncFolderInProgress
+  const syncFolderDisabled = !canSyncFolder
   const syncFolderReason = (() => {
     if (!syncFolderDisabled) return undefined
-    if (syncFolderInProgress) {
-      return t('option:notesSearch.syncFolderOpening', { defaultValue: 'Opening folder sync...' })
-    }
     if (!isOnline) {
       return t('option:notesSearch.syncFolderOfflineDisabled', {
         defaultValue: 'Connect to sync folders'

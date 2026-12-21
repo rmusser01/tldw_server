@@ -279,6 +279,7 @@ describe("NotesManagerPage stage 12 recent notes", () => {
     })
     expect(screen.getByText("Seeded recent note")).toBeInTheDocument()
     await openFilterSortPanel()
+    expect(screen.getByTestId("notes-in-note-search-guidance")).toBeVisible()
     expect(screen.getByTestId("notes-in-note-search-guidance")).toHaveTextContent(
       "For in-note search, use browser Ctrl/Cmd+F."
     )

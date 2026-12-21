@@ -138,9 +138,6 @@ export interface NotesSidebarProps {
   // Offline drafts
   queuedOfflineDraftCount: number
 
-  // Pagination hint
-  showLargeListPaginationHint: boolean
-
   // NotesListPanel props
   conversationLabelById: Record<string, string>
   importSubmitting: boolean
@@ -305,8 +302,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
   // Offline drafts
   queuedOfflineDraftCount,
-
-  // Pagination hint
 
   // NotesListPanel props
   conversationLabelById,
@@ -699,6 +694,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                       })}
                       aria-expanded={filterSortOpen}
                       aria-controls="notes-filter-sort-panel"
+                      // The aria-label hides the badge, so the count is the description.
+                      aria-describedby={activeFilterCount > 0 ? 'notes-filter-sort-count' : undefined}
                       data-testid="notes-filter-sort-toggle"
                     >
                       {activeFilterCount > 0 && (
@@ -707,12 +704,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                           data-testid="notes-filter-sort-badge"
                         >
                           {activeFilterCount}
+                          <span id="notes-filter-sort-count" className="sr-only">
+                            {t('option:notesSearch.filterSortActiveCount', {
+                              defaultValue: 'Active filters: {{count}}',
+                              count: activeFilterCount
+                            })}
+                          </span>
                         </span>
                       )}
                     </Button>
                   </div>
                   <div
                     id="notes-filter-sort-panel"
+                    role="region"
+                    aria-label={t('option:notesSearch.filterSortToggle', {
+                      defaultValue: 'Filter and sort'
+                    })}
                     hidden={!filterSortOpen}
                     className="space-y-2 rounded border border-border bg-surface2 p-2"
                     data-testid="notes-filter-sort-panel"
@@ -1096,7 +1103,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 
               {listMode === 'active' ? (
                 <>
-                  {/* ---- Recent notes (outside collapsibles) ---- */}
+                  {/* ---- Recent notes ---- */}
                   {recentNotes.length > 0 && (
                     <CollapsibleSection
                       title={t('option:notesSearch.recentNotesHeading', {

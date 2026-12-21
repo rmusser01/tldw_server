@@ -48,8 +48,10 @@ const renderMenu = (overrides: Partial<MenuProps> = {}) => {
   return { ...render(<NotesActionsMenu {...props} />), props }
 }
 
+// Opens the menu unless it is already open, so several lookups keep it open.
 const openMenu = async () => {
-  fireEvent.click(screen.getByRole("button", { name: "Notes actions" }))
+  const trigger = screen.getByRole("button", { name: "Notes actions" })
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger)
   return screen.findByRole("menu")
 }
 
@@ -165,6 +167,17 @@ describe("NotesListPanel results bar and footer", () => {
     const { container } = render(<NotesListPanel {...panelProps} onChangePage={vi.fn()} />)
     expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument()
     expect(container.querySelector(".ant-pagination-options-size-changer")).toBeNull()
+  })
+
+  // Trash has no Filter & sort panel, so its footer keeps the page size changer.
+  it("keeps a page size changer in Trash", async () => {
+    const onChangePage = vi.fn()
+    const { container } = render(<NotesListPanel {...panelProps} listMode="trash" onChangePage={onChangePage} />)
+    const changer = container.querySelector(".ant-pagination-options-size-changer")
+    expect(changer).not.toBeNull()
+    fireEvent.mouseDown(within(changer as HTMLElement).getByRole("combobox"))
+    fireEvent.click(await screen.findByTitle("50 / page"))
+    expect(onChangePage).toHaveBeenCalledWith(1, 50)
   })
 
   // The page size select moved into the sidebar's Filter & sort panel (RN-NAV-01); its change is tested in NotesSidebar.filter-sort-panel.
