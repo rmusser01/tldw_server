@@ -2963,7 +2963,13 @@ def run_server():
     """Run the FastAPI server using uvicorn."""
     import uvicorn
 
-    uvicorn.run("tldw_Server_API.app.main:app", host="127.0.0.1", port=8000, reload=True, log_level="info")
+    uvicorn.run(
+        "tldw_Server_API.app.main:app",
+        host="127.0.0.1",
+        port=8000,
+        reload=not _is_production_like_env(),
+        log_level="info",
+    )
 
 
 if __name__ == "__main__":

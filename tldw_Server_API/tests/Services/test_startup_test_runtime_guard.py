@@ -281,3 +281,17 @@ def test_guard_allows_e2e_seams_outside_production_without_pytest(no_seams: pyte
     no_seams.setenv(seam, _GUARDED_SEAMS[seam])
 
     validate_test_runtime_flags()
+
+
+@pytest.mark.parametrize("production", [True, False])
+def test_direct_server_reload_respects_production(monkeypatch, production: bool) -> None:
+    """The direct launcher must honor the same production classification as startup."""
+    import uvicorn
+
+    from tldw_Server_API.app import main
+
+    options = {}
+    monkeypatch.setattr(main, "_is_production_like_env", lambda: production)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: options.update(kwargs))
+    main.run_server()
+    assert options["reload"] is not production
