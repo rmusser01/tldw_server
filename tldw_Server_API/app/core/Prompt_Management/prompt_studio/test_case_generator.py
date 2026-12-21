@@ -79,25 +79,17 @@ class TestCaseGenerator:
                 description, i + 1, input_schema, output_schema
             )
 
-            # Create the test case
-            created = self.manager.create_test_case(
-                project_id=project_id,
-                name=test_case["name"],
-                description=test_case["description"],
-                inputs=test_case["inputs"],
-                expected_outputs=test_case.get("expected_outputs"),
-                tags=test_case.get("tags", ["generated", "from_description"]),
-                is_golden=False,
-                signature_id=signature_id
+            generated_cases.append(
+                {
+                    **test_case,
+                    "tags": test_case.get("tags", ["generated", "from_description"]),
+                    "is_generated": True,
+                }
             )
 
-            # Mark as generated
-            self.manager.update_test_case(created["id"], {"is_generated": True})
-
-            generated_cases.append(created)
-
-        logger.info(f"Generated {len(generated_cases)} test cases from description")
-        return generated_cases
+        created = self.manager.create_bulk_test_cases(project_id, generated_cases, signature_id=signature_id)
+        logger.info(f"Generated {len(created)} test cases from description")
+        return created
 
     def generate_diverse_cases(self, project_id: int, signature_id: int,
                               num_cases: int = 5) -> list[dict[str, Any]]:
@@ -137,25 +129,19 @@ class TestCaseGenerator:
                 input_schema, output_schema, strategy, i + 1
             )
 
-            # Create the test case
-            created = self.manager.create_test_case(
-                project_id=project_id,
-                name=self._unique_name(f"{sig_name} - {strategy.replace('_', ' ').title()} Case {i + 1}"),
-                description=f"Automatically generated {strategy} test case",
-                inputs=test_case_data["inputs"],
-                expected_outputs=test_case_data.get("expected_outputs"),
-                tags=["generated", "diverse", strategy],
-                is_golden=False,
-                signature_id=signature_id
+            generated_cases.append(
+                {
+                    **test_case_data,
+                    "name": self._unique_name(f"{sig_name} - {strategy.replace('_', ' ').title()} Case {i + 1}"),
+                    "description": f"Automatically generated {strategy} test case",
+                    "tags": ["generated", "diverse", strategy],
+                    "is_generated": True,
+                }
             )
 
-            # Mark as generated
-            self.manager.update_test_case(created["id"], {"is_generated": True})
-
-            generated_cases.append(created)
-
-        logger.info(f"Generated {len(generated_cases)} diverse test cases")
-        return generated_cases
+        created = self.manager.create_bulk_test_cases(project_id, generated_cases, signature_id=signature_id)
+        logger.info(f"Generated {len(created)} diverse test cases")
+        return created
 
     def generate_from_existing_data(self, project_id: int, source_data: list[dict[str, Any]],
                                    signature_id: Optional[int] = None) -> list[dict[str, Any]]:
@@ -180,25 +166,21 @@ class TestCaseGenerator:
             # Generate name
             name = data.get("name") or f"Test from Data {idx + 1}"
 
-            # Create test case
-            created = self.manager.create_test_case(
-                project_id=project_id,
-                name=name,
-                description=data.get("description", "Generated from existing data"),
-                inputs=inputs,
-                expected_outputs=expected_outputs,
-                tags=data.get("tags", ["generated", "from_data"]),
-                is_golden=data.get("is_golden", False),
-                signature_id=signature_id
+            generated_cases.append(
+                {
+                    "name": name,
+                    "description": data.get("description", "Generated from existing data"),
+                    "inputs": inputs,
+                    "expected_outputs": expected_outputs,
+                    "tags": data.get("tags", ["generated", "from_data"]),
+                    "is_golden": data.get("is_golden", False),
+                    "is_generated": True,
+                }
             )
 
-            # Mark as generated using backend-aware update
-            self.manager.update_test_case(created["id"], {"is_generated": True})
-
-            generated_cases.append(created)
-
-        logger.info(f"Generated {len(generated_cases)} test cases from existing data")
-        return generated_cases
+        created = self.manager.create_bulk_test_cases(project_id, generated_cases, signature_id=signature_id)
+        logger.info(f"Generated {len(created)} test cases from existing data")
+        return created
 
     ####################################################################################################################
     # Helper Methods
