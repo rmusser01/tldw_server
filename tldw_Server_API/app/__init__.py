@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
-from . import core
+from .core.Utils import application_providers
 
 if TYPE_CHECKING:
     from .core.Sync_Contracts.native_note_edits import NativeNoteJournal
@@ -70,7 +70,7 @@ def _new_storage_quota_service() -> StorageQuotaService:
     return StorageQuotaService()
 
 
-core.get_storage_service = _storage_service
-core.new_storage_quota_service = _new_storage_quota_service
-core.active_note_journal = _active_note_journal
-core.native_sources = _studio_sources
+application_providers.storage_service = _storage_service
+application_providers.storage_quota_factory = _new_storage_quota_service
+application_providers.note_journal = _active_note_journal
+application_providers.studio_sources = _studio_sources

@@ -20,12 +20,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
+from types import ModuleType
 from typing import ParamSpec, TypeVar
 
 from tldw_Server_API.app.core.config_sections.server import recovery_directory_env
-
-if os.name == "posix":
-    import fcntl
 
 
 class Refused(RuntimeError):
@@ -40,6 +38,16 @@ _log = logging.getLogger(__name__)
 def _check(condition: bool) -> None:
     if not condition:
         raise Refused("offline recovery fence closed")
+
+
+def _locking() -> ModuleType:
+    """Require POSIX locks for recovery without making unrelated imports depend on them."""
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise Refused("offline recovery requires POSIX file locking") from exc
+    _check(callable(getattr(fcntl, "flock", None)))
+    return fcntl
 
 
 def _open(path: Path, flags: int) -> int:
@@ -78,6 +86,7 @@ def _close_lock(fd: int) -> None:
 @contextmanager
 def _locked(root: Path, *, write: bool = False):
     _check(os.name == "posix" and root.is_absolute())
+    fcntl = _locking()
     entered = False
     try:
         fd = _lock_fd(root, os.O_DIRECTORY | os.O_RDONLY)
@@ -142,6 +151,7 @@ def _slot(root: Path, index: int) -> Path:
 
 def _occupants(root: Path, slots: int) -> list[str]:
     """Probe all locks while new starts are excluded by the controller lock."""
+    fcntl = _locking()
     workers = []
     for index in range(slots):
         fd = _lock_fd(_slot(root, index), os.O_RDONLY)
@@ -166,6 +176,7 @@ class Controller:
     def initialize(self, slots: int) -> None:
         """Create a new closed control directory. Never reset an existing one."""
         _check(os.name == "posix" and self.root.is_absolute() and type(slots) is int and 0 < slots <= _MAX_SLOTS)
+        _locking()
         self.root.mkdir(mode=0o750)
         with _locked(self.root, write=True) as fd:
             for index in range(slots):
@@ -290,6 +301,7 @@ def start_worker() -> str | None:
         with _locked(root):
             data = _read(root)
             _check(data["phase"] == "cold")
+            fcntl = _locking()
             for index in range(data["slots"]):
                 fd = _lock_fd(_slot(root, index), os.O_RDWR)
                 try:

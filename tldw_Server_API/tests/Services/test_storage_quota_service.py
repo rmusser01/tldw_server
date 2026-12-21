@@ -213,6 +213,17 @@ def test_quota_consumers_defer_storage_service_import() -> None:
 import importlib
 import sys
 
+import tldw_Server_API.app as app
+
+# Importlib collection can construct a fresh core package after loading app.
+original = importlib.import_module("tldw_Server_API.app.core")
+del sys.modules[original.__name__]
+del app.core
+fresh = importlib.import_module(original.__name__)
+for provider in ("active_note_journal", "native_sources", "get_storage_service", "new_storage_quota_service"):
+    if getattr(fresh, provider) is not getattr(original, provider):
+        raise AssertionError(f"{provider} changed when core was loaded again")
+
 for consumer in (
     "Storage.generated_file_helpers",
     "VN_Assets.worker",

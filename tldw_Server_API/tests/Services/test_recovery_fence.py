@@ -20,6 +20,20 @@ def test_documented_controller_uses_the_worker_fence():
     assert documented.require_connection is worker.require_connection
 
 
+def test_missing_flock_refuses_configured_recovery_before_directory_creation(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Utils import recovery_fence as gate
+
+    root = tmp_path / "unsupported"
+    monkeypatch.setenv("TLDW_RECOVERY_DIR", str(root))
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    with pytest.raises(gate.Refused):
+        gate.Controller(root).initialize(1)
+    if root.exists() or gate.admitted():
+        pytest.fail("unavailable locking must not create state or admit traffic")
+    with pytest.raises(gate.Refused):
+        gate.start_worker()
+
+
 def _line(process):
     if not select.select([process.stdout], [], [], 15)[0]:
         process.kill()
