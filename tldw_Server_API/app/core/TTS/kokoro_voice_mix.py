@@ -14,11 +14,20 @@ import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, TypeVar
+from typing import Any, Protocol, Self, TypeVar
 
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidInputError
 
-T = TypeVar("T")
+
+class _Style(Protocol):
+    def __rmul__(self, weight: float, /) -> Self: ...
+
+    def __add__(self, other: Self, /) -> Self: ...
+
+    def __truediv__(self, divisor: float, /) -> Self: ...
+
+
+T = TypeVar("T", bound=_Style)
 
 KOKORO_ENGLISH_VOICES: tuple[str, ...] = (
     *(f"af_{n}" for n in ("alloy", "aoede", "bella", "heart", "jessica", "kore",
@@ -84,7 +93,11 @@ def blend_styles(terms: Sequence[MixTerm], load_style: Callable[[str], T]) -> T:
     peak = max(t.weight for t in terms)  # normalize so huge weights can't overflow the sum
     weights = [t.weight / peak for t in terms]
     total = sum(weights)
-    return sum(w * load_style(t.voice_id) for w, t in zip(weights, terms)) / total  # type: ignore[return-value]
+    weighted = (w * load_style(t.voice_id) for w, t in zip(weights, terms))
+    blended = next(weighted)
+    for style in weighted:
+        blended = blended + style
+    return blended / total
 
 
 def describe_kokoro_voice(voice_id: str) -> dict[str, str]:

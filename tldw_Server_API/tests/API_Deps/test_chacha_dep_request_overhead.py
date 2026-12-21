@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
+from tldw_Server_API.app.core.DB_Management.chacha.default_character_state import DefaultCharacterState
 from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Utils.app_services import app_services
@@ -30,6 +31,7 @@ class _FakeDB:
     """Minimal stand-in accepted by the ChaCha instance cache."""
 
     def __init__(self, label: str) -> None:
+        self.default_character_state = DefaultCharacterState()
         self.label = label
 
     def close_all_connections(self) -> None:
@@ -61,7 +63,7 @@ async def test_ensure_default_character_runs_once_per_cached_instance(
     """Three sequential accessor calls for one warm user trigger exactly one ensure task."""
     ensure_calls: list[int] = []
 
-    def counting_ensure(db_instance):  # noqa: ARG001
+    def counting_ensure(db_instance):
         ensure_calls.append(1)
         return 1
 
@@ -91,7 +93,7 @@ async def test_health_probe_skipped_within_ttl(monkeypatch: pytest.MonkeyPatch, 
 
     probe_calls: list[int] = []
 
-    def healthy_probe(db_instance):  # noqa: ARG001
+    def healthy_probe(db_instance):
         probe_calls.append(1)
         return True
 
@@ -123,7 +125,7 @@ async def test_soft_failed_ensure_clears_marker_and_retries(
     results: list[int | None] = [None, 7]
     ensure_calls: list[int | None] = []
 
-    def soft_then_succeeding_ensure(db_instance):  # noqa: ARG001
+    def soft_then_succeeding_ensure(db_instance):
         call_result = results[len(ensure_calls)]
         ensure_calls.append(call_result)
         return call_result
@@ -140,8 +142,8 @@ async def test_soft_failed_ensure_clears_marker_and_retries(
     await _drain(runtime)
 
     assert ensure_calls == [None, 7]
-    # After the successful retry the marker stays set — one ensure per instance.
-    assert getattr(db, "_default_char_ensure_pending", False) is True
+    # The successfully seeded ID survives further warm accesses.
+    assert db.default_character_state.character_id == 7
 
 
 async def test_unhealthy_instance_still_evicted(

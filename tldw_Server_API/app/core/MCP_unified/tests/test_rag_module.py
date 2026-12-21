@@ -466,7 +466,7 @@ async def test_rag_search_can_suppress_returned_documents(monkeypatch: pytest.Mo
 async def test_rag_answer_marks_grounded_cited_output_answered(monkeypatch: pytest.MonkeyPatch) -> None:
     module = RagModule(ModuleConfig(name="rag"), controls=_RecordingControls())
 
-    async def fake_pipeline(rcfg):  # noqa: ARG001
+    async def fake_pipeline(_rcfg: rag_module_impl.RagRunConfig):
         return SimpleNamespace(
             documents=[{"id": "d1", "content": "Evidence", "metadata": {"source": "media_db"}, "score": 0.9}],
             query="q",
@@ -493,7 +493,7 @@ async def test_rag_answer_marks_grounded_cited_output_answered(monkeypatch: pyte
 async def test_rag_answer_never_marks_uncited_output_answered(monkeypatch: pytest.MonkeyPatch) -> None:
     module = RagModule(ModuleConfig(name="rag"), controls=_RecordingControls())
 
-    async def fake_pipeline(rcfg):  # noqa: ARG001
+    async def fake_pipeline(_rcfg: rag_module_impl.RagRunConfig):
         return SimpleNamespace(
             documents=[{"id": "d1", "content": "Weak evidence", "metadata": {"source": "media_db"}, "score": 0.4}],
             query="q",
@@ -657,7 +657,7 @@ async def test_rag_search_uses_quota_and_usage_controls(monkeypatch: pytest.Monk
     controls = _RecordingControls()
     module = RagModule(ModuleConfig(name="rag"), controls=controls)
 
-    async def fake_pipeline(rcfg):  # noqa: ARG001
+    async def fake_pipeline(_rcfg: rag_module_impl.RagRunConfig):
         return SimpleNamespace(
             documents=[],
             query="q",
@@ -688,7 +688,7 @@ async def test_rag_answer_uses_generation_category_controls(monkeypatch: pytest.
     controls = _RecordingControls()
     module = RagModule(ModuleConfig(name="rag"), controls=controls)
 
-    async def fake_pipeline(rcfg):  # noqa: ARG001
+    async def fake_pipeline(_rcfg: rag_module_impl.RagRunConfig):
         return SimpleNamespace(
             documents=[],
             query="q",
@@ -733,7 +733,7 @@ async def test_default_controls_enforce_source_tool_permission(monkeypatch: pyte
     protocol.rate_limiter = _NoopRateLimiter()
     monkeypatch.setattr(app_services(), "mcp_server", SimpleNamespace(protocol=protocol))
 
-    async def fail_if_pipeline_runs(rcfg):  # noqa: ANN001
+    async def fail_if_pipeline_runs(rcfg: rag_module_impl.RagRunConfig):
         kwargs = rcfg.as_kwargs()
         del kwargs
         raise AssertionError("pipeline must not run when source authorization fails")
@@ -760,7 +760,7 @@ async def test_default_controls_require_source_tool_module_registered(monkeypatc
     protocol.rate_limiter = _NoopRateLimiter()
     monkeypatch.setattr(app_services(), "mcp_server", SimpleNamespace(protocol=protocol))
 
-    async def fail_if_pipeline_runs(rcfg):  # noqa: ANN001
+    async def fail_if_pipeline_runs(rcfg: rag_module_impl.RagRunConfig):
         kwargs = rcfg.as_kwargs()
         del kwargs
         raise AssertionError("pipeline must not run when source module is unavailable")
@@ -819,7 +819,7 @@ async def test_default_controls_authorize_character_backed_rag_sources(monkeypat
 async def test_allow_partial_does_not_run_pipeline_when_all_sources_filtered(monkeypatch: pytest.MonkeyPatch) -> None:
     module = RagModule(ModuleConfig(name="rag"), controls=_UnavailableNotesControls())
 
-    async def fail_if_pipeline_runs(rcfg):  # noqa: ANN001
+    async def fail_if_pipeline_runs(rcfg: rag_module_impl.RagRunConfig):
         kwargs = rcfg.as_kwargs()
         del kwargs
         raise AssertionError("pipeline must not run with no authorized sources")
@@ -849,7 +849,7 @@ async def test_default_controls_enforce_rag_query_billing_limit(monkeypatch: pyt
         del request_like, current_user, units
         raise PermissionError("RAG query daily limit exceeded")
 
-    async def fail_if_pipeline_runs(rcfg):  # noqa: ANN001
+    async def fail_if_pipeline_runs(rcfg: rag_module_impl.RagRunConfig):
         kwargs = rcfg.as_kwargs()
         del kwargs
         raise AssertionError("pipeline must not run when RAG query billing limit is exceeded")
@@ -908,7 +908,7 @@ async def test_explicit_unsupported_conversation_scope_fails_closed(monkeypatch:
     module = RagModule(ModuleConfig(name="rag"))
     called = False
 
-    async def fake_pipeline(rcfg):  # noqa: ARG001
+    async def fake_pipeline(_rcfg: rag_module_impl.RagRunConfig):
         nonlocal called
         called = True
         return SimpleNamespace(documents=[], query="q", metadata={}, timings={}, citations=[], chunk_citations=[])
@@ -927,7 +927,7 @@ async def test_explicit_unsupported_conversation_scope_fails_closed(monkeypatch:
 
 
 async def test_rag_module_jsonrpc_tools_call_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_pipeline(rcfg):  # noqa: ANN001
+    async def fake_pipeline(rcfg: rag_module_impl.RagRunConfig):
         kwargs = rcfg.as_kwargs()
         generated_answer = "Grounded answer." if kwargs.get("enable_generation") else None
         return SimpleNamespace(

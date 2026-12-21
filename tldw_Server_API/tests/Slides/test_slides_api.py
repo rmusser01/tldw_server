@@ -1106,6 +1106,36 @@ def test_visual_only_event_is_searchable_without_changing_authored_body(slides_c
     assert [p["id"] for p in search.json()["presentations"]] == [created["id"]]
 
 
+def test_presentations_list_sort_defaults_and_orders_titles(slides_client):
+    path = "/api/v1/slides/presentations"
+    for title in ("Alpha", "Zulu"):
+        created = slides_client.post(
+            path, json={"title": title, "slides": [{"order": 0, "layout": "title", "content": title}]}
+        )
+        assert created.status_code == 201, created.text
+
+    def list_titles(params: dict[str, str]) -> list[str]:
+        response = slides_client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        return [row["title"] for row in response.json()["presentations"]]
+
+    default = list_titles({"sort": "created_at DESC"})
+    for params in ({}, {"sort": ""}, {"sort": "  \t "}):
+        assert list_titles(params) == default
+    assert list_titles({"sort": "title"}) == ["Zulu", "Alpha"]
+    assert list_titles({"sort": "  title   aSc  "}) == ["Alpha", "Zulu"]
+    assert list_titles({"sort": "last_modified"}) == list_titles({"sort": "last_modified desc"})
+
+
+@pytest.mark.parametrize(
+    "sort", ["unknown", "Title", "title sideways", "title ASC extra", "created_at desc extra terms"]
+)
+def test_presentations_list_rejects_invalid_sort(slides_client, sort):
+    response = slides_client.get("/api/v1/slides/presentations", params={"sort": sort})
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "invalid_sort"
+
+
 def test_slides_presentations_list_and_search_include_pagination_metadata(slides_client):
     first_resp = slides_client.post(
         "/api/v1/slides/presentations",

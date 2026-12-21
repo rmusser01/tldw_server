@@ -1,9 +1,8 @@
 """Evaluate configured question/answer rows with the existing QA scorers and provider adapters."""
 
-import ast
 import asyncio
-import json
 from collections import Counter, defaultdict, deque
+from collections.abc import Iterable
 from random import Random
 from typing import Any
 
@@ -25,65 +24,50 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 
 
-def _with_simpleqa_topic(row: dict) -> dict:
-    """OpenAI's official CSV stores the topic inside a stringified metadata dictionary."""
-    if "topic" in row:
-        return row
-    metadata = row.get("metadata")
-    if isinstance(metadata, str) and len(metadata) <= 16384:
-        try:
-            metadata = json.loads(metadata)
-        except (ValueError, RecursionError):
-            try:
-                metadata = ast.literal_eval(metadata)
-            except (SyntaxError, ValueError, RecursionError):
-                return row
-    if isinstance(metadata, dict) and isinstance(metadata.get("topic"), str):
-        return {**row, "topic": metadata["topic"]}
-    return row
-
-
-def select_questions(rows: list[dict], recipe: QARecipe | SimpleQARecipe, limit: int | None) -> list[dict]:
-    """Filter mapped rows before seeded sampling and the final CLI/configured limit."""
+def select_questions(rows: Iterable[dict], recipe: QARecipe | SimpleQARecipe, limit: int | None) -> list[dict]:
+    """Stream ordered sampling and retain full-dataset semantics for shuffle and stratification."""
     sampling = recipe.sampling
     if isinstance(recipe, QARecipe):
         group = "category"
         allowed_groups = recipe.categories_to_test
-        per_group = sampling.questions_per_category
+        per_group = recipe.sampling.questions_per_category
         if recipe.difficulty_levels:
-            rows = [r for r in rows if r.get("difficulty") in recipe.difficulty_levels]
+            rows = (r for r in rows if r.get("difficulty") in recipe.difficulty_levels)
     else:
-        rows = [_with_simpleqa_topic(row) for row in rows]
         group = "topic"
-        allowed_groups = sampling.filter_topics
-        per_group = sampling.questions_per_topic
+        allowed_groups = recipe.sampling.filter_topics
+        per_group = recipe.sampling.questions_per_topic
     if allowed_groups:
-        rows = [r for r in rows if r.get(group) in allowed_groups]
+        rows = (r for r in rows if r.get(group) in allowed_groups)
     if sampling.random_sample:
-        rows = rows.copy()
-        Random(sampling.random_seed).shuffle(rows)  # nosec B311 -- reproducible dataset sampling
-    if per_group is not None:
-        counts = Counter()
-        selected = []
-        for row in rows:
-            key = row.get(group)
-            if counts[key] < per_group:
-                selected.append(row)
-                counts[key] += 1
-        rows = selected
-    if sampling.stratified:
-        groups = defaultdict(deque)
-        for row in rows:
-            groups[row.get(group)].append(row)
-        pending = deque(groups.values())
-        rows = []
-        while pending:
-            group_rows = pending.popleft()
-            rows.append(group_rows.popleft())
-            if group_rows:
-                pending.append(group_rows)
+        shuffled = list(rows)
+        Random(sampling.random_seed).shuffle(shuffled)  # nosec B311 -- reproducible dataset sampling
+        rows = shuffled
     limits = [v for v in (sampling.max_questions, limit) if v is not None]
-    return rows[: min(limits)] if limits else rows
+    count = min(limits) if limits else None
+    selected = []
+    counts: Counter[str | None] = Counter()
+    groups: defaultdict[str | None, deque[dict]] = defaultdict(deque)
+    for row in rows:
+        key = row.get(group)
+        if per_group is not None:
+            if counts[key] >= per_group:
+                continue
+            counts[key] += 1
+        if sampling.stratified:
+            if count is None or len(groups[key]) < count:
+                groups[key].append(row)
+        else:
+            selected.append(row)
+            if len(selected) == count:
+                break
+    pending = deque(groups.values())
+    while pending and len(selected) != count:
+        group_rows = pending.popleft()
+        selected.append(group_rows.popleft())
+        if group_rows:
+            pending.append(group_rows)
+    return selected
 
 
 class QAProviderFailure(Exception):
@@ -191,18 +175,20 @@ async def evaluate_questions(
     name: str, rows: list[dict], recipe: QARecipe | SimpleQARecipe, provider: str, api_key: str | None, parallel: int
 ) -> list[dict]:
     """Generate candidate answers without exposing references, then apply the configured scorer."""
-    params = recipe.evaluation_params
+    generation: Generation
     if isinstance(recipe, QARecipe):
-        scorer = QAEvaluation(**params.model_dump(exclude_none=True))
+        qa_params = recipe.evaluation_params
+        scorer = QAEvaluation(**qa_params.model_dump(exclude_none=True))
         generation = recipe.generation_params
-        template = generation.prompt_template
-        system = generation.system_prompt
+        template = recipe.generation_params.prompt_template
+        system = recipe.generation_params.system_prompt
         manager = EvaluationManager() if scorer.scoring_method == "llm_judge" else None
-        judge = params.judge_model
+        judge = qa_params.judge_model
     else:
-        scorer = SimpleQAEvaluation(name, params.grading_model, params.strict_grading)
+        params = recipe.evaluation_params
+        simple_scorer = SimpleQAEvaluation(name, params.grading_model, params.strict_grading)
         generation = params.generation_params
-        template = params.cot_prompt_template if params.use_cot else params.prompt_template
+        template = params.cot_prompt_template if params.use_cot and params.cot_prompt_template else params.prompt_template
         system = None
         judge = params.grading_model
     judge_key = api_key if normalize_provider(judge) == normalize_provider(provider) else None
@@ -223,7 +209,7 @@ async def evaluate_questions(
                 if "metadata" in row:
                     metadata["dataset"] = row["metadata"]
                 result["metadata"] = metadata
-                scored = scorer.score(question, answer, expected, row.get("alternative_answers"))
+                scored = scorer.score(question, answer, expected, row.get("alternative_answers") or [])
                 if manager is not None:
                     rating = await manager.evaluate_custom_metric(
                         name,
@@ -235,10 +221,10 @@ async def evaluate_questions(
                         api_key=judge_key,
                     )
                     scored.update(score=rating["score"], explanation=rating["explanation"])
-                elif scorer.scoring_method == "similarity" and params.similarity_threshold is not None:
-                    scored["meets_threshold"] = scored["score"] >= params.similarity_threshold
+                elif scorer.scoring_method == "similarity" and qa_params.similarity_threshold is not None:
+                    scored["meets_threshold"] = scored["score"] >= qa_params.similarity_threshold
             else:
-                scored = await _grade_factuality(scorer, recipe, question, expected, answer, judge_key)
+                scored = await _grade_factuality(simple_scorer, recipe, question, expected, answer, judge_key)
             result.update(scored)
         except QAProviderFailure as exc:
             # A failed call or missing grade is unscored, following the evaluation CLI's existing result contract.
@@ -261,13 +247,13 @@ def output_rows(results: list[dict[str, Any]], recipe: QARecipe | SimpleQARecipe
     """Project saved rows after the complete, unprojected scores have been summarized."""
     output = recipe.output
     if isinstance(recipe, QARecipe):
-        if not output.save_responses:
+        if not recipe.output.save_responses:
             return []
-        exclude = set() if output.include_metadata else {"metadata"}
+        exclude = set() if recipe.output.include_metadata else {"metadata"}
     else:
-        if not output.save_per_question:
+        if not recipe.output.save_per_question:
             return []
-        exclude = set() if output.include_explanations else {"explanation"}
+        exclude = set() if recipe.output.include_explanations else {"explanation"}
     return [
         {
             k: v

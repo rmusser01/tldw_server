@@ -4,6 +4,7 @@ import type { ScrapedItem, WatchlistTab } from "@/types/watchlists"
 type AlertSeed = { title: string; sourceId: number }
 
 interface WatchlistsViewState {
+  replacementReport: string | null
   reportSelection: { generation: number; page: number; queueRun: number | null; items: ScrapedItem[] } | null
   alertSeed: AlertSeed | null
   activeTab: WatchlistTab
@@ -48,6 +49,7 @@ export interface SetSelectedWatchlistOptions {
 
 interface WatchlistsViewActions {
   setAlertSeed: (seed: AlertSeed | null) => void
+  setReplacementReport: (title: string | null) => void
   setReportSelection: (selection: WatchlistsViewState["reportSelection"]) => void
   setActiveTab: (tab: WatchlistTab) => void
   setSelectedWatchlistId: (id: number | null, options?: SetSelectedWatchlistOptions) => void
@@ -94,6 +96,7 @@ const initialPages = { sourcesPage: 1, jobsPage: 1, runsPage: 1, outputsPage: 1 
 
 const watchlistScopedResetState = {
   ...initialPages,
+  replacementReport: null,
   reportSelection: null,
   alertSeed: null,
   selectedGroupId: null,
@@ -134,6 +137,9 @@ const initialState: WatchlistsViewState = {
 
 export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & WatchlistsViewActions>()((set) => ({
   ...initialState,
+  setReplacementReport: (replacementReport) => set(replacementReport == null
+    ? { replacementReport }
+    : { replacementReport, reportSelection: null }),
   setReportSelection: (reportSelection) => set({ reportSelection }),
   setAlertSeed: (alertSeed) => set({ alertSeed }),
   setActiveTab: (activeTab) => set(activeTab === "alerts" ? { activeTab } : { activeTab, alertSeed: null }),
@@ -153,6 +159,7 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
       return {
         ...initialPages,
         alertSeed: null,
+        replacementReport: null,
         reportSelection: null,
         selectedWatchlistId,
         runsJobFilter:
@@ -207,6 +214,6 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
 }))
 
 if (typeof window !== "undefined") {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useWatchlistsStore = useWatchlistsStore
 }
