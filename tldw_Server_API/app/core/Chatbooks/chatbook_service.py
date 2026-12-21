@@ -703,12 +703,11 @@ class ChatbookService:
         if not safe_name:
             safe_name = "chatbook"
         suffix = f"_{timestamp}_{uuid4().hex[:8]}.zip"
-        max_len = 255
-        if len(safe_name) + len(suffix) > max_len:
-            safe_name = safe_name[: max_len - len(suffix)]
-            if not safe_name:
-                safe_name = "chatbook"
-        return f"{safe_name}{suffix}"
+        # Reserve the full unique suffix. Only the final UTF-8 character can
+        # be incomplete after slicing a freshly encoded string.
+        budget = 255 - len(suffix.encode("utf-8"))
+        stem = safe_name.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+        return f"{stem}{suffix}"
 
     @staticmethod
     def _safe_path_component(value: object, *, fallback: str) -> str:
