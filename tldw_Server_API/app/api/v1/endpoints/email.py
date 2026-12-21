@@ -6,14 +6,15 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from loguru import logger
 
+import tldw_Server_API.app.core.External_Sources.connectors_service as _connectors_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_login_db_connection,
 )
 from tldw_Server_API.app.api.v1.API_Deps.content_org_deps import select_content_org
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
@@ -25,7 +26,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     exception_type_for_log,
 )
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
-import tldw_Server_API.app.core.External_Sources.connectors_service as _connectors_service
 
 router = APIRouter(tags=["Email"])
 

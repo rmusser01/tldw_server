@@ -32,14 +32,13 @@ from loguru import logger
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
-from tldw_Server_API.app.core.Collections import reading_bookmark_exchange, reading_content_exchange
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
     hash_text_sha256,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config, settings
-from tldw_Server_API.app.core.DB_Management import personal_collections, reading_content_schema
+from tldw_Server_API.app.core.DB_Management import personal_collections, reading_bookmark_store, reading_content_schema
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
@@ -75,6 +74,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trigger
+from tldw_Server_API.app.core.Watchlists import template_store
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
 from .backends.factory import (
@@ -1760,7 +1760,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
         schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
-        schema += reading_bookmark_exchange.ledger_schema(postgres=True)
+        schema += reading_bookmark_store.ledger_schema(postgres=True)
         schema += personal_collections.schema(postgres=True)
         schema += reading_content_schema.ledger_schema(postgres=True) + "\n".join(
             build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
@@ -1771,7 +1771,7 @@ def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     else:
         backend.create_tables(
             SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
-            + reading_bookmark_exchange.ledger_schema(postgres=False)
+            + reading_bookmark_store.ledger_schema(postgres=False)
             + personal_collections.schema(postgres=False)
             + reading_content_schema.ledger_schema(postgres=False)
         )
@@ -3754,13 +3754,9 @@ class CollectionsDatabase:
             return
 
         try:
-            from tldw_Server_API.app.core.Watchlists import template_store
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("collections: watchlists template store unavailable: {}", exc)
-            return
-
-        try:
-            summaries = template_store.list_templates()
+            source = template_store.collections_seed_source()
+            local = source == "watchlists_templates"
+            summaries = template_store.list_templates() if local else template_store.published_templates()
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("collections: failed to list watchlists templates: {}", exc)
             return
@@ -3775,7 +3771,7 @@ class CollectionsDatabase:
                 continue
             seen.add(name)
             try:
-                record = template_store.load_template(name)
+                record = template_store.load_template(name) if local else summary
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("collections: failed to load watchlists template {}: {}", name, exc)
                 continue
@@ -3783,7 +3779,7 @@ class CollectionsDatabase:
             type_ = self._infer_output_template_type(record.name, fmt)
             seeded_hash = self._seeded_template_hash(record.content, record.description, fmt, type_)
             desired_meta = {
-                "seeded_from": "watchlists_templates",
+                "seeded_from": source,
                 "seeded_hash": seeded_hash,
                 "seeded_mtime": record.updated_at,
             }
@@ -3816,7 +3812,7 @@ class CollectionsDatabase:
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
                     current_meta = {}
 
-            if not isinstance(current_meta, dict) or current_meta.get("seeded_from") != "watchlists_templates":
+            if not isinstance(current_meta, dict) or current_meta.get("seeded_from") != source:
                 continue
             if current_meta.get("seeded_locked"):
                 continue
@@ -4185,8 +4181,8 @@ class CollectionsDatabase:
             has_previous_entry=previous is not None,
             connection=conn,
         )
-        reading_bookmark_exchange.capture_native(self, conn, previous, row)
-        reading_content_exchange.capture_kept_edit(self, conn, previous, row)
+        reading_bookmark_store.capture_native(self, conn, previous, row)
+        reading_bookmark_store.capture_kept_edit(self, conn, previous, row)
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -5291,7 +5287,10 @@ class CollectionsDatabase:
                     "SELECT result_json FROM reading_import_receipts WHERE user_id=? AND job_uuid=?",
                     key, connection=conn,
                 ).first
-                return json.loads(row["result_json"])
+                if row is None:
+                    raise RuntimeError("Reading import receipt unavailable")
+                receipt_result: dict[str, Any] = json.loads(row["result_json"])
+                return receipt_result
             result = apply(conn)
             self.backend.execute(
                 "UPDATE reading_import_receipts SET result_json=? WHERE user_id=? AND job_uuid=?",
@@ -5389,7 +5388,7 @@ class CollectionsDatabase:
             return data
 
         with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
-            reading_bookmark_exchange.writer_barrier(self, conn)
+            reading_bookmark_store.writer_barrier(self, conn)
             existing = lookup(conn)
             if existing is None:
                 data = values(None)
@@ -5628,7 +5627,7 @@ class CollectionsDatabase:
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
         with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
-            reading_bookmark_exchange.writer_barrier(self, conn)
+            reading_bookmark_store.writer_barrier(self, conn)
             existing = self._read_content_item(item_id, conn, for_update=True)
             if expected_item is not None and (
                 (existing.id, existing.user_id, existing.origin, existing.created_at, existing.canonical_url)
@@ -5685,14 +5684,14 @@ class CollectionsDatabase:
     def delete_content_item(self, item_id: int) -> None:
         """Hard-delete the owned item, its links and its highlights together."""
         with self.transaction() as connection:
-            reading_bookmark_exchange.writer_barrier(self, connection)
+            reading_bookmark_store.writer_barrier(self, connection)
             query = "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id = ? AND user_id = ?"
             if self.backend_type == BackendType.POSTGRESQL:
                 query += " FOR UPDATE"
             row = self.backend.execute(query, (item_id, self.user_id), connection=connection).first
             if not row:
                 raise KeyError("content_item_not_found")
-            reading_bookmark_exchange.retire_native(self, connection, item_id)
+            reading_bookmark_store.retire_native(self, connection, item_id)
             existing_tags = self._fetch_tags_for_item_ids([item_id], connection=connection).get(item_id, [])
             self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
             self.backend.execute(
@@ -5918,9 +5917,27 @@ class CollectionsDatabase:
     # ------------------------
     # Output Templates API
     # ------------------------
+    # The old importer wrote json.dumps to a nullable text column. Match the
+    # exact source pair (including literal underscores), allowing JSON whitespace
+    # without parsing unrelated, potentially malformed metadata. Apply the same
+    # rule before counting, paging, default selection and mutation.
+    _OUTPUT_TEMPLATE_SELECT = (
+        "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
+        "FROM output_templates WHERE"
+    )
+    _OUTPUT_TEMPLATE_SCOPE = (
+        "user_id = ? AND (? OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(metadata_json, ''), "
+        "' ', ''), '\n', ''), '\r', ''), '\t', '') NOT LIKE ? ESCAPE '!')"
+    )
+
+    def _output_template_scope(self) -> tuple[str, bool, str]:
+        """Keep ownerless imports in place for single-user rollback."""
+        local = template_store.collections_seed_source() == "watchlists_templates"
+        return self.user_id, local, '%"seeded!_from":"watchlists!_templates"%'
+
     def list_output_templates(self, q: str | None, limit: int, offset: int) -> tuple[list[OutputTemplateRow], int]:
-        where = ["user_id = ?"]
-        params: list[Any] = [self.user_id]
+        where = [self._OUTPUT_TEMPLATE_SCOPE]
+        params: list[Any] = list(self._output_template_scope())
         if q:
             where.append("(LOWER(name) LIKE ? OR LOWER(COALESCE(description, '')) LIKE ?)")
             like = f"%{q.lower()}%"
@@ -5930,20 +5947,17 @@ class CollectionsDatabase:
         count_q = f"SELECT COUNT(*) AS cnt FROM output_templates WHERE {where_sql}"  # nosec B608
         total = int(self.backend.execute(count_q, tuple(params)).scalar or 0)
 
-        select_q = (
-            f"SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "  # nosec B608
-            f"FROM output_templates WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
-        )
+        select_q = " ".join((self._OUTPUT_TEMPLATE_SELECT, where_sql, "ORDER BY created_at DESC LIMIT ? OFFSET ?"))
         rows = self.backend.execute(select_q, tuple(params + [limit, offset])).rows
         mapped = [OutputTemplateRow(**{**r, "is_default": bool(r.get("is_default", 0))}) for r in rows]
         return mapped, total
 
     def get_default_output_template_by_type(self, type_: str) -> OutputTemplateRow | None:
-        q = (
-            "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
-            "FROM output_templates WHERE user_id = ? AND type = ? AND is_default = 1 ORDER BY updated_at DESC LIMIT 1"
-        )
-        row = self.backend.execute(q, (self.user_id, type_)).first
+        q = " ".join((
+            self._OUTPUT_TEMPLATE_SELECT, self._OUTPUT_TEMPLATE_SCOPE,
+            "AND type = ? AND is_default = TRUE ORDER BY updated_at DESC LIMIT 1",
+        ))
+        row = self.backend.execute(q, (*self._output_template_scope(), type_)).first
         if not row:
             return None
         row["is_default"] = bool(row.get("is_default", 0))
@@ -5964,22 +5978,22 @@ class CollectionsDatabase:
         return self.get_output_template(new_id)
 
     def get_output_template(self, template_id: int) -> OutputTemplateRow:
-        q = (
-            "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
-            "FROM output_templates WHERE id = ? AND user_id = ?"
-        )
-        row = self.backend.execute(q, (template_id, self.user_id)).first
+        q = " ".join((
+            self._OUTPUT_TEMPLATE_SELECT, self._OUTPUT_TEMPLATE_SCOPE,
+            "AND id = ?",
+        ))
+        row = self.backend.execute(q, (*self._output_template_scope(), template_id)).first
         if not row:
             raise KeyError("template_not_found")
         row["is_default"] = bool(row.get("is_default", 0))
         return OutputTemplateRow(**row)
 
     def get_output_template_by_name(self, name: str) -> OutputTemplateRow:
-        q = (
-            "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
-            "FROM output_templates WHERE user_id = ? AND name = ?"
-        )
-        row = self.backend.execute(q, (self.user_id, name)).first
+        q = " ".join((
+            self._OUTPUT_TEMPLATE_SELECT, self._OUTPUT_TEMPLATE_SCOPE,
+            "AND name = ?",
+        ))
+        row = self.backend.execute(q, (*self._output_template_scope(), name)).first
         if not row:
             raise KeyError("template_not_found")
         row["is_default"] = bool(row.get("is_default", 0))
@@ -5999,16 +6013,19 @@ class CollectionsDatabase:
                 params.append(val)
         fields.append("updated_at = ?")
         params.append(_utcnow_iso())
-        params.extend([template_id, self.user_id])
-        q = f"UPDATE output_templates SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
+        params.extend((*self._output_template_scope(), template_id))
+        q = " ".join((
+            f"UPDATE output_templates SET {', '.join(fields)} WHERE",  # nosec B608
+            self._OUTPUT_TEMPLATE_SCOPE, "AND id = ?",
+        ))
         res = self.backend.execute(q, tuple(params))
         if res.rowcount <= 0:
             raise KeyError("template_not_found")
         return self.get_output_template(template_id)
 
     def delete_output_template(self, template_id: int) -> bool:
-        q = "DELETE FROM output_templates WHERE id = ? AND user_id = ?"
-        res = self.backend.execute(q, (template_id, self.user_id))
+        q = " ".join(("DELETE FROM output_templates WHERE", self._OUTPUT_TEMPLATE_SCOPE, "AND id = ?"))
+        res = self.backend.execute(q, (*self._output_template_scope(), template_id))
         return res.rowcount > 0
 
     # ------------------------
@@ -6074,15 +6091,31 @@ class CollectionsDatabase:
             source += " AND COALESCE(NULLIF(h.color, ''), 'yellow') = ?"
             params.append(color)
         term = (q or "").strip().lower()
-        if term:
-            if self.backend_type == BackendType.SQLITE:
-                source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            else:
-                source += " AND STRPOS(LOWER(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            params.append(term)
-
         offset = (page - 1) * size
         with self._read_snapshot() as connection:
+            if term:
+                if self.backend_type == BackendType.SQLITE:
+                    source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
+                else:
+                    # PostgreSQL's C locale only lowers ASCII. Prefer the ICU root
+                    # locale, then a UTF-8 libc locale on builds without ICU.
+                    collations = self.backend.execute(
+                        """SELECT to_regcollation('pg_catalog."und-x-icu"') IS NOT NULL AS icu,
+                                  to_regcollation('pg_catalog."C.UTF-8"') IS NOT NULL AS c_utf8,
+                                  to_regcollation('pg_catalog."C.utf8"') IS NOT NULL AS c_utf8_linux""",
+                        connection=connection,
+                    ).first
+                    if collations is None:
+                        raise DatabaseError("Could not determine PostgreSQL highlight search collation")
+                    collation = ""
+                    if collations["icu"]:
+                        collation = ' COLLATE pg_catalog."und-x-icu"'
+                    elif collations["c_utf8"]:
+                        collation = ' COLLATE pg_catalog."C.UTF-8"'
+                    elif collations["c_utf8_linux"]:
+                        collation = ' COLLATE pg_catalog."C.utf8"'
+                    source += f" AND STRPOS(LOWER((h.quote || ' ' || COALESCE(h.note, '')){collation}), ?) > 0"
+                params.append(term)
             total = int(self.backend.execute("SELECT COUNT(*) " + source, tuple(params), connection=connection).scalar)
             if offset >= total:
                 return [], total
@@ -6860,6 +6893,8 @@ class CollectionsDatabase:
             (self.user_id,), connection=connection,
         ).first
         if created is None and not recompute:
+            if row is None:
+                raise RuntimeError("Audiobook usage record unavailable")
             return int(row["used_bytes"])
         total = 0
         last_id = 0
@@ -7930,7 +7965,8 @@ class CollectionsDatabase:
             return None
         if receipt.request_hash != request_hash or receipt.project_row_id != snapshot.project.id:
             raise ValueError("audio_studio_idempotency_conflict")
-        return json.loads(receipt.response_json)
+        response: dict[str, Any] = json.loads(receipt.response_json)
+        return response
 
     def _commit_section_response(
         self, snapshot: AudioStudioSectionAudioSnapshot, operation: str, key: str, request_hash: str,
@@ -7956,6 +7992,8 @@ class CollectionsDatabase:
             snapshot.project.id, snapshot.section_id, stage_id, connection=connection, for_update=True,
         )
         if stage.state == "promoted":
+            if stage.artifact_id is None:
+                raise ValueError("section_audio_stage_not_uploaded")
             artifact = self._section_artifact(snapshot.project.id, stage.artifact_id, connection)
             if artifact.artifact_type == artifact_type and (
                 artifact_type == "section_audio_source" or artifact.source_revision_id == revision_id
@@ -8214,6 +8252,8 @@ class CollectionsDatabase:
             "AND artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav')",
             (project.id, active), connection=conn,
         ).first
+        if artifacts is None:
+            raise RuntimeError("Section artifact count unavailable")
         return AudioStudioSectionAudioPurge(
             int(artifacts["count"]),
             [AudioStudioSectionStageRow(**row) for row in stages],
@@ -8471,6 +8511,8 @@ class CollectionsDatabase:
                 "OR (state = 'retired' AND artifact_id IS NULL))",
                 (self.user_id,), connection=conn,
             ).first
+            if used is None:
+                raise RuntimeError("Section staging usage unavailable")
             if int(used["used"]) + byte_length > owner_budget:
                 raise ValueError("section_audio_staging_budget")
             stage = AudioStudioSectionStageRow(
@@ -9517,7 +9559,7 @@ class CollectionsDatabase:
         last_status: str | None,
         disallow_statuses: tuple[str, ...] | None = None,
     ) -> bool:
-        """Attempt to claim a schedule run by updating run timestamps/status.
+        """Claim a run only if the schedule is still enabled and its slot matches.
 
         Params:
             schedule_id: Schedule identifier to claim.
@@ -9534,7 +9576,8 @@ class CollectionsDatabase:
             DatabaseError: Update failure.
         """
         fields = ["next_run_at = ?", "last_run_at = ?", "last_status = ?"]
-        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id]
+        enabled = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id, enabled]
         status_clause = ""
         status_params: list[Any] = []
         if disallow_statuses:
@@ -9544,13 +9587,13 @@ class CollectionsDatabase:
         if expected_next_run_at is None:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at IS NULL"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at IS NULL"
                 f"{status_clause}"
             )
         else:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at = ?"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at = ?"
                 f"{status_clause}"
             )
             params.append(expected_next_run_at)
@@ -10442,8 +10485,8 @@ class CollectionsDatabase:
         if delete_ids:
             placeholders = ",".join(["?"] * len(delete_ids))
             q = f"DELETE FROM user_notifications WHERE user_id = ? AND id IN ({placeholders})"  # nosec B608
-            params = (self.user_id, *delete_ids)
-            res = self.backend.execute(q, params)
+            delete_params = (self.user_id, *delete_ids)
+            res = self.backend.execute(q, delete_params)
             deleted = int(res.rowcount or 0)
 
         return archived, deleted
@@ -10587,7 +10630,7 @@ class CollectionsDatabase:
                 expires = "strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now', ? || ' seconds')"
             if cursor is None:
                 guard = f"(lease_owner_id IS NULL OR lease_owner_id = ? OR lease_expires_at IS NULL OR NOT ({live}))"
-                guard_args = (previous_owner,)
+                guard_args: tuple[str | int | None, ...] = (previous_owner,)
             else:
                 guard = f"lease_owner_id = ? AND {live} AND COALESCE(last_event_id, 0) <= ?"
                 guard_args = (owner, cursor)

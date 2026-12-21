@@ -256,7 +256,7 @@ def _register(transport: str, legacy_router: APIRouter, path: str) -> None:
         return await receive(plan_attempt, transport, inputs, original.endpoint)
 
     # Keep FastAPI's validated inputs and dependencies identical to the unplanned route.
-    dispatch.__signature__ = signature.replace(  # type: ignore[attr-defined]
+    dispatch.__signature__ = signature.replace(  # type: ignore[attr-defined]  # FastAPI inspects this dynamic signature.
         parameters=[
             *signature.parameters.values(),
             inspect.Parameter(

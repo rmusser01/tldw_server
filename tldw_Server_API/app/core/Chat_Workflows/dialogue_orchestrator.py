@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from tldw_Server_API.app.core.Chat.chat_orchestrator import chat_api_call_async
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
@@ -288,8 +289,8 @@ class ChatWorkflowDialogueOrchestrator:
         if not any(context_payload.values()):
             return ""
         serialized = json.dumps(context_payload, default=str, indent=2, sort_keys=True)
-        return "Context:\n" + self._truncate_text(
-            serialized,
+        return self._truncate_text(
+            "Context:\n" + serialized,
             max_chars=self.MAX_CONTEXT_BLOCK_CHARS,
         )
 
@@ -321,7 +322,8 @@ class ChatWorkflowDialogueOrchestrator:
         """Bound prompt sections before they are sent to provider adapters."""
         if len(text) <= max_chars:
             return text
-        return text[:max_chars].rstrip() + "\n[truncated]"
+        marker = "\n[truncated]"
+        return text[: max_chars - len(marker)].rstrip() + marker
 
     def _extract_llm_text(self, response: Any) -> str:
         """Extract text content from a chat-orchestrator response payload."""

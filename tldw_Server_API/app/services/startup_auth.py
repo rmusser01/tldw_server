@@ -13,7 +13,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.pg_setup_scope import coordinated_pg_setup
-from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
+from tldw_Server_API.app.services.worker_startup_policy import can_share_process_state
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -125,7 +125,7 @@ async def init_auth_services() -> object:
 
     override_store = await refresh_provider_override_snapshot(db_pool)
     # A TestClient's poller can replace the AuthNZ pool held by a test on another loop (TASK-15684).
-    if override_store is not None and not is_explicit_pytest_runtime():
+    if override_store is not None and can_share_process_state():
         try:
             refresh_task = override_store.start_llm_provider_override_refresh_service()
             if refresh_task is not None:

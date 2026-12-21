@@ -101,7 +101,7 @@ def test_rag_search_doc_researcher_flags(client_with_overrides, monkeypatch):
 
     captured: dict[str, object] = {}
 
-    async def _fake_unified_pipeline(rcfg):  # noqa: ARG001
+    async def _fake_unified_pipeline(rcfg):
         kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return UnifiedSearchResult(
@@ -397,7 +397,7 @@ def test_rag_search_endpoint_applies_search_agent_config_defaults(client_with_ov
 
     captured: dict[str, object] = {}
 
-    async def _fake_unified_pipeline(rcfg):  # noqa: ARG001
+    async def _fake_unified_pipeline(rcfg):
         kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return UnifiedSearchResult(
@@ -502,7 +502,7 @@ def test_final_search_response_links_chain_only_to_matching_chunk(client_with_ov
     unrelated = "Maps depict mountains and rivers."
 
     class _ClosableCredentialRuntime(_RecordingCredentialRuntime):
-        def __init__(self, *args, **kwargs):  # noqa: ARG002
+        def __init__(self, *args, **kwargs):
             super().__init__()
 
         async def close(self) -> None:

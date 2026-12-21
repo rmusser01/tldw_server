@@ -388,6 +388,41 @@ async def test_mounted_edits_win_over_an_older_inflight_storage_page(stores, mon
         await scheduler.stop()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("due", [None, STAMP], ids=["first", "recorded"])
+async def test_disable_before_claim_preserves_digest_slot(stores, monkeypatch, due):
+    """Disable after reading an enabled row, then resume the same unconsumed slot."""
+    scheduler, dbs, _ = stores
+    db = dbs[22]
+    sid = "disable-before-claim"
+    seed(db, [(sid, "work", True)])
+    db.update_reading_digest_schedule(sid, {"next_run_at": due, "last_status": "complete"})
+    claim = db.try_claim_reading_digest_run
+    disabled = []
+
+    def disable_then_claim(schedule_id, **kwargs):
+        disabled.append(db.update_reading_digest_schedule(schedule_id, {"enabled": False}))
+        return claim(schedule_id, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "try_claim_reading_digest_run", disable_then_claim)
+        await scheduler._run_schedule(sid, user_id=22)
+
+    assert scheduler._jobs.list_jobs(domain="reading", job_type="reading_digest") == []
+    assert disabled == [db.get_reading_digest_schedule(sid)]
+
+    db.update_reading_digest_schedule(sid, {"enabled": True})
+    await scheduler._run_schedule(sid, user_id=22)
+    queued = db.get_reading_digest_schedule(sid)
+    assert queued.last_status == "queued"
+    assert queued.last_run_at is not None
+    assert queued.next_run_at not in (None, due)
+    assert not claim(sid, expected_next_run_at=due, next_run_at=None, last_run_at=None, last_status="pending")
+    assert db.get_reading_digest_schedule(sid) == queued
+    jobs = scheduler._jobs.list_jobs(domain="reading", job_type="reading_digest")
+    assert [job["payload"]["schedule_id"] for job in jobs] == [sid]
+
+
 def test_registration_history_cannot_overwrite_a_newer_claim(stores):
     _, dbs, _ = stores
     db = dbs[22]
