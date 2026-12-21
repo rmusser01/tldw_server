@@ -340,4 +340,3 @@ async def test_shutdown_handles_closed_owner_loop_and_recovers_completed_service
     assert done_pending.finished.done()
     assert stuck_pending.finished.done()
     assert dead_loop not in audit_deps._STATE_BY_LOOP
-
