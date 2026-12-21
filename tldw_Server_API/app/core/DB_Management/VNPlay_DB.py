@@ -3439,45 +3439,38 @@ class VNPlayRepository:
         metadata: Mapping[str, Any] | None = None,
         deleted: bool | None = None,
     ) -> dict[str, Any] | None:
+        """Patch a live slot without carrying stale values across concurrent writes."""
         self._ensure_schema_initialized()
-        current = self.get_save_slot(
-            save_slot_id,
-            session_id=session_id,
-            owner_user_id=owner_user_id,
-            include_deleted=True,
-        )
-        if current is None:
-            return None
-        next_title = str(title) if title is not None else str(current["title"])
-        next_metadata = dict(metadata) if metadata is not None else dict(current["metadata"])
-        next_deleted = bool(deleted) if deleted is not None else bool(current["deleted"])
         with self.db.transaction() as conn:
-            conn.execute(
+            row = conn.execute(
                 """
                 UPDATE vn_play_save_slots
-                SET title = ?,
-                    metadata_json = ?,
-                    deleted = ?,
+                SET title = COALESCE(?, title),
+                    metadata_json = COALESCE(?, metadata_json),
+                    deleted = COALESCE(?, deleted),
                     updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                  AND session_id = ?
-                  AND owner_user_id = ?
+                WHERE id = ? AND session_id = ? AND owner_user_id = ? AND deleted = 0
+                RETURNING *
                 """,
                 (
-                    next_title,
-                    _json_dump(next_metadata),
-                    int(next_deleted),
+                    str(title) if title is not None else None,
+                    _json_dump(dict(metadata)) if metadata is not None else None,
+                    int(deleted) if deleted is not None else None,
                     save_slot_id,
                     session_id,
                     owner_user_id,
                 ),
-            )
-        return self.get_save_slot(
-            save_slot_id,
-            session_id=session_id,
-            owner_user_id=owner_user_id,
-            include_deleted=True,
-        )
+            ).fetchone()
+            if row is None and deleted is True:
+                # Repeating DELETE succeeds without rewriting an existing tombstone.
+                row = conn.execute(
+                    """
+                    SELECT * FROM vn_play_save_slots
+                    WHERE id = ? AND session_id = ? AND owner_user_id = ? AND deleted = 1
+                    """,
+                    (save_slot_id, session_id, owner_user_id),
+                ).fetchone()
+        return _decode_save_slot(row) if row is not None else None
 
     def _ensure_schema_initialized(self) -> None:
         if self._schema_initialized:

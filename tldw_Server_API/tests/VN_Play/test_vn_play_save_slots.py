@@ -1,4 +1,6 @@
 from collections.abc import Generator, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -15,6 +17,7 @@ from tldw_Server_API.app.core.VN_Play.constants import TURN_STATUS_PENDING
 from tldw_Server_API.app.core.VN_Play.service import (
     DeterministicVNPlayTurnAdapter,
     VNPlayConflictError,
+    VNPlayNotFoundError,
     VNPlayService,
 )
 
@@ -309,9 +312,7 @@ def test_save_slot_api_create_read_patch_delete_and_restore(
     assert list_response.status_code == 200
     assert [item["id"] for item in list_response.json()] == [slot["id"]]
 
-    read_response = client.get(
-        f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}"
-    )
+    read_response = client.get(f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}")
     assert read_response.status_code == 200
     assert read_response.json()["title"] == "After first"
 
@@ -339,8 +340,83 @@ def test_save_slot_api_create_read_patch_delete_and_restore(
     assert restore_response.json()["save_slot_id"] == slot["id"]
     assert restore_response.json()["scene_version"] == 3
 
-    delete_response = client.delete(
-        f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}"
-    )
+    delete_response = client.delete(f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}")
     assert delete_response.status_code == 204
     assert client.get(f"/api/v1/vn-play/sessions/{session_id}/save-slots").json() == []
+
+    path = f"/api/v1/vn-play/sessions/{session_id}/save-slots/{slot['id']}"
+    assert client.get(path).status_code == 404
+    assert client.patch(path, json={"title": "Too late"}).status_code == 404
+    assert client.delete(path).status_code == 204
+
+
+@pytest.mark.parametrize("other_write", ["delete", "metadata", "rename"])
+def test_save_slot_patch_uses_latest_committed_fields(
+    service: VNPlayService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_write: str
+) -> None:
+    """Commit a second client's write just before the first client's transaction."""
+    session = _ready_session(service)
+    slot = service.create_save_slot(
+        session.id, slot_key="manual", title="Before", metadata={"old": True}, idempotency_key="create"
+    )
+    slot_id = slot["id"]
+    primary = service.repo.db
+    transaction = primary.transaction
+
+    def competing_write() -> None:
+        other_db = CharactersRAGDB(str(tmp_path / "ChaChaNotes.db"), client_id="other")
+        try:
+            other = VNPlayService(
+                repo=VNPlayRepository.initialized(other_db), owner_user_id=42, adapter=DeterministicVNPlayTurnAdapter()
+            )
+            if other_write == "delete":
+                other.delete_save_slot(session.id, slot_id)
+            elif other_write == "metadata":
+                other.update_save_slot(session.id, slot_id, metadata={})
+            else:
+                other.update_save_slot(session.id, slot_id, title="After")
+        finally:
+            other_db.close_connection()
+
+    def interleave(**kwargs):
+        monkeypatch.setattr(primary, "transaction", transaction)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(competing_write).result(timeout=10)
+        return transaction(**kwargs)
+
+    monkeypatch.setattr(primary, "transaction", interleave)
+    if other_write == "delete":
+        with pytest.raises(VNPlayNotFoundError, match="save_slot_not_found"):
+            service.update_save_slot(session.id, slot_id, title="After")
+        stored = service.get_save_slot(session.id, slot_id, include_deleted=True)
+        assert stored["deleted"] is True
+        assert stored["title"] == "Before"
+    else:
+        if other_write == "rename":
+            updated = service.update_save_slot(session.id, slot_id, metadata={})
+        else:
+            updated = service.update_save_slot(session.id, slot_id, title="After")
+        assert updated == service.get_save_slot(session.id, slot_id)
+        assert (updated["title"], updated["metadata"]) == ("After", {})
+
+
+def test_deleted_slot_changes_only_on_explicit_replacement(service: VNPlayService) -> None:
+    """A rejected patch and a replay leave the tombstone intact."""
+    session = _ready_session(service)
+    slot = service.create_save_slot(session.id, slot_key="manual", title="First", idempotency_key="create")
+    slot_id = slot["id"]
+    for owner, session_id in ((43, session.id), (42, session.id + 1)):
+        assert (
+            service.repo.update_save_slot(slot_id, owner_user_id=owner, session_id=session_id, title="Unrelated")
+            is None
+        )
+    service.delete_save_slot(session.id, slot_id)
+    deleted = service.get_save_slot(session.id, slot_id, include_deleted=True)
+    with pytest.raises(VNPlayNotFoundError, match="save_slot_not_found"):
+        service.update_save_slot(session.id, slot_id, metadata={"late": True})
+    replay = service.create_save_slot(session.id, slot_key="manual", title="First", idempotency_key="create")
+    assert replay == {**slot, "replayed": True}
+    assert service.get_save_slot(session.id, slot_id, include_deleted=True) == deleted
+    replacement = service.create_save_slot(session.id, slot_key="manual", title="Second", idempotency_key="replace")
+    assert replacement["id"] == slot_id
+    assert service.get_save_slot(session.id, slot_id)["title"] == "Second"
