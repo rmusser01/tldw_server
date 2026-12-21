@@ -982,6 +982,7 @@ async def verify_cited_text(
     text: str, evidence_by_id: Mapping[str, Any], *, provider: str, model: str,
     analyze_fn: ClaimsAnalyzeCallable | None = None, context: Mapping[str, Any] | None = None,
     retained_findings: Mapping[int, dict[str, Any]] | None = None,
+    retry_invalid_reply: bool = False,
 ) -> dict[str, Any]:
     """Return portable findings without rewriting the draft or searching uncited sources."""
     if not isinstance(text, str):
@@ -1017,9 +1018,16 @@ async def verify_cited_text(
                         return {**unit, "status": "not_checked", "reason": error}
                     if conflict := _contributor_conflict(subunit, evidence_by_id):
                         return {**unit, "status": "unsupported", "reason": conflict}
-                checked = await _confirm_scope(subunit, documents, attribution_context,
-                    provider=provider, model=model, analyze_fn=analyze_fn,
-                    reading_order=passage_guidance({key: evidence_by_id[key] for key in ids}))
+                # Synchronous QA has one shared deadline. Keep any retry inside it,
+                # under the same semaphore, before copying the decision to duplicates.
+                for _ in range(2 if retry_invalid_reply else 1):
+                    checked = await _confirm_scope(subunit, documents, attribution_context,
+                        provider=provider, model=model, analyze_fn=analyze_fn,
+                        reading_order=passage_guidance({key: evidence_by_id[key] for key in ids}))
+                    if checked["status"] != "error" or checked["reason"] not in {
+                        "judge_completion_unconfirmed", "judge_response_invalid",
+                    }:
+                        break
                 if len(parts) == 1:
                     return checked
                 if checked["status"] != "supported":

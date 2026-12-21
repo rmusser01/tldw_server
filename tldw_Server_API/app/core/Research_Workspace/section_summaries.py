@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_verification import (
     can_resume_verification,
     evidence_digest,
     render_claim_verification,
+    retryable_check,
     section_evidence_map,
     unavailable_verification,
     verification_is_current,
@@ -78,6 +79,7 @@ _CHAPTER_REFERENCE_INSTRUCTION = (
 _FAILURE_DIAGNOSTIC_LIMIT = 5
 _FAILURE_PREVIEW_CHARS = 2048
 _FAILURE_UNKNOWN_IDS = 8
+_MAX_VERIFICATION_RETRIES = 6
 _REFERENCE_ATTRIBUTION_INSTRUCTION = (
     "Endnotes, bibliographies and reference lists may be shared across a chapter. "
     "Cited names and bibliographic links do not establish a section author's stance or an opposing author. "
@@ -381,16 +383,19 @@ _COMPARISON_COVERAGE = (
     "or covered, whose position is represented, and how authority is assigned and exercised. "
     "For an ambiguous pronoun, read the preceding passage and repeat the noun. When joining actions, "
     "repeat the subject of each verb. In passive voice leave an unnamed actor unspecified. "
-    "Keep eligibility, selection, exceptions, limits and any trigger for escalation with the action. "
+    "Distinguish who grants permission, who acts and where the action occurs. Keep eligibility, "
+    "selection, voting rights, exceptions, limits and any trigger for escalation with the action. "
     "Preserve joint conditions in full or omit the optional consequence. Keep 'if' distinct from 'only if', "
     "weaker support from rejection, and proposals from results. "
-    "Retain the exact comparison metric, units, direction and period. Distinguish a residual amount "
-    "after prior payments from the total. Cite all parts of a split fact. "
+    "Compare one measure at a time. Retain the exact comparison metric, units, direction and period. "
+    "Distinguish a residual amount after prior payments from the total. Cite all parts of a split fact. "
     "Flag only requested facts missing from the cited passages. "
     "Now budget the evidence rows for one short paragraph per side. Aim for 50–65 words each for two sides. "
-    "Use parallel order. In the answer itself, state the conclusion and its basis, including any yes/no answer. "
+    "Follow question order on both sides. In the answer itself, state the conclusion and its basis, "
+    "including any yes/no answer. "
     "Give each reason or mechanism once. Skip introductions, recaps and unrelated examples. "
-    "Compare the draft to the plan. If a point disappeared, restore the missing fact and shorten the wording. "
+    "Before returning, read the answer alone against the plan. If a point disappeared, "
+    "restore the missing fact and shorten the wording. "
     "Preserve coverage even when it takes extra words. "
 )
 
@@ -1530,16 +1535,18 @@ async def process_section_summary(
 
     retried_chapters: set[int] = set()
     quota_exhausted = False
+    rate_limits = 0
 
     async def job_chat(**kwargs: Any) -> Any:
         # All stages share one credential. A spent balance persists for this job
         # only, so an explicit resume can check the remaining claims after refill.
-        nonlocal quota_exhausted
+        nonlocal quota_exhausted, rate_limits
         if quota_exhausted:
             raise ChatRateLimitError(provider=settings.provider, quota_exhausted=True)
         try:
             return await perform_chat_api_call_async(**kwargs)
         except ChatRateLimitError as exc:
+            rate_limits += 1
             if exc.quota_exhausted:
                 quota_exhausted = True
             raise
@@ -1642,24 +1649,46 @@ async def process_section_summary(
     async def verify(target, key, text, evidence, stage):
         if verification_is_current(target.get(key), text, evidence, provider=settings.provider, model=settings.model):
             return
-        check_cancelled()
         portions = [batch for section in analysis["sections"] for batch in section["batches"]]
         completed_portions = sum(batch["status"] == "completed" for batch in portions)
-        report_progress(95 if stage == "overview" else 85 * completed_portions / max(1, len(portions)),
-                        f"Checking citation support: {stage}.")
-        try:
-            target[key] = await verify_section_text(
-                text, evidence, settings=settings, provider_credentials=provider_credentials,
-                chat_fn=job_chat, on_provider_success=on_provider_success,
-                context={"stage": stage}, previous_report=target.get(key),
-            )
-        except _GENERATION_ERRORS:
-            # An interrupted retry must not erase decisions already made for this exact input.
-            if not can_resume_verification(target.get(key), text, evidence, provider=settings.provider, model=settings.model):
-                target[key] = unavailable_verification(text, provider=settings.provider, model=settings.model)
-        target[key]["evidence_sha256"] = evidence_digest(evidence)
-        check_cancelled()
-        checkpoint()
+        percent = 95 if stage == "overview" else 85 * completed_portions / max(1, len(portions))
+        report_progress(percent, f"Checking citation support: {stage}.")
+        prior_limits = rate_limits
+        pending = 0
+        for attempt in range(_MAX_VERIFICATION_RETRIES + 1):
+            if attempt:
+                report_progress(percent, f"Resuming {pending} remaining citation checks for {stage} "
+                                f"(retry {attempt} of {_MAX_VERIFICATION_RETRIES}).")
+            check_cancelled()
+            interrupted = False
+            try:
+                target[key] = await verify_section_text(
+                    text, evidence, settings=settings, provider_credentials=provider_credentials,
+                    chat_fn=job_chat, on_provider_success=on_provider_success,
+                    context={"stage": stage}, previous_report=target.get(key), automatic_retry=bool(attempt),
+                )
+            except _GENERATION_ERRORS:
+                # An interrupted retry must not erase decisions already made for this exact input.
+                if not can_resume_verification(target.get(key), text, evidence, provider=settings.provider, model=settings.model):
+                    target[key] = unavailable_verification(text, provider=settings.provider, model=settings.model)
+                interrupted = True
+            report = target[key]
+            report["evidence_sha256"] = evidence_digest(evidence)
+            check_cancelled()
+            checkpoint()
+            remaining = sum(retryable_check(row) for row in report["findings"])
+            if attempt or remaining:
+                logger.info("Citation recovery: job={} attempt={} before={} remaining={}",
+                            job_id, attempt, pending if attempt else None, remaining)
+            if not remaining or interrupted:
+                return
+            # Do not reissue a whole report, repeat a stalled batch, or amplify a rate limit.
+            if (quota_exhausted or rate_limits != prior_limits or (attempt and remaining >= pending)
+                    or attempt == _MAX_VERIFICATION_RETRIES
+                    or not can_resume_verification(report, text, evidence, provider=settings.provider, model=settings.model)):
+                report_progress(percent, f"{stage} has {remaining} unfinished citation checks. Progress saved for retry.")
+                return
+            pending = remaining
 
     checkpoint()
     for section_index, section in enumerate(analysis["sections"]):

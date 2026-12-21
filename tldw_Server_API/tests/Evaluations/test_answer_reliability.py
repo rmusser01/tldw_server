@@ -354,6 +354,7 @@ def test_short_comparison_uses_one_plan_before_budgeting_and_retains_numeric_saf
     detailed, other = build_section_extraction_prompt("Transit", question + " Give details.", source, focused_qa=True)
     assert short.index("decisive example") < short.index("budget the evidence rows")
     assert short.count("budget the evidence rows") == 1 and len(short) < len(detailed)
+    assert "who grants permission, who acts" in short and "voting rights" in short
     assert "column headers" in short and "forecast status" in short
     assert "words per claim" not in short
     assert spans == other and "".join(p["text"] for p in spans) == source

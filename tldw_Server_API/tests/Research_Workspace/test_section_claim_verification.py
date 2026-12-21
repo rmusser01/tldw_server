@@ -348,6 +348,7 @@ def test_v20_receipts_recheck_both_v21_rule_families(claim: str, current: bool) 
     ("propositions-v37", {4}),
     ("propositions-v38", {4}),
     ("propositions-v39", {4}),
+    ("propositions-v40", {4}),
     ("propositions-v19", {0, 1, 2, 3, 4, 5}),
 ])
 async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version, expected, monkeypatch):
@@ -376,7 +377,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
     assert len(rows) == 6
     identity = {"provider": "openai", "model": "test"}
     assert checks.verification_is_current(saved, text, evidence, **identity) is (
-        version in {f"propositions-v{number}" for number in range(26, 40)}
+        version in {f"propositions-v{number}" for number in range(26, 41)}
     )
     rows[4].update(status="error", reason="judge_timeout")
     saved["coverage"].update(evaluated=5, supported=4, uncovered=1, complete=False)
@@ -395,7 +396,7 @@ async def test_protocol_upgrade_rechecks_only_affected_or_pending_units(version,
         return sorted(rows[i]["text"] for i in indices for _ in range(2 if i == 2 else 1))
 
     assert sorted(calls) == expected_calls(expected)
-    assert result["context"]["support_protocol"] == "propositions-v39"
+    assert result["context"]["support_protocol"] == "propositions-v40"
     for i in set(range(6)) - expected:
         assert result["findings"][i] == rows[i]
     calls.clear()
@@ -615,6 +616,72 @@ def test_stale_saved_quote_cannot_authorize_a_citation():
     evidence = section_evidence_map({"batches": [{"evidence": [{"id": "E1", "start_char": 0, "end_char": 3, "quote": "old"}]}]},
                                     {"content": "new"})
     assert evidence == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["recover", "stall", "cancel", "exhaust"])
+async def test_automatic_verification_recovery_only_checks_gaps(generation, monkeypatch, mode):
+    """Reproduce repeated deadlines using the real parser, receipts, worker and checkpoint adapter."""
+    from collections import Counter
+
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support as support
+
+    options, _ = generation
+    jobs = options["job_manager"]
+    calls, messages = Counter(), []
+    original = mod.perform_chat_api_call_async
+    written = []
+
+    async def chat(**kwargs):
+        if "SOURCE:" in kwargs["messages_payload"][0]["content"]:
+            return await original(**kwargs)
+        written.append("Chapter" if not written else "Overview")
+        return {"choices": [{"message": {"content": "\n\n".join(
+            f"{written[-1]} item {n} [E1.1.1]" for n in range(4)
+        )}, "finish_reason": "stop"}]}
+
+    async def check(unit, *args, **kwargs):
+        text = unit["text"]
+        calls[text] += 1
+        if not text.startswith(("Chapter", "Overview")):
+            return {**unit, "status": "supported", "reason": "checked"}
+        if "item 0" in text:
+            return {**unit, "status": "contradicted", "reason": "wrong object"}
+        if "item 1" in text and calls[text] == 1:
+            return {**unit, "status": "error", "reason": "judge_provider_failed"}
+        if mode == "stall" or calls[text] <= int(text.split()[2]):
+            return {**unit, "status": "not_checked", "reason": "verification_deadline"}
+        return {**unit, "status": "supported", "reason": "checked"}
+
+    def progress(*args, progress_message, **kwargs):
+        if "remaining citation" in progress_message:
+            messages.append(progress_message)
+            if mode == "cancel":
+                jobs.cancelled = True
+
+    monkeypatch.setattr(jobs, "update_job_progress", progress)
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", chat)
+    monkeypatch.setattr(support, "_confirm_scope", check)
+    if mode == "exhaust":
+        monkeypatch.setattr(mod, "_MAX_VERIFICATION_RETRIES", 2)
+    if mode == "cancel":
+        with pytest.raises(mod.SectionSummaryCancelled):
+            await mod.process_section_summary(**options)
+        assert messages and max(calls.values()) == 1
+        assert options["workspace_db"].row["status"] == "failed"
+        return
+    await mod.process_section_summary(**options)
+    assert written == ["Chapter", "Overview"]
+    saved = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+    for receipt in [saved["sections"][0]["claim_verification"], saved["synthesis_verification"]]:
+        first, *rest = receipt["findings"]
+        assert first["status"] == "contradicted" and calls[first["text"]] == 1
+        assert [calls[f["text"]] for f in rest] == {
+            "recover": [2, 3, 4], "stall": [2, 2, 2], "exhaust": [2, 3, 3],
+        }[mode]
+        assert receipt["coverage"]["complete"] is (mode == "recover")
+        assert receipt["verdict"] != "supported"
+    assert messages
 
 
 @pytest.mark.asyncio

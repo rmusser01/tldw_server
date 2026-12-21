@@ -61,6 +61,35 @@ def payload(**locator):
         "evidence": [{"id": "P1", "source_id": "source", "quote": "Exact <br> canonical &amp; text.", **locator}]}
 
 
+@pytest.mark.parametrize(("failure", "expected", "attempts"), [
+    ("truncated", "supported", 2), ("malformed", "error", 2), ("provider", "error", 1),
+    ("refuted", "contradicted", 1),
+])
+def test_qa_recovery_is_shared_and_bounded(client, failure, expected, attempts):
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    http, _, calls, loads, _ = client
+
+    async def judge(*args, **kwargs):
+        calls.append(args[2])
+        if failure == "provider":
+            raise RuntimeError("unavailable")
+        if failure == "malformed":
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "invalid"}}]}
+        if failure == "truncated" and len(calls) == 1:
+            return response(finish="length")
+        return response("refuted" if failure == "refuted" else "supported")
+
+    http.app.dependency_overrides[research_workspace.get_citation_analyzer] = lambda: judge
+    body = {**payload(), "text": "An action [P1]\n\nAn action. [P1]"}
+    result = http.post("/api/v1/research-workspace/citations/verify", json=body)
+    assert result.status_code == 200
+    findings = result.json()["findings"]
+    assert [item["status"] for item in findings] == [expected, expected]
+    assert findings[0]["end"] < findings[1]["start"]
+    assert len(calls) == attempts and len(loads) == 1
+
+
 def test_verification_resolves_owned_exact_quote_and_keeps_stable_hash(client):
     http, snapshot, calls, loads, _ = client
     result = http.post("/api/v1/research-workspace/citations/verify", json=payload()).json()

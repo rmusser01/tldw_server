@@ -222,6 +222,6 @@ async def verify_research_workspace_citations(
 
     evidence = await _owned_evidence(body, workspace_db, media_db)
     report = await verify_cited_text(body.text, evidence, provider=body.api_provider, model=body.model,
-        analyze_fn=analyze, context={"workspace_id": body.workspace_id})
+        analyze_fn=analyze, context={"workspace_id": body.workspace_id}, retry_invalid_reply=True)
     validated: CitationSupportReport = CitationSupportReport.model_validate(report)
     return validated

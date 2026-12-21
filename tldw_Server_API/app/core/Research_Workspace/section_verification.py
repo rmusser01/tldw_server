@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import SUPPORT_PROTOCOL, compatible_finding
@@ -164,6 +165,15 @@ def _matches_inputs(
     return not any(character.isalnum() for character in text[previous_end:])
 
 
+def retryable_check(finding: Mapping[str, object]) -> bool:
+    """Only unfinished provider work can benefit from another window on identical inputs."""
+    if finding["status"] == "not_checked":
+        return finding["reason"] == "verification_deadline"
+    return finding["status"] == "error" and finding["reason"] in {
+        "judge_timeout", "judge_provider_failed", "judge_completion_unconfirmed", "judge_response_invalid",
+    }
+
+
 def _terminal(finding: dict[str, Any], evidence: dict[str, Any]) -> bool:
     """Keep negative decisions and unchanged input limits as well as approvals."""
     if finding["status"] == "not_checked" and finding["reason"] == "cited_evidence_limit":
@@ -227,7 +237,7 @@ def unavailable_verification(text: str, *, provider: str | None, model: str | No
 async def verify_section_text(
     text: str, evidence_by_id: dict[str, Any], *, settings: Any, provider_credentials: Any,
     chat_fn: Any, on_provider_success: Any = None, context: dict[str, Any] | None = None,
-    previous_report: dict[str, Any] | None = None,
+    previous_report: dict[str, Any] | None = None, automatic_retry: bool = False,
 ) -> dict[str, Any]:
     """Reuse the Job's already resolved credential and the accounted chat gateway."""
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import verification_options, verify_cited_text
@@ -256,7 +266,8 @@ async def verify_section_text(
         protocol = previous_report.get("context", {}).get("support_protocol")
         retained = {
             i: row for i, row in enumerate(previous_report["findings"])
-            if _terminal(row, evidence_by_id) and _compatible_unit(protocol, row, evidence_by_id)
+            if (_terminal(row, evidence_by_id) or (automatic_retry and not retryable_check(row)))
+            and _compatible_unit(protocol, row, evidence_by_id)
         }
 
     result = await verify_cited_text(

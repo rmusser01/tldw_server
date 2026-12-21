@@ -18,6 +18,10 @@ In strict verification, `duplicate_groups` counts statements repeated with the s
 
 The [v38 cold walkthrough and v39 follow-up](POLITICAL_PDF_LUNA_V38_20261220.md) also exercise [four compound dollar cases](../../Helper_Scripts/Evals/configs/political_pdf_compound_dollars.v1.json). Use that fixture with digest `b264b874238b353bd473ac6300b84f076c4280da6c755d3b52f492e0746fcb0e` in a separate run. It covers the scale appearing in the generated claim or the original title. Keep the acceptance and rejection counts separate from the 230 frozen cases and the 20 quantity and duplicate checks.
 
+The [policy choices fixture](../../Helper_Scripts/Evals/configs/political_pdf_policy_choices.v1.json) has SHA-256 `d8dd7dda73aed68c995894513adf11ff5f64470b0e7bd2999c900a1e08f18e39`. Run it separately with `--stages source,verification_regressions`. Its six pairs hold the passage constant while changing the object of a choice, the party under an obligation or the scope of a restriction. The labels are provisional. The original 230 controls stay fixed.
+
+For a fresh run, omit saved job and artifact IDs. Each section, extraction or overview can use up to six extra verification windows in the same job. Each window checkpoints the draft, keeps terminal decisions and retries only incomplete judgments on unchanged inputs. Recovery stops at a rate limit, loss of progress, cancellation or the cap. Count any subsequent manual resumes separately. A completed generation can still need source review. In synchronous QA, an invalid or truncated judgment gets one extra attempt inside the original deadline. Duplicate statements with the same ordered citations share that attempt.
+
 ## Prepare a local configuration
 
 Run commands from the repository root with the project's installed environment:

@@ -2106,3 +2106,56 @@ def test_compound_dollar_upgrade_only_refreshes_changed_amounts():
     assert compatible_finding("propositions-v39", text, {})
     assert compatible_finding("propositions-v38", "A $700-million-per-year estimate.", {})
     assert numeric_copy("See /the-350-million?ref=1") == "See /the-350-million?ref=1"
+
+
+_CHOICE = (
+    "Workers could choose who represents them in negotiations. Ending exclusive representation "
+    "would release unions from representing workers who do not want to join them."
+)
+_CAPACITY = (
+    "The office has limited to no capacity to measure the _social_ costs or benefits. "
+    "It has no business making such inherently political assessments."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("source", "claim", "extra", "expected"), [
+    (_CHOICE, "Workers could choose who represents them", "", "supported"),
+    (_CHOICE, "Unions need not represent workers who do not want to join them", "", "supported"),
+    (_CHOICE, "Workers can choose whether to join the union representing them", "", "unsupported"),
+    (_CHOICE, "The proposal lets workers decide whether or not to join a union", "", "unsupported"),
+    (_CHOICE, "The proposal would make union membership optional", "", "unsupported"),
+    (_CHOICE, "Workers would no longer have to join the union", "", "unsupported"),
+    (_CHOICE, "Workers could choose whether to join the union", "Workers may join freely.", "supported"),
+    (_CHOICE, "Workers can choose whether to join a union", "Union membership is voluntary.", "supported"),
+    (_CHOICE, "Workers may decide whether to join a union", "Workers have a right to join or decline.", "supported"),
+    (_CAPACITY, "The office should stay out of inherently political assessments", "", "supported"),
+    (_CAPACITY, "The office has limited capacity to measure social costs", "", "supported"),
+    (_CAPACITY, "The office should stay out of social-cost and benefit assessments", "", "unsupported"),
+    (_CAPACITY, "The office must not measure social costs", "", "unsupported"),
+    (_CAPACITY, "The office must not measure social costs", "It must not assess social costs.", "supported"),
+])
+async def test_relationships_survive_permissive_judge(source, claim, extra, expected):
+    """Unsupported changes to the object of a choice or restriction cannot inherit a yes vote."""
+    evidence = {"P1": {"text": source}, "P2": {"text": extra or claim}}
+    approval = response()
+    message = approval["choices"][0]["message"]
+    parsed = json.loads(message["content"])
+    parsed["propositions"] = [{"claim": claim, "evidence": extra or source, "supported": True}]
+    message["content"] = json.dumps(parsed)
+    result = await verify_cited_text(
+        claim + (" [P1, P2]" if extra else " [P1]"), evidence,
+        provider="openai", model="test", analyze_fn=lambda *args, **kwargs: approval,
+    )
+    assert result["findings"][0]["status"] == expected
+
+
+@pytest.mark.parametrize("source", [_CHOICE, _CAPACITY])
+def test_semantic_receipt_upgrade_is_source_scoped(source):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+    from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import source_review
+
+    assert source_review([source])
+    assert not compatible_finding("propositions-v39", "A proposal [P1]", {"P1": {"text": source}})
+    assert compatible_finding("propositions-v40", "A proposal [P1]", {"P1": {"text": source}})
+    assert compatible_finding("propositions-v39", "A proposal [P1]", {"P1": {"text": "A library."}})

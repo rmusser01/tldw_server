@@ -548,8 +548,9 @@ def test_role_controls_keep_evidence_fixed_and_change_only_the_claim(runner_modu
 @pytest.mark.parametrize(("fixture", "digest", "count", "repeated_count"), [
     ("quantities_qa", "58ef61fbcef887914c08dcae6f3b6bf1130b23033414de3abddfa3663b0df3fb", 20, 4),
     ("compound_dollars", "b264b874238b353bd473ac6300b84f076c4280da6c755d3b52f492e0746fcb0e", 4, 0),
+    ("policy_choices", "d8dd7dda73aed68c995894513adf11ff5f64470b0e7bd2999c900a1e08f18e39", 12, 0),
 ])
-def test_quantity_and_duplicate_qa_controls_keep_pairs_and_occurrences(
+def test_paired_controls_keep_evidence_and_occurrences(
     runner_module, fixture, digest, count, repeated_count,
 ):
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units

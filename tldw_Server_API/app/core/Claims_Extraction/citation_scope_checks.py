@@ -11,6 +11,37 @@ _RESULT = re.compile(_PROGRAM + r"([a-z]{3,}ing)\b", re.I)
 _OFFICE = re.compile(r"\bOffice of (?:the )?([A-Z][a-z]+(?: (?:and )?(?!Director\b)[A-Z][a-z]+){1,4})\b")
 _DIRECTOR = re.compile(r"\b(O[A-Z]{2,5}) [Dd]irector\b")
 
+_REPRESENTATION = re.compile(
+    r"\b(?:exclusive representation|choose (?:who represents|their (?:bargaining |negotiating )?representative))\b",
+    re.I,
+)
+_JOIN_CHOICE = re.compile(
+    r"\b(?:(?:(?:choose|decide) whether (?:or not )?to|no longer (?:have|need) to) "
+    r"join (?:a |the |their )?(?:labor )?unions?|union membership (?:is |would be )?(?:optional|voluntary))\b", re.I,
+)
+_JOIN_RIGHT = re.compile(
+    r"\b(?:right to join|may join|free to join|can opt out of (?:the )?union|voluntary (?:union )?membership|"
+    r"(?:not (?:forced|required|obligated)|cannot be (?:forced|required)) to join)\b", re.I,
+)
+_CAPACITY = re.compile(
+    r"\blimited (?:to no )?capacity to (?:measure|assess) (?:the )?[_*]*social[_*]*[- ]costs?\b", re.I,
+)
+_BLANKET_RESTRICTION = re.compile(
+    r"\b(?:stay out of|(?:must|should|may) not (?:measure|assess)|(?:barred|prohibited) from (?:measuring|assessing)) "
+    r"(?:(?:the|any|all) )?[_*]*social[_*]*[- ]costs?\b", re.I,
+)
+_CHOICE_RULES = (
+    (_REPRESENTATION, "Identify the specific choice and whose obligation changes. Choosing a representative, "
+     "joining an organization and requiring it to represent nonmembers are separate propositions."),
+    (_CAPACITY, "Distinguish limited capacity to measure costs from a prohibition. Keep objections to political "
+     "trade-offs specific to those assessments and distinguish proposals from current law."),
+)
+
+
+def revised_choice_scope(passages: Sequence[str]) -> bool:
+    """The same source cues govern answer guidance, verification and receipt upgrades."""
+    return any(pattern.search(source) for pattern, _ in _CHOICE_RULES for source in passages)
+
 
 def _director_mismatch(claim: str, passages: Sequence[str]) -> bool:
     """Check an expanded office name only when the source identifies a single office director."""
@@ -29,9 +60,16 @@ def _director_mismatch(claim: str, passages: Sequence[str]) -> bool:
 
 
 def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
-    """Catch dropped purpose language without treating a separate result as a goal."""
+    """Check unsupported changes of object, scope and purpose across all cited passages."""
     if _director_mismatch(claim, passages):
         return "Check the office initials against the director named in the passage"
+    if (_JOIN_CHOICE.search(claim)
+            and any(_REPRESENTATION.search(p) for p in passages)
+            and not any(_JOIN_CHOICE.search(p) or _JOIN_RIGHT.search(p) for p in passages)):
+        return "Cite a change to membership rights. Choosing who represents workers does not establish one"
+    if (_BLANKET_RESTRICTION.search(claim) and any(_CAPACITY.search(p) for p in passages)
+            and not any(_BLANKET_RESTRICTION.search(p) for p in passages)):
+        return "Cite the wider restriction. Limited capacity does not prohibit all assessments"
     results = {(noun.lower(), verb.lower()) for noun, verb in _RESULT.findall(claim)}
     if not results:
         return None
@@ -54,6 +92,7 @@ def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
 # These are prompts for closer reading, never evidence of a contradiction.
 # Use the same triggers at generation, at review and when reusing a receipt.
 SOURCE_RELATIONSHIPS = (
+    *_CHOICE_RULES,
     (re.compile(r"\beither\b[^.!?;\n]{1,180}\bor\b", re.I),
      "Keep both alternatives. Membership in a group does not establish which alternative holds."),
     (re.compile(r"\b(?:outside|within the|except for|apart from) [\w-]+", re.I),
