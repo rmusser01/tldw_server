@@ -349,7 +349,8 @@ export const getActiveWikilinkQuery = (
 ): ActiveWikilinkQuery | null => {
   const input = String(content || "")
   const safeCursor = Math.max(0, Math.min(cursorIndex, input.length))
-  const start = input.lastIndexOf("[[", safeCursor)
+  // The "[[" must end at or before the caret, so one starting at the caret is not active yet.
+  const start = safeCursor < 2 ? -1 : input.lastIndexOf("[[", safeCursor - 2)
   if (start < 0) return null
 
   const closeBeforeCursor = input.indexOf("]]", start + 2)

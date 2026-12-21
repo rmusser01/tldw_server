@@ -90,7 +90,10 @@ describe("NotesManagerPage slash menu", { timeout: 60_000 }, () => {
     mockBgRequest.mockImplementation(async (request: { path?: string }) => {
       const path = String(request.path || "")
       if (path.startsWith("/api/v1/notes/?")) {
-        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+        return {
+          items: [{ id: "note-b", title: "Linked note", content: "Linked body", version: 1 }],
+          pagination: { total_items: 1, total_pages: 1 }
+        }
       }
       return {}
     })
@@ -143,7 +146,18 @@ describe("NotesManagerPage slash menu", { timeout: 60_000 }, () => {
     editor().setSelectionRange(2, 2)
     fireEvent.select(editor())
     expect(screen.queryByRole("listbox", { name: "Insert block" })).toBeNull()
-    expect(editor()).toHaveAttribute("aria-autocomplete", "list")
+    const links = await screen.findByRole("listbox", { name: "Wikilink suggestions" })
+    expect(editor()).toHaveAttribute("aria-controls", links.id)
+  })
+
+  it("opens only the slash menu when / is typed before a [[link]]", async () => {
+    renderPage()
+    const textarea = editor()
+    fireEvent.change(textarea, { target: { value: "/[[Alpha]]" } })
+    textarea.setSelectionRange(1, 1)
+    fireEvent.select(textarea)
+    await screen.findByRole("listbox", { name: "Insert block" })
+    expect(screen.getAllByRole("listbox")).toHaveLength(1)
   })
 
   it("opens nothing in Rich mode", async () => {

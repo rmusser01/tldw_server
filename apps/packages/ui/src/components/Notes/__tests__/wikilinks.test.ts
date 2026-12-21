@@ -199,6 +199,12 @@ describe("notes wikilink utilities", () => {
     expect(inserted.cursor).toBe(23)
   })
 
+  it("treats a [[ as active only once the caret is past it", () => {
+    expect(getActiveWikilinkQuery("/[[Note]]", 1)).toBeNull()
+    expect(getActiveWikilinkQuery("[[Note]]", 0)).toBeNull()
+    expect(getActiveWikilinkQuery("[[", 2)).toEqual({ start: 0, end: 2, query: "" })
+  })
+
   it("inserts an id link when the picked title is ambiguous", () => {
     const content = "Research [[Sha"
     const query = getActiveWikilinkQuery(content, content.length)

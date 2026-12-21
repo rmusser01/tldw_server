@@ -32,5 +32,9 @@ describe("slash commands", () => {
       content: "```\n\n```",
       cursor: 4
     })
+    expect(applySlashCommand("/corest", { start: 0, end: 3 }, byId("code"))).toEqual({
+      content: "```\n\n```\nrest",
+      cursor: 4
+    })
   })
 })

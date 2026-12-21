@@ -41,7 +41,7 @@ import { WikilinkSuggestionList } from '@/components/Notes/WikilinkSuggestionLis
 import type { NotesSlashMenu } from '@/components/Notes/hooks/useNotesSlashMenu'
 import NotesConflictDiffModal from '@/components/Notes/NotesConflictDiffModal'
 import NotesInspectorRail, { type NotesInspectorTab } from '@/components/Notes/NotesInspectorRail'
-import { comboboxOptionId, useComposerCombobox } from '@/hooks/useComposerCombobox'
+import { useComposerCombobox } from '@/hooks/useComposerCombobox'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import type {
   NoteTask,
@@ -829,8 +829,11 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     (richWikilinkSuggestions.length > 0 ||
       Boolean(onCreateNoteFromWikilink && activeRichWikilink?.query.trim()))
 
+  // The "/" menu and the wikilink list are never open together; the textarea points at the open one.
+  const slashOpen = Boolean(slashMenu?.open)
   // The note textarea points into its [[wikilink]] suggestions; it stays a textbox (AX-12).
   const wikilinkSuggestionsOpen =
+    !slashOpen &&
     Boolean(activeWikilinkQuery) &&
     (wikilinkSuggestions.length > 0 ||
       Boolean(onCreateNoteFromWikilink && activeWikilinkQuery?.query.trim()))
@@ -839,15 +842,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     count: wikilinkSuggestions.length,
     activeIndex: wikilinkSelectionIndex
   })
-  // The textarea points at whichever list is open (never both): the "/" menu, the wikilinks, or none.
-  const slashOpen = Boolean(slashMenu?.open)
-  const markdownInputProps = slashMenu && slashOpen
-    ? {
-        'aria-autocomplete': 'list' as const,
-        'aria-controls': slashMenu.listboxId,
-        'aria-activedescendant': comboboxOptionId(slashMenu.listboxId, slashMenu.selectionIndex)
-      }
-    : wikilinkCombobox.inputProps
+  const markdownInputProps = slashMenu && slashOpen ? slashMenu.inputProps : wikilinkCombobox.inputProps
   // Mounted only while open: the list adds its own live count region.
   const slashMenuList = slashMenu && slashOpen ? (
     <WikilinkSuggestionList

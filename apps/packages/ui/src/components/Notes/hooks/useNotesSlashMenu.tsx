@@ -41,7 +41,7 @@ export const useNotesSlashMenu = ({ content, cursorIndex, enabled, applyEdit }: 
     [active, t]
   )
   const open = Boolean(active) && items.length > 0 && dismissedKey !== key
-  const { listboxId } = useComposerCombobox({ open, count: items.length, activeIndex: selectionIndex })
+  const { listboxId, inputProps } = useComposerCombobox({ open, count: items.length, activeIndex: selectionIndex })
 
   React.useEffect(() => {
     setSelectionIndex(0)
@@ -79,7 +79,7 @@ export const useNotesSlashMenu = ({ content, cursorIndex, enabled, applyEdit }: 
     return false
   }
 
-  return { open, items, selectionIndex, listboxId, handleKeyDown, apply }
+  return { open, items, selectionIndex, listboxId, inputProps, handleKeyDown, apply }
 }
 
 export type NotesSlashMenu = ReturnType<typeof useNotesSlashMenu>

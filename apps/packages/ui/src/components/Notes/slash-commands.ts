@@ -25,12 +25,9 @@ export const getActiveSlashQuery = (
   return { start: lineStart + match[1].length, end: cursor, query: match[2] }
 }
 
-export const filterSlashCommands = (
-  query: string,
-  commands: SlashCommand[] = SLASH_COMMANDS
-): SlashCommand[] => {
+export const filterSlashCommands = (query: string): SlashCommand[] => {
   const q = query.toLowerCase()
-  return commands.filter(
+  return SLASH_COMMANDS.filter(
     (c) => c.id.startsWith(q) || c.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(q))
   )
 }
@@ -39,7 +36,12 @@ export const applySlashCommand = (
   content: string,
   active: { start: number; end: number },
   command: SlashCommand
-): { content: string; cursor: number } => ({
-  content: content.slice(0, active.start) + command.insert + content.slice(active.end),
-  cursor: active.start + command.insert.length - (command.caretBack ?? 0)
-})
+): { content: string; cursor: number } => {
+  const rest = content.slice(active.end)
+  // A code fence must close on its own line, so text after the caret moves below it.
+  const tail = command.caretBack && rest && !rest.startsWith('\n') ? '\n' + rest : rest
+  return {
+    content: content.slice(0, active.start) + command.insert + tail,
+    cursor: active.start + command.insert.length - (command.caretBack ?? 0)
+  }
+}
