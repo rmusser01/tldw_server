@@ -61,12 +61,14 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     load_content_db_settings,
 )
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import EVALUATION_DDL, EVALUATION_RLS_DDL
 from tldw_Server_API.app.core.DB_Management.watchlist_identities import (
     claim_watchlist_undo,
     discard_watchlist_undo,
     ensure_watchlist_identities,
     next_watchlist_id_sql,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_receipts import RECEIPT_DDL, RECEIPT_RLS_DDL
 from tldw_Server_API.app.core.exceptions import WatchlistSourceConflictError
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
@@ -637,6 +639,8 @@ _WATCHLISTS_REQUIRED_TABLES = (
     "watchlist_undo_conflicts",
     "watchlist_identity_highwater",
     "watchlist_legacy_source_ids",
+    "watchlist_operation_receipts",
+    "watchlist_alert_evaluations",
 )
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
@@ -855,9 +859,7 @@ class WatchlistsDatabase:
 
         Checks a set spanning the whole of ``ensure_schema()`` rather than one
         table, so a database holding only part of the schema is rebuilt instead
-        of being accepted. ``deleted_jobs`` is the last table the routine
-        creates, which makes it the strongest single signal that a previous run
-        got all the way through. The default indexes distinguish older databases
+        of being accepted. The default indexes distinguish older databases
         that already contained all the tables.
 
         Failures propagate to :func:`ensure_once`, which logs them and rebuilds.
@@ -865,7 +867,7 @@ class WatchlistsDatabase:
         required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
+            "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
             required_names,
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1758,7 +1760,10 @@ class WatchlistsDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
-        backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
+        ddl += RECEIPT_DDL + EVALUATION_DDL
+        if postgres:
+            ddl += _WATCHLIST_RETIREMENT_RLS_DDL + RECEIPT_RLS_DDL + EVALUATION_RLS_DDL
+        backend.create_tables(ddl)
         self._ensure_legacy_columns()
 
     def _ensure_legacy_columns(self) -> None:

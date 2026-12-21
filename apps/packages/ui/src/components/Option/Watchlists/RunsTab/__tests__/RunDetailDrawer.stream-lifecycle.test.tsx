@@ -1162,6 +1162,25 @@ describe("RunDetailDrawer stream lifecycle", () => {
     expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
   })
 
+  it("asks before repeating a completed delivery even after reopening Activity", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({ ...baseRunDetails, status: "completed" })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({ items: [{ id: 55 }], total: 1 })
+    const view = render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    const retry = () => screen.getByRole("button", { name: "Retry delivery" })
+    await waitFor(() => expect(retry()).toBeEnabled())
+    fireEvent.click(retry())
+    await waitFor(() => expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(retry()).toBeEnabled())
+    view.rerender(<div>Closed</div>)
+    view.rerender(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    await waitFor(() => expect(retry()).toBeEnabled())
+    fireEvent.click(retry())
+    expect(await screen.findByText("Request delivery again?")).toBeVisible()
+    expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Retry anyway" }))
+    await waitFor(() => expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(2))
+  })
+
   it("requires explicit confirmation before retrying an unknown delivery outcome", async () => {
     mocks.getRunDetailsMock.mockResolvedValue({
       ...baseRunDetails,
@@ -1250,6 +1269,56 @@ describe("RunDetailDrawer stream lifecycle", () => {
     expect(mocks.messageWarningMock).toHaveBeenCalledWith("Audio retry was not started.")
     expect(mocks.messageSuccessMock).not.toHaveBeenCalled()
     expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+  })
+
+  it("sends confirm_unknown_delivery_retry after a server 409 when local briefing is stale or absent", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "completed",
+      finished_at: "2026-02-18T10:01:00Z"
+    })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [{ id: 55 }],
+      total: 1,
+      page: 1,
+      size: 1,
+      has_more: false
+    })
+    mocks.getWatchlistRunBriefingMock.mockResolvedValue(null)
+    mocks.retryWatchlistBriefingStageMock
+      .mockRejectedValueOnce(new Error("unknown_delivery_confirmation_required"))
+      .mockResolvedValueOnce({
+        run_id: 10,
+        output: { id: 55 },
+        stages: {
+          "deliver:email": { status: "completed", outcome: "sent" }
+        }
+      })
+
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Retry delivery" })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry delivery" }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unknown-delivery-confirm-alert")).toBeInTheDocument()
+      expect(screen.getByText("Previous delivery outcome is unknown")).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry anyway" }))
+
+    await waitFor(() => {
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenNthCalledWith(
+        2,
+        10,
+        "deliver:email",
+        { confirm_unknown_delivery_retry: true }
+      )
+    })
+    expect(screen.queryByTestId("unknown-delivery-confirm-alert")).not.toBeInTheDocument()
   })
 
   it("preserves existing source_statuses on partial run_update and refetches run details on complete", async () => {

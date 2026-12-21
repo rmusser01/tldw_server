@@ -2,8 +2,7 @@
 
 import React from "react"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
-import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
-import userEvent from "@testing-library/user-event"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-watchlists-interaction"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { extractPipelineErrorMessage, OverviewTab } from "../OverviewTab"
 
@@ -209,11 +208,7 @@ describe("extractPipelineErrorMessage", () => {
   })
 })
 
-// Suite-scoped timeout: these tests drive the full PipelineWizard antd
-// tree through many userEvent interactions under jsdom; individual tests
-// legitimately take 20-30s (no timers or hangs involved - see the
-// per-suite precedent in sidepanel-flashcards.test.tsx). describe options
-// keep the raised timeout from leaking into other files.
+// These tests drive the entire briefing wizard. Keep its time budget local to this suite.
 describe("OverviewTab canonical setup", { timeout: 60_000 }, () => {
   it("keeps setup scoped to a selected Watchlist", async () => {
     mocks.selectedWatchlistId = null

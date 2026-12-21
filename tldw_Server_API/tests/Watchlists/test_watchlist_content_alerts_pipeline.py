@@ -8,6 +8,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import EvaluationCounts
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistContentAlertRuleRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Watchlists import pipeline as wl_pipeline
 from tldw_Server_API.app.core.Watchlists.content_alerts import (
@@ -299,6 +300,13 @@ async def test_run_watchlist_job_triggers_content_alerts_for_recorded_items(monk
     alerts, total = db.list_content_alerts(int(watchlist.id), limit=50, offset=0)
 
     assert result["items_ingested"] == 1
+    from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import recent_evaluations
+
+    history = recent_evaluations(db, watchlist.id)
+    assert len(history) == 1
+    assert history[0]["run_id"] == result["run_id"]
+    assert history[0]["checks"] == history[0]["matches"] == 1
+    assert sum(history[0]["notifications"].values()) == 1
     assert total == 1
     assert alerts[0].rule_id == rule.id
     assert alerts[0].item_id is not None
@@ -495,11 +503,15 @@ def test_notification_snooze_keeps_inbox_records(tmp_path, until, expected):
             sent.append(payload)
             return "logged"
 
-    created = evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=Capture())
+    counts = EvaluationCounts()
+    created = evaluate_content_alert_rules_for_item(
+        db, watchlist_id=watchlist.id, item=item, notifier=Capture(), counts=counts
+    )
     assert len(created) == 1
     assert len(sent) == expected
     outcome = json.loads(created[0].evidence_json)["notification"]["outcome"]
     assert outcome == ("logged" if expected else "snoozed")
+    assert counts.notifications == {outcome: 1}
 
 
 
@@ -517,13 +529,17 @@ def test_notification_evidence_only_stores_known_outcomes(tmp_path, outcome: str
         def notify_or_batch(self, payload: dict[str, Any]) -> str:
             return outcome
 
-    created = evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=Capture())
+    counts = EvaluationCounts()
+    created = evaluate_content_alert_rules_for_item(
+        db, watchlist_id=watchlist.id, item=item, notifier=Capture(), counts=counts
+    )
     alert = db.get_content_alert(created[0].id, watchlist_id=watchlist.id)
     evidence = json.loads(alert.evidence_json)
     assert evidence["url"] == item.url
     assert evidence["notification"]["outcome"] == ("unknown" if outcome == "sensitive details" else outcome)
     assert evidence["notification"]["recorded_at"].endswith("+00:00")
     assert "sensitive details" not in alert.evidence_json
+    assert counts.notifications == {evidence["notification"]["outcome"]: 1}
 
 
 def test_expired_rule_skips_matches_until_expiry_is_removed(tmp_path) -> None:
@@ -544,3 +560,89 @@ def test_expired_rule_skips_matches_until_expiry_is_removed(tmp_path) -> None:
     assert len(evaluate_content_alert_rules_for_item(
         db, watchlist_id=watchlist.id, item=item, notifier=_FailingNotifier()
     )) == 1
+
+
+def test_evaluation_history_distinguishes_zero_matches_and_retains_only_recent_runs(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import (
+        recent_evaluations,
+        save_evaluation,
+    )
+
+    db = _make_db(tmp_path)
+    watchlist, _, _, run, item = _seed_item(db)
+    db.create_content_alert_rule(
+        watchlist_id=watchlist.id, name="Rare", rule_kind="keyword", pattern="neverseenphrase", severity="high"
+    )
+    assert recent_evaluations(db, watchlist.id) == []
+    sample = EvaluationCounts()
+    evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, counts=sample)
+    assert sample.checks == 1
+    assert sample.matches == 0
+    for offset in range(8):
+        save_evaluation(db, watchlist.id, run.id + offset, sample)
+    entries = recent_evaluations(db, watchlist.id)
+    assert [row["run_id"] for row in entries] == list(range(run.id + 7, run.id + 2, -1))
+    assert entries[0]["notifications"] == {}
+    assert entries[0]["evaluated_at"] == sample.evaluated_at
+    assert recent_evaluations(db, watchlist.id + 1) == []
+    other = WatchlistsDatabase(user_id=991, backend=db.backend)
+    assert recent_evaluations(other, watchlist.id) == []
+
+
+@pytest.mark.postgres
+def test_history_retention_under_concurrent_postgres_writes(pg_restricted_backend):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import recent_evaluations, save_evaluation
+
+    db = WatchlistsDatabase(882, backend=pg_restricted_backend)
+    other = WatchlistsDatabase(883, backend=pg_restricted_backend)
+    watchlist = db.create_watchlist(name="Concurrent checks")
+
+    def record(run_id: int) -> None:
+        save_evaluation(db, watchlist.id, run_id, EvaluationCounts(checks=1))
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        list(workers.map(record, range(1, 10)))
+    assert len(recent_evaluations(db, watchlist.id)) == 5
+    assert recent_evaluations(other, watchlist.id) == []
+    for owner, expected in [(882, 5), (883, 0), (None, 0)]:
+        with scoped_context(user_id=owner):
+            assert len(pg_restricted_backend.execute("SELECT run_id FROM watchlist_alert_evaluations").rows) == expected
+
+
+@pytest.mark.parametrize(
+    "title, tags, eligible, matched",
+    [
+        ("Cedar release", ["advisory"], 1, 1),
+        ("Release for Cedar", ["advisory"], 1, 1),
+        ("Cedar release postponed", ["advisory"], 1, 0),
+        ("Cedar update", ["advisory"], 1, 0),
+        ("Cedar release", ["sports"], 0, 0),
+    ],
+)
+def test_compound_rule_trial_matches_live_scope_and_exclusions(tmp_path, title, tags, eligible, matched):
+    """Trial and active rules must agree on both source selection and the combined text."""
+    from tldw_Server_API.app.core.Watchlists.content_alerts import preview_content_alert_rule
+
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, item = _seed_item(db, title=title, source_tags=tags)
+    options = {
+        "watchlist_id": watchlist.id,
+        "rule_kind": "regex",
+        "match_mode": "regex",
+        "pattern": r"^(?=[\s\S]*cedar)(?=[\s\S]*release)(?![\s\S]*postponed).+",
+        "source_constraints": {"source_tags": ["advisory"]},
+    }
+    trial = preview_content_alert_rule(db, **options)
+    assert (trial["checked"], trial["eligible"], trial["matched"]) == (1, eligible, matched)
+    assert db.list_content_alerts(watchlist.id)[1] == 0
+    db.create_content_alert_rule(name="Cedar releases", **options)
+    counts = EvaluationCounts()
+    created = evaluate_content_alert_rules_for_item(
+        db, watchlist_id=watchlist.id, item=item, counts=counts, notifier=_FailingNotifier()
+    )
+    assert counts.checks == eligible
+    assert len(created) == counts.matches == matched
+    assert counts.errors == 0

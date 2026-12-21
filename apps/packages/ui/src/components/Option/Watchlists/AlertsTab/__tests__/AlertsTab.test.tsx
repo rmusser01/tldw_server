@@ -283,6 +283,33 @@ describe("AlertsTab", () => {
     name: `Rule ${i + 1}`
   }))
 
+  it("shows recorded checks and notification outcomes even when filters hide alerts", async () => {
+    mocks.fetchAlerts.mockResolvedValue({ items: [], total: 0, evaluations: [
+      { run_id: 71, evaluated_at: "2026-12-19T10:15:00Z", checks: 4, matches: 2, errors: 0,
+        notifications: { snoozed: 1, failed: 1 } }
+    ] })
+    render(<AlertsTab />)
+    expect(await screen.findByText(/4 rule checks · 2 matches/i)).toBeVisible()
+    expect(screen.getByText(/Local logging failed/)).toBeVisible()
+    expect(screen.getByText(/Snoozed at match time/)).toBeVisible()
+    expect(screen.queryByText(/evaluation history unavailable/i)).toBeNull()
+  })
+
+  it("distinguishes zero matches from a failed check and shows earlier runs on demand", async () => {
+    const row = { evaluated_at: "2026-12-19T10:15:00Z", checks: 5, matches: 0, errors: 0, notifications: {} }
+    mocks.fetchAlerts.mockResolvedValue({ items: [], total: 0, evaluations: [
+      { ...row, run_id: 72 }, { ...row, run_id: 71, checks: 0, errors: 1 }
+    ] })
+    render(<AlertsTab />)
+    const latest = await screen.findByText(/5 rule checks · 0 matches/i)
+    expect(latest.closest("li")?.querySelector("time")).toHaveAttribute("datetime", row.evaluated_at)
+    const summary = screen.getByText("Earlier checks")
+    expect(summary.closest("details")).not.toHaveAttribute("open")
+    fireEvent.click(summary)
+    expect(await screen.findByText(/Could not evaluate rules/i)).toBeVisible()
+    expect(screen.queryByText(/0 rule checks · 0 matches/i)).toBeNull()
+  })
+
   it("explains missing evaluation data for an empty filtered inbox", async () => {
     mocks.fetchAlerts.mockResolvedValue({ items: [], total: 0 })
     render(<AlertsTab />)

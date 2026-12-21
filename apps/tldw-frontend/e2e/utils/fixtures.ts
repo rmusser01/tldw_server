@@ -18,7 +18,7 @@ import { startApiCapture, getCapturedApiCalls } from "./api-assertions"
 export interface DiagnosticsData {
   console: Array<{ type: string; text: string; location?: { url: string; lineNumber: number } }>
   pageErrors: Array<{ message: string; stack: string }>
-  requestFailures: Array<{ url: string; errorText: string }>
+  requestFailures: Array<{ url: string; errorText: string; method?: string }>
 }
 
 /**
@@ -73,6 +73,7 @@ export const test = base.extend<WorkflowFixtures>({
 
     page.on("requestfailed", (req) => {
       data.requestFailures.push({
+        method: req.method(),
         url: req.url(),
         errorText: req.failure()?.errorText || ""
       })
@@ -82,11 +83,14 @@ export const test = base.extend<WorkflowFixtures>({
   },
 
   // Pre-seeded authenticated page
-  authedPage: async ({ page }, use, testInfo) => {
-    const appOrigin = new URL(TEST_CONFIG.webUrl).origin
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-      origin: appOrigin,
-    })
+  authedPage: async ({ page, browserName }, use, testInfo) => {
+    // WebKit rejects the clipboard-write permission before the page can load.
+    if (browserName !== "webkit") {
+      const appOrigin = new URL(TEST_CONFIG.webUrl).origin
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: appOrigin,
+      })
+    }
     await seedAuth(page)
     startApiCapture(page)
     await use(page)
@@ -379,7 +383,7 @@ export function getFirstModelId(serverInfo: ServerInfo): string | null {
 export function getCriticalIssues(diagnostics: DiagnosticsData): {
   pageErrors: Array<{ message: string; stack: string }>
   consoleErrors: Array<{ type: string; text: string }>
-  requestFailures: Array<{ url: string; errorText: string }>
+  requestFailures: Array<{ url: string; errorText: string; method?: string }>
 } {
   return {
     pageErrors: diagnostics.pageErrors.filter((e) => !isBenign(e.message)),

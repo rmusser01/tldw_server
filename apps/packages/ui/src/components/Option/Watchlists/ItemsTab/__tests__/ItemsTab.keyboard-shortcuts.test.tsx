@@ -3,7 +3,7 @@
 import React from "react"
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
-import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-watchlists-interaction"
 import { ItemsTab } from "../ItemsTab"
 import { useWatchlistsStore } from "@/store/watchlists"
 

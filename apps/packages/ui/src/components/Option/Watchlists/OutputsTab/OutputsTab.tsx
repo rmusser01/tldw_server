@@ -1277,6 +1277,7 @@ export const OutputsTab: React.FC = () => {
               <p>{t("watchlists:outputs.sameInputs", "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}", {
                 count: originals.item_ids.length, format: originals.format, version: selectedTemplateVersion ?? t("watchlists:outputs.latest", "latest/default")
               })}</p>
+              <p>{t("watchlists:outputs.revision", "The new report keeps these articles. Review status and wording may change. The original report stays unchanged.")}</p>
               <p>{t("watchlists:reports.only", "Save to Reports only. Email, Chatbook and audio are off.")}</p>
             </div>
           )}

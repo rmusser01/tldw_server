@@ -57,3 +57,20 @@ it("ignores a late response after cancellation", async () => {
   expect(apply).not.toHaveBeenCalled()
   expect(screen.queryByDisplayValue("Cedar")).toBeNull()
 })
+
+it.each(["Cedar but not pine", "Cedar AND release", "Cedar without sports", "Cedar -football",
+  "Cedar except ads", "Cedar or fir", "Cedar && news", "Cedar excluding politics", "Cedar NOT sports"
+])("keeps unsupported conditions out of literal suggestions for %s", question => {
+  const apply = vi.fn()
+  render(<RuleAssistant onApply={apply} />)
+  fireEvent.click(screen.getByText("Suggest a phrase with AI"))
+  fireEvent.change(screen.getByLabelText("Provider and model"), { target: { value: "ollama/reader" } })
+  const input = screen.getByLabelText("What do you want to follow?")
+  fireEvent.change(input, { target: { value: question } })
+  expect(screen.getByRole("status")).toHaveTextContent(/combined conditions or exclusions/i)
+  expect(screen.getByRole("button", { name: "Send question" })).toBeDisabled()
+  expect(complete).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: "Cedar-wood updates" } })
+  expect(screen.getByRole("button", { name: "Send question" })).toBeEnabled()
+})

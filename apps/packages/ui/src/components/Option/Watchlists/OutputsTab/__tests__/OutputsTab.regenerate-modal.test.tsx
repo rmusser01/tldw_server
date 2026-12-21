@@ -259,6 +259,7 @@ describe("OutputsTab regenerate modal", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Regenerate" }))
     const modal = screen.getByTestId("antd-modal")
     expect(await within(modal).findByText(/3 original updates/)).toBeVisible()
+    expect(within(modal).getByText(/review status and wording may change/i)).toBeVisible()
     fireEvent.click(within(modal).getByRole("button", { name: "Regenerate" }))
     await waitFor(() => expect(mocks.createWatchlistOutputMock).toHaveBeenCalledWith(
       expect.objectContaining({

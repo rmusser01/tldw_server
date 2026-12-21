@@ -302,3 +302,20 @@ def test_preview_scopes_history_and_does_not_create_alerts(client_with_user):
     other = _create_watchlist(client, name="Other")["id"]
     empty = client.post(f"/api/v1/watchlists/{other}/content-alert-rules/preview", json=draft)
     assert empty.json()["checked"] == 0
+
+
+def test_inbox_history_counts_are_independent_of_visible_alerts(client_with_user):
+    from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import EvaluationCounts, save_evaluation
+
+    client = client_with_user
+    watchlist_id = _create_watchlist(client)["id"]
+    path = f"/api/v1/watchlists/{watchlist_id}/alerts"
+    assert client.get(path).json()["evaluations"] == []
+    counts = EvaluationCounts(checks=4, matches=2, notifications={"snoozed": 1, "failed": 1})
+    save_evaluation(WatchlistsDatabase.for_user(778), watchlist_id, 892, counts)
+    result = client.get(path, params={"status": "dismissed"}).json()
+    assert result["total"] == 0
+    row = result["evaluations"][0]
+    assert row["matches"] == 2
+    assert row["notifications"] == {"snoozed": 1, "failed": 1}
+    assert row["evaluated_at"]

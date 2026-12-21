@@ -27,6 +27,10 @@ function readPhrases(content: unknown): string[] {
   return [...unique]
 }
 
+// A single Contains rule has no boolean operators or exclusions. Guard
+// common requests before sending them, and explain this limit in every language.
+const compoundQuestion = /\b(?:and|or|not|never|except|exclude|excludes|excluding|without|unless|but|neither|nor|omit|avoid)\b|(?:^|\s)[!-]\S|&&|\|\||\b\w+n['’]t\b/i
+
 const field = "mt-1 block w-full rounded-md border border-border bg-surface px-3 py-2 text-text"
 
 function Suggestions({ onApply }: Props) {
@@ -49,12 +53,13 @@ function Suggestions({ onApply }: Props) {
     }
   }
   const selected = models.get(choice)
+  const unsupported = compoundQuestion.test(question)
   const reset = () => {
     setPhrases([])
     setFailed(false)
   }
   const send = async () => {
-    if (!selected || !question.trim() || pending.current) return
+    if (!selected || !question.trim() || unsupported || pending.current) return
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -101,11 +106,16 @@ function Suggestions({ onApply }: Props) {
         <textarea rows={2} maxLength={800} className={field} value={question} disabled={busy}
           onChange={event => { reset(); setQuestion(event.target.value) }} />
       </label>
-      <Button disabled={!selected || !question.trim() || busy} loading={busy} onClick={() => void send()}>
+      <div role="status">
+        {unsupported
+          ? t("assist.compound", "Suggestions can match only one phrase. For combined conditions or exclusions, enter a Regex rule manually and test it against recent updates.")
+          : t("assist.literal", "Use one phrase. Only the words you apply will be checked.")}
+      </div>
+      <Button disabled={!selected || !question.trim() || unsupported || busy} loading={busy} onClick={() => void send()}>
         {t("assist.send", "Send question")}
       </Button>
       {failed && <p role="alert">{t("assist.failed", "No usable suggestion. Try a simpler question or type a phrase yourself.")}</p>}
-      <div role="status">{!!phrases.length && t("assist.review", "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving.")}</div>
+      {!!phrases.length && <div role="status">{t("assist.review", "Choose one phrase to replace the pattern with Keyword and Contains. Exclusions, timing and combined conditions are unsupported. Test before saving.")}</div>}
       {phrases.map(({ id, text }) => (
         <div key={id} className="flex flex-wrap items-center gap-2">
           <input className={field + " min-w-0 flex-1 basis-52"} aria-label={t("assist.phrase", "Suggested phrase {{number}}", { number: id + 1 })}

@@ -45,7 +45,7 @@ import {
 } from "@/services/watchlists"
 import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
-import { ExpiryInput, NotificationOutcome, RuleExpiry, storedExpiry } from "./AlertLifecycle"
+import { EvaluationHistory, ExpiryInput, NotificationOutcome, RuleExpiry, storedExpiry } from "./AlertLifecycle"
 import { RuleAssistant } from "./RuleAssistant"
 import { useWatchlistDraft } from "../shared/useWatchlistDraft"
 import { RuleTrial } from "./RuleTrial"
@@ -567,6 +567,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   }, [rules, now])
   const rulesTotal = Number(catalog.first.data?.total ?? rulesQuery.data?.total ?? rules.length)
   const alerts = Array.isArray(alertsQuery.data?.items) ? alertsQuery.data.items : EMPTY_ALERTS
+  const evaluations = alertsQuery.data?.evaluations ?? []
   const alertsTotal = Number(alertsQuery.data?.total ?? alerts.length)
   const error = alertsQuery.isError
     ? t("watchlists:alerts.loadAlertsError", "Failed to load content alerts")
@@ -1189,6 +1190,8 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
             </div>
           </div>
 
+          <EvaluationHistory rows={evaluations} />
+
           {/* Active context filter chips from Updates/store */}
           {(alertsItemFilter != null || alertsRuleFilter != null) && (
             <div
@@ -1373,7 +1376,9 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                         )}
                         {!error && rulesTotal > 0 && (
                           <>
-                            <p>{t("watchlists:alerts.historyUnavailable", "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.")}</p>
+                            {!evaluations.length && (
+                              <p>{t("watchlists:alerts.historyUnavailable", "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.")}</p>
+                            )}
                             <Button size="small" onClick={() => setActiveTab("runs")}>
                               {t("watchlists:alerts.checkActivity", "Review Activity")}
                             </Button>

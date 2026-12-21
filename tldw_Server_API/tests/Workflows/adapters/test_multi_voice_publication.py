@@ -486,3 +486,34 @@ async def test_ffprobe_recovers_dimensions_for_aac_and_encodes_the_full_briefing
     duration = await multi_voice_tts._probe_duration_seconds(Path(result["audio_path"]))
     assert duration == pytest.approx(1.0, abs=0.15)
     assert result["sections_generated"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid", [True, False])
+async def test_espeak_long_destination_requires_a_complete_wav(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, valid: bool
+) -> None:
+    """A zero exit can leave a truncated filename or a malformed intermediate WAV."""
+    from types import SimpleNamespace
+
+    destination = tmp_path / ("run-" + "x" * 196 if valid else "short") / "section.wav"
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None)
+
+    async def emulate_espeak(
+        cmd: list[str], *, timeout: float, check: bool, cwd: Path | None = None
+    ) -> SimpleNamespace:
+        """Model eSpeak's byte limit and a short write with a successful exit."""
+        name = cmd[cmd.index("-w") + 1]
+        raw = _wav(110)
+        path = Path(cwd or ".") / name[:199]
+        path.write_bytes(raw if valid else raw[:-8])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(multi_voice_tts, "run_checked_async", emulate_espeak)
+    size = await multi_voice_tts._synthesize_section_with_system_tts("Cedar Observatory", "wav", 1.0, destination)
+    if valid:
+        assert size == len(_wav(110))  # nosec B101
+        assert _runs(destination) == [(110, 480)]  # nosec B101
+        assert list(destination.parent.iterdir()) == [destination]  # nosec B101
+    else:
+        assert size == 0 and not destination.exists()  # nosec B101

@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import chain
 from pathlib import Path as FilePath
-from typing import Any, BinaryIO, Literal
+from typing import Annotated, Any, BinaryIO, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -34,6 +34,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     Path,
     Query,
@@ -68,6 +69,8 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import recent_evaluations
+from tldw_Server_API.app.core.DB_Management.watchlist_receipts import OperationClaim, claim_operation
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
     JobRow,
     ScrapedItemRow,
@@ -4413,6 +4416,77 @@ async def append_job_filters(
     return WatchlistFiltersPayload(**updated)
 
 
+_OperationKey = Annotated[
+    str | None,
+    Header(
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=128,
+        pattern=r"^[!-~]+$",
+        description="Reuse the same key for an interrupted request within 24 hours. Use a new key for a new action.",
+    ),
+]
+
+
+async def _claim_watchlist_operation(
+    db: WatchlistsDatabase,
+    user: User,
+    key: str | None,
+    action: str,
+    resource_id: int,
+    payload: WatchlistBriefingRetryRequest | None = None,
+) -> OperationClaim | None:
+    """Reserve a keyed write only after resolving the authorized target resource."""
+    if key is None:
+        return None
+    claim: OperationClaim = await run_in_threadpool(
+        claim_operation,
+        db,
+        actor_id=int(user.id),
+        tenant_id=_resolve_request_tenant_id(user),
+        key=key,
+        action=action,
+        resource_id=resource_id,
+        payload=payload.model_dump() if payload else None,
+    )
+    if claim.state == "conflict":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "watchlist_idempotency_conflict",
+                "message": "This key was already used for a different Watchlists request.",
+            },
+        )
+    if claim.state == "pending":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "watchlist_operation_pending",
+                "message": "This request is still processing or its outcome is unknown. Check the run before retrying.",
+            },
+        )
+    return claim
+
+
+async def _release_watchlist_operation(claim: OperationClaim | None) -> None:
+    """Release a newly claimed receipt when pre-flight validation rejects before any side effect."""
+    if claim and claim.state == "claimed":
+        await run_in_threadpool(claim.release)
+
+
+async def _record_stage_retry(claim: OperationClaim | None, result: RunStageRetryResponse) -> RunStageRetryResponse:
+    """Retain minimal retry references across both legacy and briefing delivery paths."""
+    if claim:
+        await run_in_threadpool(
+            claim.complete,
+            run_id=result.run_id,
+            task_id=result.task_id,
+            output_id=result.output_id,
+            delivery_results=result.delivery_results,
+        )
+    return result
+
+
 @router.post(
     "/jobs/{job_id}/run",
     response_model=Run,
@@ -4423,6 +4497,7 @@ async def trigger_run(
     job_id: int = Path(..., ge=1),
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
+    idempotency_key: _OperationKey = None,
 ):
     try:
         # Ensure job exists before execution
@@ -4430,15 +4505,23 @@ async def trigger_run(
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
 
+    claim = await _claim_watchlist_operation(db, current_user, idempotency_key, "run", job_id)
     try:
-        result = await _pipeline.run_watchlist_job(
-            int(current_user.id),
-            job_id,
-            tenant_id=_resolve_request_tenant_id(current_user),
-            companion_route=f"/api/v1/watchlists/jobs/{job_id}/run",
-        )
-        run_id = int(result.get("run_id"))
+        if claim and claim.state == "replay":
+            run_id = int(claim.result["run_id"])
+        else:
+            result = await _pipeline.run_watchlist_job(
+                int(current_user.id),
+                job_id,
+                tenant_id=_resolve_request_tenant_id(current_user),
+                companion_route=f"/api/v1/watchlists/jobs/{job_id}/run",
+            )
+            run_id = int(result.get("run_id"))
         run = db.get_run(run_id)
+        if claim and run.job_id != job_id:
+            raise KeyError("run_not_found")
+        if claim and claim.state == "claimed":
+            await run_in_threadpool(claim.complete, run_id=run_id)
     except KeyError:
         raise HTTPException(status_code=500, detail="run_lookup_failed") from None
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as e:
@@ -5469,6 +5552,7 @@ async def retry_watchlist_briefing_stage(
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_watchlists_db_for_user),
     collections_db: Any = Depends(get_collections_db_for_user),
+    idempotency_key: _OperationKey = None,
 ) -> WatchlistBriefingProjection:
     """Retry only the selected owned stage, preserving already-ready artifacts."""
     resolved_user_id, target_db, target_collections_db, occurrence = await _owned_briefing_context(
@@ -5482,28 +5566,42 @@ async def retry_watchlist_briefing_stage(
         current_user=current_user,
         resolved_user_id=resolved_user_id,
     )
+    claim = await _claim_watchlist_operation(target_db, current_user, idempotency_key, "briefing", run_id, payload)
+    if claim and claim.state == "replay":
+        return await _build_briefing_projection(
+            occurrence=target_db.get_briefing_occurrence(int(occurrence.id)),
+            current_user=current_user,
+            resolved_user_id=resolved_user_id,
+            watchlists_db=target_db,
+            collections_db=target_collections_db,
+        )
     raw_stages = _parse_json_object(occurrence.stages_json)
     current_stage = raw_stages.get(payload.stage)
     if not isinstance(current_stage, dict):
         current_stage = {"status": "not_started"}
     if current_stage.get("status") == "ready" and not payload.regenerate:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=409, detail="stage_already_ready")
 
     if payload.stage.startswith("deliver:"):
         adapter = payload.stage.partition(":")[2]
         contract = _parse_json_object(occurrence.contract_json)
         if adapter not in external_delivery_adapters(contract):
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=422, detail="delivery_adapter_not_configured")
         if reconcile_successful_delivery_attempt(
             watchlists_db=target_db,
             occurrence=occurrence,
             adapter=adapter,
         ) is not None:
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=409, detail="stage_already_ready")
         outcome = current_stage.get("outcome")
         if outcome == "successful":
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=409, detail="stage_already_ready")
         if outcome in {"unknown", "sending"} and not payload.confirm_unknown_delivery_retry:
+            await _release_watchlist_operation(claim)
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -5536,6 +5634,8 @@ async def retry_watchlist_briefing_stage(
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if claim:
+        await run_in_threadpool(claim.complete, run_id=run_id)
     refreshed = target_db.get_briefing_occurrence(int(occurrence.id))
     return await _build_briefing_projection(
         occurrence=refreshed,
@@ -5561,6 +5661,7 @@ async def retry_run_audio(
     current_user: User = Depends(get_request_user),
     db: Any = Depends(get_watchlists_db_for_user),
     collections_db: Any = Depends(get_collections_db_for_user),
+    idempotency_key: _OperationKey = None,
 ) -> RunStageRetryResponse:
     """Retry the audio briefing stage for a completed or failed watchlist run."""
     _enforce_runs_admin_if_configured(current_user)
@@ -5589,6 +5690,10 @@ async def retry_run_audio(
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
 
+    claim = await _claim_watchlist_operation(target_db, current_user, idempotency_key, "audio", run_id)
+    if claim and claim.state == "replay":
+        return RunStageRetryResponse(stage="audio", retried=True, **claim.result)
+
     if target_collections_db is not None:
         occurrence = _run_briefing_occurrence_or_none(target_db, run_id)
         if occurrence is not None:
@@ -5608,6 +5713,7 @@ async def retry_run_audio(
                 None,
             )
             if retry_stage is None:
+                await _release_watchlist_operation(claim)
                 raise HTTPException(status_code=409, detail="stage_already_ready")
             result = await _briefing_fulfillment.retry_briefing_stage(
                 user_id=resolved_user_id,
@@ -5617,13 +5723,14 @@ async def retry_run_audio(
                 collections_db=target_collections_db,
                 tenant_id=tenant_id,
             )
-            return RunStageRetryResponse(
+            response = RunStageRetryResponse(
                 run_id=run_id,
                 stage="audio",
                 retried=True,
                 task_id=result.audio_task_id,
                 output_id=result.output_id,
             )
+            return await _record_stage_retry(claim, response)
 
     output_prefs = _parse_json_object(getattr(job, "output_prefs_json", None))
     contract = get_briefing_contract(
@@ -5633,6 +5740,7 @@ async def retry_run_audio(
     if not contract["audio"]["enabled"]:
         run_stats = _parse_json_object(getattr(run, "stats_json", None))
         if not run_stats.get("audio_briefing_task_id"):
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=400, detail="audio_not_configured")
     output_prefs = normalize_briefing_output_prefs(
         output_prefs,
@@ -5650,6 +5758,7 @@ async def retry_run_audio(
     )
 
     if str(getattr(run, "status", "")).lower() in {"running", "queued"}:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=409, detail="audio_retry_run_in_progress")
     audio_result = await trigger_audio_briefing(
         user_id=int(resolved_user_id),
@@ -5680,12 +5789,13 @@ async def retry_run_audio(
             active_audio_projection, user_id=int(resolved_user_id),
         )
 
-    return RunStageRetryResponse(
+    response = RunStageRetryResponse(
         run_id=run_id,
         stage="audio",
         retried=True,
         task_id=str(audio_result.task_id),
     )
+    return await _record_stage_retry(claim, response)
 
 
 @router.post(
@@ -5703,6 +5813,7 @@ async def retry_run_delivery(
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
     collections_db=Depends(get_collections_db_for_user),
+    idempotency_key: _OperationKey = None,
 ) -> RunStageRetryResponse:
     """Retry configured delivery channels for the latest watchlist output of a run."""
     _enforce_runs_admin_if_configured(current_user)
@@ -5721,6 +5832,10 @@ async def retry_run_delivery(
     except KeyError:
         raise HTTPException(status_code=404, detail="run_not_found") from None
 
+    claim = await _claim_watchlist_operation(target_db, current_user, idempotency_key, "delivery", run_id)
+    if claim and claim.state == "replay":
+        return RunStageRetryResponse(stage="delivery", retried=True, **claim.result)
+
     occurrence = _run_briefing_occurrence_or_none(target_db, run_id)
     if occurrence is not None:
         contract = _parse_json_object(occurrence.contract_json)
@@ -5732,6 +5847,7 @@ async def retry_run_delivery(
             if _parse_json_object(stages.get(f"deliver:{adapter}")).get("outcome") == "unknown"
         ]
         if unknown:
+            await _release_watchlist_operation(claim)
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -5745,6 +5861,7 @@ async def retry_run_delivery(
             if _parse_json_object(stages.get(f"deliver:{adapter}")).get("outcome") != "successful"
         }
         if not requested:
+            await _release_watchlist_operation(claim)
             raise HTTPException(status_code=409, detail="stage_already_ready")
         try:
             task_id = await _briefing_delivery.schedule_briefing_delivery(
@@ -5755,16 +5872,18 @@ async def retry_run_delivery(
             )
         except (SchedulerError, RuntimeError) as exc:
             raise HTTPException(status_code=503, detail="briefing_delivery_queue_unavailable") from exc
-        return RunStageRetryResponse(
+        response = RunStageRetryResponse(
             run_id=run_id,
             stage="delivery",
             retried=True,
             task_id=task_id,
             output_id=int(occurrence.output_id) if occurrence.output_id is not None else None,
         )
+        return await _record_stage_retry(claim, response)
 
     output_rows = await _list_run_watchlist_outputs(target_collections_db, run_id, limit=20)
     if not output_rows:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=404, detail="output_not_found")
 
     selected_row = None
@@ -5786,6 +5905,7 @@ async def retry_run_delivery(
         selected_row = fallback_row
         selected_metadata = fallback_metadata
     if selected_row is None:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=400, detail="delivery_plan_not_found")
 
     output = await _row_to_output(selected_row, user_id=int(resolved_user_id))
@@ -5854,6 +5974,7 @@ async def retry_run_delivery(
             selected_metadata["chatbook_document_id"] = doc_id
 
     if not delivery_results:
+        await _release_watchlist_operation(claim)
         raise HTTPException(status_code=400, detail="delivery_channels_not_enabled")
 
     selected_metadata["deliveries"] = delivery_results
@@ -5872,13 +5993,14 @@ async def retry_run_delivery(
         chatbook_path=chatbook_path_update,
     )
 
-    return RunStageRetryResponse(
+    response = RunStageRetryResponse(
         run_id=run_id,
         stage="delivery",
         retried=True,
         output_id=int(output.id),
         delivery_results=delivery_results,
     )
+    return await _record_stage_retry(claim, response)
 
 
 @router.get(
@@ -8666,7 +8788,13 @@ async def list_content_alerts(
         raise HTTPException(status_code=404, detail="watchlist_not_found") from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        evaluations = await run_in_threadpool(recent_evaluations, db, watchlist_id)
+    except (_DatabaseError, *_WATCHLISTS_NONCRITICAL_EXCEPTIONS) as exc:
+        logger.warning("Watchlists alert history unavailable: {}", type(exc).__name__)
+        evaluations = []
     return WatchlistContentAlertList(
+        evaluations=evaluations,
         items=[_content_alert_response_from_row(row) for row in rows],
         total=total,
         pagination=build_offset_pagination_meta(

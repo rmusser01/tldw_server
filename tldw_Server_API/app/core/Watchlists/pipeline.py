@@ -46,11 +46,13 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.DB_Management.watchlist_alert_history import EvaluationCounts, save_evaluation
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
@@ -801,6 +803,7 @@ async def run_watchlist_job(
         include_gating_active = bool(effective_require_include and include_rules_exist)
 
         # Filter evaluation statistics
+        evaluations: dict[int, EvaluationCounts] = {}
         filter_stats: dict[str, Any] = {
             "filters_matched": 0,
             "filters_actions": {"include": 0, "exclude": 0, "flag": 0},
@@ -906,6 +909,7 @@ async def run_watchlist_job(
                                         db,
                                         watchlist_id=int(target_watchlist_id),
                                         item=item,
+                                        counts=evaluations.setdefault(int(target_watchlist_id), EvaluationCounts()),
                                     )
                             except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as alert_err:
                                 logger.debug(
@@ -1766,6 +1770,11 @@ async def run_watchlist_job(
             error_msg=f"{source_errors} of {len(source_statuses)} feeds had problems" if source_errors else None,
         )
         collection_succeeded = True
+        for evaluated_id, counts in evaluations.items():
+            try:
+                save_evaluation(db, evaluated_id, int(run.id), counts)
+            except (DatabaseError, *_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS) as exc:
+                logger.warning("Could not save Watchlists alert history: {}", type(exc).__name__)
 
         # Update job history
         next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)
