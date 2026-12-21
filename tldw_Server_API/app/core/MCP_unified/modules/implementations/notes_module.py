@@ -31,6 +31,7 @@ from ....Utils.keyword_identity import normalize_keyword_identity
 from ...persona_scope import assert_identifier_in_scope, get_explicit_scope_ids, merge_requested_ids_with_scope
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
+from ..health_probe import check_ephemeral_database
 
 _NOTES_MODULE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -152,19 +153,14 @@ class NotesModule(BaseModule):
             checks["disk_space"] = free_gb > 1
         except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS:
             checks["disk_space"] = False
-        # Optional ephemeral DB write test (heavy) for deeper validation
-        try:
-            import os
-            if str(os.getenv("MCP_HEALTHCHECK_DB_WRITE_TEST", "")).lower() in {"1", "true", "yes"}:
-                from tempfile import NamedTemporaryFile
-                with NamedTemporaryFile(prefix="mcp_notes_health_", suffix=".db", delete=True) as tf:
-                    db = CharactersRAGDB(db_path=tf.name, client_id=f"mcp_notes_{self.config.name}")
-                    # A trivial read to confirm
-                    _ = db.get_note_by_id("nonexistent")
-                checks["ephemeral_db_ok"] = True
-        except _NOTES_MODULE_NONCRITICAL_EXCEPTIONS:
-            checks["ephemeral_db_ok"] = False
-
+        await check_ephemeral_database(
+            checks,
+            client_id=f"mcp_notes_{self.config.name}",
+            factory=CharactersRAGDB,
+            read=lambda db: db.get_note_by_id("nonexistent"),
+            errors=_NOTES_MODULE_NONCRITICAL_EXCEPTIONS,
+            close=lambda db: db.close_all_connections(),
+        )
         return checks
 
     async def get_tools(self) -> list[dict[str, Any]]:

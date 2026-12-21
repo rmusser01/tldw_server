@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import Optional
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ from starlette.requests import Request
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints.admin import admin_personalization as personalization_mod
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
 
 
 def _make_principal(
@@ -40,7 +42,18 @@ def _build_app_with_overrides(
     *,
     fail_with_401: bool = False,
 ) -> FastAPI:
-    app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        owner = ConsolidationLifespan()
+        app.state.personalization_consolidation_lifespan = owner
+        owner.activate()
+        try:
+            yield
+        finally:
+            owner.close()
+            await owner.drain_manual()
+
+    app = FastAPI(lifespan=lifespan)
     app.include_router(personalization_mod.router, prefix="/api/v1/admin")
 
     async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:  # type: ignore[override]
@@ -119,4 +132,6 @@ def test_admin_personalization_consolidate_200_for_admin_principal(monkeypatch: 
 
     assert resp.status_code == 200
     assert resp.json().get("status") == "ok"
-    consolidation_mock.assert_awaited_once_with(user_id="7")
+    consolidation_mock.assert_awaited_once_with(
+        user_id="7", lifespan=app.state.personalization_consolidation_lifespan,
+    )

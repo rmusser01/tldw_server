@@ -48,7 +48,7 @@ def parse_feed_document(document: bytes | str, content_type: str = "") -> Elemen
             media_type["Content-Type"] = content_type
             if charset := media_type.get_content_charset():
                 document = document.decode(charset)
-        root = ElementTree.fromstring(document)
+        root: Element = ElementTree.fromstring(document)
     except (ElementTree.ParseError, DefusedXmlException, LookupError, ValueError) as exc:
         raise WatchlistFeedValidationError(INVALID_FEED) from exc
     if (
@@ -136,7 +136,7 @@ async def feed_validation_error(url: str, tenant_id: str) -> str | None:
 async def feed_validation_errors(urls: Iterable[str], tenant_id: str) -> dict[str, str]:
     """Check distinct batch URLs in small groups and return only rejected URLs."""
     unique_urls = list(dict.fromkeys(urls))
-    errors = {}
+    errors: dict[str, str] = {}
     for start in range(0, len(unique_urls), 8):
         batch = unique_urls[start : start + 8]
         reasons = await asyncio.gather(*(feed_validation_error(url, tenant_id) for url in batch))

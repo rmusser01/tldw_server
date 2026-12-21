@@ -13,6 +13,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.skill_bundle_format import (
+    MAX_SKILL_MD_CHARACTERS,
+    MAX_SUPPORTING_FILE_BYTES,
+    MAX_SUPPORTING_FILES_COUNT,
+    MAX_SUPPORTING_FILES_TOTAL_BYTES,
+    SUPPORTING_FILE_NAME_PATTERN,
+)
 
 #
 # Local Imports
@@ -34,12 +41,6 @@ def _default_offset_pagination_aliases(response):
     if response.next_offset is None:
         response.next_offset = response.pagination.next_offset
     return response
-SUPPORTING_FILE_NAME_PATTERN = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$')
-
-# Aggregate limits for supporting files
-MAX_SUPPORTING_FILES_COUNT = 20
-MAX_SUPPORTING_FILE_BYTES = 500000
-MAX_SUPPORTING_FILES_TOTAL_BYTES = 5 * 1024 * 1024  # 5MB
 
 
 def _normalize_and_validate_skill_name(value: str) -> str:
@@ -64,7 +65,7 @@ def _validate_supporting_files(
     total_bytes = 0
     for filename, content in value.items():
         # Validate filename format
-        if not SUPPORTING_FILE_NAME_PATTERN.match(filename):
+        if not SUPPORTING_FILE_NAME_PATTERN.fullmatch(filename):
             raise ValueError(f"Invalid supporting file name: {filename}")
         # Don't allow SKILL.md as supporting file
         if filename.lower() == "skill.md":
@@ -152,7 +153,7 @@ class SkillBase(BaseModel):
 class SkillCreate(BaseModel):
     """Schema for creating a new skill."""
     name: str = Field(..., min_length=1, max_length=64, description="Skill identifier")
-    content: str = Field(..., min_length=1, max_length=500000, description="Full SKILL.md content with optional frontmatter")
+    content: str = Field(..., min_length=1, max_length=MAX_SKILL_MD_CHARACTERS, description="Full SKILL.md content with optional frontmatter")
     supporting_files: dict[str, str] | None = Field(
         None,
         description="Additional files (e.g., {'reference.md': '...content...'})"
@@ -175,7 +176,7 @@ class SkillCreate(BaseModel):
 
 class SkillUpdate(BaseModel):
     """Schema for updating an existing skill."""
-    content: str | None = Field(None, min_length=1, max_length=500000, description="Full SKILL.md content")
+    content: str | None = Field(None, min_length=1, max_length=MAX_SKILL_MD_CHARACTERS, description="Full SKILL.md content")
     supporting_files: dict[str, str | None] | None = Field(
         None,
         description="Additional files to update/add. Set value to None to remove a file."
@@ -331,7 +332,7 @@ class SkillImportRequest(BaseModel):
         max_length=64,
         description="Optional skill name override (uses frontmatter name if omitted)",
     )
-    content: str = Field(..., min_length=1, max_length=500000, description="SKILL.md content")
+    content: str = Field(..., min_length=1, max_length=MAX_SKILL_MD_CHARACTERS, description="SKILL.md content")
     supporting_files: dict[str, str] | None = Field(None, description="Additional files")
     overwrite: bool = Field(False, description="If true, overwrite existing skill with same name")
     expected_version: int | None = Field(
@@ -365,7 +366,7 @@ class SkillImportPreviewRequest(BaseModel):
         max_length=64,
         description="Optional skill name override (uses frontmatter name if omitted)",
     )
-    content: str = Field(..., min_length=1, max_length=500000, description="SKILL.md content")
+    content: str = Field(..., min_length=1, max_length=MAX_SKILL_MD_CHARACTERS, description="SKILL.md content")
     supporting_files: dict[str, str] | None = Field(None, description="Additional files")
 
 
