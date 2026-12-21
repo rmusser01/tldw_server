@@ -7,8 +7,8 @@ import pytest
 from tldw_Server_API.app.core.Character_Chat.chat_dictionary import ChatDictionaryEntry, process_dictionary_entries
 from tldw_Server_API.app.core.Chat.chat_dictionary import ChatDictionary, process_user_input
 from tldw_Server_API.tests.Chat.unit.test_chat_dictionary_endpoints import (
-    chacha_db,  # noqa: F401
-    dictionary_processor,  # noqa: F401
+    chacha_db,  # noqa: F401 -- pytest discovers the imported fixture by name.
+    dictionary_processor,  # noqa: F401 -- pytest discovers the imported fixture by name.
     process_dictionaries,
 )
 
@@ -103,7 +103,7 @@ def test_repeated_reference_to_the_same_rule_shares_its_allowance() -> None:
 
 @pytest.mark.integration
 def test_persisted_occurrences_match_http_stats_and_usage(
-    dictionary_processor: Any,  # noqa: F811
+    dictionary_processor: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
 ) -> None:
     """The route, usage counter and activity record agree on accepted occurrences."""
     service, client = dictionary_processor
