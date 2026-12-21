@@ -98,3 +98,58 @@ it("cannot restore a withdrawn waypoint by saving an older draft", () => {
   click("1, 1 plain")
   expect(screen.getByLabelText("Show once explored")).not.toBeChecked()
 })
+
+it("previews and edits a seeded world without sending its seed or publishing hooks", async () => {
+  mount(<WorldAtlas session={session} state={{}} readOnly={false} />)
+  fireEvent.click(screen.getByText("Generate a world"))
+  set("World seed", "secret seed")
+  set("Regions", "2")
+  click("Preview world")
+  set("Settlement 1", "Salt Haven")
+  set("Faction 1", "The Pilots")
+  set("Encounter 1", "A hidden bridge")
+  expect(request).not.toHaveBeenCalled()
+  click("Adopt world")
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  const { body } = request.mock.calls[0][0]
+  expect(body.expected_last_event_sequence).toBe(7)
+  expect(body.events.map((e: { event_type: string }) => e.event_type)).toEqual([
+    "atlas.set",
+    "atlas.marked",
+    "atlas.marked"
+  ])
+  expect(body.events[1].event_payload).toMatchObject({
+    label: expect.stringContaining("Salt Haven"),
+    note: expect.stringMatching(/The Pilots.*A hidden bridge/s),
+    public: false
+  })
+  expect(JSON.stringify(body)).not.toContain("secret seed")
+})
+
+it("drops stale previews and preserves existing worlds and read-only sessions", () => {
+  const client = new QueryClient()
+  const view = (seq: number, readOnly = false, state = {}) => (
+    <QueryClientProvider client={client}>
+      <WorldAtlas
+        session={{ ...session, last_event_sequence: seq }}
+        state={state}
+        readOnly={readOnly}
+      />
+    </QueryClientProvider>
+  )
+  const { rerender } = render(view(7))
+  fireEvent.click(screen.getByText("Generate a world"))
+  set("World seed", "islands")
+  click("Preview world")
+  expect(screen.getByText("Adopt world")).toBeVisible()
+  set("Regions", "4")
+  expect(screen.queryByText("Adopt world")).toBeNull()
+  click("Preview world")
+  rerender(view(8))
+  expect(screen.queryByText("Adopt world")).toBeNull()
+  rerender(view(8, true))
+  expect(screen.queryByText("Generate a world")).toBeNull()
+  rerender(view(8, false, { atlas }))
+  expect(screen.queryByText("Generate a world")).toBeNull()
+  expect(request).not.toHaveBeenCalled()
+})
