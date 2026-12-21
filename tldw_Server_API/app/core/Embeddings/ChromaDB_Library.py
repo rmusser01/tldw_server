@@ -50,7 +50,6 @@ def _is_transient_chroma_segment_error(error: BaseException) -> bool:
 from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Using V2 through compatibility layer
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Embeddings.chroma_settings import embedded_chroma_settings
 from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     ChromaStorageError,
@@ -58,6 +57,8 @@ from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     GuardedClient,
     StorageSession,
 )
+from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 # Import embeddings creation lazily/safely to avoid hard dependency at import time
 try:
@@ -621,6 +622,20 @@ class ChromaDBManager:
     #
     # The current code in store_in_chroma has improved dimension checking and will recreate the collection if a dimension mismatch occurs, logging the embedding_model_id_for_dim_check. It also attempts to store the dimension in the collection metadata upon recreation.
 
+    def _collection_name(self, name: str | None) -> str:
+        """Default only omitted names. Never rewrite an explicit name to another collection."""
+        if name is None:
+            return self.get_user_default_collection_name()
+        if (
+            not isinstance(name, str)
+            or not name.strip(" .")
+            or "/" in name
+            or "\\" in name
+            or not name.isprintable()
+        ):
+            raise ValueError("Invalid collection name")
+        return name
+
     def get_or_create_collection(self, collection_name: Optional[str] = None,
                                   collection_metadata: Optional[dict[str, Any]] = None) -> Collection:
         """
@@ -639,7 +654,7 @@ class ChromaDBManager:
         """
         if self.existing_only:
             raise ChromaStorageError("vector_read_only", retryable=False)
-        name_to_use = collection_name or self.get_user_default_collection_name()
+        name_to_use = self._collection_name(collection_name)
         with self._lock:
             try:
                 # The embedding_function parameter is for Chroma to generate embeddings.
@@ -969,7 +984,9 @@ class ChromaDBManager:
             base_metadata: Optional base metadata to merge into each chunk's metadata
                            before storage (e.g., domain-specific identifiers).
         """
-        target_collection = self.get_or_create_collection(collection_name)
+        if self.existing_only:
+            raise ChromaStorageError("vector_read_only", retryable=False)
+        target_name = self._collection_name(collection_name)
 
         current_op_embedding_model_id = embedding_model_id_override or self.default_embedding_model_id
         if not current_op_embedding_model_id and create_embeddings:
@@ -998,7 +1015,7 @@ class ChromaDBManager:
 
         logger.info(
             f"User '{self.user_id}': Processing content for media_id {media_id} "
-            f"in collection '{target_collection.name}' using embedding_model_id '{current_op_embedding_model_id or 'N/A'}'. "
+            f"in collection '{target_name}' using embedding_model_id '{current_op_embedding_model_id or 'N/A'}'. "
             f"Contextualization: {create_contextualized} with LLM '{effective_llm_model_for_context if create_contextualized else 'N/A'}'."
         )
         try:
@@ -1409,7 +1426,7 @@ class ChromaDBManager:
                         metadatas.append(meta)
 
                     self.store_in_chroma(
-                        collection_name=target_collection.name,
+                        collection_name=target_name,
                         texts=docs_for_chroma,  # Text to store in ChromaDB document field
                         embeddings=embeddings,
                         ids=ids,
@@ -1469,16 +1486,19 @@ class ChromaDBManager:
                 f"User '{self.user_id}': Embeddings type mismatch. Expected List[List[float]] or np.ndarray, got {type(embeddings)}.")
             raise TypeError("Embeddings must be a list of lists (vectors) or a 2D numpy array.")
 
-        if not embeddings_list or not isinstance(embeddings_list[0], list) or len(embeddings_list[0]) == 0:
-            logger.error(f"User '{self.user_id}': Embeddings list is empty or malformed after conversion.")
-            raise ValueError("No valid embeddings provided after potential conversion.")
+        # Validate the entire request before any slice can reach the backend.
+        vectors = validated_embedding_vectors(embeddings_list, expected=len(ids))
+        if vectors is None:
+            raise ValueError("Embeddings must be finite, non-empty numeric vectors of equal dimension.")
+        if any(not isinstance(item, str) for item in ids) or len(set(ids)) != len(ids):
+            raise ValueError("Embedding IDs must be unique strings.")
 
         target_collection = self.get_or_create_collection(collection_name)
-        new_embedding_dim = len(embeddings_list[0])
+        new_embedding_dim = len(vectors[0])
 
         with self._lock:
             logger.info(
-                f"User '{self.user_id}': Attempting to store {len(embeddings_list)} embeddings (dim: {new_embedding_dim}) "
+                f"User '{self.user_id}': Attempting to store {len(vectors)} embeddings (dim: {new_embedding_dim}) "
                 f"in ChromaDB Collection: '{target_collection.name}'.")
             try:
                 cleaned_metadatas = [self._clean_metadata(metadata) for metadata in metadatas]
@@ -1536,65 +1556,47 @@ class ChromaDBManager:
                                 f"Existing: {existing_dim_from_sample}, New: {new_embedding_dim}."
                             )
 
-                # Batch upsert for potentially large number of embeddings
-                # ChromaDB's upsert handles batching internally, but if we had extremely large lists,
-                # we might do it with self._batched here. For now, single upsert is fine.
-                target_collection.upsert(
-                    documents=texts,
-                    embeddings=embeddings_list,
-                    ids=ids,
-                    metadatas=cleaned_metadatas
-                )
-                logger.info(
-                    f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} items to '{target_collection.name}'.")
-
-            except chromadb.errors.ChromaError as ce:  # Catch specific ChromaDB errors
-                if _is_transient_chroma_segment_error(ce):
-                    for retry_attempt, retry_delay in enumerate(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS, start=1):
-                        logger.warning(
-                            f"User '{self.user_id}': Retrying ChromaDB upsert for collection "
-                            f"'{target_collection.name}' after transient segment-reader error "
-                            f"(attempt {retry_attempt}/{len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)}): {ce}"
-                        )
-                        time.sleep(retry_delay)
+                # Chroma rejects oversized requests. Retry only the current slice.
+                get_limit = getattr(self.client, "get_max_batch_size", None)
+                limit = get_limit() if callable(get_limit) else getattr(self.client, "max_batch_size", None)
+                if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+                    limit = len(ids)
+                delays = _CHROMA_SEGMENT_RETRY_DELAYS_SECONDS
+                for start in range(0, len(ids), limit):
+                    part = slice(start, start + limit)
+                    for attempt in range(len(delays) + 1):
                         try:
-                            target_collection = self.client.get_or_create_collection(name=target_collection.name)
+                            if attempt:
+                                target_collection = self.client.get_or_create_collection(name=target_collection.name)
                             target_collection.upsert(
-                                documents=texts,
-                                embeddings=embeddings_list,
-                                ids=ids,
-                                metadatas=cleaned_metadatas
+                                documents=texts[part],
+                                embeddings=vectors[part],
+                                ids=ids[part],
+                                metadatas=cleaned_metadatas[part],
                             )
-                            logger.info(
-                                f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} "
-                                f"items to '{target_collection.name}' after retry attempt {retry_attempt}.")
-                            return target_collection
-                        except chromadb.errors.ChromaError as retry_error:
-                            if (
-                                    retry_attempt < len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)
-                                    and _is_transient_chroma_segment_error(retry_error)
-                            ):
-                                ce = retry_error
-                                continue
-                            logger.error(
-                                f"User '{self.user_id}': ChromaDB retry in store_in_chroma for collection "
-                                f"'{target_collection.name}' failed after {retry_attempt} attempt(s): {retry_error}",
-                                exc_info=True)
-                            raise RuntimeError(
-                                f"ChromaDB operation failed after retry: {retry_error}"
-                            ) from retry_error
-                logger.error(
-                    f"User '{self.user_id}': ChromaDB error in store_in_chroma for collection '{target_collection.name}': {ce}",
-                    exc_info=True)
-                raise RuntimeError(f"ChromaDB operation failed: {ce}") from ce
+                            break
+                        except chromadb.errors.ChromaError as exc:
+                            if attempt == len(delays) or not _is_transient_chroma_segment_error(exc):
+                                raise
+                            logger.warning(
+                                f"User '{self.user_id}': Retrying ChromaDB upsert after transient "
+                                f"segment-reader error (attempt {attempt + 1}/{len(delays)})."
+                            )
+                            time.sleep(delays[attempt])
+                logger.info(
+                    f"User '{self.user_id}': Successfully upserted {len(vectors)} items to '{target_collection.name}'.")
+
+            except chromadb.errors.ChromaError as exc:
+                message = "ChromaDB operation failed"
+                if _is_transient_chroma_segment_error(exc):
+                    message += " after retry (HNSW segment reader: Nothing found on disk)"
+                logger.error(f"User '{self.user_id}': {message} during upsert ({type(exc).__name__})")
+                raise RuntimeError(message) from exc
             except ValueError:
                 raise
-            except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
-                import traceback
-                tb = traceback.format_exc()
-                logger.error(
-                    f"User '{self.user_id}': Unexpected error in store_in_chroma for collection '{target_collection.name}': {e}\nTraceback:\n{tb}")
-                raise RuntimeError(f"Unexpected error during ChromaDB storage: {e}") from e
+            except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
+                logger.error(f"User '{self.user_id}': ChromaDB storage failed ({type(exc).__name__})")
+                raise RuntimeError("Unexpected error during ChromaDB storage") from exc
         return target_collection
 
     def vector_search(self, query: str, collection_name: Optional[str] = None, k: int = 10,
@@ -1633,20 +1635,9 @@ class ChromaDBManager:
                     model_id_override=query_embedding_model_id,
                 )
 
-                if not query_embedding_single or not isinstance(query_embedding_single, list) or \
-                        not all(isinstance(x, (float, int)) for x in query_embedding_single):
-                    logger.error(
-                        f"User '{self.user_id}': create_embedding did not return a valid List[float] for query '{query[:50]}...'. Got: {type(query_embedding_single)}")
-                    if not query_embedding_single:
-                        raise ValueError(f"Failed to generate query embedding for query: {query[:50]}...")
-                    raise TypeError(f"Query embedding is malformed: {query_embedding_single}")
-
-                query_embedding_list_for_chroma: list[list[float]] = [query_embedding_single]
-
-                if not query_embedding_list_for_chroma or not query_embedding_list_for_chroma[0]:
-                    logger.error(
-                        f"User '{self.user_id}': Failed to prepare a valid query embedding list for '{query[:50]}...'.")
-                    return []
+                query_embedding_list_for_chroma = validated_embedding_vectors([query_embedding_single], expected=1)
+                if query_embedding_list_for_chroma is None:
+                    raise ValueError("Failed to generate a valid query embedding.")
 
                 results: QueryResult = target_collection.query(
                     query_embeddings=query_embedding_list_for_chroma,
@@ -1707,40 +1698,22 @@ class ChromaDBManager:
                     f"User '{self.user_id}': Found {len(output)} results for query in '{target_collection.name}'.")
                 return output
 
-            except ValueError as ve:
-                logger.error(
-                    f"User '{self.user_id}': Value error during vector search in '{target_collection.name}': {ve}",
-                    exc_info=True)
-                raise
-            # Use specific ChromaError imports if they work
-            except _CHROMA_NONCRITICAL_EXCEPTIONS as e:  # More general catch
-                error_str = str(e).lower()
-                # Try to identify if it's a Chroma-related "collection not found"
-                # This is more heuristic and less reliable than specific exception types
-                is_chroma_not_found = (
-                        type(e).__module__.startswith('chromadb.') and  # Check if error originates from chromadb
-                        "collection" in error_str and
-                        ("not found" in error_str or "does not exist" in error_str)
-                )
-
-                if is_chroma_not_found:
-                    # For vector_search:
-                    logger.warning(
-                        f"User '{self.user_id}': Collection '{target_collection.name}' not found during search: {e}")
+            except ValueError as exc:
+                logger.error(f"User '{self.user_id}': Invalid vector search input or embedding.")
+                raise ValueError("Invalid vector search input or embedding.") from exc
+            except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
+                message = str(exc).lower()
+                if isinstance(exc, chromadb.errors.ChromaError) and "collection" in message and (
+                    "not found" in message or "does not exist" in message
+                ):
+                    logger.warning(f"User '{self.user_id}': Collection not found during vector search.")
                     return []
-                    # For delete_collection:
-                    # logger.warning(f"User '{self.user_id}': Collection '{collection_name}' not found for deletion: {e}")
-                    # # Potentially do not raise
-                elif type(e).__module__.startswith('chromadb.'):  # Other Chroma-originated error
-                    logger.error(f"User '{self.user_id}': ChromaDB-related error: {e}", exc_info=True)
-                    raise RuntimeError(f"ChromaDB operation failed: {e}") from e
-                else:  # Other unexpected error
-                    logger.error(f"User '{self.user_id}': Unexpected error: {e}", exc_info=True)
-                    raise RuntimeError(f"Unexpected error during operation: {e}") from e
+                logger.error(f"User '{self.user_id}': Vector search failed ({type(exc).__name__})")
+                raise RuntimeError("Vector search failed") from exc
 
     def reset_chroma_collection(self, collection_name: Optional[str] = None):
         """Resets (deletes and recreates) a ChromaDB collection."""
-        name_to_reset = collection_name or self.get_user_default_collection_name()
+        name_to_reset = self._collection_name(collection_name)
         with self._lock:
             try:
                 logger.info(f"User '{self.user_id}': Attempting to reset ChromaDB collection: '{name_to_reset}'.")
@@ -1785,16 +1758,9 @@ class ChromaDBManager:
                 logger.info(
                     f"User '{self.user_id}': Deleting {len(ids)} item(s) from collection '{target_collection.name}'.")
                 target_collection.delete(ids=ids)
-            except chromadb.errors.ChromaError as ce:
-                logger.error(
-                    f"User '{self.user_id}': ChromaDB error deleting IDs {ids} from collection "
-                    f"'{target_collection.name}': {ce}", exc_info=True)
-                raise RuntimeError(f"ChromaDB operation failed: {ce}") from ce
-            except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(
-                    f"User '{self.user_id}': Unexpected error deleting IDs {ids} from collection "
-                    f"'{target_collection.name}': {e}", exc_info=True)
-                raise RuntimeError(f"Unexpected error during deletion: {e}") from e
+            except _CHROMA_NONCRITICAL_EXCEPTIONS as exc:
+                logger.error(f"User '{self.user_id}': ChromaDB deletion failed ({type(exc).__name__})")
+                raise RuntimeError("ChromaDB deletion failed") from exc
 
     # --- Ingest-time utilities ---
     def _dedupe_text_chunks(self, chunks: list[dict[str, Any]], threshold: float = 0.9) -> tuple[list[dict[str, Any]], dict[str, str]]:
@@ -2071,6 +2037,7 @@ class ChromaDBManager:
 
     def get_existing_collection_strict(self, collection_name: str) -> Collection:
         """Strict lookup: only NotFoundError means a proven absent collection."""
+        self._collection_name(collection_name)
         with self._lock:
             try:
                 return self.client.get_collection(name=collection_name)
@@ -2095,6 +2062,7 @@ class ChromaDBManager:
         """
         if not collection_name:
             raise ValueError("collection_name must be provided.")
+        self._collection_name(collection_name)
         with self._lock:
             try:
                 return self.client.get_collection(name=collection_name)
@@ -2120,6 +2088,7 @@ class ChromaDBManager:
         """Deletes a specific collection by name."""
         if not collection_name:
             raise ValueError("collection_name must be provided for deletion.")
+        self._collection_name(collection_name)
         with self._lock:
             try:
                 self.client.delete_collection(name=collection_name)
