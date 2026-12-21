@@ -305,23 +305,17 @@ class PromptStudioJobsAdapter:
 
         if idempotency_key is not None:
             options["idempotency_key"] = idempotency_key
-        if normalized_job_type != "optimization" or not idempotency_key or not idempotency_key.startswith("studio-bootstrap:"):
+        prefixes = ("studio-bootstrap:", "studio-optimization:")
+        if normalized_job_type != "optimization" or not idempotency_key or not idempotency_key.startswith(prefixes):
             return submit()
 
-        if idempotency_key != "studio-bootstrap:" + payload_dict["optimization_uuid"]:
-            raise ValueError("Bootstrap dispatch identity conflict")
+        if idempotency_key.split(":", 1)[1] != payload_dict["optimization_uuid"]:
+            raise ValueError("Optimization dispatch identity conflict")
 
         def validate(row: dict[str, Any]) -> dict[str, Any]:
-            stored = _normalize_payload(row.get("payload"))
-            if (
-                not self._matches(row, user_id=owner_id, job_type=normalized_job_type)
-                or row.get("idempotency_key") != idempotency_key
-                or str(row.get("project_id")) != str(project_id)
-                or stored.get("optimization_id") != entity_id
-                or stored.get("optimization_uuid") != payload_dict["optimization_uuid"]
-            ):
-                raise ValueError("Bootstrap dispatch identity conflict")
-            return row
+            return self._validate_optimization_dispatch(
+                row, owner_id, project_id, entity_id, idempotency_key, payload_dict["optimization_uuid"]
+            )
 
         def recover() -> dict[str, Any] | None:
             # Search across queues and archives before running mutable admission policy.
@@ -344,6 +338,44 @@ class PromptStudioJobsAdapter:
                 raise
             job = existing
         return validate(job)
+
+    def _validate_optimization_dispatch(
+        self,
+        row: dict[str, Any],
+        owner_id: str,
+        project_id: int | None,
+        entity_id: int | None,
+        idempotency_key: str,
+        optimization_uuid: str,
+    ) -> dict[str, Any]:
+        """Require the same job identity for admission and read-only recovery."""
+        stored = _normalize_payload(row.get("payload"))
+        if (
+            not self._matches(row, user_id=owner_id, job_type="optimization")
+            or row.get("idempotency_key") != idempotency_key
+            or str(row.get("project_id")) != str(project_id)
+            or stored.get("optimization_id") != entity_id
+            or stored.get("optimization_uuid") != optimization_uuid
+        ):
+            raise ValueError("Optimization dispatch identity conflict")
+        return row
+
+    def get_optimization_dispatch(
+        self, *, user_id: str, project_id: int, entity_id: int, optimization_uuid: str
+    ) -> dict[str, Any] | None:
+        """Read an ordinary optimization receipt across active and archived queues."""
+        owner_id = _require_user_id(user_id)
+        key = "studio-optimization:" + optimization_uuid
+        row = self._jm.get_job_or_archived_by_idempotency_key(
+            idempotency_key=key,
+            domain=_PROMPT_STUDIO_DOMAIN,
+            queue=None,
+            job_type="optimization",
+            owner_user_id=owner_id,
+        )
+        if row is None:
+            return None
+        return self._validate_optimization_dispatch(row, owner_id, project_id, entity_id, key, optimization_uuid)
 
     def cancel_job(
         self,

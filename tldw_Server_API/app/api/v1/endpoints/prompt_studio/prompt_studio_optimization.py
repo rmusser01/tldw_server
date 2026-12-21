@@ -22,7 +22,7 @@ import contextlib
 import json
 import sqlite3
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, status
 from loguru import logger
@@ -605,6 +605,7 @@ async def _bootstrap_submission(
     *, db: PromptStudioDatabase, user_context: dict, project_id: int, prompt_id: int, case_ids: list[int],
     config: dict, name: str | None = None, description: str | None = None, preview_digest: str | None = None,
     key: str | None = None, preview_only: bool = False, request: Request | None = None,
+    comparison: list[str] | None = None,
 ) -> dict:
     """Authorize the live selection then preview, admit, or recover a committed launch."""
     if not case_ids:
@@ -612,6 +613,8 @@ async def _bootstrap_submission(
     actor = str(user_context["user_id"])
     case_ids = sorted(case_ids)
     digest = fingerprint([project_id, prompt_id, case_ids, config, name, description, preview_digest])
+    if comparison is not None:
+        digest = fingerprint([comparison, digest])
     repo = db.bootstrap
     with repo.selection(project_id, prompt_id, case_ids):
         prompt, _ = authoritative_prompt_project(db, prompt_id, compatibility_project_id=project_id)
@@ -872,6 +875,132 @@ async def create_ablation(
     return await _ablation_submission(db, optimization_data, user_context, key=idempotency_key, request=request)
 
 
+def _submit_optimization(
+    *,
+    db: PromptStudioDatabase,
+    request: Request | None,
+    actor: Any,
+    owner: str,
+    project_id: int,
+    prompt_id: int,
+    case_ids: list[int],
+    strategy: str,
+    config: dict[str, Any],
+    name: str | None,
+    key: str | None,
+    description: str | None = None,
+    bootstrap_samples: int | None = None,
+    comparison: list[str] | None = None,
+    check_legacy: bool = False,
+) -> tuple[dict, str | None, str]:
+    """Commit the scoped launch before dispatch and repair missing receipts on retry."""
+    fields = {
+        "project_id": project_id,
+        "initial_prompt_id": prompt_id,
+        "optimizer_type": strategy,
+        "optimization_config": config,
+        "name": name,
+        "max_iterations": config.get("max_iterations", 10),
+        "bootstrap_samples": bootstrap_samples,
+    }
+
+    def create() -> dict:
+        row = db.create_optimization(**fields, status="pending", client_id=db.client_id)
+        # The repository only returns a tuple when transition reporting is requested.
+        return cast(dict, db.update_optimization(row["id"], {"test_case_ids": case_ids}))
+
+    legacy = False
+    if key:
+        try:
+            record, job_id, replay, legacy = db.bootstrap.admit_optimization(
+                actor=str(actor),
+                key=key,
+                digest=fingerprint([fields, case_ids, description, comparison]),
+                fields=fields,
+                case_ids=case_ids,
+                create=create,
+                check_legacy=check_legacy,
+            )
+        except AdmissionConflict as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+        with contextlib.suppress(*_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
+            _monitoring.prompt_studio_metrics.metrics_manager.increment(
+                "prompt_studio.idempotency.hit_total" if replay else "prompt_studio.idempotency.miss_total",
+                labels={"entity_type": "optimization"},
+            )
+        if job_id:
+            return record, job_id, record["status"]
+    else:
+        record = create()
+
+    req_id = ensure_request_id(request) if request is not None else None
+    trace = ensure_traceparent(request) if request is not None else ""
+    payload = {
+        "optimization_id": record["id"],
+        "optimization_uuid": record["uuid"],
+        "optimizer_type": strategy,
+        "test_case_ids": case_ids,
+        "optimization_config": config,
+        "initial_prompt_id": prompt_id,
+        "project_id": project_id,
+        "created_by": actor,
+        "submitted_at": datetime.utcnow().isoformat(),
+    }
+    if req_id:
+        payload["request_id"] = req_id
+
+    try:
+        adapter = _jobs_adapter.PromptStudioJobsAdapter()
+        job = None
+        terminal = record.get("status") in {"completed", "cancelled", "failed"}
+        if terminal and not legacy:
+            # Recover a lost acknowledgement without restarting finished work.
+            job = adapter.get_optimization_dispatch(
+                user_id=owner,
+                project_id=project_id,
+                entity_id=record["id"],
+                optimization_uuid=record["uuid"],
+            )
+        elif legacy:
+            job = adapter.get_latest_job_for_entity(
+                db=db, user_id=owner, job_type=JobType.OPTIMIZATION.value, entity_id=record["id"]
+            )
+            if job and json.loads(job["payload"]).get("optimization_uuid") != record["uuid"]:
+                raise HTTPException(409, {"code": "idempotency_conflict"})
+            if not job and not terminal and record["status"] != "pending":
+                raise HTTPException(409, {"code": "dispatch_unavailable"})
+        if not job and terminal:
+            return record, None, record["status"]
+        if not job:
+            job = adapter.create_job(
+                user_id=owner,
+                job_type=JobType.OPTIMIZATION.value,
+                entity_id=record["id"],
+                payload=payload,
+                project_id=project_id,
+                priority=5,
+                max_retries=3,
+                request_id=req_id,
+                trace_id=trace,
+                **({"idempotency_key": "studio-optimization:" + record["uuid"]} if key else {}),
+            )
+        identity = job.get("uuid") or job.get("id")
+        if not identity:
+            raise RuntimeError("Missing optimization job receipt")
+        job_id = str(identity)
+        if key:
+            db.bootstrap.acknowledge(record["id"], job_id)
+    except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
+        if not key:
+            raise
+        raise HTTPException(503, {"code": "dispatch_pending", "optimization_id": record["id"]}) from None
+    if terminal:
+        return record, job_id, record["status"]
+    with log_context(request_id=req_id, traceparent=trace, ps_component="endpoint", ps_job_kind="optimization"):
+        logger.info("User {} dispatched optimization {}", actor, record["id"])
+    return record, job_id, job.get("status", "pending")
+
+
 @router.post("/bootstrap/preview", response_model=BootstrapPreviewResponse)
 async def preview_bootstrap(
     optimization_data: OptimizationCreate,
@@ -898,12 +1027,10 @@ async def create_optimization_simple(
     _: bool = Depends(_rl_optimizations),
     db: PromptStudioDatabase = Depends(get_prompt_studio_db),
     user_context: dict = Depends(get_prompt_studio_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
-    # Minimal creation: create a job with provided payload
     prompt_id = int(payload.prompt_id or payload.initial_prompt_id or 0)
-    # Correlate job with request_id if available
-    req_id = ensure_request_id(request) if request is not None else None
-    tp = ensure_traceparent(request) if request is not None else ""
+    key = idempotency_key if isinstance(idempotency_key, str) else None
     prompt_row, project_id = authoritative_prompt_project(db, prompt_id)
     await _prompt_studio_deps.require_project_write_access(
         project_id,
@@ -931,54 +1058,17 @@ async def create_optimization_simple(
     if optimizer_type == "bootstrap":
         data = await _bootstrap_submission(db=db, user_context=user_context, project_id=project_id, prompt_id=prompt_id,
                                            case_ids=test_case_ids, config=combined_config, name=payload.name,
-                                           description=payload.description, request=request)
+                                           description=payload.description, request=request, key=key)
         opt = data["optimization"]
         return {"id": data["job_id"], "optimization_id": opt["id"], "status": opt["status"],
                 "held_out": opt["final_metrics"]["held_out"]}
-    max_iters = combined_config.get("max_iterations", 10)
-    optimization_record = db.create_optimization(
-        project_id=project_id,
-        name=payload.name,
-        initial_prompt_id=prompt_id,
-        optimizer_type=optimizer_type,
-        optimization_config=combined_config,
-        max_iterations=max_iters,
-        status="pending",
-        client_id=db.client_id,
+    _record, job_id, job_status = _submit_optimization(
+        db=db, request=request, actor=user_context.get("user_id"), owner=project_owner_user_id,
+        project_id=project_id, prompt_id=prompt_id, case_ids=test_case_ids, strategy=optimizer_type,
+        config=combined_config, name=payload.name, description=payload.description, key=key,
     )
-    optimization_record = db.update_optimization(
-        optimization_record["id"],
-        {"test_case_ids": test_case_ids},
-    )
-    adapter = _jobs_adapter.PromptStudioJobsAdapter()
-    job_payload: dict[str, Any] = {
-        "optimization_id": optimization_record["id"],
-        "optimization_uuid": optimization_record["uuid"],
-        "optimizer_type": optimizer_type,
-        "optimization_config": combined_config,
-        "test_case_ids": test_case_ids,
-        "initial_prompt_id": prompt_id,
-        "project_id": project_id,
-        "created_by": user_context.get("user_id"),
-        "submitted_at": datetime.utcnow().isoformat(),
-    }
-    if req_id:
-        job_payload["request_id"] = req_id
-    job = adapter.create_job(
-        user_id=project_owner_user_id,
-        job_type=JobType.OPTIMIZATION.value,
-        entity_id=optimization_record["id"],
-        payload=job_payload,
-        project_id=project_id,
-        priority=5,
-        max_retries=3,
-        request_id=req_id,
-        trace_id=tp,
-    )
-    with log_context(request_id=req_id, traceparent=tp, ps_component="endpoint", ps_job_kind="optimization"):
-        logger.info("Created optimization job via simple endpoint: job_id={}", job.get("id"))
-    job_id = str(job.get("uuid") or job.get("id"))
-    return {"id": job_id, "status": job.get("status", "pending")}
+    return {"id": job_id, "status": job_status}
+
 
 @router.post(
     "/create",
@@ -1095,7 +1185,6 @@ async def create_optimization(
     try:
         opt_cfg = optimization_data.optimization_config
         optimizer_type = opt_cfg.optimizer_type
-        max_iters = opt_cfg.max_iterations
 
         combined_config = _full_config(optimization_data)
         if optimizer_type == "bootstrap":
@@ -1137,29 +1226,6 @@ async def create_optimization(
             else None
         )
 
-        # Idempotency: check existing optimization mapping for key
-        user_id_str = str(user_context.get("user_id", "anonymous"))
-        if idempotency_key:
-            try:
-                existing_id = db.lookup_idempotency("optimization", idempotency_key, user_id_str)
-                if existing_id:
-                    with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
-                        _monitoring.prompt_studio_metrics.metrics_manager.increment(
-                            "prompt_studio.idempotency.hit_total", labels={"entity_type": "optimization"}
-                        )
-                    existing_opt = db.get_optimization(existing_id)
-                    if existing_opt and int(existing_opt.get("project_id") or -1) == int(project_id):
-                        return StandardResponse(success=True, data={"optimization": existing_opt, "job_id": None})
-                    if existing_opt:
-                        logger.warning(
-                            "Ignoring idempotency hit with mismatched project for key {} (user {}, requested project {})",
-                            idempotency_key,
-                            user_id_str,
-                            project_id,
-                        )
-            except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
-                pass
-
         # Per-strategy validation (lightweight)
         try:
             _validate_strategy_config(optimizer_type, combined_config)
@@ -1168,75 +1234,14 @@ async def create_optimization(
         except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS as _e:  # pragma: no cover - safety
             raise HTTPException(status_code=400, detail=str(_e)) from _e
 
-        optimization_record = db.create_optimization(
-            project_id=project_id,
-            name=optimization_data.name,
-            initial_prompt_id=optimization_data.initial_prompt_id,
-            optimizer_type=optimizer_type,
-            optimization_config=combined_config,
-            max_iterations=max_iters,
-            bootstrap_samples=bootstrap_samples,
-            status="pending",
-            client_id=db.client_id,
+        record, job_id, _status = _submit_optimization(
+            db=db, request=request, actor=user_context.get("user_id"), owner=project_owner_user_id,
+            project_id=project_id, prompt_id=optimization_data.initial_prompt_id, case_ids=test_case_ids,
+            strategy=optimizer_type, config=combined_config, name=optimization_data.name,
+            description=optimization_data.description, bootstrap_samples=bootstrap_samples,
+            key=idempotency_key if isinstance(idempotency_key, str) else None, check_legacy=True,
         )
-        if optimization_data.test_case_ids is not None:
-            optimization_record = db.update_optimization(
-                optimization_record["id"],
-                {"test_case_ids": test_case_ids},
-            )
-
-        # Record idempotency mapping
-        if idempotency_key and optimization_record.get("id"):
-            try:
-                db.record_idempotency("optimization", idempotency_key, int(optimization_record["id"]), user_id_str)
-                with contextlib.suppress(_OPTIMIZATION_NONCRITICAL_EXCEPTIONS):
-                    _monitoring.prompt_studio_metrics.metrics_manager.increment(
-                        "prompt_studio.idempotency.miss_total", labels={"entity_type": "optimization"}
-                    )
-            except _OPTIMIZATION_NONCRITICAL_EXCEPTIONS:
-                pass
-
-        req_id = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        job_payload: dict[str, Any] = {
-            "optimization_id": optimization_record["id"],
-            "optimization_uuid": optimization_record["uuid"],
-            "optimizer_type": optimizer_type,
-            "test_case_ids": test_case_ids,
-            "optimization_config": combined_config,
-            "initial_prompt_id": optimization_data.initial_prompt_id,
-            "project_id": project_id,
-            "created_by": user_context.get("user_id"),
-            "submitted_at": datetime.utcnow().isoformat(),
-        }
-        if req_id:
-            job_payload["request_id"] = req_id
-
-        adapter = _jobs_adapter.PromptStudioJobsAdapter()
-        job = adapter.create_job(
-            user_id=project_owner_user_id,
-            job_type=JobType.OPTIMIZATION.value,
-            entity_id=optimization_record["id"],
-            payload=job_payload,
-            project_id=project_id,
-            priority=5,
-            max_retries=3,
-            request_id=req_id,
-            trace_id=tp,
-        )
-        with log_context(request_id=req_id, traceparent=tp, ps_component="endpoint", ps_job_kind="optimization"):
-            logger.info(
-                'User {} created optimization {}',
-                user_context.get("user_id"),
-                optimization_record.get("id"),
-            )
-
-        response_payload = {
-            "optimization": optimization_record,
-            "job_id": str(job.get("uuid") or job.get("id")),
-        }
-
-        return StandardResponse(success=True, data=response_payload)
+        return StandardResponse(success=True, data={"optimization": record, "job_id": job_id})
 
     except DatabaseError as exc:
         logger.error("Database error creating optimization")
@@ -1960,6 +1965,7 @@ async def compare_strategies(
     _: bool = Depends(_rl_optimizations),
     db: PromptStudioDatabase = Depends(get_prompt_studio_db),
     user_context: dict = Depends(get_prompt_studio_user),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
 ) -> StandardResponse:
     """
     Compare multiple optimization strategies.
@@ -1999,9 +2005,11 @@ async def compare_strategies(
         tp = ensure_traceparent(http_request) if http_request is not None else ""
         optimization_ids: list[int] = []
         job_ids: list[str | None] = []
-        adapter = _jobs_adapter.PromptStudioJobsAdapter()
-
-        for strategy in strategies:
+        key = idempotency_key if isinstance(idempotency_key, str) else None
+        for index, strategy in enumerate(strategies):
+            # A changed strategy list must conflict at slot zero, even when
+            # the previous attempt only managed to submit its first member.
+            slot = "compare:" + fingerprint([key, index]) if key else None
             combined_config = normalize_durable_optimization_config({
                 "optimizer_type": strategy,
                 "max_iterations": 10,
@@ -2011,52 +2019,18 @@ async def compare_strategies(
             if strategy == "bootstrap":
                 data = await _bootstrap_submission(db=db, user_context=user_context, project_id=project_id, prompt_id=request.prompt_id,
                                                    config=combined_config, name=f"Compare: {strategy}", case_ids=test_case_ids,
-                                                   request=http_request)
+                                                   request=http_request, key=slot, comparison=strategies)
                 optimization_ids.append(data["optimization"]["id"])
                 job_ids.append(data["job_id"])
                 continue
 
-            optimization_record = db.create_optimization(
-                project_id=project_id,
-                name=f"Compare: {strategy}",
-                initial_prompt_id=request.prompt_id,
-                optimizer_type=strategy,
-                optimization_config=combined_config,
-                max_iterations=10,
-                status="pending",
-                client_id=db.client_id,
+            record, job_id, _status = _submit_optimization(
+                db=db, request=http_request, actor=user_context.get("user_id"), owner=project_owner_user_id,
+                project_id=project_id, prompt_id=request.prompt_id, case_ids=test_case_ids, strategy=strategy,
+                config=combined_config, name=f"Compare: {strategy}", key=slot, comparison=strategies,
             )
-            optimization_record = db.update_optimization(
-                optimization_record["id"],
-                {"test_case_ids": test_case_ids},
-            )
-            optimization_ids.append(optimization_record["id"])
-
-            job_payload = {
-                "optimization_id": optimization_record["id"],
-                "optimization_uuid": optimization_record["uuid"],
-                "optimizer_type": strategy,
-                "test_case_ids": test_case_ids,
-                "optimization_config": combined_config,
-                "initial_prompt_id": request.prompt_id,
-                "project_id": project_id,
-                "created_by": user_context.get("user_id"),
-                "submitted_at": datetime.utcnow().isoformat(),
-            }
-            if req_id:
-                job_payload["request_id"] = req_id
-            job = adapter.create_job(
-                user_id=project_owner_user_id,
-                job_type=JobType.OPTIMIZATION.value,
-                entity_id=optimization_record["id"],
-                payload=job_payload,
-                project_id=project_id,
-                priority=5,
-                max_retries=3,
-                request_id=req_id,
-                trace_id=tp,
-            )
-            job_ids.append(str(job.get("uuid") or job.get("id")))
+            optimization_ids.append(record["id"])
+            job_ids.append(job_id)
         with log_context(request_id=req_id, traceparent=tp, ps_component="endpoint", ps_job_kind="optimization"):
             logger.info(
                 'User {} created strategy comparison for prompt {}',
