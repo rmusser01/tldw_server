@@ -83,7 +83,7 @@ def test_surface_reaches_gateway_document_generation(spy):
     try:
         gen._call_llm(provider="e2e-fake", model="m", api_key="k", app_config=None, system_prompt="s", user_prompt="u",
                       temperature=0.1, max_tokens=5, stream=False)
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - Only gateway dispatch is asserted after the provider spy runs.
         pass
     assert spy.surfaces == ["chat.document_generation"]
 

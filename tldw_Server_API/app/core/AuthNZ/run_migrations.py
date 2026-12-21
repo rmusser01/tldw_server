@@ -8,7 +8,6 @@
 
 import argparse
 import asyncio
-import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -22,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
 
 def _hub_revision_target(parser: argparse.ArgumentParser) -> tuple[str, int]:
-    dsn = os.environ.get("TLDW_AUTHNZ_MIGRATION_DSN", "").strip()
+    from tldw_Server_API.app.core.config_sections.auth import migration_dsn
+
+    dsn = migration_dsn()
     if not dsn:
         parser.error("--mcp-hub-revisions requires TLDW_AUTHNZ_MIGRATION_DSN")
     try:
