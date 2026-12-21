@@ -63,8 +63,7 @@ _SERVER_MANAGED_CHAT_REQUEST_FIELDS = frozenset(
     }
 )
 _SERVER_MANAGED_CHAT_REQUEST_COMPACT_FIELDS = frozenset(
-    re.sub(r"[^a-z0-9]", "", field_name.casefold())
-    for field_name in _SERVER_MANAGED_CHAT_REQUEST_FIELDS
+    re.sub(r"[^a-z0-9]", "", field_name.casefold()) for field_name in _SERVER_MANAGED_CHAT_REQUEST_FIELDS
 )
 
 
@@ -95,9 +94,7 @@ def _is_server_managed_chat_request_field(field_name: str) -> bool:
         return True
     if normalized == "base_url" or normalized.endswith("_base_url"):
         return True
-    if normalized in {"endpoint", "endpoint_url"} or normalized.endswith(
-        ("_endpoint", "_endpoint_url")
-    ):
+    if normalized in {"endpoint", "endpoint_url"} or normalized.endswith(("_endpoint", "_endpoint_url")):
         return True
     if normalized in {
         "access_key_id",
@@ -118,9 +115,9 @@ def _is_server_managed_chat_request_field(field_name: str) -> bool:
         return True
     return normalized in _SERVER_MANAGED_CHAT_REQUEST_FIELDS
 
-from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
-from tldw_Server_API.app.core.config_llm_providers import ALL_SUPPORTED_PROVIDER_NAMES_LIST
 
+from tldw_Server_API.app.core.config_llm_providers import ALL_SUPPORTED_PROVIDER_NAMES_LIST
+from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
 
 # Runtime validation below enforces provider ids; keep this Python 3.10-safe.
 SUPPORTED_API_ENDPOINTS = str
@@ -222,11 +219,9 @@ class FunctionDefinition(BaseModel):
 
         # Check serialized size to prevent DoS via large payloads
         try:
-            serialized = json.dumps(v, separators=(',', ':'))
-            if len(serialized.encode('utf-8')) > MAX_PARAMETER_SIZE_BYTES:
-                raise ValueError(
-                    f"Function parameters exceed maximum size of {MAX_PARAMETER_SIZE_BYTES} bytes"
-                )
+            serialized = json.dumps(v, separators=(",", ":"))
+            if len(serialized.encode("utf-8")) > MAX_PARAMETER_SIZE_BYTES:
+                raise ValueError(f"Function parameters exceed maximum size of {MAX_PARAMETER_SIZE_BYTES} bytes")
         except (TypeError, ValueError) as e:
             if "maximum size" in str(e):
                 raise
@@ -235,9 +230,7 @@ class FunctionDefinition(BaseModel):
         # Check nesting depth to prevent stack overflow / DoS
         depth = _calculate_json_depth(v)
         if depth > MAX_PARAMETER_DEPTH:
-            raise ValueError(
-                f"Function parameters exceed maximum nesting depth of {MAX_PARAMETER_DEPTH} levels"
-            )
+            raise ValueError(f"Function parameters exceed maximum nesting depth of {MAX_PARAMETER_DEPTH} levels")
 
         # Validate basic JSON Schema structure
         _validate_json_schema_structure(v)
@@ -299,9 +292,7 @@ class ChatCompletionRequestMessageContentPartText(BaseModel):
     @classmethod
     def validate_text_length(cls, v: str) -> str:
         if len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"Text content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
+            raise ValueError(f"Text content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         return v
 
 
@@ -355,8 +346,10 @@ class BaseMessage(BaseModel):
         if v is None:
             return v
         # Allow alphanumeric, underscore, hyphen, period, space
-        if not re.match(r'^[a-zA-Z0-9_\-. ]+$', v):
-            raise ValueError("Name contains invalid characters (allowed: alphanumeric, underscore, hyphen, period, space)")
+        if not re.match(r"^[a-zA-Z0-9_\-. ]+$", v):
+            raise ValueError(
+                "Name contains invalid characters (allowed: alphanumeric, underscore, hyphen, period, space)"
+            )
         return v
 
 
@@ -369,9 +362,7 @@ class ChatCompletionSystemMessageParam(BaseMessage):
     @classmethod
     def validate_content_length(cls, v: str) -> str:
         if len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"System message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
+            raise ValueError(f"System message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         return v
 
 
@@ -383,9 +374,7 @@ class ChatCompletionUserMessageParam(BaseMessage):
     @classmethod
     def validate_content_length(cls, v: Union[str, list]) -> Union[str, list]:
         if isinstance(v, str) and len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"User message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
+            raise ValueError(f"User message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         # Note: List content parts are validated by ChatCompletionRequestMessageContentPartText
         return v
 
@@ -413,9 +402,7 @@ class FunctionCall(BaseModel):
 
         # Check size limit
         if len(v) > MAX_FUNCTION_ARGUMENTS_SIZE:
-            raise ValueError(
-                f"Function arguments exceed maximum size of {MAX_FUNCTION_ARGUMENTS_SIZE} characters"
-            )
+            raise ValueError(f"Function arguments exceed maximum size of {MAX_FUNCTION_ARGUMENTS_SIZE} characters")
 
         # Validate JSON format (unless empty string)
         if v.strip():
@@ -457,9 +444,7 @@ class ToolCallFunctionPayload(BaseModel):
         if not isinstance(v, str):
             raise ValueError("Arguments must be a string")
         if len(v) > MAX_FUNCTION_ARGUMENTS_SIZE:
-            raise ValueError(
-                f"Function arguments exceed maximum size of {MAX_FUNCTION_ARGUMENTS_SIZE} characters"
-            )
+            raise ValueError(f"Function arguments exceed maximum size of {MAX_FUNCTION_ARGUMENTS_SIZE} characters")
         if v.strip():
             try:
                 json.loads(v)
@@ -491,7 +476,7 @@ class ChatCompletionMessageToolCallParam(BaseModel):
     @field_validator("id")
     @classmethod
     def validate_id_format(cls, v: str) -> str:
-        if not re.match(r'^[a-zA-Z0-9_\-]+$', v):
+        if not re.match(r"^[a-zA-Z0-9_\-]+$", v):
             raise ValueError("Tool call ID contains invalid characters (allowed: alphanumeric, underscore, hyphen)")
         return v
 
@@ -506,7 +491,9 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
         None, description="The tool calls generated by the model, such as function calls."
     )
     reasoning_content: Optional[str] = Field(
-        None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="Provider reasoning to echo during a Moonshot tool continuation."
+        None,
+        max_length=MAX_MESSAGE_CONTENT_LENGTH,
+        description="Provider reasoning to echo during a Moonshot tool continuation.",
     )
     moonshot_reasoning_content: Optional[str] = Field(
         None, max_length=MAX_MESSAGE_CONTENT_LENGTH, description="History reasoning scoped to direct Moonshot requests."
@@ -520,9 +507,7 @@ class ChatCompletionAssistantMessageParam(BaseMessage):
     @classmethod
     def validate_content_length(cls, v: Optional[str]) -> Optional[str]:
         if v is not None and len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"Assistant message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
+            raise ValueError(f"Assistant message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         return v
 
     @model_validator(mode="before")
@@ -539,24 +524,20 @@ class ChatCompletionToolMessageParam(BaseMessage):
     role: Literal["tool"]
     content: str = Field(..., description="The contents of the tool message.")
     tool_call_id: str = Field(
-        ...,
-        max_length=MAX_TOOL_CALL_ID_LENGTH,
-        description="Tool call that this message is responding to."
+        ..., max_length=MAX_TOOL_CALL_ID_LENGTH, description="Tool call that this message is responding to."
     )
 
     @field_validator("content")
     @classmethod
     def validate_content_length(cls, v: str) -> str:
         if len(v) > MAX_MESSAGE_CONTENT_LENGTH:
-            raise ValueError(
-                f"Tool message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)"
-            )
+            raise ValueError(f"Tool message content exceeds maximum length ({MAX_MESSAGE_CONTENT_LENGTH} chars)")
         return v
 
     @field_validator("tool_call_id")
     @classmethod
     def validate_tool_call_id_format(cls, v: str) -> str:
-        if not re.match(r'^[a-zA-Z0-9_\-]+$', v):
+        if not re.match(r"^[a-zA-Z0-9_\-]+$", v):
             raise ValueError("Tool call ID contains invalid characters (allowed: alphanumeric, underscore, hyphen)")
         return v
 
@@ -701,22 +682,27 @@ class ChatCompletionRequest(BaseModel):
         forbidden_fields = sorted(
             field_name
             for field_name in values
-            if isinstance(field_name, str)
-            and _is_server_managed_chat_request_field(field_name)
+            if isinstance(field_name, str) and _is_server_managed_chat_request_field(field_name)
         )
         extra_headers = values.get("extra_headers")
-        forbidden_headers = sorted(
-            header_name
-            for header_name in extra_headers
-            if isinstance(header_name, str)
-            and is_server_managed_extra_header(header_name)
-        ) if isinstance(extra_headers, Mapping) else []
-        invalid_header_values = sorted(
-            header_name
-            for header_name, header_value in extra_headers.items()
-            if isinstance(header_name, str)
-            and not is_safe_extra_header_value(header_value)
-        ) if isinstance(extra_headers, Mapping) else []
+        forbidden_headers = (
+            sorted(
+                header_name
+                for header_name in extra_headers
+                if isinstance(header_name, str) and is_server_managed_extra_header(header_name)
+            )
+            if isinstance(extra_headers, Mapping)
+            else []
+        )
+        invalid_header_values = (
+            sorted(
+                header_name
+                for header_name, header_value in extra_headers.items()
+                if isinstance(header_name, str) and not is_safe_extra_header_value(header_value)
+            )
+            if isinstance(extra_headers, Mapping)
+            else []
+        )
         if not forbidden_fields and not forbidden_headers and not invalid_header_values:
             return values
 
@@ -776,10 +762,12 @@ class ChatCompletionRequest(BaseModel):
         None, description="ID of the model to use. Specific model compatibility depends on the selected `api_provider`."
     )
     messages: list[ChatCompletionMessageParam] = Field(
-        ..., description=(
+        ...,
+        description=(
             "A list of current messages. With an explicit server-settled existing-input selection it holds only "
             "system messages (current instructions, never saved) or is empty."
-        ), min_length=0
+        ),
+        min_length=0,
     )
     frequency_penalty: Optional[float] = Field(
         None, ge=-2.0, le=2.0, description="Frequency penalty parameter (provider support varies)."
@@ -1029,13 +1017,24 @@ class ChatCompletionRequest(BaseModel):
         if existing is not None:
             # The saved question is the only conversation turn. Current System/Prompt
             # instructions may come along; they are model context and are never saved.
-            if (self.tldw_history_selection_v1 is not None or self.tldw_history_branch is not None
-                    or self.tldw_continuation is not None or not self.stream or self.tools
-                    or any(message.role != "system" or not message.content.strip() for message in self.messages)):
-                raise ValueError("Existing-input completion requires only its selection, streaming, "
-                                 "non-blank system-only current messages and no tools")
-            if (existing.purpose != "send" or existing.cursor.kind != "after_message"
-                    or not existing.messages or existing.cursor.message_id != existing.messages[-1].id):
+            if (
+                self.tldw_history_selection_v1 is not None
+                or self.tldw_history_branch is not None
+                or self.tldw_continuation is not None
+                or not self.stream
+                or self.tools
+                or any(message.role != "system" or not message.content.strip() for message in self.messages)
+            ):
+                raise ValueError(
+                    "Existing-input completion requires only its selection, streaming, "
+                    "non-blank system-only current messages and no tools"
+                )
+            if (
+                existing.purpose != "send"
+                or existing.cursor.kind != "after_message"
+                or not existing.messages
+                or existing.cursor.message_id != existing.messages[-1].id
+            ):
                 raise ValueError("Existing-input completion requires a selected saved question")
         elif not self.messages:
             raise ValueError("At least one current message is required")
@@ -1063,7 +1062,9 @@ class ChatCompletionRequest(BaseModel):
                 raise ValueError("Selection conversation mismatch")
             if existing is None:
                 roles = [message.role for message in self.messages]
-                if not any(role in {"user", "tool"} for role in roles) or any(role not in {"system", "user", "tool"} for role in roles):
+                if not any(role in {"user", "tool"} for role in roles) or any(
+                    role not in {"system", "user", "tool"} for role in roles
+                ):
                     raise ValueError("Versioned messages must contain only current system/user/tool inputs")
         return self
 

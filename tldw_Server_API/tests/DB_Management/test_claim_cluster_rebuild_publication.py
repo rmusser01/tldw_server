@@ -362,7 +362,7 @@ def test_every_destructive_and_receipt_fault_rolls_back_all_tables(db, monkeypat
     "field,value",
     [
         ("job_uuid", "x" * 36),
-        ("job_uuid", str(uuid4()).upper()),
+        ("job_uuid", "ABCDEF12-3456-4789-8ABC-DEF012345678"),
         ("authority_uuid", "x" * 36),
         ("generation", True),
         ("generation", 0),

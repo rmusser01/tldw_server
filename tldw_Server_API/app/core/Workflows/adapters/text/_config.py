@@ -123,9 +123,7 @@ class KeywordExtractConfig(BaseAdapterConfig):
     """Config for keyword extraction adapter."""
 
     text: str = Field(..., description="Text to extract keywords from (templated)")
-    method: Literal["tfidf", "rake", "yake", "keybert", "llm"] = Field(
-        "yake", description="Extraction method"
-    )
+    method: Literal["tfidf", "rake", "yake", "keybert", "llm"] = Field("yake", description="Extraction method")
     max_keywords: int = Field(10, ge=1, le=100, description="Maximum keywords to extract")
     min_score: float | None = Field(None, ge=0, le=1, description="Minimum keyword score")
     ngram_range: tuple = Field((1, 3), description="N-gram range for extraction")
@@ -137,12 +135,8 @@ class SentimentAnalyzeConfig(BaseAdapterConfig):
     """Config for sentiment analysis adapter."""
 
     text: str = Field(..., description="Text to analyze (templated)")
-    method: Literal["vader", "textblob", "transformers", "llm"] = Field(
-        "vader", description="Analysis method"
-    )
-    granularity: Literal["document", "sentence", "aspect"] = Field(
-        "document", description="Analysis granularity"
-    )
+    method: Literal["vader", "textblob", "transformers", "llm"] = Field("vader", description="Analysis method")
+    granularity: Literal["document", "sentence", "aspect"] = Field("document", description="Analysis granularity")
     aspects: list[str] | None = Field(None, description="Aspects for aspect-based analysis")
     provider: str | None = Field(None, description="LLM provider (for llm method)")
     model: str | None = Field(None, description="Model (for llm method)")
@@ -152,9 +146,7 @@ class LanguageDetectConfig(BaseAdapterConfig):
     """Config for language detection adapter."""
 
     text: str = Field(..., description="Text to detect language of (templated)")
-    method: Literal["langdetect", "fasttext", "transformers"] = Field(
-        "langdetect", description="Detection method"
-    )
+    method: Literal["langdetect", "fasttext", "transformers"] = Field("langdetect", description="Detection method")
     top_k: int = Field(1, ge=1, le=5, description="Number of top languages to return")
     min_confidence: float = Field(0.5, ge=0, le=1, description="Minimum confidence threshold")
 
@@ -163,9 +155,7 @@ class TopicModelConfig(BaseAdapterConfig):
     """Config for topic modeling adapter."""
 
     texts: list[str] = Field(..., description="Texts for topic modeling")
-    method: Literal["lda", "nmf", "bertopic", "llm"] = Field(
-        "lda", description="Topic modeling method"
-    )
+    method: Literal["lda", "nmf", "bertopic", "llm"] = Field("lda", description="Topic modeling method")
     num_topics: int = Field(5, ge=2, le=50, description="Number of topics to extract")
     words_per_topic: int = Field(10, ge=3, le=30, description="Words per topic")
     provider: str | None = Field(None, description="LLM provider (for llm method)")
@@ -176,12 +166,8 @@ class EntityExtractConfig(BaseAdapterConfig):
     """Config for named entity extraction adapter."""
 
     text: str = Field(..., description="Text to extract entities from (templated)")
-    method: Literal["spacy", "transformers", "llm"] = Field(
-        "spacy", description="Extraction method"
-    )
-    entity_types: list[str] | None = Field(
-        None, description="Entity types to extract (PERSON, ORG, LOC, etc.)"
-    )
+    method: Literal["spacy", "transformers", "llm"] = Field("spacy", description="Extraction method")
+    entity_types: list[str] | None = Field(None, description="Entity types to extract (PERSON, ORG, LOC, etc.)")
     link_entities: bool = Field(False, description="Link entities to knowledge base")
     provider: str | None = Field(None, description="LLM provider (for llm method)")
     model: str | None = Field(None, description="Model (for llm method)")
