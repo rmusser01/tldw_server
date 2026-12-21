@@ -142,7 +142,6 @@ class PersonaLiveStream:
         mtype: str
         observed_live_control_session_ids: set[str]
         owned_control_tasks: set[asyncio.Task]
-        owned_turn_tasks: set[asyncio.Task]
         persona_id: str
         persona_live_processing_notice_tasks_by_session: dict[str, asyncio.Task[Any]]
         persona_live_stt_state_by_session: dict[str, dict[str, Any]]

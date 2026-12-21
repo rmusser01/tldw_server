@@ -1195,16 +1195,18 @@ def test_register_non_image_reports_media_file_insert_failure_without_terminatin
     assert item.storage_path is not None
 
 
-def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("unsupported", "missing", "limit"), [(0, 5, 3), (1003, 0, 1000), (6, 2, 3)])
+def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch, unsupported, missing, limit):
     allowed_root = tmp_path / "allowed"
     data_root = allowed_root / "openwebui"
     uploads_dir = data_root / "uploads"
     uploads_dir.mkdir(parents=True)
     _write_openwebui_hydration_db(data_root)
     _patch_allowed_roots(monkeypatch, allowed_root)
-    monkeypatch.setattr(chatbook_service_mod, "MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS", 3)
-    monkeypatch.setattr(chatbook_service_mod, "MAX_PREVIEW_WARNING_ITEMS", 3)
-    refs = [{"id": f"missing-{index}"} for index in range(5)]
+    monkeypatch.setattr(chatbook_service_mod, "MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS", limit)
+    monkeypatch.setattr(chatbook_service_mod, "MAX_PREVIEW_WARNING_ITEMS", limit)
+    monkeypatch.setattr(hydration, "MAX_PREVIEW_WARNING_ITEMS", limit)
+    refs = [{"name": "missing-id"}] * unsupported + [{"id": f"missing-{index}"} for index in range(missing)]
     db = FakeChaChaDB(
         messages_by_conversation={"conv-a": [{"id": "msg-a", "conversation_id": "conv-a"}]},
         metadata_by_message_id={"msg-a": _metadata(refs=refs)},
@@ -1222,16 +1224,51 @@ def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch):
         job_id="job-run",
     )
 
-    assert preview["summary"]["referenced_files"] == 5
-    assert preview["summary"]["returned_items"] == 3
-    assert preview["summary"]["omitted_items"] == 2
-    assert len(preview["items"]) == 3
-    assert result["summary"]["referenced_files"] == 5
-    assert result["summary"]["returned_items"] == 3
-    assert result["summary"]["omitted_items"] == 2
-    assert result["summary"]["warning_count"] == 5
-    assert len(result["items"]) == 3
-    assert len(result["warnings"]) == 3
+    total = unsupported + missing
+    for response in (preview, result):
+        summary = response["summary"]
+        assert summary["referenced_files"] == summary["warning_count"] == total
+        assert summary["unsupported_files"] == unsupported
+        assert summary["missing_files"] == missing
+        assert summary["returned_items"] == len(response["items"]) == limit
+        assert summary["omitted_items"] == total - limit
+    assert len(result["warnings"]) == limit
+
+
+@pytest.mark.parametrize(
+    ("data", "kind", "mime"),
+    [
+        (PNG_BYTES, "image", "image/png"),
+        (b"\xff\xd8\xff", "image", "image/jpeg"),
+        (b"GIF87a", "image", "image/gif"),
+        (b"GIF89a", "image", "image/gif"),
+        (b"RIFF1234WEBP", "image", "image/webp"),
+        (PDF_BYTES, "document", "application/pdf"),
+        (b"RIFF1234WEB", "file", None),
+        (b"", "file", None),
+    ],
+)
+def test_image_sniffing_matches_preview(tmp_path, data, kind, mime):
+    path = tmp_path / "upload"
+    path.write_bytes(data)
+    assert hydration.classify_openwebui_file(path) == (kind, mime)
+    assert hydration._sniff_image_mime(data) == (mime if kind == "image" else None)
+
+
+def test_image_identity_hashes_only_without_a_source_id(monkeypatch):
+    sha256 = hashlib.sha256
+    calls = []
+
+    def digest(data):
+        calls.append(data)
+        return sha256(data)
+
+    monkeypatch.setattr(hydration.hashlib, "sha256", digest)
+    assert hydration._source_key_for_reference(_reference(), PNG_BYTES) == "openwebui:file:file-image"
+    assert not calls
+    key = hydration._source_key_for_reference(_reference(file_id=""), PNG_BYTES)
+    assert key == f"openwebui:hash:{sha256(PNG_BYTES).hexdigest()}"
+    assert calls == [PNG_BYTES]
 
 
 @pytest.mark.parametrize("failure_stage", ["copy", "registration"])

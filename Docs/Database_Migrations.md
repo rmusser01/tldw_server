@@ -27,6 +27,15 @@ Guidance
 - When changing Evaluations/Audit schema: update the appropriate migration module and record the step in the module’s registry tables.
 - Keep tests aligned with the registry logic: content tests should validate `schema_version` and FTS/RLS; evaluation tests should validate both `schema_version` and `migrations` integrity.
 
+## ChaCha Sync message lookup
+
+SQLite v104 and PostgreSQL v110 index the stable message ID in existing
+`message_metadata.extra_json` rows. PostgreSQL also indexes message IDs in
+byte order to find legacy conflict copies across database locales. The first
+upgrade reads the existing rows to build indexes. It leaves the stored JSON,
+attachments and Sync history unchanged. Run the PostgreSQL upgrade with the
+migration role before opening the database with a DML-only runtime role.
+
 ## SQLite migration transactions
 
 The `python -m tldw_Server_API.app.core.DB_Management.migrate_db` CLI defaults

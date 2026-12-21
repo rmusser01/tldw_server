@@ -2195,6 +2195,8 @@ def _compose_persona_visual_import_commit_response(
     job: dict[str, Any] | None,
     persona_id: str,
 ) -> PersonaVisualPortabilityJobResponse:
+    progress = dict(_persona_visual_json_field(portability_job, "progress_json", {}))
+    progress.pop("_import_receipt", None)
     visual_status = str(portability_job["status"])
     job_status = visual_status or str((job or {}).get("status") or "queued")
     return PersonaVisualPortabilityJobResponse(
@@ -2206,7 +2208,7 @@ def _compose_persona_visual_import_commit_response(
         status=job_status,
         visual_status=visual_status,
         stage=str(portability_job["stage"]),
-        progress=_persona_visual_json_field(portability_job, "progress_json", {}),
+        progress=progress,
         warnings=_persona_visual_json_field(portability_job, "warnings_json", []),
         archive_sha256=portability_job.get("archive_sha256"),
         canonical_payload_fingerprint=portability_job.get("canonical_payload_fingerprint"),
