@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import (
+    creation_key_digest_for_surface,
+)
 from tldw_Server_API.app.core.Personalization.companion_activity import normalize_persona_activity_surface
 
 LIVE_CONTROL_PREFS_KEY = "persona_live_control"
@@ -13,7 +15,7 @@ LIVE_CONTROL_PREFS_KEY = "persona_live_control"
 def creation_key_digest(surface: str | None, key: str) -> str:
     """Bind the key to its original normalized surface even if the session later moves."""
     scope = normalize_persona_activity_surface(surface)
-    return hashlib.sha256(f"{scope}\0{key}".encode()).hexdigest()
+    return creation_key_digest_for_surface(scope, key)
 
 
 def creation_claims(live: dict[str, Any], surface: str | None) -> set[str]:

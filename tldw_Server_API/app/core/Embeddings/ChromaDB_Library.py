@@ -970,6 +970,30 @@ class ChromaDBManager:
             texts_for_embedding_generation.append(text_to_embed)
         return texts_for_embedding_generation
 
+    @staticmethod
+    def _coerce_chunk_int(value: Any) -> Optional[int]:
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value)
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit()):
+                try:
+                    return int(stripped)
+                except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                    return None
+        return None
+
+    @staticmethod
+    def _normalize_chunk_type(value: Any) -> Optional[str]:
+        try:
+            return Chunker.normalize_chunk_type(value)
+        except _CHROMA_NONCRITICAL_EXCEPTIONS:
+            return None
+
     def process_and_store_content(self,
                                   content: str,
                                   media_id: Union[int, str],  # TODO: Update type based on new MediaDatabase
@@ -1313,28 +1337,6 @@ class ChromaDBManager:
 
                     ids = [f"{media_id}_chunk_{i}" for i in range(len(chunks))]  # 0-indexed chunks
 
-                    def _coerce_int(value: Any) -> Optional[int]:
-                        if value is None or isinstance(value, bool):
-                            return None
-                        if isinstance(value, int):
-                            return value
-                        if isinstance(value, float):
-                            return int(value)
-                        if isinstance(value, str):
-                            stripped = value.strip()
-                            if stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit()):
-                                try:
-                                    return int(stripped)
-                                except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                                    return None
-                        return None
-
-                    def _normalize_chunk_type(value: Any) -> Optional[str]:
-                        try:
-                            return Chunker.normalize_chunk_type(value)
-                        except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                            return None
-
                     metadatas = []
                     for i, chunk_info in enumerate(chunks):
                         meta = {
@@ -1359,7 +1361,7 @@ class ChromaDBManager:
                             or chunk_meta.get("type")
                             or chunk_meta.get("kind")
                         )
-                        normalized_chunk_type = _normalize_chunk_type(raw_chunk_type)
+                        normalized_chunk_type = self._normalize_chunk_type(raw_chunk_type)
                         if normalized_chunk_type:
                             meta["chunk_type"] = normalized_chunk_type
                         elif "chunk_type" not in meta:
@@ -1404,7 +1406,7 @@ class ChromaDBManager:
                             if dest_key in meta:
                                 continue
                             value = _citation_value(field_key, aliases)
-                            coerced = _coerce_int(value)
+                            coerced = self._coerce_chunk_int(value)
                             if coerced is not None:
                                 meta[dest_key] = coerced
 

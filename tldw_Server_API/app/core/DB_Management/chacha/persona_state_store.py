@@ -29,7 +29,10 @@ from tldw_Server_API.app.core.Persona.buddy import (
     normalize_persona_buddy_overlay_preferences,
     resolve_persona_buddy_profile,
 )
-from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import PERSONA_STATE_FIELD_TO_MEMORY_TYPE
+from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import (
+    PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+    creation_key_digest_for_surface,
+)
 from tldw_Server_API.app.core.Persona.visual_candidate_provenance import (
     normalize_persona_visual_candidate_provenance,
 )
@@ -4595,9 +4598,7 @@ class PersonaStateStore:
             match = "activity_surface = ?"
             params.append(surface)
         else:
-            from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
-
-            params.extend((creation_key_digest(surface, idempotency_key), surface, idempotency_key))
+            params.extend((creation_key_digest_for_surface(surface, idempotency_key), surface, idempotency_key))
             # Mirror creation_claims: an array, even an empty one, supersedes
             # the legacy scalar. Match exact JSON strings on both backends.
             if self.backend_type == BackendType.POSTGRESQL:
