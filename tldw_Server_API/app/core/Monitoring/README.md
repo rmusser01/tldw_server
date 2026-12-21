@@ -33,6 +33,7 @@
   - Alerts persistence via `TopicMonitoringDB` (SQLite, WAL, indexes on timestamps/users/watchlists); shape defined in module docstring: tldw_Server_API/app/core/DB_Management/TopicMonitoring_DB.py:1
   - NotificationService: JSONL file sink for topic alerts with optional best-effort webhook/email attempts: tldw_Server_API/app/core/Monitoring/notification_service.py:1
   - NotificationService also serves **guardian alert dispatch** — `dispatch_guardian_notification()` in `supervised_policy.py` calls `notify_or_batch()` to route guardian alerts through the same JSONL/webhook pipeline.
+  - Watchlist content alerts retain their evidence in the account inbox. Shared monitoring receives identifiers, severity, rule kind and route tags. Historical Watchlist events are filtered when the recent-events API reads the file. Raw logs and earlier deliveries can still contain private text.
   - Generic notifications only use the JSONL sink plus optional webhook dispatch; they do not send email in the current implementation.
   - `notify()` topic-alert notifications remain immediate. Digest mode applies to generic/guardian payloads passed through `notify_or_batch()`.
   - `notify_or_batch()` buffers generic/guardian payloads by recipient in `hourly`/`daily` digest modes.
@@ -58,7 +59,9 @@
 - Concurrency & Performance
   - RLocks protect in‑memory watchlists and DB operations; scanning is bounded by `_max_scan_chars`.
   - Webhook/email sends use daemon threads and tenacity retries; failures are non‑blocking.
-  - JSONL writes use a file lock; tails are bounded in the API.
+  - JSONL writes use a process-local lock. Newly created files request owner-only permissions. Existing file permissions and external log forwarding require operator review.
+  - Changing the enabled state, file or webhook drops pending digests and invalidates queued webhook sends and retries in that process. An already started request may finish. Hourly and daily digests require a caller of `flush_digest()` in the same process.
+  - See the [Watchlist delivery checklist](../../../../Docs/Operations/Phase_11_access_review.md) before enabling shared monitoring.
 
 - Error Handling & Safety
   - Rule compilation is guarded; invalid rules are skipped with warnings.
@@ -85,7 +88,7 @@
   - Metrics JSON/Prometheus shape (observability): tldw_Server_API/tests/Monitoring/test_metrics_endpoints.py:1
 - Local Dev Tips
   - Enable notifications locally with `MONITORING_NOTIFY_ENABLED=true` and set `MONITORING_NOTIFY_FILE` to a temp path to inspect JSONL.
-  - Use `/api/v1/monitoring/*` APIs to manage watchlists, alerts, and notification settings with a principal that has the `system.logs` permission.
+  - Reading recent events and settings requires `system.logs`. Updating notification settings and sending tests also require `system.configure` and write scope for an API key. A returned webhook mask preserves the destination on update. An empty string clears it.
   - Use `/api/v1/admin/monitoring/*` only for shared admin-only alert rules, overlay mutations, and alert history.
   - In local AuthNZ tests, grant `SYSTEM_LOGS` from `tldw_Server_API.app.core.AuthNZ.permissions`; reload via `/api/v1/monitoring/reload` after file edits.
 - Pitfalls & Gotchas
