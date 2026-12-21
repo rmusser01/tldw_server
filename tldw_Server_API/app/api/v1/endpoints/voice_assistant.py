@@ -100,9 +100,6 @@ from tldw_Server_API.app.core.VoiceAssistant import (
     save_voice_command,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
-    delete_voice_command as delete_voice_command_db,
-)
-from tldw_Server_API.app.core.VoiceAssistant import (
     delete_voice_session as delete_voice_session_db,
 )
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -671,9 +668,9 @@ async def delete_voice_command(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> None:
     """Delete a voice command."""
-    existing = get_voice_command_db(db, command_id, current_user.id, persona_id=persona_id)
-    scoped_persona_id = existing.persona_id if existing else persona_id
-    deleted = delete_voice_command_db(db, command_id, current_user.id)
+    deleted = await asyncio.to_thread(
+        chacha_operation()(db.delete_owned_voice_command), command_id, current_user.id, persona_id=persona_id
+    )
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -681,7 +678,7 @@ async def delete_voice_command(
         )
 
     registry = _VoiceAssistant.get_voice_command_registry()
-    registry.unregister_command(command_id, current_user.id, persona_id=scoped_persona_id)
+    registry.unregister_command(command_id, current_user.id, persona_id=deleted["persona_id"])
 
 
 @router.get(
@@ -986,6 +983,79 @@ async def cancel_workflow(
 
 # WebSocket Endpoint
 
+
+class _VoiceSocket:
+    """Own one reader, one voice turn and one workflow subscription for a connection."""
+
+    def __init__(self, websocket: WebSocket) -> None:
+        self.transport = websocket
+        self._write_lock = asyncio.Lock()
+        self._reader: asyncio.Task[dict[str, Any]] | None = None
+        self.command: asyncio.Task[None] | None = None
+        self.subscription: asyncio.Task[None] | None = None
+        self.run_id: str | None = None
+        self.completed_run: str | None = None
+        self.pending_config: dict[str, Any] | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward connection state and transport controls to Starlette."""
+        return getattr(self.transport, name)
+
+    async def send_json(self, frame: dict[str, Any]) -> None:
+        """Serialize frames and fence output if a provider swallowed cancellation."""
+        async with self._write_lock:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
+            await self.transport.send_json(frame)
+            if frame["type"] == WSMessageType.WORKFLOW_COMPLETE and frame["run_id"] == self.run_id:
+                self.completed_run = frame["run_id"]
+
+    async def receive_json(self) -> dict[str, Any]:
+        """Surface producer errors promptly, keeping exactly one outstanding read."""
+        while True:
+            if self.command and self.command.done():
+                command, self.command = self.command, None
+                command.result()
+            if self.subscription and self.subscription.done():
+                subscription, self.subscription = self.subscription, None
+                self.run_id = None
+                self.completed_run = None
+                subscription.result()
+            if self.command is None and self.pending_config is not None:
+                config, self.pending_config = self.pending_config, None
+                return config
+            if self._reader is None:
+                if self.command is None and self.subscription is None:
+                    frame: dict[str, Any] = await self.transport.receive_json()
+                    return frame
+                self._reader = asyncio.create_task(self.transport.receive_json())
+            if self._reader.done():
+                reader, self._reader = self._reader, None
+                return reader.result()
+            await asyncio.wait(
+                [task for task in (self._reader, self.command, self.subscription) if task],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+    async def stop(self, task: asyncio.Task[None] | None) -> None:
+        """Let an in-flight frame finish before cancelling and joining its producer."""
+        if task is None:
+            return
+        async with self._write_lock:
+            task.cancel()
+        await asyncio.wait([task])
+        if not task.cancelled():
+            task.result()
+
+    async def cancel_tasks(self) -> None:
+        """Cancel and reap every socket-owned task on all exit paths."""
+        tasks = [task for task in (self._reader, self.command, self.subscription) if task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @ws_router.websocket("/assistant")
 async def websocket_voice_assistant(websocket: WebSocket):
     """
@@ -1001,6 +1071,15 @@ async def websocket_voice_assistant(websocket: WebSocket):
     7. Server sends TRANSCRIPTION, INTENT, ACTION_START, ACTION_RESULT, TTS_CHUNK*, TTS_END
     8. Repeat from step 5
     """
+    socket = _VoiceSocket(websocket)
+    try:
+        await _serve_voice_socket(socket)
+    finally:
+        await socket.cancel_tasks()
+
+
+async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
+    """Process control messages while producers share the same serialized writer."""
     user_id: Optional[int] = None
     session_id: Optional[str] = None
     db: Optional[CharactersRAGDB] = None
@@ -1009,7 +1088,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
 
     try:
         try:
-            user_id = await _authenticate_websocket(websocket)
+            user_id = await _authenticate_websocket(websocket.transport)
         except WebSocketException as refused:
             if websocket.application_state != WebSocketState.CONNECTED:  # the cookie's Origin check
                 await websocket.close(code=refused.code)
@@ -1023,42 +1102,57 @@ async def websocket_voice_assistant(websocket: WebSocket):
         # Create session
         session_manager = _VoiceAssistant.get_voice_session_manager()
         await session_manager.start()
-        session, _ = await session_manager.get_or_create_session(
-            session_id=None,
-            user_id=user_id,
-        )
-        session_id = session.session_id
-
+        # Announce a server-generated ID without taking a slot before CONFIG.
+        reserved_id = str(uuid.uuid4())
         session_persisted = None
         try:
             db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
-            # Sockets own their ChaCha checkouts outside the HTTP middleware.
-            await asyncio.to_thread(
-                chacha_operation(independent=True)(_VoiceAssistant.save_voice_session), db, session.model_copy(deep=True)
-            )
-        except Exception:  # noqa: BLE001 - a full pool or a DB error degrades the session, not the socket
+        except Exception:  # noqa: BLE001 - a DB error degrades the session, not the socket
             logger.warning("Voice assistant DB init failed")
             session_persisted = False
-        else:
-            try:
-                registry = _VoiceAssistant.get_voice_command_registry()
-                registry.load_defaults()
-                commands = await asyncio.to_thread(
-                    chacha_operation(independent=True)(registry.load_user_commands), db, user_id, include_disabled=True
-                )
-                registry.apply_user_commands(user_id, commands)
-            except Exception:  # noqa: BLE001 - optional command refresh may fail after a durable session save
-                logger.warning("Failed to refresh voice commands from DB")
+
+        async def ensure_session(requested: str | None = None) -> str:
+            """Resolve CONFIG or lazily start a session for a command without CONFIG."""
+            nonlocal session_id, db, session_persisted
+            if session_id and (not requested or db is None):
+                return session_id
+            session, created = await session_manager.get_or_create_session(
+                session_id=requested if db is not None else None, user_id=user_id, db=db,
+                reserved_id=reserved_id if session_id is None else None,
+            )
+            session_id = session.session_id
+            if created and db is not None:
+                try:
+                    await asyncio.to_thread(
+                        chacha_operation(independent=True)(_VoiceAssistant.save_voice_session),
+                        db, session.model_copy(deep=True),
+                    )
+                except Exception:  # noqa: BLE001 - keep the socket usable when storage is unavailable
+                    logger.warning("Voice assistant session save failed")
+                    session_persisted = False
+                    db = None
+                else:
+                    try:
+                        registry = _VoiceAssistant.get_voice_command_registry()
+                        registry.load_defaults()
+                        commands = await asyncio.to_thread(
+                            chacha_operation(independent=True)(registry.load_user_commands),
+                            db, user_id, include_disabled=True,
+                        )
+                        registry.apply_user_commands(user_id, commands)
+                    except Exception:  # noqa: BLE001 - optional command refresh after durable save
+                        logger.warning("Failed to refresh voice commands from DB")
+            return session_id
 
         await websocket.send_json(
             WSAuthOKMessage(
                 user_id=user_id,
-                session_id=session_id,
+                session_id=reserved_id,
                 session_persisted=session_persisted,
             ).model_dump(exclude_none=True)
         )
 
-        logger.info(f"Voice assistant WebSocket authenticated: user={user_id}, session={session_id}")
+        logger.info(f"Voice assistant WebSocket authenticated: user={user_id}")
 
         # Main message loop
         router_instance = _VoiceAssistant.get_voice_command_router()
@@ -1070,6 +1164,21 @@ async def websocket_voice_assistant(websocket: WebSocket):
             try:
                 message = await websocket.receive_json()
                 msg_type = message.get("type")
+
+                if websocket.command and msg_type in (
+                    WSMessageType.CONFIG,
+                    WSMessageType.AUDIO,
+                    WSMessageType.COMMIT,
+                    WSMessageType.TEXT,
+                ):
+                    # Keep a config acknowledgement ordered after the turn without blocking controls.
+                    if msg_type == WSMessageType.CONFIG and websocket.pending_config is None:
+                        websocket.pending_config = message
+                    else:
+                        await websocket.send_json(
+                            WSErrorMessage(error="Voice command in progress", recoverable=True).model_dump()
+                        )
+                    continue
 
                 if msg_type == WSMessageType.CONFIG.value:
                     model = message.get("stt_model")
@@ -1108,20 +1217,23 @@ async def websocket_voice_assistant(websocket: WebSocket):
                     config["tts_model"] = resolved_tts.model
                     config["tts_voice"] = resolved_tts.voice
 
-                    # Resume existing session if provided
-                    if message.get("session_id"):
-                        existing = await session_manager.get_session(message["session_id"])
-                        if existing and existing.user_id == user_id:
-                            session_id = existing.session_id
-                            session = existing
+                    try:
+                        await ensure_session(message.get("session_id"))
+                    except Exception as exc:  # noqa: BLE001 - never fall back to a stale cached confirmation
+                        logger.warning("Voice session lookup failed ({})", type(exc).__name__)
+                        await websocket.send_json(
+                            WSErrorMessage(error="Could not load voice session", recoverable=True).model_dump()
+                        )
+                        continue
 
                     await websocket.send_json(
                         WSConfigAckMessage(
                             session_id=session_id,
+                            session_persisted=session_persisted,
                             stt_model=config["stt_model"],
                             tts_provider=config["tts_provider"],
                             tts_model=config["tts_model"],
-                        ).model_dump()
+                        ).model_dump(exclude_none=True)
                     )
 
                 elif msg_type == WSMessageType.AUDIO.value:
@@ -1151,15 +1263,16 @@ async def websocket_voice_assistant(websocket: WebSocket):
                     # Text input (skip STT)
                     text = message.get("text", "").strip()
                     if text:
-                        await _process_text_command(
+                        process = _process_text_command(
                             websocket=websocket,
                             text=text,
                             user_id=user_id,
-                            session_id=session_id,
+                            session_id=await ensure_session(),
                             config=config,
                             router_instance=router_instance,
                             db=db,
                         )
+                        websocket.command = asyncio.create_task(process)
 
                 elif msg_type == WSMessageType.COMMIT.value:
                     if discard_until_boundary:
@@ -1170,13 +1283,13 @@ async def websocket_voice_assistant(websocket: WebSocket):
                             websocket=websocket,
                             audio_bytes=audio_buffer,
                             user_id=user_id,
-                            session_id=session_id,
+                            session_id=await ensure_session(),
                             config=config,
                             router_instance=router_instance,
                             db=db,
                         )
                         audio_buffer = bytearray()
-                        await process
+                        websocket.command = asyncio.create_task(process)
                     else:
                         await websocket.send_json(
                             WSErrorMessage(
@@ -1186,10 +1299,24 @@ async def websocket_voice_assistant(websocket: WebSocket):
                         )
 
                 elif msg_type == WSMessageType.CANCEL.value:
-                    # Cancel current operation
+                    await websocket.stop(websocket.command)
+                    websocket.command = None
                     audio_buffer.clear()
                     discard_until_boundary = False
-                    await session_manager.set_pending_intent(session_id, None)
+                    if session_id:
+                        try:
+                            cancelled = await session_manager.cancel_pending(session_id, user_id, db)
+                        except Exception as exc:  # noqa: BLE001 - keep WebSocket session responsive on storage errors
+                            logger.warning("Voice cancellation failed ({})", type(exc).__name__)
+                            await websocket.send_json(
+                                WSErrorMessage(error="Could not cancel voice operation", recoverable=True).model_dump()
+                            )
+                            continue
+                        if not cancelled:
+                            await websocket.send_json(
+                                WSErrorMessage(error="Voice session changed during cancellation", recoverable=True).model_dump()
+                            )
+                            continue
                     await websocket.send_json(
                         WSStateChangeMessage(
                             state=VoiceAssistantState.IDLE,
@@ -1199,13 +1326,20 @@ async def websocket_voice_assistant(websocket: WebSocket):
                 elif msg_type == WSMessageType.WORKFLOW_SUBSCRIBE.value:
                     # Subscribe to workflow progress updates
                     workflow_run_id = message.get("run_id")
-                    if workflow_run_id:
-                        await _stream_workflow_progress(
+                    if websocket.subscription:
+                        await websocket.send_json(
+                            WSErrorMessage(error="Workflow subscription in progress", recoverable=True).model_dump()
+                        )
+                    elif workflow_run_id:
+                        websocket.run_id = workflow_run_id
+                        websocket.completed_run = None
+                        stream = _stream_workflow_progress(
                             websocket=websocket,
                             run_id=workflow_run_id,
                             user_id=user_id,
                             router_instance=router_instance,
                         )
+                        websocket.subscription = asyncio.create_task(stream)
 
                 elif msg_type == WSMessageType.WORKFLOW_CANCEL.value:
                     # Cancel a running workflow
@@ -1215,6 +1349,14 @@ async def websocket_voice_assistant(websocket: WebSocket):
                             workflow_run_id, user_id
                         )
                         if cancelled:
+                            if websocket.run_id == workflow_run_id:
+                                await websocket.stop(websocket.subscription)
+                                websocket.subscription = None
+                                already_completed = websocket.completed_run == workflow_run_id
+                                websocket.run_id = None
+                                websocket.completed_run = None
+                                if already_completed:
+                                    continue
                             await websocket.send_json(
                                 WSWorkflowCompleteMessage(
                                     run_id=workflow_run_id,
@@ -1250,6 +1392,7 @@ async def websocket_voice_assistant(websocket: WebSocket):
         logger.info(f"Voice assistant WebSocket disconnected: session={session_id}")
 
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError, asyncio.TimeoutError) as e:
+        await websocket.cancel_tasks()
         logger.error("Voice assistant WebSocket error")
         try:
             await websocket.send_json(
@@ -1292,7 +1435,7 @@ def _append_voice_audio(buffer: bytearray, encoded: str, limit: int) -> None:
 
 
 async def _process_audio_command(
-    websocket: WebSocket,
+    websocket: _VoiceSocket,
     audio_bytes: bytearray,
     user_id: int,
     session_id: str,
@@ -1416,7 +1559,7 @@ def _transcribe_voice_pcm(audio_bytes: bytes | bytearray, config: dict[str, Any]
 
 
 async def _process_text_command(
-    websocket: WebSocket,
+    websocket: _VoiceSocket,
     text: str,
     user_id: int,
     session_id: str,
@@ -1482,7 +1625,7 @@ async def _process_text_command(
 
 
 async def _stream_tts_response(
-    websocket: WebSocket,
+    websocket: _VoiceSocket,
     text: str,
     config: dict[str, Any],
     *,
@@ -1512,23 +1655,25 @@ async def _stream_tts_response(
         chunk_count = 0
         total_bytes = 0
 
-        async for chunk in tts_service.generate_speech(
+        stream = tts_service.generate_speech(
             request=request,
             provider=resolved.provider,
             fallback=True,
             user_id=user_id,
-        ):
-            if chunk:
-                chunk_count += 1
-                total_bytes += len(chunk)
+        )
+        async with contextlib.aclosing(stream):
+            async for chunk in stream:
+                if chunk:
+                    chunk_count += 1
+                    total_bytes += len(chunk)
 
-                await websocket.send_json(
-                    WSTTSChunkMessage(
-                        data=base64.b64encode(chunk).decode("ascii"),
-                        sequence=chunk_count,
-                        format=tts_format,
-                    ).model_dump()
-                )
+                    await websocket.send_json(
+                        WSTTSChunkMessage(
+                            data=base64.b64encode(chunk).decode("ascii"),
+                            sequence=chunk_count,
+                            format=tts_format,
+                        ).model_dump()
+                    )
 
         await websocket.send_json(
             WSTTSEndMessage(
@@ -1548,19 +1693,21 @@ async def _stream_tts_response(
 
 
 async def _stream_workflow_progress(
-    websocket: WebSocket,
+    websocket: _VoiceSocket,
     run_id: str,
     user_id: int,
     router_instance: VoiceCommandRouter,
 ) -> None:
     """Stream workflow progress events to WebSocket."""
+    stream = None
     try:
-        async for event in router_instance.stream_workflow_progress(
+        stream = router_instance.stream_workflow_progress(
             run_id=run_id,
             user_id=user_id,
             poll_interval=0.5,
             timeout_seconds=300.0,
-        ):
+        )
+        async for event in stream:
             if event.is_terminal:
                 # Send completion message
                 await websocket.send_json(
@@ -1594,6 +1741,9 @@ async def _stream_workflow_progress(
                 recoverable=True,
             ).model_dump()
         )
+    finally:
+        if stream is not None:
+            await stream.aclose()
 
 
 #######################################################################################################################

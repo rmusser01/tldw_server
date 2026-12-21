@@ -444,16 +444,14 @@ def score_exemplars_with_embeddings(
     if not turn_text or not candidates:
         return {}
 
-    candidate_ids: list[str] = []
-    candidate_texts: list[str] = []
+    candidate_texts: dict[str, str] = {}
     for candidate in candidates:
         exemplar_id = str(candidate.get("id") or "").strip()
         exemplar_text = str(candidate.get("text") or "").strip()
         if exemplar_id and exemplar_text:
-            candidate_ids.append(exemplar_id)
-            candidate_texts.append(exemplar_text)
+            candidate_texts.setdefault(exemplar_id, exemplar_text)
 
-    if not candidate_ids:
+    if not candidate_texts:
         return {}
 
     scores: dict[str, float] = {}
@@ -468,19 +466,26 @@ def score_exemplars_with_embeddings(
                 model_id_override=model_id_override,
                 embedding_config=embedding_config,
                 chroma_manager=chroma_manager,
-            ) or {}
+            )
             if isinstance(index_scores, dict):
                 for exemplar_id, score_value in index_scores.items():
                     exemplar_id_normalized = str(exemplar_id).strip()
-                    if exemplar_id_normalized:
-                        scores[exemplar_id_normalized] = round(max(0.0, min(1.0, float(score_value))), 6)
+                    if exemplar_id_normalized not in candidate_texts:
+                        continue
+                    try:
+                        score = float(score_value)
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if math.isfinite(score):
+                        scores[exemplar_id_normalized] = round(max(0.0, min(1.0, score)), 6)
         except BaseException as exc:  # noqa: BLE001
             if _is_fatal_base_exception(exc):
                 raise
             logger.warning("Persona exemplar vector scoring callback failed: {}", _failure_text(exc))
 
-        if len(scores) >= len(candidate_ids):
-            return scores
+    missing = {key: text for key, text in candidate_texts.items() if key not in scores}
+    if not missing:
+        return scores
 
     embedding_fn, config = _resolve_embedding_runtime(create_embeddings_fn, embedding_config)
 
@@ -489,7 +494,7 @@ def score_exemplars_with_embeddings(
 
     try:
         vectors = embedding_fn(
-            [turn_text, *candidate_texts],
+            [turn_text, *missing.values()],
             config,
             model_id_override,
         )
@@ -497,21 +502,17 @@ def score_exemplars_with_embeddings(
         if _is_fatal_base_exception(exc):
             raise
         logger.warning("Embedding scoring failed for persona exemplars: {}", _failure_text(exc))
-        return {}
+        return scores
 
     if not isinstance(vectors, list) or len(vectors) < 2:
-        return {}
+        return scores
 
     query_vec = _to_float_vector(vectors[0])
     if query_vec is None:
         return scores
 
-    for idx, exemplar_id in enumerate(candidate_ids, start=1):
-        if exemplar_id in scores:
-            continue
-        if idx >= len(vectors):
-            break
-        candidate_vec = _to_float_vector(vectors[idx])
+    for exemplar_id, vector in zip(missing, vectors[1:], strict=False):
+        candidate_vec = _to_float_vector(vector)
         if candidate_vec is None:
             continue
         similarity = _cosine_similarity(query_vec, candidate_vec)

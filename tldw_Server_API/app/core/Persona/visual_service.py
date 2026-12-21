@@ -138,8 +138,8 @@ class PersonaVisualService:
         checksum = hashlib.sha256(content_bytes).hexdigest()
 
         storage_path.parent.mkdir(parents=True, exist_ok=True)
-        storage_path.write_bytes(content_bytes)
         try:
+            storage_path.write_bytes(content_bytes)
             asset = self._db.create_persona_visual_asset(
                 asset_id=asset_id,
                 pack_id=pack_id,
