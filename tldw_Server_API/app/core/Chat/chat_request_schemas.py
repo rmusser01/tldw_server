@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Mapping
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import (
     BaseModel,
@@ -571,11 +571,16 @@ ChatCompletionMessageParam = Union[
 
 
 # --- Response Format ---
-class ResponseFormatJsonSchemaSpec(BaseModel):
+class _NamedJsonSchemaFields:
+    """Inherit the ordered fields so Pydantic keeps the real schema key alongside BaseModel.schema()."""
+
+    name: Annotated[str, Field(description="Unique schema name for provider-side schema routing.")]
+    schema: Annotated[dict[str, Any], Field(description="JSON Schema object used to validate output.")]
+
+
+class ResponseFormatJsonSchemaSpec(_NamedJsonSchemaFields, BaseModel):
     """Schema spec for structured output response format."""
 
-    name: str = Field(..., description="Unique schema name for provider-side schema routing.")
-    schema: dict[str, Any] = Field(..., description="JSON Schema object used to validate output.")
     strict: Optional[bool] = Field(None, description="Provider hint to enforce strict schema adherence.")
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -55,11 +55,16 @@ class JSONTransformConfig(BaseAdapterConfig):
     template: str | None = Field(None, description="Jinja template for transformation")
 
 
-class JSONValidateConfig(BaseAdapterConfig):
+class _JsonValidationFields:
+    """Inherit the ordered fields so Pydantic keeps the real schema key alongside BaseModel.schema()."""
+
+    data: Annotated[Any, Field(description="JSON data to validate")]
+    schema: Annotated[dict[str, Any], Field(description="JSON Schema for validation")]
+
+
+class JSONValidateConfig(_JsonValidationFields, BaseAdapterConfig):
     """Config for JSON validation adapter."""
 
-    data: Any = Field(..., description="JSON data to validate")
-    schema: dict[str, Any] = Field(..., description="JSON Schema for validation")
     strict: bool = Field(False, description="Strict validation mode")
 
 
