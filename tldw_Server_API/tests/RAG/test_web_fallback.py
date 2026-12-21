@@ -27,6 +27,29 @@ from tldw_Server_API.app.core.RAG.rag_service.web_fallback import (
 from tldw_Server_API.app.core.RAG.rag_service.types import Document, DataSource
 
 
+@pytest.fixture(autouse=True)
+def _offline_web_encodings(monkeypatch):
+    """Exercise real model selection and byte-level BPE without downloading vocabularies."""
+    import tiktoken
+    import tiktoken.registry
+
+    # Keep labels and the marker compact. Unicode still spans multiple byte
+    # tokens, so a small budget can end inside a multi-byte character.
+    ranks = {bytes([i]): i for i in range(256)}
+    pieces = (b"Title", b"Summary", b"Content", b"...", b"trunc", b"ated")
+    ranks.update({piece: 256 + i for i, piece in enumerate(pieces)})
+    encodings = {
+        name: tiktoken.Encoding(
+            name=name,
+            pat_str=r"Title|Summary|Content|\.\.\.|trunc|ated|(?s:.)",
+            mergeable_ranks=ranks,
+            special_tokens={},
+        )
+        for name in ("cl100k_base", "o200k_base")
+    }
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", encodings)
+
+
 @dataclass
 class MockDocument:
     """Mock document for testing."""
