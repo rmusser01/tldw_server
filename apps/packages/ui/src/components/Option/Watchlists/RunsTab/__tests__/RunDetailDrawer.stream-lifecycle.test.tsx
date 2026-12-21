@@ -151,6 +151,10 @@ vi.mock("antd", () => {
     Descriptions: DescriptionsComponent,
     Drawer,
     Empty: ({ description }: any) => <div>{description}</div>,
+    Popconfirm: ({ children, onConfirm }: any) =>
+      React.cloneElement(React.Children.only(children), {
+        onClick: () => onConfirm?.()
+      }),
     Spin: ({ children }: any) => <>{children}</>,
     Switch,
     Table,
@@ -231,7 +235,10 @@ class MockWebSocket {
     this.onclose?.()
   })
 
-  constructor(public readonly url: string) {
+  constructor(
+    public readonly url: string,
+    public readonly protocols?: string | string[]
+  ) {
     MockWebSocket.instances.push(this)
   }
 
@@ -1314,7 +1321,10 @@ describe("RunDetailDrawer stream lifecycle", () => {
     vi.useFakeTimers()
     render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
 
-    await flushMicrotasks(5)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+      await flushMicrotasks(5)
+    })
     expect(MockWebSocket.instances.length).toBeGreaterThan(0)
     const ws = MockWebSocket.instances[0]!
     await act(async () => {
@@ -1378,7 +1388,10 @@ describe("RunDetailDrawer stream lifecycle", () => {
     vi.useFakeTimers()
     render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
 
-    await flushMicrotasks(5)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+      await flushMicrotasks(5)
+    })
     expect(MockWebSocket.instances.length).toBeGreaterThan(0)
     const ws = MockWebSocket.instances[0]!
     await act(async () => {
@@ -1459,5 +1472,38 @@ describe("RunDetailDrawer stream lifecycle", () => {
     })
 
     trigger.remove()
+  })
+
+  it("connects live stream via WebSocket subprotocol auth without leaking credentials in the URL", async () => {
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    const ws = await waitForFirstSocket()
+    expect(ws.url).not.toContain("api_key=")
+    expect(ws.url).not.toContain("token=")
+    expect(ws.protocols).toEqual(["bearer", "test-key"])
+  })
+
+  it("does not open a WebSocket connection for an already-terminal run", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "succeeded",
+      finished_at: "2026-02-01T00:05:00Z"
+    })
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    await screen.findByText("Completed")
+    expect(MockWebSocket.instances).toHaveLength(0)
+  })
+
+  it("renders a user-cancelled run neutrally without red error recovery callouts", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "cancelled",
+      finished_at: "2026-02-01T00:05:00Z",
+      error_msg: "cancelled_by_user"
+    })
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+    await screen.findByText("Cancelled")
+    expect(screen.queryByText("Suggested recovery steps")).not.toBeInTheDocument()
+    expect(screen.queryByText("cancelled_by_user")).not.toBeInTheDocument()
+    expect(screen.getByText(/cancelled by user/i)).toBeInTheDocument()
   })
 })

@@ -986,3 +986,187 @@ def test_overview_source_error_runs_exact_count_above_500_without_truncation(wat
         batch_size=100,
     )
     assert batched_count == 525
+
+
+def test_overview_includes_next_active_job_deduped_output_attention_and_304_health(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    cdb: CollectionsDatabase = watchlists_test_ctx["cdb"]
+
+    wl_id = _create_watchlist(wdb, "Overview H0 Watchlist")
+    quiet_src = _create_source(wdb, name="Quiet 304 Feed", url="https://example.test/quiet.xml", watchlist_id=wl_id)
+    error_src = _create_source(wdb, name="Error 429 Feed", url="https://example.test/err.xml", watchlist_id=wl_id)
+
+    future_defer = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    # Quiet 304 feed deferred with consec_errors=0 must be HEALTHY (ADR-109), NOT degraded.
+    wdb.backend.execute(
+        "UPDATE sources SET status = ?, defer_until = ?, consec_errors = 0, consec_not_modified = 6 WHERE id = ?",
+        ("not_modified_backoff:7200", future_defer, quiet_src),
+    )
+    # Error-backed deferred feed with consec_errors>0 MUST be degraded.
+    wdb.backend.execute(
+        "UPDATE sources SET status = ?, defer_until = ?, consec_errors = 3, consec_not_modified = 0 WHERE id = ?",
+        ("error:429", future_defer, error_src),
+    )
+
+    next_run_iso = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    job_id = _create_job(
+        wdb,
+        name="Morning Briefing Monitor",
+        source_ids=[quiet_src, error_src],
+        watchlist_id=wl_id,
+        active=True,
+        schedule_expr="0 7 * * *",
+    )
+    wdb.backend.execute(
+        "UPDATE scrape_jobs SET next_run_at = ?, schedule_timezone = ? WHERE id = ?",
+        (next_run_iso, "America/Los_Angeles", job_id),
+    )
+
+    run = wdb.create_run(job_id=job_id, status="succeeded")
+    # Single output with BOTH expired + delivery_status=failed + audio_status=failed should count once in attention.
+    expired_iso = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    cdb.create_output_artifact(
+        job_id=job_id,
+        run_id=int(run.id),
+        type_="briefing_markdown",
+        title="Multi-Issue Briefing",
+        format_="md",
+        storage_path="fake-briefing.md",
+        metadata_json=json.dumps(
+            {
+                "origin": "watchlists",
+                "expires_at": expired_iso,
+                "delivery_status": "partially_delivered",
+                "audio_briefing_status": "failed",
+            }
+        ),
+    )
+
+    resp = client.get("/api/v1/watchlists/overview", params={"watchlist_id": wl_id})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    # H0.7: 304 quiet feed is healthy; only the 429 error-backoff feed is degraded.
+    assert body["sources"]["healthy"] == 1
+    assert body["sources"]["degraded"] == 1
+
+    # H0.6: next_active_job is populated with id, next_run_at, and timezone.
+    next_job = body["jobs"].get("next_active_job")
+    assert next_job is not None
+    assert int(next_job["id"]) == job_id
+    assert next_job["next_run_at"] == next_run_iso
+    assert next_job["timezone"] == "America/Los_Angeles"
+
+    # H0.6: outputs.attention deduplicates multi-issue outputs and recognizes metadata.delivery_status.
+    assert body["outputs"]["expired"] == 1
+    assert body["outputs"]["delivery_issues"] == 1
+    assert body["outputs"]["audio_issues"] == 1
+    assert body["outputs"]["attention"] == 1
+
+
+def test_sources_check_now_egress_failure_returns_structured_result_not_500(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Egress Watchlist")
+
+    async def _raise_egress(*_args, **_kwargs):
+        raise EgressPolicyError("HTTPS downgrade refused", reason_code="origin_mismatch")
+
+    monkeypatch.setattr(wl_endpoints, "_core_build_source_preview", _raise_egress)
+    resp = client.post(
+        "/api/v1/watchlists/sources/test",
+        json={"url": "https://arxiv.org/rss/cs.AI", "source_type": "rss"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert "HTTPS downgrade refused" in str(resp.json().get("detail", ""))
+
+    async def _raise_network(*_args, **_kwargs):
+        raise NetworkError("Upstream connection reset", classification="timeout")
+
+    monkeypatch.setattr(wl_endpoints, "_core_build_source_preview", _raise_network)
+    resp_net = client.post(
+        "/api/v1/watchlists/sources/test",
+        json={"url": "https://arxiv.org/rss/cs.AI", "source_type": "rss"},
+    )
+    assert resp_net.status_code == 502, resp_net.text
+    assert wl_id > 0
+
+
+def test_trigger_run_egress_policy_error_returns_structured_run_not_500(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError
+    from tldw_Server_API.app.core.Watchlists import pipeline as wl_pipeline
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Egress Run Watchlist")
+    src_bad = wdb.create_source(
+        name="Downgrade Feed",
+        url="https://arxiv.org/rss/cs.AI",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+        watchlist_id=wl_id,
+    )
+    src_good = wdb.create_source(
+        name="Healthy Feed",
+        url="https://example.com/good.xml",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+        watchlist_id=wl_id,
+    )
+    job = wdb.create_job(
+        name="Egress Resilience Monitor",
+        description=None,
+        scope_json=json.dumps({"sources": [int(src_bad.id), int(src_good.id)]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+        job_filters_json=None,
+        watchlist_id=wl_id,
+    )
+
+    monkeypatch.setattr(wl_pipeline, "is_test_mode", lambda: False)
+
+    async def _fake_fetch(url, **_kwargs):
+        if "arxiv.org" in url:
+            raise EgressPolicyError("HTTPS downgrade refused", reason_code="origin_mismatch")
+        return {
+            "status": 200,
+            "items": [
+                {
+                    "title": "Clean item",
+                    "url": "https://example.com/item-1",
+                    "summary": "Hello",
+                    "content": "Full article text for offline egress resilience verification.",
+                }
+            ],
+        }
+
+    async def _fake_article(url, **_kwargs):
+        return {"title": "Clean item", "content": "Full article text", "url": url}
+
+    monkeypatch.setattr(wl_pipeline, "fetch_rss_feed_history", _fake_fetch)
+    monkeypatch.setattr(wl_pipeline, "fetch_rss_feed", _fake_fetch)
+    monkeypatch.setattr(wl_pipeline, "fetch_site_article", _fake_article)
+    monkeypatch.setattr(wl_pipeline, "fetch_site_article_async", _fake_article)
+
+    resp = client.post(f"/api/v1/watchlists/jobs/{int(job.id)}/run")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "partial"
+    statuses = {int(s["source_id"]): s for s in body["stats"]["source_statuses"]}
+    assert statuses[int(src_bad.id)]["status"] == "error"
+    assert "HTTPS downgrade refused" in str(statuses[int(src_bad.id)].get("error") or "")
+    assert statuses[int(src_good.id)]["items_ingested"] == 1

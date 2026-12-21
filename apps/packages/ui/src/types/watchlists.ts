@@ -690,6 +690,7 @@ export interface ScrapedItemBatchScope extends ScrapedItemAlertFilterParams {
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   status?: string
   reviewed?: boolean
   queued_for_briefing?: boolean
@@ -736,6 +737,7 @@ export interface WatchlistItemSavedViewFilters extends ScrapedItemAlertFilterPar
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   status?: string
   reviewed?: boolean
   queued_for_briefing?: boolean

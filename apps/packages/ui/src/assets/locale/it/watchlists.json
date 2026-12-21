@@ -906,7 +906,20 @@
     "scheduledSaved": "Bollettino pianificato. Consulta Monitor per la prossima esecuzione e Rapporti per le edizioni.",
     "editFuture": "Modifica i prossimi bollettini",
     "openMonitors": "Apri Monitor",
-    "dismissReceipt": "Chiudi"
+    "dismissReceipt": "Chiudi",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "Tour guidato delle liste di controllo",
@@ -1280,7 +1293,11 @@
     },
     "invalidExpiry": "Scegli un orario futuro in UTC o cancella la data di fine.",
     "exactHint": "Intero testo combinato, distingue maiuscole e minuscole",
-    "caseHint": "Per impostazione predefinita ignora maiuscole e minuscole."
+    "caseHint": "Per impostazione predefinita ignora maiuscole e minuscole.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "Mostra o nascondi la barra di stato",
@@ -1666,7 +1683,10 @@
       "seenCount": "Numero di elementi visti",
       "targetUserId": "ID utente",
       "resetSuccess_one": "{{count}} elemento visto cancellato",
-      "resetSuccess_other": "{{count}} elementi visti cancellati"
+      "resetSuccess_other": "{{count}} elementi visti cancellati",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Tabella dei feed",
     "viewRuns": "Visualizza esecuzioni",
@@ -2343,7 +2363,9 @@
       "retryDelivery": "Riprova consegna",
       "talliesEmpty": "Nessun conteggio da esportare",
       "talliesExportError": "Impossibile esportare i conteggi in CSV",
-      "talliesExported": "Conteggi esportati in CSV"
+      "talliesExported": "Conteggi esportati in CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Feed di questa esecuzione",
@@ -2355,7 +2377,8 @@
       "unknown": "Feed sconosciuto",
       "count": "{{ingested}} di {{found}}",
       "edit": "Modifica feed",
-      "editAria": "Modifica feed: {{name}}"
+      "editAria": "Modifica feed: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} esecuzione",
     "totalItems_other": "{{total}} esecuzioni",
@@ -2368,7 +2391,8 @@
       "standard": "CSV standard"
     },
     "exportError": "Impossibile esportare l’attività in CSV",
-    "exported": "Attività esportata in CSV"
+    "exported": "Attività esportata in CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Esamina gli aggiornamenti raccolti, le corrispondenze degli avvisi e i candidati al briefing in tutte le tue liste di controllo.",
@@ -2879,7 +2903,11 @@
     "missingOriginals": "Dati originali non disponibili. Seleziona di nuovo gli aggiornamenti per creare un altro rapporto.",
     "reselect": "Seleziona aggiornamenti",
     "sameInputs": "{{count}} aggiornamenti originali · Nessuna aggiunta o rimozione · {{format}} · Versione del modello {{version}}",
-    "latest": "più recente/predefinita"
+    "latest": "più recente/predefinita",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "Modelli",

@@ -903,7 +903,20 @@
     "scheduledSaved": "已排定簡報。請在「監控器」中查看下次執行時間，在「報告」中查看各期簡報。",
     "editFuture": "編輯後續簡報",
     "openMonitors": "開啟監控器",
-    "dismissReceipt": "關閉"
+    "dismissReceipt": "關閉",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "監視清單導覽",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "請選擇未來的 UTC 時間或清除結束日期。",
     "exactHint": "比對合併後的完整文字，區分大小寫",
-    "caseHint": "預設不區分大小寫。"
+    "caseHint": "預設不區分大小寫。",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1663,7 +1680,10 @@
       "seenCount": "已見數量",
       "targetUserId": "使用者 ID",
       "resetSuccess_one": "已清除 {{count}} 個已見項目",
-      "resetSuccess_other": "已清除 {{count}} 個已見項目"
+      "resetSuccess_other": "已清除 {{count}} 個已見項目",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "訂閱來源表格",
     "viewRuns": "檢視活動",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "重試傳送",
       "talliesEmpty": "沒有可匯出的統計資料",
       "talliesExportError": "匯出統計 CSV 失敗",
-      "talliesExported": "已匯出統計 CSV"
+      "talliesExported": "已匯出統計 CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "這次執行中的訂閱來源",
@@ -2352,7 +2374,8 @@
       "unknown": "未知的訂閱來源",
       "count": "{{ingested}} 則，共 {{found}} 則",
       "edit": "編輯訂閱來源",
-      "editAria": "編輯訂閱來源：{{name}}"
+      "editAria": "編輯訂閱來源：{{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} 次執行",
     "totalItems_other": "{{total}} 次執行",
@@ -2365,7 +2388,8 @@
       "standard": "標準 CSV"
     },
     "exportError": "匯出活動 CSV 失敗",
-    "exported": "已匯出活動 CSV"
+    "exported": "已匯出活動 CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "檢閱各監視清單中已收集的更新、提醒比對結果和簡報候選內容。",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "無法使用原始輸入。請重新選擇更新以建立新報告。",
     "reselect": "選擇更新",
     "sameInputs": "原始更新 {{count}} 則 · 無增刪 · {{format}} · 範本版本 {{version}}",
-    "latest": "最新／預設"
+    "latest": "最新／預設",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "範本",

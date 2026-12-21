@@ -9,9 +9,9 @@ import {
   Space,
   Table,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import {
   AlertTriangle,
@@ -143,6 +143,7 @@ const hasOutputDeliveryIssue = (output: WatchlistOutput): boolean =>
 
 export const OutputsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
 

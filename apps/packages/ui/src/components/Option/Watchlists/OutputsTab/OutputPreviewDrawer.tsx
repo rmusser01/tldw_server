@@ -8,9 +8,9 @@ import {
   Segmented,
   Spin,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   Download,
   ExternalLink,
@@ -136,6 +136,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const tRef = useRef(t)
   tRef.current = t
   const navigate = useSafeNavigate()
@@ -777,14 +778,14 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
         )}
         {showAudioProviderNotice && <AudioProviderNotice />}
         {audioSummary.supersededBy && (
-          <div className="text-xs text-warning">
+          <div className="text-xs text-warn">
             {t("watchlists:outputs.audioSupersededBy", "Superseded by {{requestId}}", {
               requestId: audioSummary.supersededBy
             })}
           </div>
         )}
         {audioSummary.fallbackReason && (
-          <div className="text-xs text-warning">
+          <div className="text-xs text-warn">
             {t("watchlists:outputs.audioFallback", "Fallback: {{reason}}", {
               reason: audioSummary.fallbackReason
             })}

@@ -1685,7 +1685,10 @@
       "seenCount": "Seen Count",
       "targetUserId": "User ID",
       "resetSuccess_one": "Cleared {{count}} seen item",
-      "resetSuccess_other": "Cleared {{count}} seen items"
+      "resetSuccess_other": "Cleared {{count}} seen items",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Feeds table",
     "viewRuns": "View Runs",
@@ -2362,7 +2365,9 @@
       "retryDelivery": "Retry delivery",
       "talliesEmpty": "No tallies available to export",
       "talliesExportError": "Failed to export tallies CSV",
-      "talliesExported": "Tallies CSV exported"
+      "talliesExported": "Tallies CSV exported",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Feeds in this run",
@@ -2374,7 +2379,8 @@
       "unknown": "Unknown feed",
       "count": "{{ingested}} of {{found}}",
       "edit": "Edit feed",
-      "editAria": "Edit feed: {{name}}"
+      "editAria": "Edit feed: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} run",
     "totalItems_other": "{{total}} runs",
@@ -2387,7 +2393,8 @@
       "standard": "Standard CSV"
     },
     "exportError": "Failed to export activity CSV",
-    "exported": "Activity CSV exported"
+    "exported": "Activity CSV exported",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Review collected updates, alert matches, and briefing candidates across your watchlists.",

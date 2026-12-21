@@ -10,9 +10,9 @@ import {
   Select,
   Skeleton,
   Switch,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   Bell,
   BellRing,
@@ -278,6 +278,7 @@ const useSafeNavigate = () => {
 
 export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> = ({ onDirtyChange }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const navigate = useSafeNavigate()
   const [modal, modalContextHolder] = Modal.useModal()
 
@@ -1306,7 +1307,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           {/* Bulk triage bar */}
           {alerts.length > 0 && (
             <div
-              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2"
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2"
               data-testid="watchlists-alerts-bulk-bar"
             >
               <div className="flex items-center gap-3">
@@ -1397,7 +1398,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                   <article
                     key={alert.id}
                     className={`rounded-md border p-3 transition ${
-                      isSelected ? "border-primary bg-primary/5" : "border-border bg-background"
+                      isSelected ? "border-primary bg-primary/5" : "border-border bg-bg"
                     }`}
                     data-testid={`watchlists-alert-${alert.id}`}
                   >
@@ -1597,7 +1598,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           )}
           {ruleFormOwner === selectedWatchlistId && (
             <div
-              className="mt-4 rounded-md border border-border bg-background p-3 text-text"
+              className="mt-4 rounded-md border border-border bg-bg p-3 text-text"
               ref={formRef}
               data-testid="watchlists-alert-rule-form"
             >
@@ -1841,7 +1842,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           </div>
 
           {filteredRules.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2">
               <Checkbox
                 checked={allRulesSelected}
                 indeterminate={someRulesSelected}
@@ -1900,7 +1901,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                   <div
                     key={rule.id}
                     className={`flex flex-col gap-3 rounded-md border p-3 md:flex-row md:items-start md:justify-between ${
-                      isSelected ? "border-primary bg-primary/5" : "border-border bg-background"
+                      isSelected ? "border-primary bg-primary/5" : "border-border bg-bg"
                     }`}
                     data-testid={`watchlists-alert-rule-${rule.id}`}
                   >
@@ -2041,7 +2042,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
               <a
                 href="/notifications"
                 onClick={handleOpenNotifications}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface-hover"
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface2"
                 data-testid="alerts-topics-notifications-link"
               >
                 <Bell className="h-4 w-4" aria-hidden="true" />
@@ -2119,7 +2120,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                 return (
                   <div
                     key={cluster.id}
-                    className="flex items-start justify-between gap-3 rounded-md border border-border bg-background p-3"
+                    className="flex items-start justify-between gap-3 rounded-md border border-border bg-bg p-3"
                     data-testid={`alerts-topic-row-${cluster.id}`}
                   >
                     <div className="min-w-0">

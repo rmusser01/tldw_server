@@ -124,7 +124,7 @@ export const AllWatchlists: React.FC<AllWatchlistsProps> = ({
                   className={`min-h-9 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                     selected
                       ? "border-primary bg-primary/15 text-text"
-                      : "border-border bg-surface text-text-muted hover:bg-surface-hover hover:text-text"
+                      : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
                   }`}
                 >
                   {pill.label}

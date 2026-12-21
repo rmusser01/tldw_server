@@ -906,7 +906,20 @@
     "scheduledSaved": "Bulletin planifié. Consultez la prochaine exécution dans Moniteurs et les éditions dans Rapports.",
     "editFuture": "Modifier les prochains bulletins",
     "openMonitors": "Ouvrir Moniteurs",
-    "dismissReceipt": "Fermer"
+    "dismissReceipt": "Fermer",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "Visite guidée des listes de veille",
@@ -1280,7 +1293,11 @@
     },
     "invalidExpiry": "Choisissez une heure future en UTC ou effacez la date de fin.",
     "exactHint": "Tout le texte combiné, en respectant la casse",
-    "caseHint": "Ignore la casse par défaut."
+    "caseHint": "Ignore la casse par défaut.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "Afficher ou masquer la barre d’état",
@@ -1666,7 +1683,10 @@
       "seenCount": "Nombre d’éléments vus",
       "targetUserId": "ID utilisateur",
       "resetSuccess_one": "{{count}} élément vu effacé",
-      "resetSuccess_other": "{{count}} éléments vus effacés"
+      "resetSuccess_other": "{{count}} éléments vus effacés",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Tableau des flux",
     "viewRuns": "Voir les exécutions",
@@ -2343,7 +2363,9 @@
       "retryDelivery": "Relancer la livraison",
       "talliesEmpty": "Aucun décompte à exporter",
       "talliesExportError": "Impossible d’exporter les décomptes en CSV",
-      "talliesExported": "Décomptes exportés en CSV"
+      "talliesExported": "Décomptes exportés en CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Flux de cette exécution",
@@ -2355,7 +2377,8 @@
       "unknown": "Flux inconnu",
       "count": "{{ingested}} sur {{found}}",
       "edit": "Modifier le flux",
-      "editAria": "Modifier le flux : {{name}}"
+      "editAria": "Modifier le flux : {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} exécution",
     "totalItems_other": "{{total}} exécutions",
@@ -2368,7 +2391,8 @@
       "standard": "CSV standard"
     },
     "exportError": "Impossible d’exporter l’activité en CSV",
-    "exported": "Activité exportée en CSV"
+    "exported": "Activité exportée en CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Examinez les mises à jour collectées, les correspondances d’alertes et les candidats au briefing de toutes vos listes de veille.",
@@ -2879,7 +2903,11 @@
     "missingOriginals": "Données initiales indisponibles. Sélectionnez à nouveau les nouveautés pour créer un autre rapport.",
     "reselect": "Sélectionner les nouveautés",
     "sameInputs": "{{count}} nouveautés initiales · Aucun ajout ni retrait · {{format}} · Version du modèle {{version}}",
-    "latest": "dernière/par défaut"
+    "latest": "dernière/par défaut",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "Modèles",

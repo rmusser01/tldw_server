@@ -1,6 +1,7 @@
 import React from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
-import { Button, Input, InputNumber, Select, Switch, Tag, Tooltip, message } from "antd"
+import { Button, Input, InputNumber, Select, Switch, Tag, Tooltip } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ArrowDown, ArrowUp, Code2, Plus, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/primitives/Badge"
@@ -143,6 +144,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
   preview
 }) => {
   const { t } = useTranslation(["watchlists"])
+  const message = useAntdMessage()
   const [selectedPresetId, setSelectedPresetId] = React.useState<string | null>(null)
   const [advancedMode, setAdvancedMode] = React.useState(false)
   const [advancedJson, setAdvancedJson] = React.useState("")
@@ -756,7 +758,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
               </div>
             </div>
             <div
-              className="rounded-md border border-border/70 bg-background px-2 py-1 text-xs text-text-muted"
+              className="rounded-md border border-border/70 bg-bg px-2 py-1 text-xs text-text-muted"
               data-testid={`filter-rule-summary-${index}`}
             >
               {getFilterSummary(filter)}

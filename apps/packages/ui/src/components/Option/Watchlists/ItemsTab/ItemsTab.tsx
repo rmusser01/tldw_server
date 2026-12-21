@@ -13,9 +13,9 @@ import {
   Segmented,
   Space,
   Spin,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { createPortal } from "react-dom"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import type { InputRef } from "antd"
@@ -241,6 +241,7 @@ const toItemsViewPresetFromServer = (view: WatchlistItemSavedView): ItemsViewPre
   serverId: view.id,
   name: view.name,
   sourceId: typeof view.filters.source_id === "number" ? view.filters.source_id : null,
+  groupId: typeof view.filters.group_id === "number" ? view.filters.group_id : null,
   smartFilter: getSmartFilterFromServerFilters(view.filters),
   statusFilter: normalizeStatusFilter(String(view.filters.status || "all")),
   sortMode: toReaderSortModeFromServer(view.sort),
@@ -250,6 +251,7 @@ const toItemsViewPresetFromServer = (view: WatchlistItemSavedView): ItemsViewPre
 const makeCurrentViewPreset = (
   name: string,
   sourceId: number | null,
+  groupId: number | null,
   smartFilter: SmartFeedFilter,
   statusFilter: ReaderStatusFilter,
   sortMode: ReaderSortMode,
@@ -258,6 +260,7 @@ const makeCurrentViewPreset = (
   id: "current",
   name,
   sourceId,
+  groupId: sourceId == null ? groupId : null,
   smartFilter,
   statusFilter,
   sortMode,
@@ -414,6 +417,7 @@ const useSafeNavigate = () => {
 export const ItemsTab: React.FC = () => {
   const navigate = useSafeNavigate()
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const [modal, modalContextHolder] = Modal.useModal()
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setAlertsFilter = useWatchlistsStore((s) => s.setAlertsFilter)
@@ -558,6 +562,7 @@ export const ItemsTab: React.FC = () => {
       const params: FetchItemsParams = {
         watchlist_id: selectedWatchlistId ?? undefined,
         source_id: selectedSourceId ?? undefined,
+        group_id: selectedSourceId == null ? (selectedGroupId ?? undefined) : undefined,
         status: statusFilter === "all" ? undefined : statusFilter,
         sort: toServerItemSortMode(sortMode),
         include_alert_summary: true,
@@ -583,7 +588,7 @@ export const ItemsTab: React.FC = () => {
 
       return params
     },
-    [effectiveSearchQuery, queueRunFilter, selectedSourceId, selectedWatchlistId, smartFilter, sortMode, statusFilter]
+    [effectiveSearchQuery, queueRunFilter, selectedGroupId, selectedSourceId, selectedWatchlistId, smartFilter, sortMode, statusFilter]
   )
 
   const sourceParams = {
@@ -633,30 +638,17 @@ export const ItemsTab: React.FC = () => {
     refetchInterval: ITEMS_POLL_INTERVAL_MS
   })
   const rawItems = Array.isArray(itemsQuery.data?.items) ? itemsQuery.data.items : EMPTY_ITEMS
-  const groupSourceIds = useMemo(() => {
-    if (selectedGroupId == null) return null
-    return new Set(
-      sources
-        .filter((source) => Array.isArray(source.group_ids) && source.group_ids.includes(selectedGroupId))
-        .map((source) => source.id)
-    )
-  }, [selectedGroupId, sources])
-  const items = useMemo(() => {
-    const readable = filterReadableItems(rawItems, statusFilter)
-    if (groupSourceIds && selectedSourceId == null) {
-      return readable.filter((item) => groupSourceIds.has(item.source_id))
-    }
-    return readable
-  }, [groupSourceIds, rawItems, selectedSourceId, statusFilter])
+  const items = useMemo(
+    () => filterReadableItems(rawItems, statusFilter),
+    [rawItems, statusFilter]
+  )
   const itemsLoading = itemsQuery.isLoading
-  const itemsTotal =
-    groupSourceIds && selectedSourceId == null
-      ? items.length
-      : itemsQuery.data?.total || items.length
+  const itemsTotal = itemsQuery.data?.total || items.length
 
   const countParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
     source_id: selectedSourceId ?? undefined,
+    group_id: selectedSourceId == null ? (selectedGroupId ?? undefined) : undefined,
     status: statusFilter === "all" ? undefined : statusFilter,
     q: effectiveSearchQuery || undefined,
     queue_run_id: queueRunFilter ?? undefined
@@ -1062,6 +1054,7 @@ export const ItemsTab: React.FC = () => {
     const matchingPreset = viewPresets.find(
       (preset) =>
         preset.sourceId === selectedSourceId &&
+        (preset.groupId ?? null) === (selectedSourceId == null ? selectedGroupId : null) &&
         preset.smartFilter === smartFilter &&
         preset.statusFilter === statusFilter &&
         preset.sortMode === sortMode &&
@@ -1069,7 +1062,7 @@ export const ItemsTab: React.FC = () => {
     )
     const nextId = matchingPreset?.id ?? null
     setActivePresetId((prev) => (prev === nextId ? prev : nextId))
-  }, [searchQuery, selectedSourceId, smartFilter, sortMode, statusFilter, viewPresets])
+  }, [searchQuery, selectedGroupId, selectedSourceId, smartFilter, sortMode, statusFilter, viewPresets])
 
   useEffect(() => {
     setSelectedGroupId(null)
@@ -1299,13 +1292,14 @@ export const ItemsTab: React.FC = () => {
         makeCurrentViewPreset(
           name,
           selectedSourceId,
+          selectedGroupId,
           smartFilter,
           statusFilter,
           sortMode,
           searchQuery
         )
       ),
-    [searchQuery, selectedSourceId, smartFilter, sortMode, statusFilter]
+    [searchQuery, selectedGroupId, selectedSourceId, smartFilter, sortMode, statusFilter]
   )
 
   const activePresetIsSystem = useMemo(
@@ -1789,6 +1783,7 @@ export const ItemsTab: React.FC = () => {
     const preset = viewPresets.find((candidate) => candidate.id === presetId)
     if (!preset) return
     setStoreSelectedSourceId(preset.sourceId)
+    setSelectedGroupId(preset.sourceId == null ? (preset.groupId ?? null) : null)
     setStoreSmartFilter(preset.smartFilter)
     setStoreStatusFilter(preset.statusFilter)
     setSortMode(normalizeReaderSortMode(preset.sortMode))
@@ -1832,7 +1827,15 @@ export const ItemsTab: React.FC = () => {
       setLocalViewPresets((prev) =>
         prev.map((candidate) =>
           candidate.id === activePresetId
-            ? { ...candidate, sourceId: selectedSourceId, smartFilter, statusFilter, sortMode, searchQuery }
+            ? {
+                ...candidate,
+                sourceId: selectedSourceId,
+                groupId: selectedSourceId == null ? selectedGroupId : null,
+                smartFilter,
+                statusFilter,
+                sortMode,
+                searchQuery
+              }
             : candidate
         )
       )
@@ -2033,7 +2036,11 @@ export const ItemsTab: React.FC = () => {
   const retrySelectedSource = useCallback(async (sourceId: number) => {
     setRetryingSource(true)
     try {
-      await checkWatchlistSourcesNow([sourceId])
+      if (selectedWatchlistId != null) {
+        await checkWatchlistSourcesNow([sourceId], { watchlist_id: selectedWatchlistId })
+      } else {
+        await checkWatchlistSourcesNow([sourceId])
+      }
       message.success(t("watchlists:items.summaryOnly.retried", "Feed checked. New text appears if it could be read."))
       refreshItemsView()
     } catch (err) {
@@ -2042,7 +2049,7 @@ export const ItemsTab: React.FC = () => {
     } finally {
       setRetryingSource(false)
     }
-  }, [refreshItemsView, t])
+  }, [refreshItemsView, selectedWatchlistId, t])
 
   const moveSelectionBy = useCallback((offset: number) => {
     if (displayedItems.length === 0) return
@@ -2560,7 +2567,7 @@ export const ItemsTab: React.FC = () => {
         </header>
 
         {isSummaryOnly(articleItem) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-hover px-3 py-2 text-sm text-text">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface2 px-3 py-2 text-sm text-text">
             <span>
               {t(
                 "watchlists:items.summaryOnly.explain",
@@ -2786,7 +2793,7 @@ export const ItemsTab: React.FC = () => {
                         className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition ${
                           isActive
                             ? "bg-primary/15 text-text"
-                            : "text-text-muted hover:bg-surface-hover hover:text-text"
+                            : "text-text-muted hover:bg-surface2 hover:text-text"
                         }`}
                         onClick={() => handleSmartFilterChange(row.key)}
                         data-testid={`watchlists-items-smart-feed-${row.key}`}
@@ -2875,7 +2882,7 @@ export const ItemsTab: React.FC = () => {
                       className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
                         selectedGroupId === null
                           ? "bg-primary/15 text-text"
-                          : "text-text-muted hover:bg-surface-hover hover:text-text"
+                          : "text-text-muted hover:bg-surface2 hover:text-text"
                       }`}
                       onClick={() => handleGroupSelect(null)}
                     >
@@ -2896,7 +2903,7 @@ export const ItemsTab: React.FC = () => {
                           className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
                             active
                               ? "bg-primary/15 text-text"
-                              : "text-text-muted hover:bg-surface-hover hover:text-text"
+                              : "text-text-muted hover:bg-surface2 hover:text-text"
                           }`}
                           onClick={() => handleGroupSelect(group.id)}
                         >
@@ -2933,7 +2940,7 @@ export const ItemsTab: React.FC = () => {
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition ${
                       selectedSourceId === null
                         ? "bg-primary/15 text-text"
-                        : "text-text-muted hover:bg-surface-hover hover:text-text"
+                        : "text-text-muted hover:bg-surface2 hover:text-text"
                     }`}
                     onClick={() => handleSourceSelect(null)}
                   >
@@ -2964,7 +2971,7 @@ export const ItemsTab: React.FC = () => {
                           className={`w-full rounded-lg px-2.5 py-2 text-left text-sm transition ${
                             selected
                               ? "bg-primary/15 text-text"
-                              : "text-text-muted hover:bg-surface-hover hover:text-text"
+                              : "text-text-muted hover:bg-surface2 hover:text-text"
                           }`}
                           onClick={() => handleSourceSelect(source.id)}
                         >
@@ -3203,7 +3210,7 @@ export const ItemsTab: React.FC = () => {
                       onClick={() => void handleUndoBatch()}
                       data-testid="watchlists-items-undo-button"
                     >
-                      {t("common:undo", "Undo")}
+                      {t("common:undo.action", "Undo")}
                     </Button>
                     <Button
                       size="small"
@@ -3486,7 +3493,7 @@ export const ItemsTab: React.FC = () => {
                     <React.Fragment key={item.id}>
                     {storyFeeds !== undefined && storyMembers && (
                       <div
-                        className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-hover/60 px-2.5 py-1.5 text-xs"
+                        className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface2/60 px-2.5 py-1.5 text-xs"
                         data-testid={`watchlists-story-header-${item.id}`}
                       >
                         <button
@@ -3537,7 +3544,7 @@ export const ItemsTab: React.FC = () => {
                       }${
                         selected
                           ? "border-primary bg-primary/15"
-                          : "border-transparent hover:border-border hover:bg-surface-hover"
+                          : "border-transparent hover:border-border hover:bg-surface2"
                       }`}
                     >
                       <div className="pt-0.5">
@@ -3605,7 +3612,7 @@ export const ItemsTab: React.FC = () => {
                                 className="h-12 w-12 shrink-0 rounded-md object-cover"
                               />
                             ) : (
-                              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-surface-hover text-sm font-semibold uppercase text-text-subtle">
+                              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-surface2 text-sm font-semibold uppercase text-text-subtle">
                                 {sourceLabel.charAt(0) || "?"}
                               </div>
                             )}

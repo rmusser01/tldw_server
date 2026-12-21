@@ -903,7 +903,20 @@
     "scheduledSaved": "Sammanställningen är schemalagd. Se nästa körning i Bevakare och utgåvorna i Rapporter.",
     "editFuture": "Redigera kommande sammanställningar",
     "openMonitors": "Öppna Bevakare",
-    "dismissReceipt": "Stäng"
+    "dismissReceipt": "Stäng",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "Guidad visning av Bevakningslistor",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "Välj en framtida tid i UTC eller rensa slutdatumet.",
     "exactHint": "Hela den kombinerade texten, skiftlägeskänsligt",
-    "caseHint": "Ignorerar skiftläge som standard."
+    "caseHint": "Ignorerar skiftläge som standard.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "Visa/dölj statusfältet",
@@ -1663,7 +1680,10 @@
       "seenCount": "Antal sedda",
       "targetUserId": "Användar-ID",
       "resetSuccess_one": "{{count}} sett objekt rensades",
-      "resetSuccess_other": "{{count}} sedda objekt rensades"
+      "resetSuccess_other": "{{count}} sedda objekt rensades",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Tabell över flöden",
     "viewRuns": "Visa körningar",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "Försök leverera igen",
       "talliesEmpty": "Det finns inga räkningar att exportera",
       "talliesExportError": "Det gick inte att exportera räkningar som CSV",
-      "talliesExported": "Räkningar exporterades som CSV"
+      "talliesExported": "Räkningar exporterades som CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Flöden i den här körningen",
@@ -2352,7 +2374,8 @@
       "unknown": "Okänt flöde",
       "count": "{{ingested}} av {{found}}",
       "edit": "Redigera flöde",
-      "editAria": "Redigera flöde: {{name}}"
+      "editAria": "Redigera flöde: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} körning",
     "totalItems_other": "{{total}} körningar",
@@ -2365,7 +2388,8 @@
       "standard": "Standard-CSV"
     },
     "exportError": "Det gick inte att exportera aktivitet som CSV",
-    "exported": "Aktiviteten exporterades som CSV"
+    "exported": "Aktiviteten exporterades som CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Granska insamlade uppdateringar, aviseringsträffar och kandidater till briefingar i alla dina bevakningslistor.",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "Det ursprungliga underlaget är inte tillgängligt. Välj uppdateringar igen för att skapa en ny rapport.",
     "reselect": "Välj uppdateringar",
     "sameInputs": "{{count}} ursprungliga uppdateringar · Inget tillagt eller borttaget · {{format}} · Mallversion {{version}}",
-    "latest": "senaste/standard"
+    "latest": "senaste/standard",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "Mallar",

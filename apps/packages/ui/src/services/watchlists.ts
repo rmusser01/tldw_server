@@ -509,13 +509,18 @@ export const clearSourceSeen = async (
 }
 
 export const checkWatchlistSourcesNow = async (
-  sourceIds: number[]
+  sourceIds: number[],
+  options?: { watchlist_id?: number }
 ): Promise<SourcesCheckNowResponse> => {
+  const body: { source_ids: number[]; watchlist_id?: number } = { source_ids: sourceIds }
+  if (options?.watchlist_id != null) {
+    body.watchlist_id = options.watchlist_id
+  }
   return bgRequest<SourcesCheckNowResponse>({
     path: "/api/v1/watchlists/sources/check-now" as any,
     method: "POST",
     timeoutMs: 600000,
-    body: { source_ids: sourceIds }
+    body
   })
 }
 
@@ -981,6 +986,7 @@ export interface FetchItemsParams extends ScrapedItemAlertFilterParams {
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   watchlist_id?: number
   status?: string
   reviewed?: boolean
@@ -1022,6 +1028,7 @@ export interface FetchItemSmartCountsParams extends ScrapedItemAlertFilterParams
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   watchlist_id?: number
   status?: string
   q?: string

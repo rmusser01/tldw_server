@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import {
   Button,
   Empty,
-  message,
   Modal,
   Spin
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
   AlertTriangle,
   BellRing,
@@ -153,7 +153,7 @@ interface OverviewStatProps {
 const OverviewStat: React.FC<OverviewStatProps> = ({ icon, label, value, detail, onClick, testId }) => (
   <button
     type="button"
-    className="flex min-h-16 cursor-pointer flex-col items-start gap-1 rounded-xl border border-border bg-surface p-3 text-start transition-colors hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+    className="flex min-h-16 cursor-pointer flex-col items-start gap-1 rounded-xl border border-border bg-surface p-3 text-start transition-colors hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
     onClick={onClick}
     data-testid={testId}
   >
@@ -190,6 +190,7 @@ const externalDeliveryLabels = (job: WatchlistJob, t: TFunction): string[] => {
 
 export const OverviewTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const [politeAnnouncement, setPoliteAnnouncement] = useState("")
   const [assertiveAnnouncement, setAssertiveAnnouncement] = useState("")
   const [pipelineSetupOpen, setPipelineSetupOpen] = useState(false)

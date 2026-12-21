@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag, message } from "antd"
+import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
@@ -141,6 +142,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   onOpenUpdates
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
   const [preset, setPreset] = useState<WatchlistReportPreset>(() => presetForWatchlist(selectedWatchlist))
   const [runSelection, setRunSelection] = useState<{

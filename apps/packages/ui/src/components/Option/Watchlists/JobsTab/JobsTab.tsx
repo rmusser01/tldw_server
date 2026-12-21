@@ -7,9 +7,9 @@ import {
   Switch,
   Table,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import { Copy, Edit2, ExternalLink, Eye, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -84,6 +84,7 @@ const isAudioBriefingEnabled = (outputPrefs: unknown): boolean => {
 
 export const JobsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { showUndoNotification } = useUndoNotification()
   const { isConstrained } = useWatchlistsViewport()
 
@@ -268,7 +269,7 @@ export const JobsTab: React.FC = () => {
       content: warnings.length > 0 ? (
         <div className="space-y-2">
           {warnings.map((warning, index) => (
-            <p key={index} className="text-sm text-warning">
+            <p key={index} className="text-sm text-warn">
               {warning}
             </p>
           ))}

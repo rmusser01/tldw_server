@@ -909,7 +909,20 @@
     "scheduledSaved": "Сводка запланирована. Следующий запуск указан в разделе «Мониторы», выпуски доступны в разделе «Отчёты».",
     "editFuture": "Изменить будущие сводки",
     "openMonitors": "Открыть мониторы",
-    "dismissReceipt": "Закрыть"
+    "dismissReceipt": "Закрыть",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "Обзорный тур по спискам наблюдения",
@@ -1293,7 +1306,11 @@
     },
     "invalidExpiry": "Укажите будущее время в UTC или очистите дату окончания.",
     "exactHint": "Весь объединённый текст с учётом регистра",
-    "caseHint": "По умолчанию регистр игнорируется."
+    "caseHint": "По умолчанию регистр игнорируется.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "Показать или скрыть панель состояния",
@@ -1735,7 +1752,10 @@
       "resetSuccess_one": "Очищен {{count}} полученный элемент",
       "resetSuccess_few": "Очищено {{count}} полученных элемента",
       "resetSuccess_many": "Очищено {{count}} полученных элементов",
-      "resetSuccess_other": "Очищено {{count}} полученного элемента"
+      "resetSuccess_other": "Очищено {{count}} полученного элемента",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Таблица лент",
     "viewRuns": "Показать запуски",
@@ -2436,7 +2456,9 @@
       "retryDelivery": "Повторить доставку",
       "talliesEmpty": "Нет статистики для экспорта",
       "talliesExportError": "Не удалось экспортировать статистику в CSV",
-      "talliesExported": "Статистика экспортирована в CSV"
+      "talliesExported": "Статистика экспортирована в CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Ленты в этом запуске",
@@ -2448,7 +2470,8 @@
       "unknown": "Неизвестная лента",
       "count": "{{ingested}} из {{found}}",
       "edit": "Изменить ленту",
-      "editAria": "Изменить ленту: {{name}}"
+      "editAria": "Изменить ленту: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_few": "{{total}} запуска",
     "totalItems_many": "{{total}} запусков",
@@ -2463,7 +2486,8 @@
       "standard": "Стандартный CSV"
     },
     "exportError": "Не удалось экспортировать активность в CSV",
-    "exported": "Активность экспортирована в CSV"
+    "exported": "Активность экспортирована в CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Просматривайте собранные обновления, совпадения оповещений и кандидатов в сводку из всех списков наблюдения.",
@@ -3002,7 +3026,11 @@
     "missingOriginals": "Исходные данные недоступны. Выберите обновления заново, чтобы создать новый отчёт.",
     "reselect": "Выбрать обновления",
     "sameInputs": "Исходных обновлений — {{count}} · Без добавлений и удалений · {{format}} · Версия шаблона {{version}}",
-    "latest": "последняя/по умолчанию"
+    "latest": "последняя/по умолчанию",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "Шаблоны",

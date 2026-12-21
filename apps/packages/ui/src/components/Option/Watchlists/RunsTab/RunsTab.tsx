@@ -8,9 +8,9 @@ import {
   Select,
   Space,
   Table,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import { Alert } from "@/components/ui/primitives"
 import { ChevronDown, Eye, RefreshCw } from "lucide-react"
@@ -136,6 +136,7 @@ const persistDisclosureState = (key: string, value: boolean): void => {
 
 export const RunsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
 
   // Store state

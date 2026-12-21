@@ -215,7 +215,9 @@ const OptionWatchlists = () => {
     // Filling in the Watchlist keeps a deep link intact. After that only the place is
     // kept; one-time details such as run_id have done their job.
     const next = new URLSearchParams(tabChanged || urlWatchlistId != null ? undefined : params)
-    if (current.selectedWatchlistId != null) next.set("watchlist", String(current.selectedWatchlistId))
+    if (current.selectedWatchlistId != null && current.activeTab !== "all") {
+      next.set("watchlist", String(current.selectedWatchlistId))
+    }
     if (current.activeTab !== "overview") {
       next.set("tab", TAB_URL_NAMES[current.activeTab] ?? current.activeTab)
     }

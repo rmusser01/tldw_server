@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Button, Modal, Select, Space, Switch, Table, Tag, Upload, message } from "antd"
+import { Button, Modal, Select, Space, Switch, Table, Tag, Upload } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { RcFile } from "antd/es/upload/interface"
 import { UploadCloud } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -136,6 +137,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
   onImported
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const [active, setActive] = useState(true)
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(defaultGroupId ?? null)

@@ -903,7 +903,20 @@
     "scheduledSaved": "Orienteringen er planlagt. Se neste kjøring i Monitorer og utgavene i Rapporter.",
     "editFuture": "Rediger kommende orienteringer",
     "openMonitors": "Åpne Monitorer",
-    "dismissReceipt": "Lukk"
+    "dismissReceipt": "Lukk",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "Omvisning i Overvåkingslister",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "Velg et fremtidig tidspunkt i UTC, eller fjern sluttdatoen.",
     "exactHint": "Hele den samlede teksten, skiller mellom store og små bokstaver",
-    "caseHint": "Skiller som standard ikke mellom store og små bokstaver."
+    "caseHint": "Skiller som standard ikke mellom store og små bokstaver.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -1663,7 +1680,10 @@
       "seenCount": "Antall sett",
       "targetUserId": "Bruker-ID",
       "resetSuccess_one": "Tømte {{count}} sett element",
-      "resetSuccess_other": "Tømte {{count}} sette elementer"
+      "resetSuccess_other": "Tømte {{count}} sette elementer",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Tabell over feeder",
     "viewRuns": "Vis kjøringer",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "Prøv leveringen på nytt",
       "talliesEmpty": "Ingen tellinger å eksportere",
       "talliesExportError": "Kunne ikke eksportere tellinger som CSV",
-      "talliesExported": "Tellinger er eksportert som CSV"
+      "talliesExported": "Tellinger er eksportert som CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Feeder i denne kjøringen",
@@ -2352,7 +2374,8 @@
       "unknown": "Ukjent feed",
       "count": "{{ingested}} av {{found}}",
       "edit": "Rediger feed",
-      "editAria": "Rediger feed: {{name}}"
+      "editAria": "Rediger feed: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} kjøring",
     "totalItems_other": "{{total}} kjøringer",
@@ -2365,7 +2388,8 @@
       "standard": "Standard-CSV"
     },
     "exportError": "Kunne ikke eksportere aktivitet som CSV",
-    "exported": "Aktivitet er eksportert som CSV"
+    "exported": "Aktivitet er eksportert som CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Se gjennom innsamlede oppdateringer, varseltreff og kandidater til orienteringer i alle overvåkingslistene dine.",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "Det opprinnelige grunnlaget er ikke tilgjengelig. Velg oppdateringer på nytt for å lage en ny rapport.",
     "reselect": "Velg oppdateringer",
     "sameInputs": "{{count}} opprinnelige oppdateringer · Ingen tillegg eller fjerninger · {{format}} · Malversjon {{version}}",
-    "latest": "nyeste/standard"
+    "latest": "nyeste/standard",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "Maler",

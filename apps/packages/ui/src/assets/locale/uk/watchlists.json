@@ -909,7 +909,20 @@
     "scheduledSaved": "Огляд заплановано. Час наступного запуску дивіться в розділі «Монітори», а випуски — у розділі «Звіти».",
     "editFuture": "Змінити майбутні огляди",
     "openMonitors": "Відкрити «Монітори»",
-    "dismissReceipt": "Закрити"
+    "dismissReceipt": "Закрити",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "Оглядовий тур списками спостереження",
@@ -1293,7 +1306,11 @@
     },
     "invalidExpiry": "Виберіть майбутній час за UTC або очистьте дату завершення.",
     "exactHint": "Увесь об’єднаний текст з урахуванням регістру",
-    "caseHint": "Типово регістр ігнорується."
+    "caseHint": "Типово регістр ігнорується.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "Показати або сховати панель стану",
@@ -1735,7 +1752,10 @@
       "resetSuccess_one": "Очищено {{count}} бачений матеріал",
       "resetSuccess_few": "Очищено {{count}} бачені матеріали",
       "resetSuccess_many": "Очищено {{count}} бачених матеріалів",
-      "resetSuccess_other": "Очищено {{count}} баченого матеріалу"
+      "resetSuccess_other": "Очищено {{count}} баченого матеріалу",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "Таблиця стрічок",
     "viewRuns": "Переглянути запуски",
@@ -2436,7 +2456,9 @@
       "retryDelivery": "Повторити доставку",
       "talliesEmpty": "Немає статистики для експорту",
       "talliesExportError": "Не вдалося експортувати статистику в CSV",
-      "talliesExported": "Статистику експортовано в CSV"
+      "talliesExported": "Статистику експортовано в CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "Стрічки в цьому запуску",
@@ -2448,7 +2470,8 @@
       "unknown": "Невідома стрічка",
       "count": "{{ingested}} з {{found}}",
       "edit": "Змінити стрічку",
-      "editAria": "Змінити стрічку: {{name}}"
+      "editAria": "Змінити стрічку: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_few": "{{total}} запуски",
     "totalItems_many": "{{total}} запусків",
@@ -2463,7 +2486,8 @@
       "standard": "Стандартний CSV"
     },
     "exportError": "Не вдалося експортувати активність у CSV",
-    "exported": "Активність експортовано в CSV"
+    "exported": "Активність експортовано в CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "Переглядайте зібрані оновлення, збіги сповіщень і кандидатів до зведення з усіх списків спостереження.",
@@ -3002,7 +3026,11 @@
     "missingOriginals": "Початкові матеріали недоступні. Щоб створити новий звіт, знову виберіть оновлення.",
     "reselect": "Вибрати оновлення",
     "sameInputs": "Початкових оновлень {{count}} · Нічого не додано й не вилучено · {{format}} · Версія шаблону {{version}}",
-    "latest": "остання/типова"
+    "latest": "остання/типова",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "Шаблони",

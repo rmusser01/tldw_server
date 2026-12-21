@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react"
-import { Input, Modal } from "antd"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Input, Modal, type InputRef } from "antd"
 import {
   BellRing,
   BookOpen,
@@ -53,6 +53,15 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
 }) => {
   const { t } = useTranslation(["watchlists"])
   const [query, setQuery] = useState("")
+  const inputRef = useRef<InputRef | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus?.()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [open])
   const [activeIndex, setActiveIndex] = useState(0)
 
   // Grouped order is also keyboard order.
@@ -107,6 +116,7 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
       open={open}
       onCancel={onClose}
       afterClose={() => setQuery("")}
+      destroyOnHidden
       footer={null}
       closable
       width={480}
@@ -115,6 +125,7 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
     >
       <div className="p-3 pb-0 pe-10">
         <Input
+          ref={inputRef}
           prefix={<Search className="h-4 w-4 text-text-muted" aria-hidden />}
           placeholder={t("watchlists:commandPalette.placeholder", "Type a command or search...")}
           aria-label={t("watchlists:commandPalette.placeholder", "Type a command or search...")}
@@ -154,7 +165,7 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
                   role="option"
                   aria-selected={command === active}
                   className={`flex min-h-11 cursor-pointer items-center gap-2 rounded px-2 py-2 text-sm ${
-                    command === active ? "bg-primary/15 text-text" : "text-text hover:bg-surface-hover"
+                    command === active ? "bg-primary/15 text-text" : "text-text hover:bg-surface2"
                   }`}
                   onClick={() => execute(command)}
                   onMouseMove={() => setActiveIndex(index)}

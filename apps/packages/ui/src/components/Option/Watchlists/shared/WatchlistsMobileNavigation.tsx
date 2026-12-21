@@ -97,7 +97,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
                       className={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
                         selected
                           ? "border-primary bg-primary/10 text-text"
-                          : "border-border bg-surface text-text-muted hover:bg-surface-hover hover:text-text"
+                          : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"
                       }`}
                       aria-label={accessibleLabel}
                       aria-current={selected ? "page" : undefined}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Collapse, Form, Input, InputNumber, Modal, Radio, Select, Switch, Tag, message } from "antd"
+import { Button, Collapse, Form, Input, InputNumber, Modal, Radio, Select, Switch, Tag } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import {
   applyWatchlistOutputPreset,
@@ -280,6 +281,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   watchlistId
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const [form] = Form.useForm<FormValues>()
   const [submitting, setSubmitting] = useState(false)
 

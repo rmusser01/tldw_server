@@ -406,7 +406,7 @@ const HealthCard: React.FC<HealthCardProps> = ({
 }) => (
   <button
     type="button"
-    className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-2 transition-colors hover:bg-surface-hover"
+    className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-2 transition-colors hover:bg-surface2"
     onClick={onClick}
   >
     <span className={statusColor(status)}>{icon}</span>

@@ -78,8 +78,10 @@ from tldw_Server_API.app.core.DB_Management.Watchlists_DB import (
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
+    EgressPolicyError,
     InvalidStoragePathError,
     LLMQuotaExceededError,
+    NetworkError,
     StorageUnavailableError,
     TemplateValidationError,
     WatchlistSourceConflictError,
@@ -2056,7 +2058,9 @@ def _read_log_tail(
         return None, 0, None, False
 
 
-_OVERVIEW_DELIVERY_ATTENTION_STATUSES = frozenset({"failed", "error", "partial", "warning"})
+_OVERVIEW_DELIVERY_ATTENTION_STATUSES = frozenset(
+    {"failed", "error", "partial", "partially delivered", "warning"}
+)
 _OVERVIEW_AUDIO_ATTENTION_STATUSES = frozenset(
     {"enqueue_failed", "failed", "error", "configuration_required", "queue_unavailable"}
 )
@@ -2068,6 +2072,8 @@ def _normalize_overview_status_text(value: Any) -> str:
 
 
 def _output_has_delivery_issue(metadata: dict[str, Any]) -> bool:
+    if _normalize_overview_status_text(metadata.get("delivery_status")) in _OVERVIEW_DELIVERY_ATTENTION_STATUSES:
+        return True
     deliveries = metadata.get("deliveries")
     if isinstance(deliveries, list):
         for entry in deliveries:
@@ -2132,18 +2138,24 @@ def _summarize_watchlist_outputs(
     expired = 0
     delivery_issues = 0
     audio_issues = 0
+    attention = 0
     matching_recent = 0
     for row in rows:
         metadata = _parse_output_metadata(row)
         if metadata.get("origin") != "watchlists":
             continue
         matching_recent += 1
-        if _is_expired(metadata.get("expires_at")):
+        has_expired = _is_expired(metadata.get("expires_at"))
+        has_delivery_issue = _output_has_delivery_issue(metadata)
+        has_audio_issue = _output_has_audio_issue(metadata)
+        if has_expired:
             expired += 1
-        if _output_has_delivery_issue(metadata):
+        if has_delivery_issue:
             delivery_issues += 1
-        if _output_has_audio_issue(metadata):
+        if has_audio_issue:
             audio_issues += 1
+        if has_expired or has_delivery_issue or has_audio_issue:
+            attention += 1
 
     total = int(reported_total) if reported_total is not None else matching_recent
     return WatchlistsOverviewOutputsSummary(
@@ -2151,6 +2163,7 @@ def _summarize_watchlist_outputs(
         expired=expired,
         delivery_issues=delivery_issues,
         audio_issues=audio_issues,
+        attention=attention,
     )
 
 
@@ -2540,27 +2553,44 @@ async def check_sources_now(
         seen_ids.add(source_id)
         source_ids.append(source_id)
 
-    manual_job_name = "[System] Manual Source Refresh"
+    requested_watchlist_id = payload.watchlist_id
+    if requested_watchlist_id is not None:
+        _ensure_watchlist_exists(db, requested_watchlist_id)
+
+    manual_job_name = (
+        f"[System] Manual Source Refresh (Watchlist #{requested_watchlist_id})"
+        if requested_watchlist_id is not None
+        else "[System] Manual Source Refresh"
+    )
 
     def _ensure_manual_refresh_job() -> int:
-        rows, _ = db.list_jobs(q=manual_job_name, limit=50, offset=0)
+        list_kwargs: dict[str, Any] = {"q": manual_job_name, "limit": 50, "offset": 0}
+        if requested_watchlist_id is not None:
+            list_kwargs["watchlist_id"] = requested_watchlist_id
+        rows, _ = db.list_jobs(**list_kwargs)
         for row in rows:
-            if str(getattr(row, "name", "")) == manual_job_name:
+            if str(getattr(row, "name", "")) == manual_job_name and (
+                requested_watchlist_id is None
+                or getattr(row, "watchlist_id", None) == requested_watchlist_id
+            ):
                 return int(row.id)
 
-        created = db.create_job(
-            name=manual_job_name,
-            description="System-managed job created automatically for Check Now actions.",
-            scope_json=json.dumps({"sources": []}),
-            schedule_expr=None,
-            schedule_timezone="UTC",
-            active=False,
-            max_concurrency=1,
-            per_host_delay_ms=0,
-            retry_policy_json=None,
-            output_prefs_json=json.dumps({"ingest": {"persist_to_media_db": False}}),
-            job_filters_json=json.dumps({"filters": []}),
-        )
+        create_kwargs: dict[str, Any] = {
+            "name": manual_job_name,
+            "description": "System-managed job created automatically for Check Now actions.",
+            "scope_json": json.dumps({"sources": []}),
+            "schedule_expr": None,
+            "schedule_timezone": "UTC",
+            "active": False,
+            "max_concurrency": 1,
+            "per_host_delay_ms": 0,
+            "retry_policy_json": None,
+            "output_prefs_json": json.dumps({"ingest": {"persist_to_media_db": False}}),
+            "job_filters_json": json.dumps({"filters": []}),
+        }
+        if requested_watchlist_id is not None:
+            create_kwargs["watchlist_id"] = requested_watchlist_id
+        created = db.create_job(**create_kwargs)
         return int(created.id)
 
     ordered_targets: list[tuple[int, Literal["active", "inactive", "not_found"]]] = []
@@ -2852,8 +2882,11 @@ async def _build_source_preview_response(
             etag=etag,
             last_modified=last_modified,
         )
-    except (_SourceValidationError, _SourcePreviewError) as exc:
+    except (_SourceValidationError, _SourcePreviewError, ValueError, EgressPolicyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ConnectionError, TimeoutError, OSError, NetworkError) as exc:
+        logger.warning(f"Source preview network failure for source_id={source_id}: {exc}")
+        raise HTTPException(status_code=502, detail="Could not reach the feed URL right now.") from exc
     return PreviewResponse(
         feed_title=result.feed_title,
         items=[PreviewItem.model_validate(item.model_dump()) for item in result.items],
@@ -6420,6 +6453,7 @@ async def get_scraped_item_smart_counts(
     run_id: int | None = Query(None),
     job_id: int | None = Query(None),
     source_id: int | None = Query(None),
+    group_id: int | None = Query(None, ge=1),
     watchlist_id: int | None = Query(None, ge=1),
     status: str | None = Query(None),
     target_user_id: int | None = Query(
@@ -6454,6 +6488,7 @@ async def get_scraped_item_smart_counts(
             run_id=run_id,
             job_id=job_id,
             source_id=source_id,
+            group_id=group_id,
             watchlist_id=watchlist_id,
             status=status,
             search=q,
@@ -6476,6 +6511,7 @@ async def list_scraped_items(
     run_id: int | None = Query(None),
     job_id: int | None = Query(None),
     source_id: int | None = Query(None),
+    group_id: int | None = Query(None, ge=1),
     watchlist_id: int | None = Query(None, ge=1),
     status: str | None = Query(None),
     reviewed: bool | None = Query(None),
@@ -6516,6 +6552,7 @@ async def list_scraped_items(
             run_id=run_id,
             job_id=job_id,
             source_id=source_id,
+            group_id=group_id,
             watchlist_id=watchlist_id,
             status=status,
             reviewed=reviewed,

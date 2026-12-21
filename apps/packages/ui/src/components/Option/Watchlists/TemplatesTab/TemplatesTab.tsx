@@ -8,9 +8,9 @@ import {
   Spin,
   Table,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import { Edit, Link2, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -63,6 +63,7 @@ const withAssignedTemplateOutputPrefs = (
 
 export const TemplatesTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
   const [modalApi, modalContextHolder] = Modal.useModal()
 

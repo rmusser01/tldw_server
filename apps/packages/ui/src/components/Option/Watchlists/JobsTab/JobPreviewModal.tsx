@@ -276,7 +276,7 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
                   onClick={() => setDecisionFilter(option.key)}
                   className={
                     decisionFilter === option.key
-                      ? "rounded px-2 py-1 font-medium bg-primary text-white"
+                      ? "rounded px-2 py-1 font-medium bg-primary text-primary-foreground"
                       : "rounded px-2 py-1 text-text-muted hover:text-text"
                   }
                 >

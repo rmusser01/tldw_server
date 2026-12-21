@@ -15,13 +15,16 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("antd", () => {
-  const Input = ({ value, onChange, placeholder, prefix: _prefix, allowClear: _allowClear, ...rest }: any) => (
-    <input
-      {...rest}
-      aria-label={placeholder}
-      value={value || ""}
-      onChange={(event) => onChange?.(event)}
-    />
+  const Input = React.forwardRef<HTMLInputElement, any>(
+    ({ value, onChange, placeholder, prefix: _prefix, allowClear: _allowClear, ...rest }, ref) => (
+      <input
+        ref={ref}
+        {...rest}
+        aria-label={placeholder}
+        value={value || ""}
+        onChange={(event) => onChange?.(event)}
+      />
+    )
   )
   const Modal = ({ open, children }: any) => (open ? <div>{children}</div> : null)
   return { Input, Modal }
@@ -258,5 +261,19 @@ describe("WatchlistsCommandPalette command coverage", () => {
 
     render(<WatchlistsCommandPalette open onClose={vi.fn()} commands={commands} />)
     expect(screen.getByRole("combobox")).toHaveAttribute("aria-autocomplete", "list")
+  })
+
+  it("re-focuses the search combobox when reopened", () => {
+    const { rerender } = render(
+      <WatchlistsCommandPalette open onClose={vi.fn()} commands={[]} />
+    )
+    rerender(<WatchlistsCommandPalette open={false} onClose={vi.fn()} commands={[]} />)
+    const otherButton = document.createElement("button")
+    document.body.appendChild(otherButton)
+    otherButton.focus()
+
+    rerender(<WatchlistsCommandPalette open onClose={vi.fn()} commands={[]} />)
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    otherButton.remove()
   })
 })

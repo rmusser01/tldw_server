@@ -27,7 +27,7 @@ export const WatchlistSubViews: React.FC<WatchlistSubViewsProps> = ({ label, act
         aria-pressed={view.key === active}
         data-testid={`watchlists-sub-view-${view.key}`}
         className={`inline-flex min-h-9 items-center gap-2 rounded-md px-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
-          view.key === active ? "bg-primary/15 text-text" : "text-text-muted hover:bg-surface-hover hover:text-text"
+          view.key === active ? "bg-primary/15 text-text" : "text-text-muted hover:bg-surface2 hover:text-text"
         }`}
         onClick={() => onSelect(view.key)}
       >

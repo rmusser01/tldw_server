@@ -8,9 +8,9 @@ import {
   Select,
   Skeleton,
   Switch,
-  Table,
-  message
+  Table
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import { Bell, Clock, RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -50,6 +50,7 @@ const useSafeNavigate = () => {
 
 export const SettingsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const navigate = useSafeNavigate()
   const showInternalDiagnostics = process.env.NEXT_PUBLIC_WATCHLISTS_SHOW_INTERNAL_DIAGNOSTICS === "true"
   const { isConstrained } = useWatchlistsViewport()
@@ -303,7 +304,7 @@ export const SettingsTab: React.FC = () => {
           <a
             href="/notifications"
             onClick={handleOpenNotifications}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface-hover"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface2"
             data-testid="settings-notifications-link"
           >
             <Bell className="h-4 w-4" aria-hidden="true" />

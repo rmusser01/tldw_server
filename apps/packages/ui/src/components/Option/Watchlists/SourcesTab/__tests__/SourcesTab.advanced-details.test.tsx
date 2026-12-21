@@ -483,17 +483,17 @@ describe("SourcesTab advanced details disclosure", () => {
     }
 
     fireEvent.click(screen.getByRole("button", { name: "Check now: BBC" }))
-    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([101]))
+    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([101], { watchlist_id: 42 }))
 
     fireEvent.click(screen.getByRole("button", { name: "Check now: NPR" }))
-    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([102]))
+    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([102], { watchlist_id: 42 }))
 
     const bulkCheck = screen.getByRole("button", { name: "Check now for 2 selected sources" })
     expect(screen.getAllByRole("button", { name: "Check now for 2 selected sources" })).toHaveLength(1)
     fireEvent.click(bulkCheck)
     expect(mocks.modalConfirmMock).toHaveBeenCalledTimes(1)
     await mocks.modalConfirmMock.mock.calls[0][0].onOk()
-    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([101, 102]))
+    await waitFor(() => expect(mocks.checkWatchlistSourcesNowMock).toHaveBeenCalledWith([101, 102], { watchlist_id: 42 }))
   })
 
   it.each([1, 10, 50])(

@@ -903,7 +903,20 @@
     "scheduledSaved": "简报已排期。请在“监控器”中查看下次运行，在“报告”中查看各期简报。",
     "editFuture": "编辑后续简报",
     "openMonitors": "打开监控器",
-    "dismissReceipt": "关闭"
+    "dismissReceipt": "关闭",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "监视列表导览",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "请选择未来的 UTC 时间或清除结束日期。",
     "exactHint": "匹配合并后的全部文本，区分大小写",
-    "caseHint": "默认不区分大小写。"
+    "caseHint": "默认不区分大小写。",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "切换状态栏",
@@ -1663,7 +1680,10 @@
       "seenCount": "已见数量",
       "targetUserId": "用户 ID",
       "resetSuccess_one": "已清除 {{count}} 个已见条目",
-      "resetSuccess_other": "已清除 {{count}} 个已见条目"
+      "resetSuccess_other": "已清除 {{count}} 个已见条目",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "订阅源表格",
     "viewRuns": "查看活动",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "重试投递",
       "talliesEmpty": "没有可导出的统计数据",
       "talliesExportError": "导出统计 CSV 失败",
-      "talliesExported": "已导出统计 CSV"
+      "talliesExported": "已导出统计 CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "此次运行中的订阅源",
@@ -2352,7 +2374,8 @@
       "unknown": "未知订阅源",
       "count": "{{ingested}} 条，共 {{found}} 条",
       "edit": "编辑订阅源",
-      "editAria": "编辑订阅源：{{name}}"
+      "editAria": "编辑订阅源：{{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} 次运行",
     "totalItems_other": "{{total}} 次运行",
@@ -2365,7 +2388,8 @@
       "standard": "标准 CSV"
     },
     "exportError": "导出活动 CSV 失败",
-    "exported": "已导出活动 CSV"
+    "exported": "已导出活动 CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "审阅各监视列表中已收集的更新、提醒匹配项和简报候选内容。",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "原始输入不可用。请重新选择更新以创建新报告。",
     "reselect": "选择更新",
     "sameInputs": "原始更新 {{count}} 条 · 无增删 · {{format}} · 模板版本 {{version}}",
-    "latest": "最新/默认"
+    "latest": "最新/默认",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "模板",

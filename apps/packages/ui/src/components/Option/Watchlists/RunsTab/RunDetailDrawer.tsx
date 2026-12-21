@@ -5,14 +5,15 @@ import {
   Drawer,
   Empty,
   Pagination,
+  Popconfirm,
   Spin,
   Switch,
   Table,
   Tabs,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import { Copy, Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -50,7 +51,7 @@ import {
   revokeWatchlistArtifactObjectUrl
 } from "@/services/watchlists-artifacts"
 import {
-  buildWatchlistsRunWebSocketUrl,
+  buildWatchlistsRunWebSocketConnection,
   parseWatchlistsRunStreamPayload
 } from "@/services/watchlists-stream"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
@@ -166,6 +167,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
   const hostedMode = isHostedTldwDeployment()
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
@@ -186,6 +188,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     useState<WatchlistBriefingRetryStage | null>(null)
   const [downloadingArtifactUrl, setDownloadingArtifactUrl] = useState<string | null>(null)
   const [resumingSourceIds, setResumingSourceIds] = useState<number[]>([])
+  const [resumedSourceKeys, setResumedSourceKeys] = useState<string[]>([])
   const [logSearchQuery, setLogSearchQuery] = useState("")
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
@@ -222,7 +225,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const detailsQuery = useWatchlistsQuery("run-detail", runId, ({ signal }) => getRunDetails(runId!, signal), {
     enabled: runOpen,
     refetchInterval: (query) =>
-      hostedLiveUpdates && shouldPollRunDetails(query.state.data)
+      (hostedLiveUpdates || (runOpen && !hostedMode && streamingEnabled && streamState === "error")) &&
+      shouldPollRunDetails(query.state.data)
         ? RUN_DETAILS_POLL_INTERVAL_MS
         : false
   })
@@ -507,8 +511,11 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     }
   }, [itemsError, runOpen])
 
+  const loadedRunStatus = data?.status ?? null
+  const canStreamRun = loadedRunStatus != null && !isWatchlistRunTerminal(loadedRunStatus)
+
   useEffect(() => {
-    if (!open || !runId || !streamingEnabled || hostedMode) {
+    if (!open || !runId || !streamingEnabled || hostedMode || !canStreamRun) {
       manuallyClosedRef.current = true
       closeStream()
       return
@@ -529,8 +536,8 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           setStreamError(t("watchlists:runs.detail.streamSetupError", "Failed to connect live stream"))
           return
         }
-        const wsUrl = buildWatchlistsRunWebSocketUrl(config, runId)
-        const ws = new WebSocket(wsUrl)
+        const { url: wsUrl, protocols } = buildWatchlistsRunWebSocketConnection(config, runId)
+        const ws = protocols.length > 0 ? new WebSocket(wsUrl, protocols) : new WebSocket(wsUrl)
         wsRef.current = ws
 
         ws.onopen = () => {
@@ -652,7 +659,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
       closeStream()
       setStreamState("disconnected")
     }
-  }, [open, runId, streamingEnabled, hostedMode, t, patchRunLists, setData, applyRunSnapshot, refreshWatchlistsQuery])
+  }, [open, runId, streamingEnabled, hostedMode, canStreamRun, t, patchRunLists, setData, applyRunSnapshot, refreshWatchlistsQuery])
 
   // Calculate duration
   const calculateDuration = (): string => {
@@ -1218,8 +1225,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
     setResumingSourceIds((prev) => [...prev, sourceId])
     try {
       await updateWatchlistSource(sourceId, { active: true })
+      if (runId != null) {
+        const key = `${runId}:${sourceId}`
+        setResumedSourceKeys((prev) => (prev.includes(key) ? prev : [...prev, key]))
+      }
       message.success(t("watchlists:sources.enabled", "Source enabled"))
-      void invalidateWatchlists("sources", "run-detail", "overview")
+      void invalidateWatchlists("sources", "source-seen", "run-detail", "overview")
     } catch (err) {
       console.error("Failed to resume source:", err)
       message.error(t("watchlists:sources.toggleError", "Failed to update source"))
@@ -1348,7 +1359,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         </div>
 
         {audioSummary.supersededBy && (
-          <div className="text-xs text-warning">
+          <div className="text-xs text-warn">
             {t("watchlists:runs.detail.audioSupersededBy", "Superseded by {{requestId}}", {
               requestId: audioSummary.supersededBy
             })}
@@ -1359,13 +1370,13 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
           <div className="text-xs text-danger">{audioStatusError}</div>
         ) : audioSummary.fallbackReason ? (
           audioSummary.status === "fallback" ? (
-            <div className="text-xs text-warning">
+            <div className="text-xs text-warn">
               {t("watchlists:runs.detail.audioFallback", "Fallback: {{reason}}", {
                 reason: audioSummary.fallbackReason
               })}
             </div>
           ) : (
-            <div className="text-xs text-warning">
+            <div className="text-xs text-warn">
               {t("watchlists:runs.detail.audioReason", "Reason: {{reason}}", {
                 reason: audioSummary.fallbackReason
               })}
@@ -1496,12 +1507,35 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
           <RunSourceResults
             statuses={data?.stats?.source_statuses}
+            sourceNamesById={sourceNamesById}
             onEditSource={handleEditSource}
             onResumeSource={(sourceId) => void handleResumeSource(sourceId)}
             resumingSourceIds={resumingSourceIds}
+            resumedSourceIds={
+              runId != null
+                ? resumedSourceKeys
+                    .filter((key) => key.startsWith(`${runId}:`))
+                    .map((key) => Number(key.split(":")[1]))
+                    .filter((id) => Number.isFinite(id))
+                : []
+            }
           />
 
-          {data?.error_msg && (
+          {data?.status && String(data.status).toLowerCase() === "cancelled" && (
+            <div className="mt-4">
+              <Alert
+                variant="info"
+                title={t("watchlists:runs.detail.cancelledTitle", "Cancelled by user")}
+              >
+                {t(
+                  "watchlists:runs.detail.cancelledDescription",
+                  "This run was stopped before finishing. Items already collected remain available."
+                )}
+              </Alert>
+            </div>
+          )}
+
+          {data?.error_msg && String(data.status || "").toLowerCase() !== "cancelled" && (
             <div className="mt-4 space-y-3">
               <RecoveryCallout
                 state="degraded"
@@ -1858,25 +1892,31 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
         : t("watchlists:runs.detail.title", "Run Details")}
       extra={
         data && ["running", "pending", "queued"].includes(runStatus) ? (
-          <Button
-            danger
-            size="small"
-            loading={cancelState === "cancelling"}
-            aria-label={
-              cancelState === "cancelling"
+          <Popconfirm
+            title={t("watchlists:runs.cancelConfirm", "Cancel this run?")}
+            okText={t("watchlists:runs.cancelRun", "Cancel run")}
+            cancelText={t("common:cancel", "Cancel")}
+            onConfirm={handleCancelRun}
+          >
+            <Button
+              danger
+              size="small"
+              loading={cancelState === "cancelling"}
+              aria-label={
+                cancelState === "cancelling"
+                  ? t("watchlists:runs.cancelling", "Cancelling...")
+                  : cancelState === "failed-to-cancel"
+                    ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
+                    : t("watchlists:runs.cancelRun", "Cancel run")
+              }
+            >
+              {cancelState === "cancelling"
                 ? t("watchlists:runs.cancelling", "Cancelling...")
                 : cancelState === "failed-to-cancel"
                   ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
-                  : t("watchlists:runs.cancelRun", "Cancel run")
-            }
-            onClick={handleCancelRun}
-          >
-            {cancelState === "cancelling"
-              ? t("watchlists:runs.cancelling", "Cancelling...")
-              : cancelState === "failed-to-cancel"
-                ? t("watchlists:runs.cancelFailedRetry", "Cancel failed. Retry.")
-                : t("watchlists:runs.cancelRun", "Cancel run")}
-          </Button>
+                  : t("watchlists:runs.cancelRun", "Cancel run")}
+            </Button>
+          </Popconfirm>
         ) : data && (runStatus === "failed" || runStatus === "partial") ? (
           <Button
             size="small"

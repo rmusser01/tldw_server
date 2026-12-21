@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react"
-import { Button, Form, Input, Modal, Popconfirm, Select, Skeleton, Tooltip, Tree, message } from "antd"
+import { Button, Form, Input, Modal, Popconfirm, Select, Skeleton, Tooltip, Tree } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ChevronDown, ChevronRight, FolderPlus, Pencil, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import {
@@ -81,6 +82,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
   onRefresh
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorMode, setEditorMode] = useState<"create" | "edit">("create")
   const [saving, setSaving] = useState(false)

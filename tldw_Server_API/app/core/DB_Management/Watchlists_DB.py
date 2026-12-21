@@ -96,9 +96,9 @@ _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS = (
     json.JSONDecodeError,
 )
 
-_OVERVIEW_HEALTHY_SOURCE_STATUSES = frozenset({"ok", "healthy", "ready", "running", "pending", "queued"})
+_OVERVIEW_HEALTHY_SOURCE_STATUSES = frozenset({"ok", "healthy", "ready", "running", "pending", "queued", "deferred"})
 _OVERVIEW_DEGRADED_SOURCE_STATUSES = frozenset(
-    {"backoff", "deferred", "stale", "warning", "error", "failed", "unreachable", "forum disabled"}
+    {"backoff", "stale", "warning", "error", "failed", "unreachable", "forum disabled"}
 )
 
 
@@ -196,6 +196,7 @@ _VALID_ITEM_SAVED_VIEW_FILTER_KEYS = {
     "run_id",
     "job_id",
     "source_id",
+    "group_id",
     "status",
     "reviewed",
     "queued_for_briefing",
@@ -4293,6 +4294,14 @@ class WatchlistsDatabase:
             has_errors = bool(row.get("has_errors"))
             is_deferred = bool(row.get("is_deferred"))
             normalized = _normalize_overview_source_status(row.get("status"))
+            is_quiet_deferral = (
+                not has_errors
+                and (
+                    normalized.startswith("not modified")
+                    or normalized.startswith("304")
+                    or normalized == "deferred"
+                )
+            )
             sources_summary["total"] += cnt
             if is_active:
                 sources_summary["active"] += cnt
@@ -4300,6 +4309,8 @@ class WatchlistsDatabase:
                 sources_summary["paused"] += cnt
             elif not is_active:
                 sources_summary["inactive"] += cnt
+            elif is_quiet_deferral:
+                sources_summary["healthy"] += cnt
             elif (
                 has_errors
                 or is_deferred
@@ -4385,9 +4396,10 @@ class WatchlistsDatabase:
             job_params.append(wl_id)
         job_rows = self.backend.execute(
             f"""
-            SELECT active, schedule_expr, wf_schedule_id, next_run_at
+            SELECT id, name, active, schedule_expr, schedule_timezone, wf_schedule_id, next_run_at
             FROM scrape_jobs
             WHERE {' AND '.join(job_where)}
+            ORDER BY id ASC
             """,  # nosec B608
             tuple(job_params),
         ).rows
@@ -4396,11 +4408,21 @@ class WatchlistsDatabase:
         jobs_without_schedule = 0
         earliest_dt: datetime | None = None
         earliest_iso: str | None = None
+        earliest_job: dict[str, Any] | None = None
+        first_active_job: dict[str, Any] | None = None
         for row in job_rows:
             jobs_total += 1
             if not bool(row.get("active")):
                 continue
             jobs_active += 1
+            job_entry = {
+                "id": int(row["id"]),
+                "name": str(row.get("name") or "") or None,
+                "next_run_at": str(row["next_run_at"]) if row.get("next_run_at") else None,
+                "timezone": str(row.get("schedule_timezone") or "UTC").strip() or "UTC",
+            }
+            if first_active_job is None:
+                first_active_job = job_entry
             has_schedule = bool(
                 str(row.get("schedule_expr") or "").strip()
                 or str(row.get("wf_schedule_id") or "").strip()
@@ -4412,11 +4434,13 @@ class WatchlistsDatabase:
             if next_dt is not None and (earliest_dt is None or next_dt < earliest_dt):
                 earliest_dt = next_dt
                 earliest_iso = str(next_run_raw)
+                earliest_job = job_entry
         jobs_summary = {
             "total": jobs_total,
             "active": jobs_active,
             "without_schedule": jobs_without_schedule,
             "next_run_at": earliest_iso,
+            "next_active_job": earliest_job or first_active_job,
         }
 
         # 3. Runs summary + recent problem runs (failed + partial, up to 10)
@@ -5538,7 +5562,7 @@ class WatchlistsDatabase:
                 if not self._source_belongs_to_watchlist(watchlist_id=watchlist_id, source_id=source_id):
                     raise ValueError("source_not_in_watchlist")
                 normalized[key] = source_id
-            elif key in {"run_id", "job_id", "alert_rule_id"}:
+            elif key in {"run_id", "job_id", "group_id", "alert_rule_id"}:
                 normalized[key] = int(value)
             elif key in {"reviewed", "queued_for_briefing", "has_alert"}:
                 normalized[key] = bool(value)
@@ -6048,6 +6072,7 @@ class WatchlistsDatabase:
         run_id: int | None = None,
         job_id: int | None = None,
         source_id: int | None = None,
+        group_id: int | None = None,
         status: str | None = None,
         reviewed: bool | None = None,
         queued_for_briefing: bool | None = None,
@@ -6076,6 +6101,12 @@ class WatchlistsDatabase:
         if source_id is not None:
             where.append("si.source_id = ?")
             params.append(source_id)
+        if group_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM source_groups sg JOIN groups g ON g.id = sg.group_id "
+                "WHERE sg.source_id = si.source_id AND sg.group_id = ? AND g.user_id = ?)"
+            )
+            params.extend([int(group_id), self.user_id])
         if watchlist_id is not None:
             where.append("sj.watchlist_id = ?")
             params.append(int(watchlist_id))
@@ -6686,6 +6717,7 @@ class WatchlistsDatabase:
         run_id: int | None = None,
         job_id: int | None = None,
         source_id: int | None = None,
+        group_id: int | None = None,
         status: str | None = None,
         search: str | None = None,
         since: str | None = None,
@@ -6709,6 +6741,12 @@ class WatchlistsDatabase:
         if source_id is not None:
             where.append("si.source_id = ?")
             params.append(source_id)
+        if group_id is not None:
+            where.append(
+                "EXISTS (SELECT 1 FROM source_groups sg JOIN groups g ON g.id = sg.group_id "
+                "WHERE sg.source_id = si.source_id AND sg.group_id = ? AND g.user_id = ?)"
+            )
+            params.extend([int(group_id), self.user_id])
         if watchlist_id is not None:
             where.append("sj.watchlist_id = ?")
             params.append(int(watchlist_id))
@@ -6871,6 +6909,7 @@ class WatchlistsDatabase:
                 run_id=clean_scope.get("run_id"),
                 job_id=clean_scope.get("job_id"),
                 source_id=clean_scope.get("source_id"),
+                group_id=clean_scope.get("group_id"),
                 status=clean_scope.get("status"),
                 reviewed=clean_scope.get("reviewed"),
                 queued_for_briefing=clean_scope.get("queued_for_briefing"),

@@ -903,7 +903,20 @@
     "scheduledSaved": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. അടുത്ത റൺ മോണിറ്ററുകളിലും പതിപ്പുകൾ റിപ്പോർട്ടുകളിലും കാണാം.",
     "editFuture": "വരാനിരിക്കുന്ന ബ്രീഫിങ്ങുകൾ തിരുത്തുക",
     "openMonitors": "മോണിറ്ററുകൾ തുറക്കുക",
-    "dismissReceipt": "അടയ്ക്കുക"
+    "dismissReceipt": "അടയ്ക്കുക",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "നിരീക്ഷണപ്പട്ടികകൾ: മാർഗ്ഗനിർദ്ദേശ പര്യടനം",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "UTC പ്രകാരം ഭാവിയിലെ സമയം തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ അവസാന തീയതി നീക്കുക.",
     "exactHint": "ചേർത്ത പാഠം മുഴുവൻ, വലിയക്ഷരവും ചെറിയക്ഷരവും വേർതിരിക്കും",
-    "caseHint": "സാധാരണയായി അക്ഷരവലുപ്പം പരിഗണിക്കില്ല."
+    "caseHint": "സാധാരണയായി അക്ഷരവലുപ്പം പരിഗണിക്കില്ല.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "നില ബാർ കാണിക്കുക/മറയ്ക്കുക",
@@ -1663,7 +1680,10 @@
       "seenCount": "കണ്ടവയുടെ എണ്ണം",
       "targetUserId": "ഉപയോക്തൃ ID",
       "resetSuccess_one": "കണ്ട {{count}} ഇനം മായ്ച്ചു",
-      "resetSuccess_other": "കണ്ട {{count}} ഇനങ്ങൾ മായ്ച്ചു"
+      "resetSuccess_other": "കണ്ട {{count}} ഇനങ്ങൾ മായ്ച്ചു",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "ഫീഡുകളുടെ പട്ടിക",
     "viewRuns": "റണ്ണുകൾ കാണുക",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "ഡെലിവറി വീണ്ടും ശ്രമിക്കുക",
       "talliesEmpty": "കയറ്റുമതി ചെയ്യാൻ കണക്കുകളൊന്നുമില്ല",
       "talliesExportError": "കണക്കുകൾ CSV ആയി കയറ്റുമതി ചെയ്യാനായില്ല",
-      "talliesExported": "കണക്കുകൾ CSV ആയി കയറ്റുമതി ചെയ്തു"
+      "talliesExported": "കണക്കുകൾ CSV ആയി കയറ്റുമതി ചെയ്തു",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "ഈ റണ്ണിലെ ഫീഡുകൾ",
@@ -2352,7 +2374,8 @@
       "unknown": "അജ്ഞാത ഫീഡ്",
       "count": "{{found}} എണ്ണത്തിൽ {{ingested}}",
       "edit": "ഫീഡ് തിരുത്തുക",
-      "editAria": "ഫീഡ് തിരുത്തുക: {{name}}"
+      "editAria": "ഫീഡ് തിരുത്തുക: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} റൺ",
     "totalItems_other": "{{total}} റണ്ണുകൾ",
@@ -2365,7 +2388,8 @@
       "standard": "സാധാരണ CSV"
     },
     "exportError": "പ്രവർത്തനങ്ങൾ CSV ആയി കയറ്റുമതി ചെയ്യാനായില്ല",
-    "exported": "പ്രവർത്തനങ്ങൾ CSV ആയി കയറ്റുമതി ചെയ്തു"
+    "exported": "പ്രവർത്തനങ്ങൾ CSV ആയി കയറ്റുമതി ചെയ്തു",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "നിങ്ങളുടെ നിരീക്ഷണപ്പട്ടികകളിലുടനീളം ശേഖരിച്ച അപ്‌ഡേറ്റുകൾ, അറിയിപ്പ് പൊരുത്തങ്ങൾ, സംക്ഷിപ്തത്തിനുള്ള ഇനങ്ങൾ എന്നിവ അവലോകനം ചെയ്യുക.",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "ആദ്യ വിവരങ്ങൾ ലഭ്യമല്ല. പുതിയ റിപ്പോർട്ടിന് അപ്‌ഡേറ്റുകൾ വീണ്ടും തിരഞ്ഞെടുക്കുക.",
     "reselect": "അപ്‌ഡേറ്റുകൾ തിരഞ്ഞെടുക്കുക",
     "sameInputs": "ആദ്യത്തെ {{count}} അപ്‌ഡേറ്റുകൾ · ഒന്നും ചേർത്തിട്ടില്ല, നീക്കിയിട്ടില്ല · {{format}} · ടെംപ്ലേറ്റ് പതിപ്പ് {{version}}",
-    "latest": "ഏറ്റവും പുതിയത്/ഡിഫോൾട്ട്"
+    "latest": "ഏറ്റവും പുതിയത്/ഡിഫോൾട്ട്",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "ടെംപ്ലേറ്റുകൾ",

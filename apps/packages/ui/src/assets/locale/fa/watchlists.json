@@ -903,7 +903,20 @@
     "scheduledSaved": "خلاصه زمان‌بندی شد. اجرای بعدی را در پایشگرها و نسخه‌ها را در گزارش‌ها ببینید.",
     "editFuture": "ویرایش خلاصه‌های آینده",
     "openMonitors": "باز کردن پایشگرها",
-    "dismissReceipt": "بستن"
+    "dismissReceipt": "بستن",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "تور راهنمای فهرست‌های پایش",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "زمانی در آینده بر حسب UTC انتخاب کنید یا تاریخ پایان را پاک کنید.",
     "exactHint": "کل متن ترکیبی، حساس به بزرگی و کوچکی حروف",
-    "caseHint": "به‌طور پیش‌فرض بزرگی و کوچکی حروف نادیده گرفته می‌شود."
+    "caseHint": "به‌طور پیش‌فرض بزرگی و کوچکی حروف نادیده گرفته می‌شود.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "نمایش/پنهان کردن نوار وضعیت",
@@ -1663,7 +1680,10 @@
       "seenCount": "تعداد دیده‌شده‌ها",
       "targetUserId": "شناسهٔ کاربر",
       "resetSuccess_one": "{{count}} مورد دیده‌شده پاک شد",
-      "resetSuccess_other": "{{count}} مورد دیده‌شده پاک شد"
+      "resetSuccess_other": "{{count}} مورد دیده‌شده پاک شد",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "جدول خوراک‌ها",
     "viewRuns": "مشاهدهٔ اجراها",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "تلاش دوباره برای تحویل",
       "talliesEmpty": "شمارشی برای برون‌بری نیست",
       "talliesExportError": "برون‌بری شمارش‌ها به CSV ناموفق بود",
-      "talliesExported": "شمارش‌ها به CSV برون‌بری شد"
+      "talliesExported": "شمارش‌ها به CSV برون‌بری شد",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "خوراک‌های این اجرا",
@@ -2352,7 +2374,8 @@
       "unknown": "خوراک نامشخص",
       "count": "{{ingested}} از {{found}}",
       "edit": "ویرایش خوراک",
-      "editAria": "ویرایش خوراک: {{name}}"
+      "editAria": "ویرایش خوراک: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} اجرا",
     "totalItems_other": "{{total}} اجرا",
@@ -2365,7 +2388,8 @@
       "standard": "CSV استاندارد"
     },
     "exportError": "برون‌بری فعالیت به CSV ناموفق بود",
-    "exported": "فعالیت به CSV برون‌بری شد"
+    "exported": "فعالیت به CSV برون‌بری شد",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "به‌روزرسانی‌های گردآوری‌شده، تطابق‌های هشدار و نامزدهای گزارش را در همهٔ فهرست‌های پایش بررسی کنید.",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "ورودی‌های اصلی در دسترس نیستند. برای ساخت گزارش تازه به‌روزرسانی‌ها را دوباره انتخاب کنید.",
     "reselect": "انتخاب به‌روزرسانی‌ها",
     "sameInputs": "{{count}} به‌روزرسانی اصلی · بدون حذف یا افزودن · {{format}} · نسخه قالب {{version}}",
-    "latest": "آخرین/پیش‌فرض"
+    "latest": "آخرین/پیش‌فرض",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "الگوها",

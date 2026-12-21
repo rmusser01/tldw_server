@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { Button, Form, Input, Modal, Select, Switch, message } from "antd"
+import { Button, Form, Input, Modal, Select, Switch } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ExternalLink } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
@@ -178,6 +179,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
   forumsEnabled = false
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const [form] = Form.useForm()
   const [submitting, setSubmitting] = useState(false)
   const [testingSource, setTestingSource] = useState(false)
@@ -366,7 +368,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
       if (err && typeof err === "object" && "errorFields" in err) {
         return
       }
-      console.error("Source test failed:", err)
+      console.warn("Source test failed:", err)
       const fallback = t("watchlists:sources.form.testSourceError", "Source test failed")
       const mapped = mapWatchlistsError(err, {
         t,

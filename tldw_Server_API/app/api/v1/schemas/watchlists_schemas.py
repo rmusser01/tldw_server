@@ -119,6 +119,13 @@ class WatchlistsOverviewSourcesSummary(BaseModel):
     unknown: int = 0
 
 
+class WatchlistsOverviewNextActiveJob(BaseModel):
+    id: int
+    name: str | None = None
+    next_run_at: str | None = None
+    timezone: str = "UTC"
+
+
 class WatchlistsOverviewJobsSummary(BaseModel):
     total: int = 0
     active: int = 0
@@ -127,6 +134,7 @@ class WatchlistsOverviewJobsSummary(BaseModel):
         description="Active scheduled monitors missing a valid next_run_at.",
     )
     next_run_at: str | None = None
+    next_active_job: WatchlistsOverviewNextActiveJob | None = None
 
 
 class WatchlistsOverviewProblemRun(BaseModel):
@@ -171,6 +179,10 @@ class WatchlistsOverviewOutputsSummary(BaseModel):
     expired: int = 0
     delivery_issues: int = 0
     audio_issues: int = 0
+    attention: int = Field(
+        default=0,
+        description="Deduplicated count of recent outputs with expired, delivery, or audio attention issues.",
+    )
 
 
 class WatchlistsOverviewAlertsSummary(BaseModel):
@@ -465,6 +477,11 @@ class SourcesCheckNowRequest(BaseModel):
         min_length=1,
         max_length=200,
         description="One or more source IDs to manually check now.",
+    )
+    watchlist_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional Watchlist ID to attribute manual refresh items and runs to.",
     )
 
 
@@ -897,6 +914,7 @@ class ScrapedItemBatchScope(BaseModel):
     run_id: int | None = Field(default=None, ge=1)
     job_id: int | None = Field(default=None, ge=1)
     source_id: int | None = Field(default=None, ge=1)
+    group_id: int | None = Field(default=None, ge=1)
     status: str | None = None
     reviewed: bool | None = None
     queued_for_briefing: bool | None = None

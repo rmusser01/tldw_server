@@ -1061,13 +1061,14 @@ const WatchlistsPage: React.FC = () => {
   const keyboardShortcutActions = useMemo(() => ({
     onOpenCommandPalette: () => setCommandPaletteOpen(true),
     onSwitchTab: (index: number) => {
+      if (selectedWatchlistId == null) return
       const targetTabs = showAllViews ? ALL_TAB_KEYS : PROGRESSIVE_PRIMARY_TABS
       if (index >= 0 && index < targetTabs.length) {
         navigateToTab(targetTabs[index])
       }
     },
     onNewEntity: () => {
-      if (activeTab === "all") {
+      if (activeTab === "all" || selectedWatchlistId == null) {
         openCreateWatchlistForm()
         return
       }
@@ -1081,12 +1082,12 @@ const WatchlistsPage: React.FC = () => {
     onRefresh: triggerRefresh,
     onFocusSearch: () => {
       const searchInput = document.querySelector<HTMLInputElement>(
-        '[data-testid*="search"] input, [data-testid="watchlists-tab-content-shell"] input[type="search"], [data-testid="watchlists-tab-content-shell"] input[type="text"]'
+        '[data-watchlists-search-input], [data-testid*="search"] input, [data-testid="watchlists-tab-content-shell"] input[type="search"]'
       )
       if (searchInput) searchInput.focus()
     },
     onShowHelp: () => setShortcutsHelpOpen(true)
-  }), [activeTab, navigateToTab, openCreateWatchlistForm, openJobForm, openSourceForm, showAllViews, triggerRefresh])
+  }), [activeTab, navigateToTab, openCreateWatchlistForm, openJobForm, openSourceForm, selectedWatchlistId, showAllViews, triggerRefresh])
   useWatchlistsKeyboardShortcuts(
     keyboardShortcutActions,
     isOnline,
@@ -1445,9 +1446,9 @@ const WatchlistsPage: React.FC = () => {
     if (count <= 0) return null
     const toneClass =
       tone === "danger"
-        ? "bg-danger text-white"
+        ? "bg-danger text-primary-foreground"
         : tone === "warning"
-          ? "bg-warn text-white"
+          ? "bg-warn text-primary-foreground"
           : "bg-surface2 text-text-muted"
     const ariaLabel =
       tone === "neutral"
@@ -1955,7 +1956,7 @@ const WatchlistsPage: React.FC = () => {
                 type="button"
                 data-testid={`watchlists-starter-intent-${card.key}`}
                 onClick={() => openCreateWatchlistForm(card.config)}
-                className="flex min-h-28 cursor-pointer flex-col items-start gap-2 rounded-lg border border-border bg-bg/50 p-4 text-start transition-colors hover:border-primary/50 hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="flex min-h-28 cursor-pointer flex-col items-start gap-2 rounded-lg border border-border bg-bg/50 p-4 text-start transition-colors hover:border-primary/50 hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 <span>{card.icon}</span>
                 <span className="text-sm font-semibold text-text">{card.title}</span>
@@ -2028,7 +2029,7 @@ const WatchlistsPage: React.FC = () => {
         <div className="grid grid-cols-2 gap-2 text-xs">
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface-hover"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("sources")
@@ -2042,7 +2043,7 @@ const WatchlistsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface-hover"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("jobs")
@@ -2055,7 +2056,7 @@ const WatchlistsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface-hover"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("runs")
@@ -2072,7 +2073,7 @@ const WatchlistsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface-hover"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("outputs")
@@ -2224,7 +2225,7 @@ const WatchlistsPage: React.FC = () => {
                 data-testid="watchlists-health-pill"
                 aria-expanded={healthPopoverOpen}
                 aria-label={t("watchlists:accessibilityHardening.health.show", "Show Watchlists health details")}
-                className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-text transition-colors hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 {workspaceAttentionTotal > 0 ? (
                   <>

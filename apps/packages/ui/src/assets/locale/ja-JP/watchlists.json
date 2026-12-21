@@ -903,7 +903,20 @@
     "scheduledSaved": "ブリーフィングを予約しました。次回の実行は「モニター」、各号は「レポート」で確認できます。",
     "editFuture": "今後のブリーフィングを編集",
     "openMonitors": "モニターを開く",
-    "dismissReceipt": "閉じる"
+    "dismissReceipt": "閉じる",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "ウォッチリストのガイドツアー",
@@ -1277,7 +1290,11 @@
     },
     "invalidExpiry": "UTC で未来の日時を指定するか、終了日時を消去してください。",
     "exactHint": "結合した全文に一致（大文字と小文字を区別）",
-    "caseHint": "既定では大文字と小文字を区別しません。"
+    "caseHint": "既定では大文字と小文字を区別しません。",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -1663,7 +1680,10 @@
       "seenCount": "取得済み件数",
       "targetUserId": "ユーザー ID",
       "resetSuccess_one": "取得済み項目 {{count}} 件をクリアしました",
-      "resetSuccess_other": "取得済み項目 {{count}} 件をクリアしました"
+      "resetSuccess_other": "取得済み項目 {{count}} 件をクリアしました",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "フィードの表",
     "viewRuns": "実行を表示",
@@ -2340,7 +2360,9 @@
       "retryDelivery": "配信を再試行",
       "talliesEmpty": "エクスポートできる集計がありません",
       "talliesExportError": "集計を CSV でエクスポートできませんでした",
-      "talliesExported": "集計を CSV でエクスポートしました"
+      "talliesExported": "集計を CSV でエクスポートしました",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "この実行のフィード",
@@ -2352,7 +2374,8 @@
       "unknown": "不明なフィード",
       "count": "{{found}} 件中 {{ingested}} 件",
       "edit": "フィードを編集",
-      "editAria": "フィードを編集: {{name}}"
+      "editAria": "フィードを編集: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "実行 {{total}} 件",
     "totalItems_other": "実行 {{total}} 件",
@@ -2365,7 +2388,8 @@
       "standard": "標準 CSV"
     },
     "exportError": "アクティビティを CSV でエクスポートできませんでした",
-    "exported": "アクティビティを CSV でエクスポートしました"
+    "exported": "アクティビティを CSV でエクスポートしました",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "ウォッチリスト全体で、収集した更新、アラートの一致、ブリーフィングの候補を確認します。",
@@ -2876,7 +2900,11 @@
     "missingOriginals": "元の入力を利用できません。更新を選択し直して新しいレポートを作成してください。",
     "reselect": "更新を選択",
     "sameInputs": "元の更新 {{count}} 件 · 追加・削除なし · {{format}} · テンプレートのバージョン {{version}}",
-    "latest": "最新／既定"
+    "latest": "最新／既定",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "テンプレート",

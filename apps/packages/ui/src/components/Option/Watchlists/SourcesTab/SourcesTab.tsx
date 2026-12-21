@@ -10,9 +10,9 @@ import {
   Switch,
   Table,
   Tag,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import {
   AlertTriangle,
@@ -154,6 +154,7 @@ const toNormalizedGroupIds = (source: WatchlistSource): number[] => {
 
 export const SourcesTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { showUndoNotification } = useUndoNotification()
   const { isConstrained } = useWatchlistsViewport()
 
@@ -329,7 +330,7 @@ export const SourcesTab: React.FC = () => {
       await updateWatchlistSource(source.id, {
         active: !source.active
       })
-      void invalidateWatchlists("sources", "job-preview", "overview")
+      void invalidateWatchlists("sources", "source-seen", "job-preview", "overview")
       message.success(
         source.active
           ? t("watchlists:sources.disabled", "Source disabled")
@@ -912,7 +913,10 @@ export const SourcesTab: React.FC = () => {
 
     setCheckingSourceIds((prev) => Array.from(new Set([...prev, ...normalizedIds])))
     try {
-      const result = await checkWatchlistSourcesNow(normalizedIds)
+      const result =
+        selectedWatchlistId != null
+          ? await checkWatchlistSourcesNow(normalizedIds, { watchlist_id: selectedWatchlistId })
+          : await checkWatchlistSourcesNow(normalizedIds)
       const successCount = typeof result.success === "number"
         ? result.success
         : (Array.isArray(result.items) ? result.items.filter((item) => item.status === "ok").length : 0)
@@ -972,7 +976,7 @@ export const SourcesTab: React.FC = () => {
     } finally {
       setCheckingSourceIds((prev) => prev.filter((id) => !normalizedIds.includes(id)))
     }
-  }, [invalidateWatchlists, isCurrentAccount, setActiveTab, t])
+  }, [invalidateWatchlists, isCurrentAccount, selectedWatchlistId, setActiveTab, t])
 
   const requestCheckNow = useCallback((sourceIds: number[]) => {
     const normalizedIds = normalizeSourceIds(sourceIds)

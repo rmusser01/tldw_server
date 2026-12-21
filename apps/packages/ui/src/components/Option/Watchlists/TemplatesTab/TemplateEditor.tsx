@@ -9,9 +9,9 @@ import {
   Radio,
   Select,
   Space,
-  Tabs,
-  message
+  Tabs
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { useFetchWatchlistsQuery, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui/primitives"
@@ -80,6 +80,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)

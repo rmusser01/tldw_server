@@ -328,17 +328,21 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     return urls
   }, [messages, resolvedExistingSources])
 
-  const handleOpenInChat = useCallback(() => {
+  const handleOpenInChat = useCallback(async () => {
     const payload = buildOpenInChatPayload()
     if (!payload) return
-    void setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
+    try {
+      await setSetting(DISCUSS_WATCHLIST_PROMPT_SETTING, payload)
+    } catch {
+      // Best-effort persistence; still dispatch live event and navigate to Chat.
+    }
     if (typeof window !== "undefined") {
       window.dispatchEvent(
         new CustomEvent("tldw:discuss-watchlist", { detail: payload })
       )
     }
     onClose()
-    navigateToPath("/")
+    navigateToPath("/chat")
   }, [buildOpenInChatPayload, navigateToPath, onClose])
 
   const handleOpenSettingsModel = useCallback(
@@ -456,7 +460,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     if (msg.role === "user") {
       return (
         <div key={msg.id} className="flex justify-end">
-          <div className="max-w-[85%] rounded-lg bg-primary px-3 py-2 text-sm text-white whitespace-pre-wrap break-words">
+          <div className="max-w-[85%] rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground whitespace-pre-wrap break-words">
             {msg.content}
           </div>
         </div>

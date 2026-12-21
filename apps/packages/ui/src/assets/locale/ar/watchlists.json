@@ -915,7 +915,20 @@
     "scheduledSaved": "تمت جدولة الموجز. راجع المراقبات للتشغيل التالي والتقارير للإصدارات.",
     "editFuture": "تعديل الموجزات القادمة",
     "openMonitors": "فتح المراقبات",
-    "dismissReceipt": "إغلاق"
+    "dismissReceipt": "إغلاق",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    }
   },
   "guide": {
     "title": "جولة إرشادية في قوائم المراقبة",
@@ -1309,7 +1322,11 @@
     },
     "invalidExpiry": "اختر وقتًا مستقبليًا بالتوقيت العالمي أو امسح تاريخ الانتهاء.",
     "exactHint": "النص المجمّع بالكامل مع مراعاة حالة الأحرف",
-    "caseHint": "يتجاهل حالة الأحرف تلقائيًا."
+    "caseHint": "يتجاهل حالة الأحرف تلقائيًا.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
   },
   "healthBar": {
     "toggleLabel": "تبديل شريط الحالة",
@@ -1807,7 +1824,10 @@
       "resetSuccess_two": "مُسح عنصران مرصودان",
       "resetSuccess_few": "مُسحت {{count}} عناصر مرصودة",
       "resetSuccess_many": "مُسح {{count}} عنصراً مرصوداً",
-      "resetSuccess_other": "مُسح {{count}} عنصر مرصود"
+      "resetSuccess_other": "مُسح {{count}} عنصر مرصود",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred"
     },
     "tableAria": "جدول الخلاصات",
     "viewRuns": "عرض عمليات التشغيل",
@@ -2532,7 +2552,9 @@
       "retryDelivery": "إعادة محاولة التسليم",
       "talliesEmpty": "لا توجد أعداد متاحة للتصدير",
       "talliesExportError": "تعذر تصدير الأعداد بصيغة CSV",
-      "talliesExported": "صُدِّرت الأعداد بصيغة CSV"
+      "talliesExported": "صُدِّرت الأعداد بصيغة CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
     },
     "sources": {
       "title": "الخلاصات في هذا التشغيل",
@@ -2544,7 +2566,8 @@
       "unknown": "خلاصة غير معروفة",
       "count": "{{ingested}} من {{found}}",
       "edit": "تعديل الخلاصة",
-      "editAria": "تعديل الخلاصة: {{name}}"
+      "editAria": "تعديل الخلاصة: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_zero": "عمليات التشغيل: {{total}}",
     "totalItems_two": "عمليات التشغيل: {{total}}",
@@ -2561,7 +2584,8 @@
       "standard": "CSV قياسي"
     },
     "exportError": "تعذر تصدير النشاط بصيغة CSV",
-    "exported": "صُدِّر النشاط بصيغة CSV"
+    "exported": "صُدِّر النشاط بصيغة CSV",
+    "cancelConfirm": "Cancel this run?"
   },
   "items": {
     "description": "راجع التحديثات المجمّعة ومطابقات التنبيهات ومرشحي الموجز عبر قوائم المراقبة.",
@@ -3128,7 +3152,11 @@
     "missingOriginals": "المدخلات الأصلية غير متاحة. أعد تحديد التحديثات لإنشاء تقرير جديد.",
     "reselect": "تحديد التحديثات",
     "sameInputs": "التحديثات الأصلية {{count}} · بلا إضافة أو حذف · {{format}} · إصدار القالب {{version}}",
-    "latest": "الأحدث/الافتراضي"
+    "latest": "الأحدث/الافتراضي",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}"
   },
   "templates": {
     "title": "القوالب",
