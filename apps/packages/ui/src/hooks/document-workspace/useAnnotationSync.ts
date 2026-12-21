@@ -7,7 +7,13 @@ import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import type { Annotation } from "@/components/DocumentWorkspace/types"
 import { annotationQueryKey, toAnnotation } from "./useAnnotations"
 import { useDocumentOperation } from "./useDocumentOperation"
-import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import {
+  createServicePromptScopeChangedError,
+  servicePromptPrincipalMatches,
+  servicePromptSingleUserApiKeyScopeMatches,
+  servicePromptTargetsMatch
+} from "@/services/tldw/service-prompt-scope-error"
 import { getErrorStatus } from "./request-retry"
 
 import {
@@ -17,10 +23,7 @@ import {
 } from "@/services/tldw/request-core"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
-import {
-  clearPersistedPendingAnnotations,
-  pendingAnnotationsStorageKey,
-} from "@/services/tldw/pending-document-annotations"
+import { pendingAnnotationsStorageKey } from "@/services/tldw/pending-document-annotations"
 import { buildMediaNavigationScopeKey } from "@/utils/media-navigation-scope"
 
 const MAX_RETRY_ATTEMPTS = 3
@@ -28,6 +31,23 @@ const MAX_RETRY_ATTEMPTS = 3
 const MAX_UNLOAD_PAYLOAD_BYTES = 60_000
 
 const syncPath = (mediaId: number): AllowedPath => `/api/v1/media/${mediaId}/annotations/sync`
+
+/** The verified lease carries identity only. Never use credentials for a different target. */
+async function unloadConfig(owner: QuickIngestOperation) {
+  const current = await tldwClient.getConfig()
+  owner.assertCurrent()
+  const { config, userId } = owner.requestScope
+  if (!current || !servicePromptTargetsMatch(current, config)) {
+    throw createServicePromptScopeChangedError()
+  }
+  if (!isHostedTldwDeployment() && current.authSource !== "cookie-session") {
+    const matches = current.authMode === "single-user"
+      ? servicePromptSingleUserApiKeyScopeMatches(current, config.expectedSingleUserApiKeyScope)
+      : userId != null && servicePromptPrincipalMatches(current, userId)
+    if (!matches) throw createServicePromptScopeChangedError()
+  }
+  return current
+}
 
 const pendingStorageKey = pendingAnnotationsStorageKey
 
@@ -267,23 +287,15 @@ export function useAnnotationSyncOnClose(
   }, [mediaId, forceSync, operation])
   useEffect(() => {
     if (typeof window === "undefined") return
-    const handleAuthPrincipalChanged = (event: Event) => {
-      prepared.current = null
-      const kind = (event as CustomEvent<{ kind?: string }>).detail?.kind
-      if (kind === "logout") {
-        clearPersistedPendingAnnotations()
-      }
-      setAuthRevision((rev) => rev + 1)
-    }
     const handleCredentialsOrConfigChanged = () => {
       prepared.current = null
       setAuthRevision((rev) => rev + 1)
     }
-    window.addEventListener("tldw:auth-principal-changed", handleAuthPrincipalChanged)
+    window.addEventListener("tldw:auth-principal-changed", handleCredentialsOrConfigChanged)
     window.addEventListener("tldw:auth-credentials-changed", handleCredentialsOrConfigChanged)
     window.addEventListener("tldw:config-updated", handleCredentialsOrConfigChanged)
     return () => {
-      window.removeEventListener("tldw:auth-principal-changed", handleAuthPrincipalChanged)
+      window.removeEventListener("tldw:auth-principal-changed", handleCredentialsOrConfigChanged)
       window.removeEventListener("tldw:auth-credentials-changed", handleCredentialsOrConfigChanged)
       window.removeEventListener("tldw:config-updated", handleCredentialsOrConfigChanged)
     }
@@ -298,14 +310,14 @@ export function useAnnotationSyncOnClose(
     })
     const key = pendingStorageKey(scopeKey, mediaId)
     let storedSnapshot: string | null = null
-    let persistedSnapshot: Annotation[] = []
+    let submitted: Annotation[] | null = null
     void (async () => {
       const plan = await resolveTldwUnloadPlan(
         {
           path: syncPath(mediaId), method: "POST", body: {},
           headers: requestScopeFields(operation.requestScope).headers
         },
-        { getConfig: async () => operation.requestScope.config, useRuntimeAuthOverride: false }
+        { getConfig: () => unloadConfig(operation), useRuntimeAuthOverride: false }
       )
       if (!isCurrent()) return
       if (plan) {
@@ -318,31 +330,36 @@ export function useAnnotationSyncOnClose(
         }
       }
       storedSnapshot = localStorage.getItem(key)
-      persistedSnapshot = readPersistedAnnotations(key, mediaId)
+      const persistedSnapshot = readPersistedAnnotations(key, mediaId)
       if (!persistedSnapshot.length) return
-      const { annotations, client_ids } = toSyncPayload(persistedSnapshot)
+      // Rehydrated drafts are copies. Capture matching live objects before dispatch
+      // so a late response cannot retire a replacement with the same client ID.
+      const live = new Map(useDocumentWorkspaceStore.getState().pendingAnnotations
+        .filter(ann => ann.documentId === mediaId)
+        .map(ann => [ann.id, ann]))
+      submitted = persistedSnapshot.map(ann => {
+        const current = live.get(ann.id)
+        return current && JSON.stringify(current) === JSON.stringify(ann) ? current : ann
+      })
+      const { annotations, client_ids } = toSyncPayload(submitted)
       const response = await tldwClient.syncAnnotations(mediaId, annotations, client_ids, operation)
       if (!isCurrent()) return
-      acknowledgeSavedAnnotations(response, persistedSnapshot, mediaId)
+      acknowledgeSavedAnnotations(response, submitted, mediaId)
       void queryClient.invalidateQueries({ queryKey: annotationQueryKey(operation, mediaId) })
       if (localStorage.getItem(key) === storedSnapshot) localStorage.removeItem(key)
     })().catch((error) => {
       if (!isCurrent()) return
       const status = getErrorStatus(error)
-      if (status === 404 || status === 422) {
-        if (storedSnapshot !== null && localStorage.getItem(key) === storedSnapshot) {
-          localStorage.removeItem(key)
-        }
+      if (submitted && (status === 404 || status === 422)) {
+        if (localStorage.getItem(key) !== storedSnapshot) return
+        localStorage.removeItem(key)
         const notice =
           status === 404
             ? "Offline annotations could not be synced because this document was removed (404) and were discarded."
             : "Offline annotations were rejected by the server (422) and were discarded."
         useDocumentWorkspaceStore
           .getState()
-          .dropPendingAnnotations(
-            persistedSnapshot.map((ann) => ann.id),
-            notice
-          )
+          .dropPendingAnnotations(submitted, notice)
         console.warn(`Annotation replay permanently rejected (${status}); discarded persisted batch`)
         return
       }

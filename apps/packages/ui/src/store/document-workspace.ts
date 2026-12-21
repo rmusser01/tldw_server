@@ -583,19 +583,15 @@ export const useDocumentWorkspaceStore = create<DocumentWorkspaceStore>(
       })
     },
 
-    dropPendingAnnotations: (ids: string[], notice: string | null = null) => {
+    dropPendingAnnotations: (submitted: Annotation[], notice: string | null = null) => {
       set((state) => {
-        const dropSet = new Set(ids)
+        const dropSet = new Set(submitted)
         const pendingAnnotations = state.pendingAnnotations.filter(
-          (annotation) => !dropSet.has(annotation.id)
+          (annotation) => !dropSet.has(annotation)
         )
         return {
           pendingAnnotations,
-          annotationSyncStatus: notice
-            ? "error"
-            : pendingAnnotations.length
-              ? "pending"
-              : "synced",
+          annotationSyncStatus: pendingAnnotations.length ? "pending" : notice ? "error" : "synced",
           annotationSyncNotice: notice
         }
       })

@@ -308,7 +308,7 @@ export interface DocumentWorkspaceActions {
   removeAnnotation: (id: string) => void
   setAnnotations: (annotations: Annotation[], mediaId?: number) => void
   acknowledgeAnnotations: (submitted: Annotation[], saved: Annotation[], idMapping?: Record<string, string>) => void
-  dropPendingAnnotations: (ids: string[], notice?: string | null) => void
+  dropPendingAnnotations: (submitted: Annotation[], notice?: string | null) => void
   setAnnotationSyncStatus: (status: AnnotationSyncStatus) => void
   setAnnotationsHealth: (status: WorkspaceHealthStatus) => void
   setProgressHealth: (status: WorkspaceHealthStatus) => void

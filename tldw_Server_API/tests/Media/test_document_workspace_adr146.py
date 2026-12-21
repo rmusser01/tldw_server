@@ -9,8 +9,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media.document_annotations import (
     router as annotations_router,
 )
@@ -395,6 +395,7 @@ def test_extract_pdf_figures_captures_bbox_and_caption():
 
 def test_annotation_sync_request_documents_client_ids_idempotency_and_max_length():
     from pydantic import ValidationError
+
     from tldw_Server_API.app.api.v1.schemas.document_annotations import AnnotationSyncRequest
 
     schema = AnnotationSyncRequest.model_json_schema()

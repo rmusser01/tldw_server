@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { QuickIngestOperation } from "@/services/tldw/quick-ingest-authority"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import { useAnnotationSyncOnClose } from "@/hooks/document-workspace/useAnnotationSync"
-import { clearPersistedPendingAnnotations } from "@/services/tldw/pending-document-annotations"
+import { deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-scope"
 import { tldwClient } from "@/services/tldw"
 import { useConnectionStore } from "@/store/connection"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
@@ -25,11 +25,23 @@ const authority = vi.hoisted(() => ({ owner: null as QuickIngestOperation | null
 vi.mock("@/hooks/document-workspace/useDocumentOperation", () => ({
   useDocumentOperation: () => authority.owner
 }))
+const tokenFor = (id: number, version = "initial") =>
+  `test.${btoa(JSON.stringify({ sub: String(id) }))}.${version}`
+
 const makeOwner = (config: TldwConfig, userId = 1, authorityRevision = 1) => {
+  vi.mocked(tldwClient.getConfig).mockResolvedValue(config)
+  const { serverUrl, authMode, authSource, orgId } = config
+  const expectedSingleUserApiKeyScope = deriveSingleUserApiKeyCredentialScope(authMode, config.apiKey)
   const controller = new AbortController()
   const owner: QuickIngestOperation = {
     authorityKey: `verified-owner-${userId}`, authorityRevision,
-    requestScope: { config, userId }, signal: controller.signal,
+    requestScope: {
+      config: Object.freeze({
+        serverUrl, authMode, authSource, orgId,
+        ...(expectedSingleUserApiKeyScope ? { expectedSingleUserApiKeyScope } : {})
+      }),
+      userId
+    }, signal: controller.signal,
     isCurrent: () => authority.owner === owner && !controller.signal.aborted,
     assertCurrent: () => { if (!owner.isCurrent()) throw new Error("Retired owner") }
   }
@@ -207,9 +219,9 @@ describe("useAnnotationSyncOnClose", () => {
     ],
     [
       "multi-user bearer",
-      { serverUrl: SERVER_URL, authMode: "multi-user", accessToken: "unload-access-token" },
+      { serverUrl: SERVER_URL, authMode: "multi-user", accessToken: tokenFor(1) },
       "Authorization",
-      "Bearer unload-access-token",
+      `Bearer ${tokenFor(1)}`,
     ],
     [
       "cookie session",
@@ -227,6 +239,22 @@ describe("useAnnotationSyncOnClose", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ [header]: value, "X-TLDW-Expected-User-ID": "1" })
+  })
+
+  it.each([
+    { serverUrl: "https://other.example", authMode: "single-user", apiKey: "unload-test-key" },
+    { serverUrl: SERVER_URL, authMode: "single-user", apiKey: "replacement-key" },
+    { serverUrl: SERVER_URL, authMode: "multi-user", accessToken: tokenFor(2) },
+  ] as TldwConfig[])("never prepares a changed server, key or account", async (next) => {
+    if (next.authMode === "multi-user") {
+      authority.owner = makeOwner({ serverUrl: SERVER_URL, authMode: "multi-user", accessToken: tokenFor(1) })
+    }
+    vi.mocked(tldwClient.getConfig).mockResolvedValue(next)
+    renderOnClose()
+    await settle()
+    closePage()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(storedValues()).toContain('"ann-1"')
   })
 
   it("persists pending annotations locally before sending", async () => {
@@ -365,6 +393,18 @@ describe("useAnnotationSyncOnClose", () => {
     expect(storedValues()).not.toContain('"ann-1"')
   })
 
+  it("does not checkpoint an acknowledged replay again after an in-app remount", async () => {
+    const first = renderOnClose()
+    await settle()
+    first.unmount()
+    const next = renderOnClose()
+    await settle()
+    expect(tldwClient.syncAnnotations).toHaveBeenCalledTimes(1)
+    expect(useDocumentWorkspaceStore.getState().pendingAnnotations).toEqual([])
+    next.unmount()
+    expect(storedValues()).not.toContain('"ann-1"')
+  })
+
   it("sets Content-Type: application/json on the unload keepalive request", async () => {
     renderOnClose()
     await settle()
@@ -382,7 +422,7 @@ describe("useAnnotationSyncOnClose", () => {
       {
         serverUrl: SERVER_URL,
         authMode: "multi-user",
-        accessToken: "user-1-token",
+        accessToken: tokenFor(1),
       },
       1,
       1
@@ -396,7 +436,7 @@ describe("useAnnotationSyncOnClose", () => {
       {
         serverUrl: SERVER_URL,
         authMode: "multi-user",
-        accessToken: "user-2-token",
+        accessToken: tokenFor(2),
       },
       2,
       2
@@ -408,12 +448,17 @@ describe("useAnnotationSyncOnClose", () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(storedValues()).toContain('"ann-1"')
 
-    // Once User 2's preparation finishes, unload sends User 2's headers.
+    // Preparation replayed and acknowledged the checkpoint. Only a new edit needs sending.
     await settle()
+    expect(useDocumentWorkspaceStore.getState().pendingAnnotations).toEqual([])
+    useDocumentWorkspaceStore.setState({
+      pendingAnnotations: [{ ...pendingAnnotation("User 2 edit"), id: "ann-2" }]
+    })
     closePage()
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).client_ids).toEqual(["ann-2"])
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
-      Authorization: "Bearer user-2-token",
+      Authorization: `Bearer ${tokenFor(2)}`,
       "X-TLDW-Expected-User-ID": "2",
       "Content-Type": "application/json",
     })
@@ -423,14 +468,14 @@ describe("useAnnotationSyncOnClose", () => {
     const config: TldwConfig = {
       serverUrl: SERVER_URL,
       authMode: "multi-user",
-      accessToken: "initial-token",
+      accessToken: tokenFor(1),
     }
     authority.owner = makeOwner(config)
     renderOnClose()
     await settle()
 
     // Simulate token refresh updating config + emitting tldw:config-updated
-    config.accessToken = "refreshed-token"
+    config.accessToken = tokenFor(1, "refreshed")
     act(() => {
       window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: false } }))
     })
@@ -439,7 +484,7 @@ describe("useAnnotationSyncOnClose", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
-      Authorization: "Bearer refreshed-token",
+      Authorization: `Bearer ${tokenFor(1, "refreshed")}`,
       "Content-Type": "application/json",
     })
 
@@ -453,6 +498,10 @@ describe("useAnnotationSyncOnClose", () => {
     })
     const cookieView = renderOnClose()
     await settle()
+    expect(useDocumentWorkspaceStore.getState().pendingAnnotations).toEqual([])
+    useDocumentWorkspaceStore.setState({
+      pendingAnnotations: [{ ...pendingAnnotation("Cookie edit"), id: "ann-cookie" }]
+    })
     document.cookie = "csrf_token=csrf-rotated; path=/"
     closePage()
     cookieView.unmount()
@@ -505,27 +554,51 @@ describe("useAnnotationSyncOnClose", () => {
     expect(useDocumentWorkspaceStore.getState().annotationSyncNotice).toBeNull()
   })
 
-  it("clears persisted pending annotations on logout", async () => {
+  it.each([404, 422])("preserves newer edits and other documents on a late %d", async (status) => {
     const firstPage = renderOnClose()
     await settle()
-    closePage()
-    expect(storedValues()).toContain('"ann-1"')
+    firstPage.unmount()
+    let reject!: (error: Error) => void
+    vi.mocked(tldwClient.syncAnnotations).mockReturnValueOnce(
+      new Promise((_, fail) => { reject = fail })
+    )
+    renderOnClose()
+    await settle()
+    const edits = [pendingAnnotation("Updated"), { ...pendingAnnotation(), documentId: 99 }]
+    useDocumentWorkspaceStore.setState({ pendingAnnotations: edits })
+    if (status === 422) closePage()
+    reject(Object.assign(new Error("Rejected"), { status }))
+    await settle()
 
+    expect(useDocumentWorkspaceStore.getState().pendingAnnotations).toEqual(edits)
+    expect(useDocumentWorkspaceStore.getState().annotationSyncStatus).toBe("pending")
+    if (status === 422) expect(storedValues()).toContain("Updated")
+  })
+
+  it("retains an edit already newer than the replay when the request starts", async () => {
+    const firstPage = renderOnClose()
+    await settle()
+    firstPage.unmount()
+    const edits = [pendingAnnotation("Already changed")]
+    useDocumentWorkspaceStore.setState({ pendingAnnotations: edits })
+    vi.mocked(tldwClient.syncAnnotations).mockRejectedValueOnce(
+      Object.assign(new Error("Rejected"), { status: 422 })
+    )
+    renderOnClose()
+    await settle()
+    expect(useDocumentWorkspaceStore.getState().pendingAnnotations).toEqual(edits)
+  })
+
+  it("does not erase drafts on a logout event without verified identity", async () => {
+    renderOnClose()
+    await settle()
+    closePage()
+    authority.owner = null
     act(() => {
       window.dispatchEvent(
         new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } })
       )
     })
-
-    expect(storedValues()).not.toContain('"ann-1"')
-    firstPage.unmount()
-
-    // Also verify service-level logout helper clears persisted keys when unmounted
-    localStorage.setItem(
-      "tldw:document-workspace:pending-annotations:scope:42",
-      JSON.stringify([pendingAnnotation()])
-    )
-    clearPersistedPendingAnnotations()
-    expect(storedValues()).not.toContain('"ann-1"')
+    expect(storedValues()).toContain('"ann-1"')
   })
 })

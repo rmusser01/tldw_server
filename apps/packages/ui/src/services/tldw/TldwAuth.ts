@@ -11,7 +11,7 @@ import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { getRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
 import { clearSourceReviewHandoffs } from "@/services/tldw/source-review-handoff"
 import { clearFlashcardsGenerateHandoffs } from "@/services/tldw/flashcards-generate-handoff"
-import { clearPersistedPendingAnnotations } from "@/services/tldw/pending-document-annotations"
+import { clearPersistedPendingAnnotations, hasPendingAnnotations } from "@/services/tldw/pending-document-annotations"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { clearStandaloneHtmlSessionRecords } from "@/services/tldw/standalone-html-session-records"
 import {
@@ -21,7 +21,7 @@ import {
   takeVerifiedPrincipal,
   verifiedPrincipalKey
 } from "@/services/tldw/verified-principal-reuse"
-import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
+import { buildMediaNavigationScopeKey, deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
 import { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } from "@/services/settings/tts-backend-preferences"
 
 export interface LoginCredentials {
@@ -62,9 +62,9 @@ const API_KEY_VALIDATION_TIMEOUT_MS = 30000
 // The server sends the mail before it answers.
 export const EMAIL_LINK_TIMEOUT_MS = 60_000
 
-const emitLogoutPrincipalBoundary = (): void => {
+const emitLogoutPrincipalBoundary = (annotationScope: string | null): void => {
   void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers during sign-out."))
-  clearPersistedPendingAnnotations()
+  clearPersistedPendingAnnotations(annotationScope)
   if (typeof window === "undefined") return
   window.dispatchEvent(
     new CustomEvent("tldw:auth-principal-changed", {
@@ -390,6 +390,22 @@ export class TldwAuthService {
     }
   }
 
+  private async departingAnnotationScope(config: TldwConfig): Promise<string | null> {
+    const { serverUrl, authMode } = config
+    if (!hasPendingAnnotations(serverUrl)) return null
+    try {
+      const user = await this.getCurrentUser()
+      if (!Number.isSafeInteger(user?.id) || user.id <= 0 || user.is_active === false ||
+          !connectionAuthoritiesMatch(config, await tldwClient.getConfig())) return null
+      // Match the workspace lease, which uses one local owner on single-user servers.
+      const userId = authMode === "single-user" && !this.isHostedMode() ? null : user.id
+      return buildMediaNavigationScopeKey({ serverUrl, authMode, userId })
+    } catch {
+      // An offline or unverified sign-out cannot establish which drafts to erase.
+      return null
+    }
+  }
+
   private async performLogout(): Promise<LogoutOutcome> {
     const revision = getAuthConnectionRevision()
     const config = await tldwClient.getConfig()
@@ -397,6 +413,8 @@ export class TldwAuthService {
       return
     }
     const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    const annotationScope = await this.departingAnnotationScope(config)
     if (revision !== getAuthConnectionRevision()) return
     // An unverified self-hosted owner can still have durable preferences.
     const speechPreferencesCleared = outgoing
@@ -418,11 +436,11 @@ export class TldwAuthService {
         })
         if (revision !== getAuthConnectionRevision()) return
         await tldwClient.clearCookieSingleUserSession()
-        emitLogoutPrincipalBoundary()
+        emitLogoutPrincipalBoundary(annotationScope)
         return outcome(true)
       }
       await tldwClient.clearManualSingleUserCredentials()
-      emitLogoutPrincipalBoundary()
+      emitLogoutPrincipalBoundary(annotationScope)
       return outcome(true)
     }
 
@@ -453,7 +471,7 @@ export class TldwAuthService {
     }
 
     clearStandaloneHtmlSessionRecords()
-    emitLogoutPrincipalBoundary()
+    emitLogoutPrincipalBoundary(annotationScope)
     return outcome(remoteLogoutConfirmed)
   }
 
