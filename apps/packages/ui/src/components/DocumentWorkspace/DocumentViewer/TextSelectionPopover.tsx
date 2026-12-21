@@ -79,7 +79,7 @@ const SelectionActions = ({
   const [noteDraft, setNoteDraft] = useState("")
   const [savingNote, setSavingNote] = useState(false)
   const [addToNoteOpen, setAddToNoteOpen] = useState(false)
-  const [excerpt, setExcerpt] = useState<{ title: string; body: string } | null>(null)
+  const [excerptMarkdown, setExcerptMarkdown] = useState("")
   const [translatedText, setTranslatedText] = useState<string | null>(null)
   const [translationFailed, setTranslationFailed] = useState(false)
   const [targetLanguage, setTargetLanguage] = useState("English")
@@ -383,7 +383,7 @@ const SelectionActions = ({
       ),
       onClick: () => {
         if (!isCurrentDocument()) return
-        setExcerpt(buildExcerpt())
+        setExcerptMarkdown(buildExcerpt().body)
         setAddToNoteOpen(true)
       }
     }
@@ -703,21 +703,23 @@ const SelectionActions = ({
         </div>
       </Modal>
 
-      <AddToNoteModal
-        open={addToNoteOpen}
-        markdown={excerpt?.body ?? ""}
-        onClose={() => setAddToNoteOpen(false)}
-        onAdded={(note) => {
-          message.success(
-            t("option:documentWorkspace.addedToNote", {
-              defaultValue: "Added to {{title}}",
-              title: note.title
-            })
-          )
-          setAddToNoteOpen(false)
-          onClose()
-        }}
-      />
+      {addToNoteOpen && (
+        <AddToNoteModal
+          open
+          markdown={excerptMarkdown}
+          onClose={() => setAddToNoteOpen(false)}
+          onAdded={(note) => {
+            message.success(
+              t("option:documentWorkspace.addedToNote", {
+                defaultValue: "Added to {{title}}",
+                title: note.title || t("option:documentWorkspace.addedToUntitledNote", { defaultValue: "Untitled note" })
+              })
+            )
+            setAddToNoteOpen(false)
+            onClose()
+          }}
+        />
+      )}
     </>
   )
 }

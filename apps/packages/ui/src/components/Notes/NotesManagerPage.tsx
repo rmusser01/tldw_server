@@ -84,7 +84,7 @@ import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
 import { FlashcardsHandoffError } from "@/services/tldw/flashcards-generate-handoff"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
-import { buildSourcesNewPath } from "@/routes/route-paths"
+import { buildSourcesNewPath, DOCUMENT_WORKSPACE_PATH } from "@/routes/route-paths"
 import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio, updateNoteStudioDiagrams } from "@/services/notes-studio"
 import { reconcileNoteTasks } from "@/services/notes-tasks"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -188,6 +188,11 @@ type BulkTagUndoSnapshot = {
 type NotePath = `/api/v1/notes/${string}`
 
 const notePath = (noteId: string): NotePath => `/api/v1/notes/${encodeURIComponent(noteId)}`
+
+// The app routes a Preview link opens in-app: the path, then the end or ?, # or /.
+const PREVIEW_APP_ROUTES = [DOCUMENT_WORKSPACE_PATH, '/notes']
+const isPreviewAppRoute = (href: string) =>
+  PREVIEW_APP_ROUTES.some((route) => href.startsWith(route) && /^(?:[/?#]|$)/.test(href.slice(route.length)))
 
 const fetchNote = (noteId: string, ownedRequest: NotesOwnedRequestOptions) =>
   bgRequest<unknown>({ ...ownedRequest, path: notePath(noteId), method: 'GET' })
@@ -2912,8 +2917,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   )
 
   // Preview link click: open a resolved wikilink, or offer to create a missing note.
-  // A plain click on an app path (an excerpt's source page) navigates in-app, which
+  // A plain click on an app route (an excerpt's source page) navigates in-app, which
   // also works under the extension's HashRouter; modified clicks keep browser behaviour.
+  // Any other path, such as an attachment under /api/, keeps opening in a new tab.
   const handlePreviewLinkClick = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       const target = event.target as HTMLElement | null
@@ -2924,8 +2930,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       const wikilink = parseWikilinkHref(href)
       if (!wikilink) {
         const plainClick = event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-        // "//host" and "/\host" leave the origin, so they stay ordinary links.
-        if (plainClick && /^\/(?![/\\])/.test(href)) {
+        if (plainClick && isPreviewAppRoute(href)) {
           event.preventDefault()
           navigate(href)
         }

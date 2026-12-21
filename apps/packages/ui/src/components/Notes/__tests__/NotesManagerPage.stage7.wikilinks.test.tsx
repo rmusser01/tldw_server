@@ -610,6 +610,27 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     expect(mockNavigate).toHaveBeenCalledWith("/document-workspace?open=12&page=3")
   })
 
+  // An attachment link is a server path, not an app route: it keeps opening in a new tab.
+  it("leaves a plain click on an attachment link to the browser", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "[a.pdf](/api/v1/notes/n1/attachments/a.pdf)" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    const link = await within(surface).findByRole("link", { name: "a.pdf" }, { timeout: 15_000 })
+    const click = createEvent.click(link)
+    fireEvent(link, click)
+    expect(click.defaultPrevented).toBe(false)
+    expect(mockNavigate).not.toHaveBeenCalledWith("/api/v1/notes/n1/attachments/a.pdf")
+  })
+
   it("shows the note that links here by [[Title]] under Backlinks", async () => {
     renderPage()
 

@@ -324,10 +324,62 @@ describe("TextSelectionPopover", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add" }))
       await waitFor(() => expect(appendToNote).toHaveBeenCalledTimes(1))
       expect(appendToNote).toHaveBeenCalledWith("n1", expect.stringContaining("/document-workspace?open="))
-      expect(createNote.mock.calls[0]).toBeUndefined()
+      expect(createNote).not.toHaveBeenCalled()
       await waitFor(() => expect(messageApi.success).toHaveBeenCalledWith("Added to Reading"))
       expect(onClose).toHaveBeenCalledTimes(1)
-      expect(dialog).toBeDefined()
+      expect(dialog).not.toBeInTheDocument()
+    })
+
+    it("names an untitled note in the toast", async () => {
+      appendToNote.mockResolvedValueOnce({ id: "n1", title: "" })
+      open()
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      await waitFor(() => expect(screen.getByRole("option", { name: "Reading" })).toBeInTheDocument())
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "n1" } })
+      fireEvent.click(screen.getByRole("button", { name: "Add" }))
+      await waitFor(() => expect(messageApi.success).toHaveBeenCalledWith("Added to Untitled note"))
+    })
+
+    it("explains a failed note search instead of showing an empty list", async () => {
+      searchNotesByTitle.mockRejectedValueOnce(new Error("offline"))
+      open()
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      expect(await screen.findByRole("alert")).toHaveTextContent("Could not search notes.")
+    })
+
+    it("shows translated copy, not the request text, when adding fails", async () => {
+      appendToNote
+        .mockRejectedValueOnce(Object.assign(new Error("Request failed (PUT /api/v1/notes/n1)"), { status: 500 }))
+        .mockRejectedValueOnce(Object.assign(new Error("raw"), { code: "note_without_version" }))
+      open()
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      await waitFor(() => expect(screen.getByRole("option", { name: "Reading" })).toBeInTheDocument())
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "n1" } })
+      fireEvent.click(screen.getByRole("button", { name: "Add" }))
+      const alert = await screen.findByRole("alert")
+      expect(alert).toHaveTextContent("Could not add the excerpt to that note. Try again.")
+      expect(alert).not.toHaveTextContent("/api/v1/")
+      fireEvent.click(screen.getByRole("button", { name: "Add" }))
+      await waitFor(() =>
+        expect(screen.getByRole("alert")).toHaveTextContent("This note has no version, so it was not changed.")
+      )
+    })
+
+    it("opens fresh after Cancel, with no earlier error or choice", async () => {
+      appendToNote.mockRejectedValueOnce(new Error("Version mismatch"))
+      open()
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      await waitFor(() => expect(screen.getByRole("option", { name: "Reading" })).toBeInTheDocument())
+      fireEvent.change(screen.getByRole("combobox"), { target: { value: "n1" } })
+      fireEvent.click(screen.getByRole("button", { name: "Add" }))
+      await screen.findByRole("alert")
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      expect(screen.queryByRole("dialog", { name: "Add excerpt to a note" })).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole("button", { name: "Add excerpt to existing note…" }))
+      await screen.findByRole("dialog", { name: "Add excerpt to a note" })
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Add" })).toBeDisabled()
     })
 
     it("keeps the modal open with the note selected and shows the error when adding fails", async () => {
@@ -337,7 +389,9 @@ describe("TextSelectionPopover", () => {
       await waitFor(() => expect(screen.getByRole("option", { name: "Reading" })).toBeInTheDocument())
       fireEvent.change(screen.getByRole("combobox"), { target: { value: "n1" } })
       fireEvent.click(screen.getByRole("button", { name: "Add" }))
-      expect(await screen.findByRole("alert")).toHaveTextContent("Version mismatch")
+      const alert = await screen.findByRole("alert")
+      expect(alert).toHaveTextContent("Could not add the excerpt to that note.")
+      expect(alert).not.toHaveTextContent("Version mismatch")
       expect(screen.getByRole("dialog", { name: "Add excerpt to a note" })).toBeInTheDocument()
       expect(screen.getByRole("combobox")).toHaveValue("n1")
       expect(messageApi.success).not.toHaveBeenCalled()

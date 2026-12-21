@@ -136,10 +136,14 @@ const isVersionConflict = (error: unknown): boolean => {
   )
 }
 
+/** Codes on `appendToNote` errors, for callers to show translated copy. */
+export type AppendToNoteErrorCode = "note_without_version"
+
 /**
  * Appends Markdown to the end of an existing note, never replacing its content.
  * A failed read or a note without a version throws before anything is written;
- * a version conflict re-reads and retries once.
+ * a version conflict re-reads and retries once. A note that already ends with
+ * the Markdown (a write whose response was lost) is left as it is.
  */
 export const appendToNote = async (
   noteId: string,
@@ -148,8 +152,14 @@ export const appendToNote = async (
   for (let attempt = 0; ; attempt += 1) {
     const note = await fetchNoteDetailSummary(noteId)
     const version = toNoteVersion(note)
-    if (version == null) throw new Error("This note has no version, so it was not changed.")
+    if (version == null) {
+      const code: AppendToNoteErrorCode = "note_without_version"
+      throw Object.assign(new Error("This note has no version, so it was not changed."), { code })
+    }
     const existing = typeof note?.content === "string" ? note.content.trimEnd() : ""
+    if (existing.endsWith(markdown.trimEnd())) {
+      return { id: String(noteId), title: String(note?.title || "") }
+    }
     try {
       await bgRequest<unknown, AllowedPath, "PUT">({
         path: toAllowedPath(`/api/v1/notes/${encodeId(noteId)}`),

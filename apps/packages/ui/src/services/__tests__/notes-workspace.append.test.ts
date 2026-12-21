@@ -59,7 +59,23 @@ describe("appendToNote", () => {
     mocks.bgRequest.mockRejectedValueOnce(new Error("offline"))
     await expect(appendToNote("n1", "> q")).rejects.toThrow("offline")
     mocks.bgRequest.mockResolvedValueOnce({ id: "n1", title: "Reading", content: "Old" })
-    await expect(appendToNote("n1", "> q")).rejects.toThrow(/no version/)
+    // A stable code lets the caller show translated copy.
+    await expect(appendToNote("n1", "> q")).rejects.toMatchObject({ code: "note_without_version" })
+    expect(puts()).toHaveLength(0)
+  })
+
+  it("does not retry a write that failed for another reason", async () => {
+    mocks.bgRequest
+      .mockResolvedValueOnce(note("Old", 3))
+      .mockRejectedValueOnce(Object.assign(new Error("Server error"), { status: 500 }))
+    await expect(appendToNote("n1", "> q")).rejects.toThrow("Server error")
+    expect(puts()).toHaveLength(1)
+  })
+
+  // A PUT that committed but lost its response: Add again must not repeat the excerpt.
+  it("skips the write when the note already ends with the excerpt", async () => {
+    mocks.bgRequest.mockResolvedValueOnce(note("Old\n\n> q\n", 4))
+    await expect(appendToNote("n1", "> q\n")).resolves.toEqual({ id: "n1", title: "Reading" })
     expect(puts()).toHaveLength(0)
   })
 })

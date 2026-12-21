@@ -4,8 +4,10 @@ import { Button, Modal, Select } from "antd"
 import {
   appendToNote,
   searchNotesByTitle,
+  type AppendToNoteErrorCode,
   type NoteSearchOptionRow
 } from "@/services/notes-workspace"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 
 interface AddToNoteModalProps {
   open: boolean
@@ -14,7 +16,7 @@ interface AddToNoteModalProps {
   onAdded: (note: { id: string; title: string }) => void
 }
 
-/** Picks an existing note and appends the excerpt Markdown to it. */
+/** Picks an existing note and appends the excerpt Markdown to it. Mount it only while open, so each opening starts fresh. */
 export const AddToNoteModal: React.FC<AddToNoteModalProps> = ({ open, markdown, onClose, onAdded }) => {
   const { t } = useTranslation(["option", "common"])
   const [query, setQuery] = React.useState("")
@@ -22,21 +24,34 @@ export const AddToNoteModal: React.FC<AddToNoteModalProps> = ({ open, markdown, 
   const [selected, setSelected] = React.useState<NoteSearchOptionRow | null>(null)
   const [adding, setAdding] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [searchError, setSearchError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
     const timer = window.setTimeout(() => {
       searchNotesByTitle(query, 20).then(
-        (rows) => { if (!cancelled) setNotes(rows) },
-        () => { if (!cancelled) setNotes([]) }
+        (rows) => {
+          if (cancelled) return
+          setNotes(rows)
+          setSearchError(null)
+        },
+        (e: unknown) => {
+          if (cancelled) return
+          setNotes([])
+          setSearchError(formatServerRequestErrorToast(
+            e,
+            t("option:documentWorkspace.addToNoteSearchFailed", { defaultValue: "Could not search notes." }),
+            t
+          ))
+        }
       )
     }, query ? 250 : 0)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [open, query])
+  }, [open, query, t])
 
   const options = React.useMemo(() => {
     const rows = selected && !notes.some((n) => n.id === selected.id) ? [selected, ...notes] : notes
@@ -50,10 +65,17 @@ export const AddToNoteModal: React.FC<AddToNoteModalProps> = ({ open, markdown, 
     try {
       onAdded(await appendToNote(selected.id, markdown))
     } catch (e) {
+      const code = (e as { code?: AppendToNoteErrorCode } | null)?.code
       setError(
-        e instanceof Error && e.message
-          ? e.message
-          : t("option:documentWorkspace.addToNoteFailed", { defaultValue: "Could not add the excerpt to that note." })
+        code === "note_without_version"
+          ? t("option:documentWorkspace.addToNoteNoVersion", {
+              defaultValue: "This note has no version, so it was not changed."
+            })
+          : formatServerRequestErrorToast(
+              e,
+              t("option:documentWorkspace.addToNoteFailed", { defaultValue: "Could not add the excerpt to that note." }),
+              t
+            )
       )
     } finally {
       setAdding(false)
@@ -89,9 +111,9 @@ export const AddToNoteModal: React.FC<AddToNoteModalProps> = ({ open, markdown, 
           setError(null)
         }}
       />
-      {error && (
+      {(error || searchError) && (
         <p role="alert" className="mt-2 text-sm text-danger">
-          {error}
+          {error || searchError}
         </p>
       )}
     </Modal>
