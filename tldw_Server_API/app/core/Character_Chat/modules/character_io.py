@@ -451,16 +451,15 @@ def extract_json_from_image_file(image_file_input: Union[str, bytes, io.BytesIO]
                     continue
             elif chunk_type == b'iTXt':
                 keyword, _, rest = data.partition(b"\x00")
-                # The flag and method are single bytes, including when their value is zero.
                 if not keyword or len(rest) < 4:
                     continue
                 flag, method = rest[:2]
                 if flag not in (0, 1) or method != 0:
                     continue
+                # After two fixed bytes, only the language tag and translated keyword end in NUL.
                 fields = rest[2:].split(b"\x00", 2)
                 if len(fields) != 3:
                     continue
-                # Only the language tag and translated keyword are NUL-terminated.
                 text = fields[2]
                 if flag == 1:
                     decoded = _safe_decompress(text)
