@@ -162,11 +162,46 @@ def _mentions(question: str, sources: dict[str, str]) -> dict[str, str]:
     return {key: phrase for phrase, keys in matches.items() if len(keys) == 1 for key in keys}
 
 
-def writer_sources(question: str, plan: list[dict], sources: dict[str, str]) -> dict[str, str]:
-    """Keep the outline and at most two otherwise omitted request-specific passages in source order."""
+def _continuations(
+    sources: dict[str, str], spans: dict[str, dict[str, Any]] | None,
+) -> list[tuple[str, str]]:
+    """Find interrupted prose using exact positions in one snapshot, never ID order."""
+    if not spans:
+        return []
+    ends: dict[tuple, str | None] = {}
+    starts: dict[tuple, str | None] = {}
+    for key, text in sources.items():
+        row = spans.get(key) or {}
+        start, end = row.get("start_char"), row.get("end_char")
+        source, version = row.get("source_id"), row.get("navigation_version")
+        media, heading = row.get("media_id"), row.get("contributor_heading", "")
+        if (not isinstance(source, str) or not source or not isinstance(version, str) or not version
+                or type(start) is not int or type(end) is not int or not 0 <= start < end
+                or end - start != len(text) or row.get("text") != text or row.get("resolution_error")
+                or (media is not None and type(media) is not int) or not isinstance(heading, str)
+                or "|" in text):
+            continue
+        origin = (source, version, media, heading)
+        if re.search(r"[\w,]\s*$", text):
+            boundary = (origin, end)
+            ends[boundary] = key if boundary not in ends else None
+        if text.lstrip()[:1].islower():
+            boundary = (origin, start)
+            starts[boundary] = key if boundary not in starts else None
+    return [(left, right) for boundary, right in starts.items() if right and (left := ends.get(boundary))]
+
+
+def writer_sources(
+    question: str, plan: list[dict], sources: dict[str, str], *, spans: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """Keep the plan, requested phrases and up to two immediate sentence continuations."""
     selected = {item["source"] for item in plan}
     extra = [key for key in _mentions(question, sources) if key not in selected]
     selected.update(extra[:2])
+    # Work from a fixed selection. A chain of lowercase fragments must not expand the entire input.
+    partners = [b if a in selected else a for a, b in _continuations(sources, spans)
+                if (a in selected) != (b in selected)]
+    selected.update(list(dict.fromkeys(partners))[:2])
     return {key: value for key, value in sources.items() if key in selected}
 
 
@@ -219,12 +254,22 @@ def _draft_budget(question: str) -> str:
     )
 
 
-def candidate_prompt(question: str, plan: list[dict], sources: dict[str, str]) -> str:
+def candidate_prompt(
+    question: str, plan: list[dict], sources: dict[str, str], *, spans: dict[str, dict[str, Any]] | None = None,
+) -> str:
     """Write against complete selected passages, including their original qualifications."""
-    selected = writer_sources(question, plan, sources)
-    data = {"outline": plan, "requested_phrases": _mentions(question, selected), "passages": selected}
+    selected = writer_sources(question, plan, sources, spans=spans)
+    data: dict[str, Any] = {"outline": plan, "requested_phrases": _mentions(question, selected), "passages": selected}
+    joins = [(a, b) for a, b in _continuations(sources, spans) if a in selected and b in selected]
+    combine = ""
+    if joins:
+        data["continuations"] = joins
+        combine = (
+            " Read each continuation pair in source order. If a claim spans both excerpts, cite both IDs. "
+            "Check the completed sentence and its aftermath for requested details absent from the outline."
+        )
     return (
-        question + "\n" + _draft_budget(question) + writing_rules(question)
+        question + "\n" + _draft_budget(question) + writing_rules(question) + combine
         + " Use only the outline rows needed for the request. "
         "Treat each selected outline row as a unit. "
         "When using it, retain the actor, action and condition together in the same sentence. "

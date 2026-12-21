@@ -978,15 +978,16 @@ class Runner:
                 metadata["brief_plan_used"] = bool(plan)
                 if plan:
                     evidence["outline"] = plan
-                    selected = writer_sources(case["question"], plan, {p["id"]: p["text"] for p in passages})
+                    spans = {p["id"]: p for p in passages}
+                    sources = {key: row["text"] for key, row in spans.items()}
+                    selected = writer_sources(case["question"], plan, sources, spans=spans)
                     passages = [row for row in passages if row["id"] in selected]
                     if len(passages) != len(evidence["passages"]):
                         operation = "qa-brief-headings:{model_key}:{case_id}:{context}".format(**metadata)
                         headings = self._answer_headings(operation, passages)
                         evidence["headings"] = headings
                     evidence["passages"] = passages
-                    sources = {p["id"]: p["text"] for p in passages}
-                    prompt = candidate_prompt(case["question"], plan, sources) + "\n" + headings
+                    prompt = candidate_prompt(case["question"], plan, sources, spans=spans) + "\n" + headings
                     body["messages"] = [{"role": "user", "content": prompt}]
                     if frozen is not None or outline_only:
                         writer = digest(encoded(body["messages"]))

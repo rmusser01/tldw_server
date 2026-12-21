@@ -1294,3 +1294,66 @@ def test_caption_words_do_not_count_as_group_requests(request_text):
     assert (last in slices) == (request_text == "Compare basic fares.")
     assert slices[0].startswith(head)
     assert sum(map(len, slices)) <= 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", [
+    "vector", "lexical", "wrong_subject", "unrelated", "heading", "section", "page", "table", "oversized",
+])
+async def test_named_comparison_recovers_local_detail_beyond_clipped_history(case):
+    """Recover a requested fact anchored to a named section without crossing another boundary."""
+    lead = "## Mei Torres, Illustrator\n\nMei illustrated the field guide for the"
+    history = " museum.\n\n**_Mei Torres_**\n\n**_www.example.org_**\n\n"
+    detail = "In college, Mei studied pigments to improve image stability."
+    if case == "wrong_subject":
+        detail = detail.replace("Mei", "Kai")
+    if case == "unrelated":
+        detail = "Mei enjoys painting."
+    if case == "heading":
+        history += "## Other work\n\n"
+    if case == "table":
+        history += "|Date|Person|\n|---|---|\n"
+    if case == "oversized":
+        history += "x" * 1800 + "\n\n"
+    text = lead + history + detail + "\n\nUnrelated sentence."
+    db = OwnedParentReader(text)
+    cut = len(lead + history) if case == "page" else len(text)
+    db.metadata["page_map"] = [{"page_number": 1, "start_char": 0, "end_char": cut}]
+    if case == "page":
+        db.metadata["page_map"].append({"page_number": 2, "start_char": cut, "end_char": len(text)})
+    doc = seed(text, 0, len(lead), retrieval_method="fts" if case == "lexical" else "vector",
+               section_start=0, section_end=len(lead + history) if case == "section" else len(text), chunk_type="text")
+    result, _ = await expand(
+        [doc], db, enable_parent_expansion=False, verify_locations=True, finish_pdf_sentences=True,
+        query="Compare Mei Torres and Tom Singh. Why did each study pigments?",
+    )
+    hit = result[0]
+    assert (detail in hit.content) == (case in ("lexical", "vector"))
+    assert hit.content == text[:hit.metadata["end_char"]]
+    assert hit.metadata["page_spans"][0]["end_char"] == hit.end_char <= cut
+    assert "Unrelated sentence" not in hit.content
+
+
+@given(st.integers(0, 3200))
+@settings(max_examples=25)
+def test_named_comparison_detail_obeys_remaining_budget(budget):
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_comparison_end
+
+    lead = "## Joana Muir\n\nThe display opened."
+    tail = "\n\nJoana collected shells along the shore."
+    text = lead + tail
+    pages = [{"start_char": 0, "end_char": len(text)}]
+    end = _named_comparison_end(text, 0, len(lead), len(text), pages, "Compare Joana Muir and Tom Li on shells.", budget)
+    assert end == (len(text) if budget >= len(tail) else len(lead))
+
+
+@pytest.mark.parametrize("query", ["Compare the two techniques for making buttons.",
+                                   "How does Jules Ford make buttons?"])
+def test_named_comparison_requires_a_requested_subject_and_comparison(query):
+    """A common phrase or a simple lookup must not expand into a different subject."""
+    from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import _named_comparison_end
+
+    lead = "## Jules Ford and the two workshops\n\nHis work is exhibited."
+    text = lead + "\n\nJules made the buttons."
+    pages = [{"start_char": 0, "end_char": len(text)}]
+    assert _named_comparison_end(text, 0, len(lead), len(text), pages, query, 800) == len(lead)

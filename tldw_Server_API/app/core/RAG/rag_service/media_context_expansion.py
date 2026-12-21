@@ -833,6 +833,60 @@ def _comparison_end(content: str, end: int, limit: int, page_map: list[dict[str,
     return result
 
 
+def _named_comparison_end(
+    content: str, start: int, end: int, limit: int, pages: list[dict[str, Any]], query: str, budget: int,
+) -> int:
+    """Follow a named heading through a clipped biography or profile to a requested detail."""
+    if budget <= 0 or len(query) > 2000:
+        return end
+    page = next((p for p in pages if p["start_char"] < end < p["end_char"]), None)
+    if not page:
+        return end
+    # A vector hit can span pages. Only the last heading on the ending page owns this tail.
+    headings = list(_SECTION_HEADING.finditer(content, max(start, page["start_char"]), end))
+    if not headings:
+        return end
+    heading = headings[-1]
+    # Require a name or phrase, not a loose overlap with common words in the text.
+    words = re.findall(r"\b\w+\b", heading[0].casefold())
+    request = " ".join(re.findall(r"\b\w+\b", query.casefold()))
+    request = f" {request} "
+    common = {"the", "and", "two", "for", "from", "with", "how", "what", "their", "both", "each"}
+    subject = next(
+        ({a, b} for a, b in zip(words, words[1:])
+         if min(len(a), len(b)) >= 3 and a not in common and b not in common and f" {a} {b} " in request),
+        None,
+    )
+    if not subject:
+        return end
+    topics = _comparison_terms(query).difference(words, {"each", "their", "give", "cite", "source", "explain"})
+    if not topics:
+        return end
+    ceiling = min(limit, page["end_char"])
+    stop = min(ceiling, end + budget, end + 1600)
+    # Do not classify a cut fragment as a new paragraph. Allow intervening credits or captions.
+    cursor = content.find("\n\n", end, stop)
+    if cursor < 0 or re.search(r"(?m)^\s*#|\|", content[end:cursor]):
+        return end
+    for _ in range(4):
+        left = cursor + 2
+        right = content.find("\n\n", left, stop + 2)
+        if right < 0:
+            if stop != ceiling:
+                break
+            right = ceiling
+        paragraph = content[left:right].strip()
+        if "|" in paragraph or re.search(r"(?m)^\s*(?:#|[-*•]\s|\d+[.)]\s)", paragraph):
+            break
+        tokens = set(re.findall(r"\b\w+\b", paragraph.casefold()))
+        if subject & tokens and topics & tokens and paragraph.endswith((".", "!", "?")):
+            return right
+        if right == ceiling or len(paragraph) > 160:
+            break
+        cursor = right
+    return end
+
+
 async def expand_media_context(
     documents: list[Document],
     *,
@@ -1045,6 +1099,15 @@ async def expand_media_context(
                             content, start, expanded_end, section_start, page_map, terms, neighbor_budget,
                         )
                         neighbor_budget -= start - expanded_start
+                if (terms and remaining > 0 and verify_locations and not enable_parent_expansion
+                        and not include_sibling_chunks and owner_metadata["type"] == "pdf"
+                        and metadata.get("chunk_type") == "text"
+                        and (section_end is None or expanded_end <= section_end <= len(content))):
+                    detail_end = _named_comparison_end(
+                        content, expanded_start, expanded_end, section_end or len(content), page_map, query, remaining,
+                    )
+                    remaining -= detail_end - expanded_end
+                    expanded_end = detail_end
                 if (summary and verify_locations and not enable_parent_expansion and not include_sibling_chunks
                         and owner_metadata["type"] == "pdf" and metadata.get("chunk_type") in ("text", "list")
                         and section_start is not None and section_end is not None

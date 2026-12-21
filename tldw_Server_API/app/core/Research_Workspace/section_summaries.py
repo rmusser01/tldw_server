@@ -326,7 +326,11 @@ def _focused_passage_end(source: str, start: int) -> int:
                     if stop > end and not re.match(r"[ \t]*[-*•][ \t]+", source[stop:stop + 64]):
                         return owner
                 return start + boundaries[-1]
-    if not (_CONTINUATION.match(source, end) or re.search(r"(?:^|\s)\d{1,3}[.)]\s*$", previous)):
+    # A PDF paragraph break may be a soft wrap in the middle of a sentence.
+    # Keep its governing paragraph when possible, even when the next word is lowercase.
+    interrupted = (source[end:end + 1].islower() and previous.rstrip()[-1:].isalnum()
+                   and "|" not in previous)
+    if not (interrupted or _CONTINUATION.match(source, end) or re.search(r"(?:^|\s)\d{1,3}[.)]\s*$", previous)):
         return end
     # Never borrow text from a different retrieval hit. For long lists keep
     # the size cap and fall back to the most recent whole sentence.
@@ -373,6 +377,8 @@ _CONTROL = re.compile(
     r"authorized to|delegates?|responsibilit(?:y|ies))\b", re.I,
 )
 
+_PAIRED_PREMISE = re.compile(r"\bto\s+[^.!?;\n]{1,100}\band\b[^.!?;\n]{1,100}\bis to\b", re.I)
+
 _COMPARISON_COVERAGE = (
     "Read all passages. Plan privately in parallel, one column for each side. "
     "For every requested difference or similarity, match the following facts to passage IDs. "
@@ -388,7 +394,9 @@ _COMPARISON_COVERAGE = (
     "Preserve joint conditions in full or omit the optional consequence. Keep 'if' distinct from 'only if', "
     "weaker support from rejection, and proposals from results. "
     "Compare one measure at a time. Retain the exact comparison metric, units, direction and period. "
-    "Distinguish a residual amount after prior payments from the total. Cite all parts of a split fact. "
+    "Distinguish a residual amount after prior payments from the total. "
+    "Check each sentence against its own cited text alone. "
+    "Cite all parts of a split fact. Omit familiar details absent from those passages. "
     "Flag only requested facts missing from the cited passages. "
     "Now budget the evidence rows for one short paragraph per side. Aim for 50–65 words each for two sides. "
     "Follow question order on both sides. In the answer itself, state the conclusion and its basis, "
@@ -423,7 +431,7 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
             observations.append(row["id"])
         if _OBLIGATION.search(text) or (compact and _CONTROL.search(text)):
             duties.append(row["id"])
-        if _LINKED_SCOPE.search(text):
+        if _LINKED_SCOPE.search(text) or (compact and _PAIRED_PREMISE.search(text)):
             conditions.append(row["id"])
     if not duties and not conditions and not observations:
         return ""
@@ -442,7 +450,8 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
     if conditions:
         checks.append(
             f"Linked clauses in {', '.join(conditions[:12])}. Keep every applicable group, joint condition "
-            "and alternative attached to the correct action. Do not turn a condition into a consequence."
+            "and alternative attached to the correct action. Do not turn a condition into a consequence. "
+            "Keep the group named in the lead-in. An either/or statement cannot support one outcome for all."
         )
     checks.append(
         "Check the evidence rows against each relevant clause. Restore omissions before writing the summary. "
@@ -452,6 +461,8 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
     if compact:
         checks.append(
             "Check the scope of authority and each verb's full object. Keep policy distinct from execution. "
+            "Keep the limiting noun in each duty and name the actor for each verb. A group and its "
+            "leader have different powers. Keep all prerequisites together or omit the prediction. "
             "Aim below 150 words by removing optional examples and repetition."
         )
         if not any("|" in row["text"] for row in passages):
@@ -1417,7 +1428,9 @@ async def _review_short_overview(
     cited = [key for key in extract_citation_ids(draft) if key in evidence]
     if not cited or not metrics["all_claims_evaluated"]:
         return
-    sources = writer_sources(question, [{"source": k} for k in cited], {k: v["text"] for k, v in evidence.items()})
+    sources = writer_sources(
+        question, [{"source": k} for k in cited], {k: v["text"] for k, v in evidence.items()}, spans=evidence,
+    )
     checks["brief_warnings"] = brief_warnings(question, draft, sources, [])
     issues = repair_issues(checks, metrics, report)
     if not issues:

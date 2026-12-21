@@ -358,3 +358,28 @@ def test_short_comparison_uses_one_plan_before_budgeting_and_retains_numeric_saf
     assert "column headers" in short and "forecast status" in short
     assert "words per claim" not in short
     assert spans == other and "".join(p["text"] for p in spans) == source
+
+
+def test_citation_scope_check_preserves_named_actors_conditions_and_objects():
+    """Support must be local even when several sources describe the same process."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    rows = [
+        {"id": "P5", "text": "The chair must set inspection policy."},
+        {"id": "P8", "text": "To skip inspection and reopen the gallery is to risk damage."},
+        {"id": "P9", "text": "Among volunteers, trainees either assist or observe."},
+    ]
+    check = focused_coverage_check("Compare the two approaches.", rows)
+    assert "P8" in check and "P9" in check
+    assert "each verb" in check and "limiting noun" in check and "all prerequisites" in check
+    assert all(word not in check for word in ("gallery", "trainees", "skip inspection"))
+
+
+def test_focused_passage_keeps_soft_wrapped_sentence_and_qualification_together():
+    opening = "Earlier experiments failed. " * 35
+    fact = "The awards were\n\nrestricted to invited teams."
+    text = opening + fact + " Additional information." * 20
+    _, spans = build_section_extraction_prompt("Prizes", "Which teams qualified?", text, focused_qa=True)
+    assert any(fact in span["text"] for span in spans)
+    assert "".join(span["text"] for span in spans) == text
+    assert all(len(span["text"]) <= 1000 for span in spans)

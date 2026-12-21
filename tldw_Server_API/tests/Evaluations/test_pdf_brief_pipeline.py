@@ -188,3 +188,70 @@ def test_writer_respects_sentence_count_and_ambiguous_length():
     for request in ("in two sentences, 70–110 words", "in 50–70 words or 100–120 words"):
         prompt = candidate_prompt(f"Summarize the rules {request}.", [ROW], SOURCE)
         assert "Plan " not in prompt
+
+
+@pytest.mark.parametrize("chosen", ["P9", "P3"])
+def test_brief_restores_both_halves_of_a_verified_sentence_in_source_order(chosen):
+    """Selection must survive the second pass that builds the actual writer prompt."""
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    left = "A field team tested the dye. The findings were\n\n"
+    right = "later used to select a new coating."
+    sources = {"P3": left, "P9": right, "P10": "Some other results."}
+    spans = {}
+    start = 41
+    for key, text in sources.items():
+        spans[key] = {"source_id": "manual", "navigation_version": "rev1", "start_char": start,
+                      "end_char": start + len(text), "text": text}
+        start += len(text)
+    plan = [dict(ROW, source=chosen)]
+    selected = writer_sources(QUESTION, plan, sources, spans=spans)
+    assert list(selected) == ["P3", "P9"]
+    prompt = candidate_prompt(QUESTION, plan, sources, spans=spans)
+    payload = json.loads(prompt.splitlines()[-1])
+    assert payload["passages"] == selected
+    assert payload["continuations"] == [["P3", "P9"]]
+    assert "cite both" in prompt
+
+
+@pytest.mark.parametrize("change", [
+    {"source_id": "other"}, {"navigation_version": "rev2"}, {"media_id": 4},
+    {"contributor_heading": "New author"}, {"start_char": False}, {"end_char": -1},
+    {"resolution_error": "unavailable"}, {"text": "changed"}, {"navigation_version": ""},
+])
+def test_brief_does_not_bridge_unverified_or_mismatched_locations(change):
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    left, right = "The samples were ", "accepted."
+    base = {"source_id": "study", "navigation_version": "rev1", "media_id": 2}
+    spans = {"P1": dict(base, start_char=0, end_char=len(left), text=left),
+             "P2": dict(base, start_char=len(left), end_char=len(left + right), text=right)}
+    spans["P2"].update(change)
+    sources = {"P1": left, "P2": right}
+    assert list(writer_sources(QUESTION, [ROW], sources, spans=spans)) == ["P1"]
+
+
+@given(st.integers(1, 5000))
+def test_brief_never_fills_a_source_gap_using_consecutive_ids(gap):
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    left, right = "The study was ", "replicated."
+    at = len(left) + gap
+    base = {"source_id": "study", "navigation_version": "rev1"}
+    spans = {"P1": dict(base, start_char=0, end_char=len(left), text=left),
+             "P2": dict(base, start_char=at, end_char=at + len(right), text=right)}
+    assert writer_sources(QUESTION, [ROW], {"P1": left, "P2": right}, spans=spans) == {"P1": left}
+
+
+def test_brief_does_not_guess_which_overlapping_continuation_is_correct():
+    from tldw_Server_API.app.core.Research_Workspace.source_briefs import writer_sources
+
+    sources = {"P1": "Access was ", "P2": "limited.", "P3": "limited. Extra text."}
+    spans = {}
+    for key, value in sources.items():
+        start = 0 if key == "P1" else len(sources["P1"])
+        spans[key] = {"text": value, "source_id": "archive", "navigation_version": "v1",
+                      "start_char": start, "end_char": start + len(value)}
+    assert list(writer_sources(QUESTION, [ROW], sources, spans=spans)) == ["P1"]
+    plan = [ROW, dict(ROW, source="P2")]
+    assert '"continuations"' not in candidate_prompt(QUESTION, plan, sources, spans=spans)
