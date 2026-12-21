@@ -837,6 +837,10 @@ def test_isolated_npc_request_omits_account_context_and_fallback(test_client, au
     async def skills(*args, **kwargs):
         return "PRIVATE SKILL"
 
+    async def inject_skill_tool(*args, **kwargs):
+        observed["skill_tool_injected"] = True
+        return [completion_admission._context_integration.get_skill_tool_definition()]
+
     def provider(**kwargs):
         observed.update(kwargs)
         return _fake_chat_response()
@@ -845,6 +849,9 @@ def test_isolated_npc_request_omits_account_context_and_fallback(test_client, au
         observed["slash_command"] = True
 
     monkeypatch.setattr(completion_admission, "_apply_chat_slash_command", slash_command)
+    monkeypatch.setattr(
+        completion_admission._context_integration, "add_skill_tool_to_tools_list_async", inject_skill_tool
+    )
     monkeypatch.setattr(chat, "_is_provider_fallback_enabled", lambda: True)
     monkeypatch.setattr(chat, "_should_enforce_strict_model_selection", lambda: False)
     monkeypatch.setattr(prep, "prepare_chat_completion_call", check_selection)
@@ -868,6 +875,8 @@ def test_isolated_npc_request_omits_account_context_and_fallback(test_client, au
     assert [msg["content"] for msg in observed["messages_payload"]] == [[{"type": "text", "text": "Known fact"}]]
     assert "isolated_prompt" not in observed
     assert "slash_command" not in observed
+    assert "skill_tool_injected" not in observed
+    assert not observed.get("tools")
     assert "exemplars" not in observed
     assert observed["fallback"] is False
     for extra in ({"model": "auto"}, {"save_to_db": True}, {"conversation_id": "other"}):

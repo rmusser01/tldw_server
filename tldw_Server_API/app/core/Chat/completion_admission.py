@@ -430,6 +430,7 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
         if (
             state.native_history_selection is None
             and not state.selected_durable
+            and not getattr(state.request_data, "isolated_prompt", False)
             and state.user_base_dir is not None
             and state.current_user
             and getattr(state.current_user, "id", None) is not None
