@@ -59,12 +59,12 @@ def install(db: Any, conn: Any) -> None:
         owner_id text NOT NULL DEFAULT {_ACTOR} REFERENCES public.media_original_homes,
         device text NOT NULL,mutation text NOT NULL,proof text NOT NULL,entry text NOT NULL,
         PRIMARY KEY(owner_id,device,mutation))""")
-    for table, col in (
-        ("media_original_homes", "owner_id"),
-        ("media_original_enrollments", "user_id"),
-        ("media_original_log", "owner_id"),
-        ("media_original_receipts", "owner_id"),
-    ):
+    for table, col in {
+        "media_original_homes": "owner_id",
+        "media_original_enrollments": "user_id",
+        "media_original_log": "owner_id",
+        "media_original_receipts": "owner_id",
+    }.items():
         # Identifiers are migration constants.
         execute(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY")
         execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
