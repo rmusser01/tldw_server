@@ -425,7 +425,7 @@ async def generate_document(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     service_cls: type[DocumentGeneratorService] = Depends(get_document_generator_service),
     principal: AuthPrincipal = Depends(get_auth_principal),
-) -> GenerateDocumentResponse | AsyncGenerationResponse:
+) -> GenerateDocumentResponse | AsyncGenerationResponse | StreamingResponse:
     """Generate a document from a conversation."""
     credential_runtime: ProviderCredentialRuntime | None = None
     credential_runtime_transferred = False
@@ -697,14 +697,14 @@ async def generate_document(
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
             }
-            response = StreamingResponse(
+            stream_response = StreamingResponse(
                 body,
                 media_type="text/event-stream",
                 headers=headers,
                 background=BackgroundTask(stream_cleanup),
             )
             credential_runtime_transferred = True
-            return response
+            return stream_response
 
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

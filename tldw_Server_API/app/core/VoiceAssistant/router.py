@@ -5,8 +5,11 @@
 #
 #######################################################################################################################
 import asyncio
+import hashlib
+import json
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any, Optional
 from urllib.parse import urljoin
 
 from loguru import logger
@@ -40,6 +43,8 @@ from .schemas import (
 )
 from .session import VoiceSessionManager, get_voice_session_manager
 from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
+
+_ActionHandler = Callable[[VoiceIntent, VoiceSessionContext], Awaitable[ActionResult]]
 
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _EXTERNAL_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
@@ -131,6 +136,22 @@ async def _persist_session(
     return True
 
 
+async def _discard_stored_confirmation(db: Any, session: VoiceSessionContext, pending: VoiceIntent) -> None:
+    """Keep a rejected approval from returning on reconnect without saving the whole session."""
+    try:
+        await run_quiescent_operation(
+            asyncio.to_thread(
+                chacha_operation()(db.discard_voice_confirmation),
+                session.session_id,
+                session.user_id,
+                pending.model_dump(mode="json"),
+                list(session.conversation_history),
+            )
+        )
+    except Exception as exc:
+        logger.warning("Could not discard the stored voice confirmation ({})", type(exc).__name__)
+
+
 class VoiceCommandRouter:
     """
     Routes voice commands through the processing pipeline.
@@ -164,7 +185,7 @@ class VoiceCommandRouter:
         self.workflow_handler = workflow_handler or get_voice_workflow_handler()
 
         # Custom action handlers
-        self._custom_handlers: dict[str, Callable] = {}
+        self._custom_handlers: dict[str, _ActionHandler] = {}
         self._register_builtin_handlers()
 
     def _register_builtin_handlers(self) -> None:
@@ -181,7 +202,7 @@ class VoiceCommandRouter:
     def register_custom_handler(
         self,
         action_name: str,
-        handler: Callable,
+        handler: _ActionHandler,
     ) -> None:
         """
         Register a custom action handler.
@@ -235,6 +256,7 @@ class VoiceCommandRouter:
 
         # Refresh registry from DB when available
         if db:
+            pending = session.pending_intent
             try:
                 self.registry.load_defaults()
                 commands = await asyncio.to_thread(
@@ -247,6 +269,16 @@ class VoiceCommandRouter:
                 self.registry.apply_user_commands(user_id, commands, persona_id=persona_id)
             except Exception as e:
                 logger.warning(f"Failed to refresh voice commands from DB: {e}")
+                if pending is not None:
+                    if session.pending_intent is pending:
+                        await self.session_manager.set_pending_intent(session.session_id, None)
+                        await _discard_stored_confirmation(db, session, pending)
+                    return ActionResult(
+                        success=False,
+                        action_type=ActionType.CUSTOM,
+                        response_text="I couldn't verify the pending command. Please ask again.",
+                        error_message="Voice command refresh failed",
+                    ), session.session_id
 
         parsed: Optional[ParsedIntent] = None
 
@@ -675,6 +707,17 @@ class VoiceCommandRouter:
             "details": {"available_handlers": sorted(self._custom_handlers.keys())},
         }
 
+    def _confirmation_key(self, intent: VoiceIntent, user_id: int, persona_id: str | None) -> str | None:
+        """Bind a pending approval to the current scoped command without storing a database handle."""
+        command = (
+            self.registry.get_command(intent.command_id, user_id, persona_id=persona_id) if intent.command_id else None
+        )
+        if intent.command_id and (not command or not command.enabled):
+            return None
+        revision = command.model_dump(mode="json") if command else None
+        context = json.dumps([user_id, persona_id, revision], sort_keys=True)
+        return hashlib.sha256(context.encode()).hexdigest()
+
     async def _execute_intent(
         self,
         intent: VoiceIntent,
@@ -687,7 +730,10 @@ class VoiceCommandRouter:
 
         # Check if confirmation is required
         if intent.requires_confirmation and session.state != VoiceSessionState.AWAITING_CONFIRMATION:
-            await self.session_manager.set_pending_intent(session.session_id, intent)
+            pending = intent.model_copy(
+                update={"confirmation_key": self._confirmation_key(intent, session.user_id, persona_id)}
+            )
+            await self.session_manager.set_pending_intent(session.session_id, pending)
             return ActionResult(
                 success=True,
                 action_type=intent.action_type,
@@ -751,6 +797,8 @@ class VoiceCommandRouter:
         action = intent.action_config.get("action", "")
 
         handler = self._custom_handlers.get(action)
+        if handler == self._handle_confirmation:
+            return await self._handle_confirmation(intent, session, db=db, persona_id=persona_id)
         if handler:
             if handler == self._handle_help:
                 return await self._handle_help(intent, session, persona_id=persona_id)
@@ -1295,8 +1343,11 @@ Respond conversationally and get straight to the point."""
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        db: Any = None,
+        persona_id: str | None = None,
     ) -> ActionResult:
-        """Handle confirmation response."""
+        """Consume a confirmation once and execute only the same live command."""
         confirmed = intent.action_config.get("confirmed", False)
         pending = session.pending_intent
 
@@ -1311,9 +1362,16 @@ Respond conversationally and get straight to the point."""
             )
 
         if confirmed:
-            # Execute the pending intent
-            pending.requires_confirmation = False  # Prevent loop
-            return await self._execute_intent(pending, session)
+            key = self._confirmation_key(pending, session.user_id, persona_id)
+            if key is None or key != pending.confirmation_key:
+                return ActionResult(
+                    success=False,
+                    action_type=pending.action_type,
+                    response_text="That command has changed or is no longer available. Please ask again.",
+                    error_message="Pending command is no longer current",
+                )
+            approved = pending.model_copy(update={"requires_confirmation": False, "confirmation_key": None})
+            return await self._execute_intent(approved, session, db=db, persona_id=persona_id)
         else:
             return ActionResult(
                 success=True,

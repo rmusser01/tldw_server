@@ -299,8 +299,8 @@ async def _run_before_deadline(
     if parent is not None:
         observe_physical(runner_task)
         try:
-            done, _ = await asyncio.wait({runner_task}, timeout=remaining_s)
-            if runner_task in done:
+            finished, _ = await asyncio.wait({runner_task}, timeout=remaining_s)
+            if runner_task in finished:
                 return runner_task.result()
             context.controls.cap_timeout(None)
             raise PreflightDeadlineExceeded

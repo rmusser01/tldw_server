@@ -92,8 +92,8 @@ def get_voice_command(
     Returns:
         VoiceCommand if found, None otherwise
     """
-    query = "SELECT * FROM voice_commands WHERE id = ? AND deleted = 0"
-    params = [command_id]
+    query = "SELECT * FROM voice_commands WHERE id = ? AND deleted = ?"
+    params: list[Any] = [command_id, 0]
 
     if user_id is not None:
         query += " AND user_id = ?"
@@ -131,8 +131,9 @@ def get_user_voice_commands(
     Returns:
         List of VoiceCommand objects
     """
-    conditions = ["deleted = 0"]
-    params = []
+    # Bind integer flags so the PostgreSQL adapter does not rewrite them as booleans.
+    conditions = ["deleted = ?"]
+    params: list[Any] = [0]
 
     if include_system:
         if persona_id is not None:
@@ -149,7 +150,8 @@ def get_user_voice_commands(
             params.append(persona_id)
 
     if enabled_only:
-        conditions.append("enabled = 1")
+        conditions.append("enabled = ?")
+        params.append(1)
 
     where_clause = " AND ".join(conditions)
     query_template = """
@@ -170,45 +172,13 @@ def delete_voice_command(
     command_id: str,
     user_id: int,
     hard_delete: bool = False,
+    *,
+    persona_id: str | None = None,
 ) -> bool:
-    """
-    Delete a voice command.
-
-    Args:
-        db: CharactersRAGDB instance
-        command_id: Command ID
-        user_id: User ID (must match for non-system commands)
-        hard_delete: If True, permanently delete; otherwise soft delete
-
-    Returns:
-        True if deleted, False if not found or not authorized
-    """
-    # Check command exists and belongs to user
-    command = get_voice_command(db, command_id)
-    if not command:
-        return False
-
-    # Can't delete system commands (user_id=0) unless admin
-    if command.user_id == 0:
-        return False
-
-    if command.user_id != user_id:
-        return False
-
-    with db.transaction():
-        if hard_delete:
-            db.execute_query(
-                "DELETE FROM voice_commands WHERE id = ?",
-                (command_id,),
-            )
-        else:
-            db.execute_query(
-                "UPDATE voice_commands SET deleted = 1, updated_at = ? WHERE id = ?",
-                (datetime.utcnow().isoformat(), command_id),
-            )
-
-    logger.debug(f"Deleted voice command: {command_id}")
-    return True
+    """Delete a live user command, optionally requiring an exact persona match."""
+    return (
+        db.delete_owned_voice_command(command_id, user_id, persona_id=persona_id, hard_delete=hard_delete) is not None
+    )
 
 
 def save_voice_session(

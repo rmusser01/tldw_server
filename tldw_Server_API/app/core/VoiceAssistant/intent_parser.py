@@ -263,18 +263,6 @@ class IntentParser:
             return "phrase_exact"
         return "phrase_prefix"
 
-    def _compile_slot_phrase_pattern(self, phrase: str) -> tuple[Optional[re.Pattern[str]], list[str]]:
-        slot_names = re.findall(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}", phrase)
-        if not slot_names:
-            return None, []
-        pattern = "^" + re.sub(
-            r"\\\{([a-zA-Z_][a-zA-Z0-9_]*)\\\}",
-            r"(?P<\1>.+?)",
-            re.escape(phrase),
-        ) + "$"
-        pattern = re.sub(r"\\ ", r"\\s+", pattern)
-        return re.compile(pattern, re.IGNORECASE), slot_names
-
     def _extract_entities(
         self,
         text: str,
@@ -282,34 +270,21 @@ class IntentParser:
         command: VoiceCommand,
     ) -> dict[str, Any]:
         """Extract entities from text based on command configuration."""
-        entities = {}
-        slot_pattern, slot_names = self._compile_slot_phrase_pattern(matched_phrase)
-        if slot_pattern is not None:
-            match = slot_pattern.match(text.strip())
-            if match:
-                for slot_name in slot_names:
-                    value = str(match.group(slot_name) or "").strip()
-                    if value:
-                        entities[slot_name] = value
-                if entities:
-                    return entities
+        text = text.strip()
+        match = VoiceCommandRegistry.phrase_pattern(matched_phrase).match(text)
+        if not match:
+            return {}
+        if match.re.groups:
+            return {name: value.strip() for name, value in match.groupdict().items() if value.strip()}
 
-        text_lower = text.lower()
-        phrase_lower = matched_phrase.lower()
-
-        # Extract the remainder after the matched phrase
-        if text_lower.startswith(phrase_lower):
-            remainder = text[len(matched_phrase):].strip()
-            if remainder:
-                # Determine entity type based on action config
-                if command.action_config.get("extract_query"):
-                    entities["query"] = remainder
-                elif command.action_config.get("extract_content"):
-                    entities["content"] = remainder
-                else:
-                    entities["argument"] = remainder
-
-        return entities
+        remainder = text[match.end():].strip()
+        if not remainder:
+            return {}
+        if command.action_config.get("extract_query"):
+            return {"query": remainder}
+        if command.action_config.get("extract_content"):
+            return {"content": remainder}
+        return {"argument": remainder}
 
     async def _pattern_match(
         self,
@@ -317,11 +292,9 @@ class IntentParser:
         user_id: int,
     ) -> Optional[ParsedIntent]:
         """Match text against entity extraction patterns."""
-        text_lower = text.lower()
-
         # Check for search queries
         for pattern in self._entity_patterns["query"]:
-            match = re.match(pattern, text_lower, re.IGNORECASE)
+            match = re.match(pattern, text, re.IGNORECASE)
             if match:
                 query = match.group(1).strip()
                 return ParsedIntent(
@@ -340,7 +313,7 @@ class IntentParser:
 
         # Check for note creation
         for pattern in self._entity_patterns["note_content"]:
-            match = re.match(pattern, text_lower, re.IGNORECASE)
+            match = re.match(pattern, text, re.IGNORECASE)
             if match:
                 content = match.group(1).strip()
                 return ParsedIntent(

@@ -221,3 +221,18 @@ async def test_byok_oauth_state_repo_enforces_outstanding_cap_sqlite(tmp_path, m
     assert middle is None
     assert newest is not None
     assert newest["state"] == states[2]
+
+
+@pytest.mark.asyncio
+async def test_atomic_oauth_state_sqlite(tmp_path, monkeypatch, fresh_services) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.tests.helpers.oauth_state_contract import check_oauth_admission
+
+    path = tmp_path / "issuance.db"
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
+    reset_settings()
+    ensure_authnz_tables(path)
+    await check_oauth_admission(await get_db_pool())
