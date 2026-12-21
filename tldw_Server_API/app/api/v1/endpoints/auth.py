@@ -2788,8 +2788,8 @@ async def forgot_password(
         # Always return success for security
         return {"message": "If the email exists, a reset link has been sent"}
 
-    except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        logger.error("Password reset failed")
         # Still return success for security
         return {"message": "If the email exists, a reset link has been sent"}
 
@@ -2892,7 +2892,8 @@ async def reset_password(
                 detail=str(e),
             ) from e
 
-        # Hash new password
+        if not await password_service.check_password_history(user_id, data.new_password, db, is_postgres=is_pg):
+            raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         new_password_hash = password_service.hash_password(data.new_password)
 
         now_utc = datetime.utcnow()
@@ -2920,8 +2921,10 @@ async def reset_password(
 
     except HTTPException:
         raise
+    except _auth_service.InvalidPasswordReset:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset token") from None
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+        logger.error("Password reset failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to reset password",

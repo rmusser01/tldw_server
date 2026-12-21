@@ -817,9 +817,9 @@ class RegistrationService:
                     """,
                     (user_id, password_hash)
                 )
-        except Exception as e:
-            logger.error(f"Failed to add password to history: {e}")
-            # Don't fail registration for this
+        except Exception:
+            logger.error("Failed to initialize password history")
+            raise
 
     async def _log_registration(
         self,

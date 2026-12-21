@@ -137,6 +137,8 @@ async def test_reset_password_weak_and_success(monkeypatch):
             row = (None, None) if "security_locked_at" in str(query) else (1, None)
 
             class _C:
+                rowcount = 1
+
                 lastrowid = 1
 
                 async def fetchone(self):
@@ -165,6 +167,9 @@ async def test_reset_password_weak_and_success(monkeypatch):
             if self.weak:
                 from tldw_Server_API.app.core.AuthNZ.exceptions import WeakPasswordError
                 raise WeakPasswordError("Password too weak")
+        async def check_password_history(self, *args, **kwargs) -> bool:
+            return True
+
         def hash_password(self, pwd: str) -> str:
             return "HASHED"
 
@@ -206,8 +211,9 @@ async def test_reset_password_weak_and_success(monkeypatch):
         )
 
     # Success path
+    request_data = _auth.ResetPasswordRequest(token="tok", new_password="Strong@12345")
     out = await _auth.reset_password(
-        data=_auth.ResetPasswordRequest(token="tok", new_password="Strong@12345"),
+        data=request_data,
         request=request,
         db=_StubDB(),
         jwt_service=_StubJWT(),
@@ -215,6 +221,21 @@ async def test_reset_password_weak_and_success(monkeypatch):
     )
     assert "success" in out.get("message", "").lower()
     # No request transaction owns an after-commit scope here, so the revoke runs inside the call.
+    assert revoked == [(42, "Password reset")]
+
+    async def _lost_claim(*args, **kwargs):
+        raise _auth._auth_service.InvalidPasswordReset()
+
+    monkeypatch.setattr(_auth, "_apply_password_reset", _lost_claim)
+    with pytest.raises(_auth.HTTPException) as lost:
+        await _auth.reset_password(
+            data=request_data,
+            request=request,
+            db=_StubDB(),
+            jwt_service=_StubJWT(),
+            password_service=_StubPwd(weak=False),
+        )
+    assert lost.value.status_code == 400
     assert revoked == [(42, "Password reset")]
 
 

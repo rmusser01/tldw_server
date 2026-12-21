@@ -101,6 +101,16 @@ async def test_forgot_and_reset_password_work_on_a_fresh_sqlite_install(two_user
     assert login(ctx.client, "bob", NEW_PASSWORD)["access_token"]
     pool = await get_db_pool()
     assert await pool.fetchval("SELECT COUNT(*) FROM password_reset_tokens WHERE used_at IS NOT NULL") == 1
+    assert await pool.fetchval(
+        "SELECT COUNT(*) FROM password_history h JOIN users u ON h.user_id = u.id "
+        "WHERE u.username = 'bob' AND h.password_hash = u.password_hash"
+    ) == 1
+    lockable.clear()
+    ctx.client.post(FORGOT, json={"email": "bob@example.com"})
+    fresh_token = unlock_token_from(lockable, "bob@example.com")
+    reused = ctx.client.post(RESET, json={"token": fresh_token, "new_password": NEW_PASSWORD})
+    assert reused.status_code == 400
+    assert "recent" in reused.json()["detail"].lower()
 
 
 async def test_owner_sets_a_new_password_through_forgot_password_after_a_take_back(two_user_client, lockable):

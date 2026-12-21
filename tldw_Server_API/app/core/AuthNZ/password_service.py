@@ -363,7 +363,7 @@ class PasswordService:
                     (user_id, history_count)
                 )
                 rows = await cursor.fetchall()
-                password_hashes = [row['password_hash'] for row in rows]
+                password_hashes = [row["password_hash"] if hasattr(row, "keys") else row[0] for row in rows]
 
             # Check if new password matches any in history
             # SECURITY: Use constant-time loop to prevent timing attacks
@@ -385,11 +385,8 @@ class PasswordService:
 
             return True
 
-        except Exception as e:
-            if self.settings.PII_REDACT_LOGS:
-                logger.error("Error checking password history (details redacted)")
-            else:
-                logger.error(f"Error checking password history: {e}")
+        except Exception:
+            logger.error("Error checking password history")
             # SECURITY: Fail closed - don't allow potentially reused password when history check fails.
             # This prevents password reuse attacks if the history database becomes unavailable.
             # Users may need to retry if there's a transient DB error.
@@ -469,9 +466,9 @@ class PasswordService:
             else:
                 logger.debug(f"Added password to history for user {user_id}")
 
-        except Exception as e:
-            logger.error(f"Error adding to password history: {e}")
-            # Don't raise - this shouldn't block password changes
+        except Exception:
+            logger.error("Error adding to password history")
+            raise
 
     async def set_password(
         self,

@@ -73,6 +73,8 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
 
         async def execute(self, *args, **kwargs):
             class _C:
+                rowcount = 1
+
                 async def fetchone(self):
                     return (1, None)
             return _C()
@@ -99,6 +101,9 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
     class _StubPwd:
         def validate_password_strength(self, new_password: str, username: str | None = None):
             return None
+
+        async def check_password_history(self, *args, **kwargs) -> bool:
+            return True
 
         def hash_password(self, pwd: str) -> str:
             return "HASHED"

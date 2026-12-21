@@ -393,8 +393,9 @@ async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(
     )
 
     expected = datetime(2026, 2, 9, 15, 0, tzinfo=timezone.utc)
-    assert db.execute.await_args_list[0].args[2] == expected
-    assert db.execute.await_args_list[1].args[1] == expected
+    assert db.execute.await_args_list[0].args[1:] == (expected, 34, 12)
+    assert db.execute.await_args_list[1].args[2] == expected
+    assert "INSERT INTO password_history" in db.execute.await_args_list[2].args[0]
 
 
 @pytest.mark.unit

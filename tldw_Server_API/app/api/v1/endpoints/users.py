@@ -792,11 +792,13 @@ async def change_password(
         except WeakPasswordError as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
 
-        # Hash new password
+        is_pg = await _database.is_postgres_backend()
+        if not await password_service.check_password_history(user_id, request.new_password, db, is_postgres=is_pg):
+            raise HTTPException(status_code=400, detail="Choose a password different from recent passwords")
         new_hash = password_service.hash_password(request.new_password)
 
         # Update password in database
-        await password_service.set_password(user_id, new_hash, db, is_postgres=await _database.is_postgres_backend())
+        await password_service.set_password(user_id, new_hash, db, is_postgres=is_pg)
 
         logger.info(f"Password changed for user {username} (ID: {user_id})")
 
