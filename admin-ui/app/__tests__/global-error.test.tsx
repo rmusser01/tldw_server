@@ -13,14 +13,15 @@ describe('GlobalError', () => {
     );
 
     const retryButton = screen.getByRole('button', { name: 'Try Again' });
-    expect(retryButton.className).toContain('global-error-retry');
+    expect(retryButton.className).toContain('ge-btn-primary');
 
-    expect(container.querySelector('.global-error-icon')).not.toBeNull();
+    expect(container.querySelector('.ge-icon')).not.toBeNull();
 
     const styleText = document.head.querySelector('style')?.textContent
       ?? document.body.querySelector('style')?.textContent
       ?? '';
-    expect(styleText).toContain('.global-error-retry');
-    expect(styleText).toContain('.global-error-icon');
+    expect(styleText).toContain('@media(prefers-color-scheme:dark)');
+    expect(styleText).toContain('.ge-btn-primary');
+    expect(styleText).toContain('.ge-icon');
   });
 });

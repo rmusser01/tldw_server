@@ -269,7 +269,6 @@ export default function UserDetailPage() {
   // Permission Overrides
   const [permissionOverrides, setPermissionOverrides] = useState<PermissionOverride[]>([]);
   const [effectivePermissions, setEffectivePermissions] = useState<EffectivePermission[]>([]);
-  const [permFilter, setPermFilter] = useState('');
   const [allPermissions, setAllPermissions] = useState<Permission[]>([]);
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [showAddOverride, setShowAddOverride] = useState(false);
@@ -1029,12 +1028,14 @@ export default function UserDetailPage() {
                       <div className="mt-2 space-y-2">
                         <div className="flex gap-2">
                           <Input
+                            aria-label="Filter permissions"
                             placeholder="Search permissions..."
                             value={permSearchQuery}
                             onChange={(e) => setPermSearchQuery(e.target.value)}
                             className="h-8 text-xs"
                           />
                           <Select
+                            aria-label="Filter permissions by source"
                             value={permSourceFilter}
                             onChange={(e) => setPermSourceFilter(e.target.value as 'all' | EffectivePermissionSource)}
                             className="h-8 text-xs w-40"

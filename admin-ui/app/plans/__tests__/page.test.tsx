@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event';
 import PlansPage from '../page';
 import { api } from '@/lib/api-client';
 
-const confirmMock = vi.hoisted(() => vi.fn());
 const privilegedActionMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
@@ -24,10 +23,6 @@ vi.mock('@/components/ResponsiveLayout', () => ({
   ResponsiveLayout: ({ children }: { children: ReactNode }) => (
     <div data-testid="layout">{children}</div>
   ),
-}));
-
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => confirmMock,
 }));
 
 vi.mock('@/components/ui/privileged-action-dialog', () => ({
@@ -116,7 +111,6 @@ const samplePlans = [
 
 beforeEach(() => {
   billingEnabled = true;
-  confirmMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   privilegedActionMock.mockResolvedValue({ reason: 'test audit reason', adminPassword: '' });
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
@@ -227,7 +221,7 @@ describe('PlansPage', () => {
     await user.click(deleteButtons[0]);
 
     await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
+      expect(privilegedActionMock).toHaveBeenCalledWith(
         expect.objectContaining({
           message: expect.stringContaining('2 active subscription'),
         })
@@ -246,7 +240,7 @@ describe('PlansPage', () => {
     await user.click(deleteButtons[0]);
 
     await waitFor(() => {
-      expect(confirmMock).toHaveBeenCalledWith(
+      expect(privilegedActionMock).toHaveBeenCalledWith(
         expect.objectContaining({
           message: expect.stringContaining('Could not verify'),
         })

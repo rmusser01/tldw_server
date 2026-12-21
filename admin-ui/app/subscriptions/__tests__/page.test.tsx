@@ -42,11 +42,13 @@ vi.mock('@/lib/billing', () => ({
 
 vi.mock('@/lib/api-client', () => ({
   api: {
+    getOrganizations: vi.fn(),
     getSubscriptions: vi.fn(),
   },
 }));
 
 type ApiMock = {
+  getOrganizations: ReturnType<typeof vi.fn>;
   getSubscriptions: ReturnType<typeof vi.fn>;
 };
 
@@ -151,6 +153,7 @@ const cancellingSubscription = {
 describe('SubscriptionsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMock.getOrganizations.mockResolvedValue([]);
   });
 
   afterEach(cleanup);

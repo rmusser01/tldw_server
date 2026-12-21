@@ -24,10 +24,6 @@ vi.mock('@/components/ui/privileged-action-dialog', () => ({
   usePrivilegedActionDialog: () => confirmMock,
 }));
 
-vi.mock('@/components/ui/privileged-action-dialog', () => ({
-  usePrivilegedActionDialog: () => vi.fn().mockResolvedValue(true),
-}));
-
 vi.mock('@/components/ui/toast', () => ({
   useToast: () => ({
     success: toastSuccessMock,
@@ -338,7 +334,7 @@ describe('ResourceGovernor policy form', () => {
     expect((userSelect as HTMLSelectElement).value).toBe('42');
   });
 
-  it('resolves policy scope when admins enter a username instead of a numeric id', async () => {
+  it('resolves policy scope when admins select a user by name', async () => {
     const user = userEvent.setup();
     apiMock.getResourceGovernorPolicy.mockResolvedValueOnce({
       policies: [
@@ -366,7 +362,8 @@ describe('ResourceGovernor policy form', () => {
     await waitFor(() => {
       expect(screen.queryByText('Loading scope context...')).not.toBeInTheDocument();
     });
-    await user.type(screen.getByLabelText(/User ID or name/i), 'alice');
+    const users = screen.getByRole('combobox', { name: 'User' });
+    await user.selectOptions(users, within(users).getByRole('option', { name: /alice/i }));
     await user.click(screen.getByRole('button', { name: 'Resolve Policy' }));
 
     expect(

@@ -11,7 +11,6 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
 import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
 import { CardSkeleton } from '@/components/ui/skeleton';
 import { Form, FormInput, FormSelect } from '@/components/ui/form';
@@ -51,7 +50,6 @@ export default function PlansPage() {
   const [compareMode, setCompareMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const { success, error: showError } = useToast();
-  const confirm = useConfirm();
   const promptPrivilegedAction = usePrivilegedActionDialog();
 
   const [showDialog, setShowDialog] = useState(false);

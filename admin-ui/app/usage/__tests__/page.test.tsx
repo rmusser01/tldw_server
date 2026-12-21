@@ -550,9 +550,7 @@ describe('UsagePage router analytics status shell', () => {
     expect(await screen.findByRole('columnheader', { name: 'Prompt Tokens' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Total Generated Tokens' })).toBeInTheDocument();
 
-    const separator = Array.from(container.querySelectorAll('span')).find(
-      (element) => element.textContent === '|'
-    );
+    const separator = container.querySelector('[role="tablist"] span.w-px');
     expect(separator).not.toBeNull();
     expect(separator?.getAttribute('aria-hidden')).toBe('true');
   });

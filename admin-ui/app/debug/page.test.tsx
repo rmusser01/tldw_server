@@ -1,8 +1,8 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DebugPage from './page';
 import { api } from '@/lib/api-client';
 
@@ -23,6 +23,7 @@ vi.mock('@/lib/api-client', () => ({
     debugGetBudgetSummary: vi.fn(),
     getUser: vi.fn(),
     debugResolvePermissions: vi.fn(),
+    debugSimulateRateLimit: vi.fn(),
   },
 }));
 
@@ -31,6 +32,8 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 describe('DebugPage', () => {
+  afterEach(cleanup);
+
   beforeEach(() => {
     vi.clearAllMocks();
     isSingleUserModeMock.mockReturnValue(false);
@@ -68,13 +71,14 @@ describe('DebugPage', () => {
     const user = userEvent.setup();
     render(<DebugPage />);
 
-    const [lookupInput, resolveInput] = screen.getAllByLabelText('User ID');
+    const inputs = screen.getAllByLabelText('User ID');
+    for (const input of inputs) {
+      await user.type(input, '12abc{enter}');
+    }
 
-    await user.type(lookupInput, '12abc{enter}');
-
-    await user.type(resolveInput, '42xyz{enter}');
-
-    expect(screen.getAllByText('Enter a valid positive user ID')).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: 'Simulate' }));
+    expect(api.debugSimulateRateLimit).not.toHaveBeenCalled();
+    expect(screen.getAllByText('Enter a valid positive user ID')).toHaveLength(inputs.length);
     expect(api.getUser).not.toHaveBeenCalled();
     expect(api.debugResolvePermissions).not.toHaveBeenCalled();
   });

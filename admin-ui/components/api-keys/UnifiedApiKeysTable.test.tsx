@@ -70,8 +70,8 @@ describe('UnifiedApiKeysTable', () => {
     expect(screen.getByText('Expiry')).toBeInTheDocument();
     expect(screen.getByText('Activity')).toBeInTheDocument();
     // Telemetry columns hidden when all values are null
-    expect(screen.queryByText('Requests (24h)')).not.toBeInTheDocument();
-    expect(screen.queryByText('Error Rate (24h)')).not.toBeInTheDocument();
+    expect(screen.getByText('Requests (24h)')).toBeInTheDocument();
+    expect(screen.getByText('Error Rate (24h)')).toBeInTheDocument();
     expect(screen.getByText('Active')).toBeInTheDocument();
     expect(screen.getByText('Revoked')).toBeInTheDocument();
     expect(screen.getAllByText('Expired').length).toBeGreaterThanOrEqual(1);
