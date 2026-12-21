@@ -537,12 +537,13 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           {/* Toolbar Section */}
           <div
             ref={controlsRef}
-            className="min-h-0 flex-shrink overflow-y-auto border-b border-border p-4 bg-surface"
+            // RN-NAV-01: tighter on desktop so the list below keeps 12 rows at 1440×900.
+            className="min-h-0 flex-shrink overflow-y-auto border-b border-border p-4 md:py-3 bg-surface"
             style={{ maxHeight: '50%' }}
             data-testid="notes-sidebar-controls"
           >
             {/* ---- Always visible: Header row ---- */}
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center justify-between mb-3 md:mb-2">
               <div className="flex min-w-0 items-baseline">
                 <div
                   className="text-xs uppercase tracking-[0.16em] text-text-muted"

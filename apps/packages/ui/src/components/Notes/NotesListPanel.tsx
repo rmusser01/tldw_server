@@ -276,8 +276,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
 
   return (
     <div className="flex min-h-0 flex-col h-full">
-      {/* Export header */}
-      <div className="flex-shrink-0 px-4 py-2 border-b border-border bg-surface2">
+      {/* Export header. RN-NAV-01: desktop chrome around the list stays compact so 12 rows fit at 1440×900. */}
+      <div className="flex-shrink-0 px-4 py-2 md:py-1 border-b border-border bg-surface2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             {showSelectAllOnPage && (
@@ -303,6 +303,17 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 : t('option:notesSearch.resultsLabel', { defaultValue: 'Results' })}
             </span>
           </div>
+          {/* The range shares this bar, so the footer is one row of pages. */}
+          {hasNotes && (
+            <span className="text-xs text-text-muted">
+              {t('option:notesSearch.showingRange', {
+                defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
+                start: startItem,
+                end: endItem,
+                total
+              })}
+            </span>
+          )}
         </div>
         {exportProgress && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-caption text-text-muted">
@@ -399,7 +410,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* With no rows to focus, the scrolling area itself is the Tab stop so
           keyboard users can scroll it (axe scrollable-region-focusable). */}
       <div
-        className="min-h-0 flex-1 overflow-auto p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+        className="min-h-0 flex-1 overflow-auto p-4 md:py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         data-testid="notes-results-scroll"
         {...(hasNotes
           ? {}
@@ -503,7 +514,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 return (
                   <div
                     key={itemIdText}
-                    className={`group w-full py-2 text-left transition-colors ${
+                    // Compact only for a desktop pointer; touch keeps the roomier rows.
+                    className={`group w-full py-2 [@media(min-width:768px)_and_(hover:hover)]:py-1 text-left transition-colors ${
                       isTrashView
                         ? isBulkSelected ? 'bg-surface2/70 px-4' : 'px-4'
                         : isSelectedNote
@@ -572,7 +584,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                       onClick={() => {
                         onSelectNote(item.id)
                       }}
-                      className="w-full text-left"
+                      // Block, not inline-block: no strut gap under the two-line row.
+                      className="block w-full text-left"
                       aria-current={isSelectedNote ? "true" : undefined}
                       aria-describedby={rowDescribedBy}
                       tabIndex={tabStopRowId === itemIdText ? 0 : -1}
@@ -679,7 +692,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {item.snippet ? (
                           <NoteSearchSnippet id={`${rowDomId}-preview`} segments={item.snippet} />
                         ) : previewText && (
-                          <div id={`${rowDomId}-preview`} className="mt-0.5 overflow-hidden text-ellipsis whitespace-pre text-xs text-text-muted">
+                          <div id={`${rowDomId}-preview`} className="mt-0.5 md:mt-0 overflow-hidden text-ellipsis whitespace-pre text-xs text-text-muted">
                             {renderHighlightedText(
                               previewText,
                               searchTerms
@@ -834,18 +847,10 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
 
       {/* Pagination Footer */}
       {hasNotes && (
-        <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
+        <div className="flex-shrink-0 px-4 py-3 md:py-2 border-t border-border bg-surface">
           {/* Wraps and shows fewer page buttons; the page size lives in the Filter & sort panel so the footer fits (R2-ORG-02, RN-NAV-01).
               Trash has no such panel, so its footer keeps the size changer. */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
-            <div>
-              {t('option:notesSearch.showingRange', {
-                defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
-                start: startItem,
-                end: endItem,
-                total
-              })}
-            </div>
             <Pagination
               size="small"
               current={page}
