@@ -17,7 +17,6 @@ from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorag
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 from tldw_Server_API.tests.test_utils import create_test_media
 
-
 pytestmark = pytest.mark.integration
 
 
@@ -57,17 +56,13 @@ class FailingStorage:
         raise AssertionError("retrieve should not be called when exists fails")
 
 
-class ReadFailingHandle:
-    def read(self) -> bytes:
-        raise OSError("read failed")
-
-
 class ReadFailingStorage:
     async def exists(self, path: str) -> bool:
         return True
 
-    async def retrieve(self, path: str) -> ReadFailingHandle:
-        return ReadFailingHandle()
+    async def retrieve_range(self, path: str, start: int, length: int):
+        yield b"partial"
+        raise OSError("read failed")
 
 
 @pytest.fixture()
@@ -92,9 +87,10 @@ def client_with_user(monkeypatch, fresh_services):
     app = None
     try:
         from importlib import import_module, reload
+
         from tldw_Server_API.app.core.AuthNZ.initialize import ensure_single_user_rbac_seed_if_needed
-        from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
         from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+        from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
 
         reset_settings()
         asyncio.run(reset_users_db())
@@ -243,8 +239,6 @@ def test_reference_images_endpoint_surfaces_storage_failures(client_with_user) -
 
 
 def test_reference_images_endpoint_sanitizes_operational_failures(client_with_user, monkeypatch) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import files as files_endpoint
-
     async def _raise_operational_error(*_args, **_kwargs):
         raise ReferenceImageOperationalError("reference image backend exploded")
 
@@ -293,3 +287,51 @@ def test_reference_images_endpoint_surfaces_read_failures(client_with_user) -> N
 
     assert response.status_code == 503, response.text
     assert response.json()["detail"] == "reference_image_storage_unavailable"
+
+
+def test_picker_reuses_only_unchanged_files_and_resumes_after_invalid_page(client_with_user, monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.Image_Generation import reference_images
+
+    db = MediaDatabase(db_path=str(tmp_path / "picker.db"), client_id="321")
+    storage = FileSystemStorage(base_path=tmp_path / "user_files")
+    data = _png_bytes()
+    monkeypatch.setattr(reference_images, "get_storage_backend", lambda: storage)
+    client_with_user.app.dependency_overrides[get_media_db_for_user] = lambda: db
+    try:
+        for i in range(100):
+            media_id = _create_test_image_media(db, title=f"Source {i}", content_hash=f"picker-{i}")
+            path = f"321/media/{media_id}/image.png"
+            file = storage.get_full_path(path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            db.insert_media_file(
+                media_id=media_id,
+                file_type="original",
+                storage_path=path,
+                original_filename="image.png",
+                file_size=len(data),
+                mime_type="image/png",
+            )
+        url = "/api/v1/files/reference-images"
+        first = client_with_user.get(url).json()["items"]
+        assert len(first) == 100
+        with (
+            patch.object(storage, "retrieve_range", wraps=storage.retrieve_range) as ranges,
+            patch.object(storage, "retrieve", wraps=storage.retrieve) as reads,
+            patch.object(reference_images, "_probe_dimensions", wraps=reference_images._probe_dimensions) as probes,
+        ):
+            assert client_with_user.get(url).json()["items"] == first
+            assert ranges.call_count == reads.call_count == probes.call_count == 0
+            file.write_bytes(b"!" * len(data))
+            assert len(client_with_user.get(url).json()["items"]) == 99
+            assert ranges.call_count == probes.call_count == 1
+
+        monkeypatch.setattr(reference_images, "_REFERENCE_IMAGE_SCAN_LIMIT", 1)
+        page = client_with_user.get(url).json()
+        assert page["items"] == []
+        assert page["next_before_file_id"] == first[0]["file_id"]
+        next_page = client_with_user.get(url, params={"before_file_id": page["next_before_file_id"]})
+        assert next_page.json()["items"] == first[1:2]
+    finally:
+        client_with_user.app.dependency_overrides.pop(get_media_db_for_user, None)
+        db.close_connection()

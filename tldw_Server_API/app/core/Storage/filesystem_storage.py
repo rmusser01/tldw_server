@@ -386,6 +386,16 @@ class FileSystemStorage(StorageBackend):
         except StorageError:
             return False
 
+    async def get_object_version(self, path: str) -> tuple[str, int, int, int, int, int]:
+        """Identify a local file version, including same-size edits and atomic replacements."""
+
+        def version() -> tuple[str, int, int, int, int, int]:
+            resolved = self._validate_path(self.base_path / path)
+            stat = resolved.stat()
+            return (str(resolved), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+        return await asyncio.to_thread(version)
+
     async def get_size(self, path: str) -> int:
         """
         Get the size of a file in bytes.

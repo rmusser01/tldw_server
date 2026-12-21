@@ -17,7 +17,6 @@ from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorag
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 from tldw_Server_API.tests.test_utils import create_test_media
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -80,17 +79,13 @@ class FailingStorage:
         raise AssertionError("retrieve should not be reached when exists fails")
 
 
-class ReadFailingHandle:
-    def read(self) -> bytes:
-        raise OSError("read failed")
-
-
 class ReadFailingStorage:
     async def exists(self, path: str) -> bool:
         return True
 
-    async def retrieve(self, path: str) -> ReadFailingHandle:
-        return ReadFailingHandle()
+    async def retrieve_range(self, path: str, start: int, length: int):
+        yield b"partial"
+        raise OSError("read failed")
 
 
 class MustNotReadStorage:
@@ -486,3 +481,65 @@ async def test_list_reference_image_candidates_skips_oversized_rows_before_stora
     candidates = await list_reference_image_candidates(media_db, user_id="777", storage=MustNotReadStorage())
 
     assert candidates == []
+
+
+@pytest.mark.asyncio
+async def test_reference_bounds_range_even_when_recorded_size_is_stale(media_db, storage, monkeypatch):
+    media_id = _create_test_image_media(media_db, title="Stale", content="", content_hash="stale")
+    path = await _store_image(storage, user_id="777", media_id=media_id, filename="large.png", content=_png_bytes())
+    media_db.insert_media_file(
+        media_id=media_id,
+        file_type="original",
+        storage_path=path,
+        original_filename="large.png",
+        file_size=1,
+        mime_type="image/png",
+    )
+    monkeypatch.setattr(
+        reference_images_module, "get_image_generation_config", lambda: SimpleNamespace(inline_max_bytes=7)
+    )
+    read_lengths = []
+    retrieve_range = storage.retrieve_range
+
+    async def measured_range(*args, **kwargs):
+        async for chunk in retrieve_range(*args, **kwargs):
+            read_lengths.append(len(chunk))
+            yield chunk
+
+    monkeypatch.setattr(storage, "retrieve_range", measured_range)
+    with pytest.raises(FileArtifactsValidationError, match="reference_image_invalid"):
+        await resolve_reference_image(media_db, user_id="777", file_id=1, storage=storage)
+    assert sum(read_lengths) == 8  # One byte beyond the budget distinguishes an exact fit.
+
+
+@pytest.mark.asyncio
+async def test_reference_checks_pixels_before_verification_and_rechecks_cached_limits(media_db, storage, monkeypatch):
+    media_id = _create_test_image_media(media_db, title="Pixels", content="", content_hash="pixels")
+    buffer = BytesIO()
+    Image.new("RGB", (4, 3)).save(buffer, format="PNG")
+    data = buffer.getvalue()
+    path = await _store_image(storage, user_id="777", media_id=media_id, filename="pixels.png", content=data)
+    media_db.insert_media_file(
+        media_id=media_id,
+        file_type="original",
+        storage_path=path,
+        original_filename="pixels.png",
+        file_size=len(data),
+        mime_type="image/png",
+    )
+    config = SimpleNamespace(inline_max_bytes=len(data), max_pixels=12)
+    monkeypatch.setattr(reference_images_module, "get_image_generation_config", lambda: config)
+    assert len(await list_reference_image_candidates(media_db, user_id="777", storage=storage)) == 1
+    assert (await resolve_reference_image(media_db, user_id="777", file_id=1, storage=storage)).content == data
+
+    config.max_pixels = 11
+    from PIL import PngImagePlugin
+
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("over-budget input reached image verification or decoding")
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "verify", unexpected_decode)
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", unexpected_decode)
+    with pytest.raises(FileArtifactsValidationError, match="reference_image_invalid"):
+        await resolve_reference_image(media_db, user_id="777", file_id=1, storage=storage)
+    assert await list_reference_image_candidates(media_db, user_id="777", storage=storage) == []
