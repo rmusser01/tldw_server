@@ -7,7 +7,7 @@ import base64
 import json
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -426,13 +426,14 @@ async def recipient_security_harness(
     for source_id, title, content in (
         ("source-1", "Shared source 1", "First shared source evidence."),
         ("source-2", "Shared source 2", "Second shared source evidence."),
-        ("owner-sentinel", "Owner sentinel", OWNER_MEDIA_SENTINEL),
+        ("owner-sentinel", "Owner sentinel", f"Private evidence. {OWNER_MEDIA_SENTINEL}"),
     ):
         media_id, _media_uuid, _status = media_db.add_media_with_keywords(
             url=f"https://evidence.example.test/{source_id}",
             title=title,
             media_type="pdf",
             content=content,
+            chunks=[{"text": content, "start_char": 0, "end_char": len(content), "chunk_type": "text"}],
             keywords=None,
         )
         assert media_id is not None
@@ -980,3 +981,77 @@ async def test_authority_and_frozen_scope_changes_fail_before_persistence(
     assert harness.transports.generation_calls == (
         0 if boundary == "after_retrieval" else 1
     )
+
+
+@pytest.mark.asyncio
+async def test_identical_questions_are_grounded_only_in_each_current_workspace(
+    recipient_security_harness: RecipientSecurityHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = recipient_security_harness
+    store = harness.owner_db.workspace_store
+    store.delete_workspace_source(WORKSPACE_ID, "source-2")
+    store.upsert_workspace("second", "Second review")
+    store.add_workspace_source(
+        "second",
+        {
+            "id": "second-source",
+            "title": "Second source",
+            "source_type": "pdf",
+            "media_id": harness.media_ids["source-2"],
+            "selected": True,
+            "position": 0,
+        },
+    )
+    other = await harness.repo.create_share(
+        workspace_id="second",
+        owner_user_id=OWNER_ID,
+        share_scope_type="org",
+        share_scope_id=ORG_ID,
+        access_level="view_chat",
+        allow_clone=False,
+        created_by=OWNER_ID,
+    )
+    evidence = ("First shared source evidence.", "Second shared source evidence.")
+    prompts: list[str] = []
+
+    harness.media_db.ensure_chunk_fts()
+    harness.media_db.maybe_rebuild_chunk_fts_if_empty()
+
+    async def retrieve(**kwargs: Any) -> Any:
+        harness.transports.retrieval_calls.append(kwargs)
+        return await shared_chat.unified_rag_pipeline(**kwargs)
+
+    async def answer_from_evidence(**kwargs: Any) -> dict[str, Any]:
+        prompt = json.dumps(kwargs["messages_payload"])
+        prompts.append(prompt)
+        answer = " ".join(text for text in evidence if text in prompt)
+        result = json.dumps({"answer": answer, "citations": ["E1"]})
+        return {"choices": [{"message": {"content": result}}]}
+
+    monkeypatch.setattr(harness.transports, "retrieve", retrieve)
+    monkeypatch.setattr(shared_chat, "perform_chat_api_call_async", answer_from_evidence)
+    body = harness.chat_body("1646002a-6012-46d7-ad41-11b45a22bb60", query="evidence")
+    second = replace(harness, share_id=int(other["id"]))
+    for index, workspace in enumerate((harness, second)):
+        response = await workspace.post_chat(body)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["turn"]["assistant_message"]["content"] == evidence[index]
+        assert [citation["quote"] for citation in result["citations"]] == [evidence[index]]
+        assert evidence[1 - index] not in prompts[index]
+        assert OWNER_MEDIA_SENTINEL not in prompts[index]
+        retrieval = harness.transports.retrieval_calls[index]
+        assert retrieval["include_media_ids"] == [harness.media_ids[f"source-{index + 1}"]]
+        assert retrieval["search_mode"] == "fts"
+        assert retrieval["enable_cache"] is retrieval["adaptive_cache"] is False
+        replay = await workspace.post_chat(body)
+        assert replay.status_code == 200
+        assert replay.json()["replay"]["replayed"] is True
+        assert replay.json()["turn"] == result["turn"]
+
+    store.delete_workspace_source("second", "second-source")
+    empty = await second.post_chat({**body, "request_id": "2f2076b4-e9a9-49eb-9b1c-7492dfa41022"})
+    assert empty.status_code == 422
+    assert empty.json()["detail"]["code"] == "invalid_shared_chat_request"
+    assert len(harness.transports.retrieval_calls) == len(prompts) == 2

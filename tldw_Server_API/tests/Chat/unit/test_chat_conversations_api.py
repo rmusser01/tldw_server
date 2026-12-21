@@ -974,3 +974,47 @@ def test_conversation_alias_emits_server_error_outcome_metric(tmp_path, monkeypa
     }
     assert len(error_calls) == 1
     assert "deleted_text" in repr(error_calls[0])
+
+
+def test_citations_and_context_require_matching_conversation_scope(tmp_path):
+    db = CharactersRAGDB(tmp_path / "citations.db", client_id="user-1")
+    scopes = {
+        "global": {},
+        "ws-a": {"scope_type": "workspace", "workspace_id": "ws-a"},
+        "ws-b": {"scope_type": "workspace", "workspace_id": "ws-b"},
+    }
+    try:
+        for label, scope in scopes.items():
+            if scope:
+                db.workspace_store.upsert_workspace(label, label)
+            cid = db.add_conversation({"id": label, "title": label, "client_id": "user-1", **scope})
+            message_id = db.add_message({"conversation_id": cid, "sender": "assistant", "content": label})
+            assert db.set_message_rag_context(message_id, {"retrieved_documents": [{"id": f"doc-{label}"}]})
+        foreign = db.add_conversation({"title": "Foreign", "client_id": "another-user"})
+        deleted = db.add_conversation({"title": "Deleted", "client_id": "user-1"})
+        db.soft_delete_conversation(deleted, expected_version=1)
+
+        with _build_app(db) as client:
+            for label in scopes:
+                path = f"/api/v1/chat/conversations/{label}/citations"
+                for requested, params in scopes.items():
+                    response = client.get(path, params=params)
+                    if label != requested:
+                        assert response.status_code == 404, (label, requested)
+                        continue
+                    assert response.status_code == 200, response.text
+                    assert response.json() == {
+                        "conversation_id": label,
+                        "citations": db.get_conversation_citations(label),
+                        "total_count": 1,
+                    }
+                    assert response.json()["citations"][0]["id"] == f"doc-{label}"
+            for resource in ("citations", "messages-with-context"):
+                for cid, status_code in ((foreign, 403), (deleted, 404), ("missing", 404)):
+                    assert client.get(f"/api/v1/chat/conversations/{cid}/{resource}").status_code == status_code
+                invalid = client.get(
+                    f"/api/v1/chat/conversations/ws-a/{resource}", params={"scope_type": "workspace"}
+                )
+                assert invalid.status_code == 400
+    finally:
+        db.close_all_connections()

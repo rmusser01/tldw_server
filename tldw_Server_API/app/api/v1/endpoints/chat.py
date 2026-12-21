@@ -3339,7 +3339,8 @@ async def get_messages_with_rag_context(
 
     This aggregates all retrieved documents from RAG context across
     all messages, useful for generating a citation bibliography
-    or export.
+    or export. The default scope is global. For workspace chats supply
+    both `scope_type=workspace` and the matching `workspace_id`.
     """,
     tags=["chat", "rag"],
     dependencies=[
@@ -3351,16 +3352,13 @@ async def get_conversation_citations(
     conversation_id: str = Path(..., description="The conversation ID"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
-    """Get all citations from a conversation."""
+    """Get all citations from a conversation in the requested scope."""
     try:
-        # Verify conversation exists
-        conversation = db.get_conversation_by_id(conversation_id)
-        if not conversation:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Conversation {conversation_id} not found"
-            )
+        scope = _resolve_conversation_scope(scope_type, workspace_id)
+        _verify_conversation_ownership(db, conversation_id, current_user, scope)
 
         citations = db.get_conversation_citations(conversation_id)
 

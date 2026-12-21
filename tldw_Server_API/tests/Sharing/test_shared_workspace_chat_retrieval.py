@@ -1001,7 +1001,7 @@ def test_hidden_pipeline_kwargs_reads_are_explicitly_reviewed_absent() -> None:
         set(FIELD_GROUP) - set(inspect.signature(unified_rag_pipeline).parameters)
         == SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names
     )
-    # The #4103 runtime fields reach RagRunConfig through kwargs but are never read by name.
+    # Only evaluation runners supply these runtime fields through kwargs.
     entry_only = {"evaluation_fixed_base", "evaluation_corpus_index", "evaluation_query_embedder"}
     assert SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names == expected_absent | entry_only
     assert not (

@@ -55,3 +55,34 @@ class TestConversationDetail404OnScopeMismatch:
         conv = db.get_conversation_by_id(conv_id)
         assert conv["scope_type"] == "workspace"
         assert conv["workspace_id"] == "ws-a"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("client_id", "deleted", "expected"),
+    [("user-1", False, 404), ("different-client", False, 403), ("user-1", True, 404)],
+)
+async def test_citation_denial_precedes_aggregation(client_id, deleted, expected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints.chat import get_conversation_citations
+
+    database = Mock()
+    database.get_conversation_by_id.return_value = {
+        "client_id": client_id,
+        "scope_type": "workspace",
+        "workspace_id": "ws-a",
+        "deleted": deleted,
+    }
+    database.get_conversation_citations.return_value = []
+    with pytest.raises(HTTPException) as exc:
+        await get_conversation_citations(
+            conversation_id="scoped-chat",
+            db=database,
+            current_user=SimpleNamespace(id="user-1"),
+        )
+    assert exc.value.status_code == expected
+    database.get_conversation_citations.assert_not_called()

@@ -452,7 +452,7 @@ _REVIEWED_ABSENT_PIPELINE_KWARGS = frozenset(
         "claims_budget_strict",
         "answer_override",
         "faithfulness_llm",
-        # #4103 runtime fields only run_rag_pipeline callers set; the shared call has no kwargs
+        # Shared FTS never uses an evaluation corpus, vector namespace override or embedder.
         "evaluation_fixed_base",
         "evaluation_corpus_index",
         "evaluation_query_embedder",
