@@ -14,6 +14,7 @@ the JSON instead of asserting.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import dataclasses
@@ -806,6 +807,26 @@ def _g17(mp: pytest.MonkeyPatch, rec: Recorder) -> None:
     mp.setattr(up, "create_default_registry", _spy_sync(rec, "research_registry", "create_default_registry", {"registry": True}))
 
 
+@_patch_set("G18")
+def _batch_factory_schedule(mp: pytest.MonkeyPatch, _rec: Recorder) -> None:
+    """Make only the fake reranker factory yield and complete in submission order."""
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline import rerank
+
+    factory = up.create_reranker
+    turn = asyncio.Lock()
+
+    async def offload(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if fn is not factory:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        # A completed executor future can return inline on Python 3.13. Give
+        # the other batch query its turn even when this fake is that fast.
+        async with turn:
+            await asyncio.sleep(0)
+            return await asyncio.to_thread(fn, *args, **kwargs)
+
+    mp.setattr(rerank, "asyncio", _NS(to_thread=offload, TimeoutError=asyncio.TimeoutError))
+
+
 GOLDEN_CASES: dict[str, GoldenCase] = {
     "G01_minimal": GoldenCase({"query": _Q, "top_k": 5, **_NO_FLAGS}),
     "G02_answer": GoldenCase({"query": _Q, "enable_generation": True, "search_depth_mode": "balanced"}),
@@ -1007,6 +1028,7 @@ GOLDEN_CASES: dict[str, GoldenCase] = {
     "G18_batch": GoldenCase(
         {"queries": ["q1", "q2", "q1"], "max_concurrent": 2, "enable_generation": False},
         entry="batch",
+        patches=("G18",),
     ),
     "G19_explicit_sources": GoldenCase(
         {
@@ -1150,6 +1172,7 @@ def _seed_reversed_reranker(mp: pytest.MonkeyPatch) -> None:
         pytest.param("G03_rerank_citations", _seed_no_citation_generator, None, id="citation-generator-missing"),
         pytest.param("G14_self_correct", _seed_quality_preset, None, id="quality-preset-top-k"),
         pytest.param("G03_rerank_citations", _seed_reversed_reranker, None, id="reranker-reverses-order"),
+        pytest.param("G18_batch", _seed_reversed_reranker, None, id="batch-reranker-reverses-order"),
         # The spy sees knobs: fts_level reaches the recorded RetrievalConfig (I2).
         pytest.param("G04_query_prep", None, {"fts_level": "chunk"}, id="fts-level-reaches-retrieval-config"),
     ],
