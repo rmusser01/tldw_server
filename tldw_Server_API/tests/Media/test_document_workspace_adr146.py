@@ -391,3 +391,29 @@ def test_extract_pdf_figures_captures_bbox_and_caption():
     assert fig.bbox is not None and len(fig.bbox) == 4
     assert 0.0 <= fig.bbox[0] < fig.bbox[2] <= 1.0
     assert 0.0 <= fig.bbox[1] < fig.bbox[3] <= 1.0
+
+
+def test_annotation_sync_request_documents_client_ids_idempotency_and_max_length():
+    from pydantic import ValidationError
+    from tldw_Server_API.app.api.v1.schemas.document_annotations import AnnotationSyncRequest
+
+    schema = AnnotationSyncRequest.model_json_schema()
+    client_ids_prop = schema["properties"]["client_ids"]
+    assert "idempotency" in client_ids_prop["description"].lower()
+    array_branch = next(
+        branch for branch in client_ids_prop["anyOf"] if branch.get("type") == "array"
+    )
+    assert array_branch["items"]["maxLength"] == 128
+    assert array_branch["items"]["minLength"] == 1
+
+    valid = AnnotationSyncRequest(
+        annotations=[{"location": "1", "text": "hello"}],
+        client_ids=["a" * 128],
+    )
+    assert valid.client_ids == ["a" * 128]
+
+    with pytest.raises(ValidationError):
+        AnnotationSyncRequest(
+            annotations=[{"location": "1", "text": "hello"}],
+            client_ids=["a" * 129],
+        )

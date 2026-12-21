@@ -22,13 +22,59 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
+function mergeSameLineRects(rects: AnnotationRect[]): AnnotationRect[] {
+  if (rects.length <= 1) return rects
+  const sorted = [...rects].sort((a, b) =>
+    Math.abs(a.y - b.y) <= 0.004 ? a.x - b.x : a.y - b.y
+  )
+  const merged: AnnotationRect[] = []
+  for (const rect of sorted) {
+    const prev = merged[merged.length - 1]
+    if (
+      prev &&
+      Math.abs(prev.y - rect.y) <= 0.004 &&
+      Math.abs(prev.height - rect.height) <= 0.008 &&
+      rect.x <= prev.x + prev.width + 0.006
+    ) {
+      const x0 = Math.min(prev.x, rect.x)
+      const y0 = Math.min(prev.y, rect.y)
+      const x1 = Math.max(prev.x + prev.width, rect.x + rect.width)
+      const y1 = Math.max(prev.y + prev.height, rect.y + rect.height)
+      merged[merged.length - 1] = {
+        x: Number(x0.toFixed(4)),
+        y: Number(y0.toFixed(4)),
+        width: Number((x1 - x0).toFixed(4)),
+        height: Number((y1 - y0).toFixed(4))
+      }
+    } else {
+      merged.push(rect)
+    }
+  }
+  return merged
+}
+
+function resolvePdfReferenceBox(pageEl: Element | null): DOMRect | null {
+  if (!pageEl) return null
+  const canvasEl = pageEl.querySelector?.(".react-pdf__Page__canvas") ?? null
+  if (canvasEl) {
+    const canvasBox = canvasEl.getBoundingClientRect()
+    if (canvasBox && canvasBox.width > 0 && canvasBox.height > 0) {
+      return canvasBox
+    }
+  }
+  const pageBox = pageEl.getBoundingClientRect()
+  if (pageBox && pageBox.width > 0 && pageBox.height > 0) {
+    return pageBox
+  }
+  return null
+}
+
 function captureNormalizedPageRects(
   range: Range,
   pageEl: Element | null
 ): AnnotationRect[] | undefined {
-  if (!pageEl) return undefined
-  const pageBox = pageEl.getBoundingClientRect()
-  if (!pageBox || pageBox.width <= 0 || pageBox.height <= 0) return undefined
+  const pageBox = resolvePdfReferenceBox(pageEl)
+  if (!pageBox) return undefined
   const clientRects = typeof range.getClientRects === "function" ? Array.from(range.getClientRects()) : []
   const rawRects = clientRects.length > 0 ? clientRects : [range.getBoundingClientRect()]
   const normalized: AnnotationRect[] = []
@@ -50,7 +96,8 @@ function captureNormalizedPageRects(
     }
     if (normalized.length >= 64) break
   }
-  return normalized.length > 0 ? normalized : undefined
+  const merged = mergeSameLineRects(normalized)
+  return merged.length > 0 ? merged : undefined
 }
 
 function captureQuoteContext(

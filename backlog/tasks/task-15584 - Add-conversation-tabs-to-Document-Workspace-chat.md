@@ -1,7 +1,7 @@
 ---
 id: TASK-15584
 title: Add conversation tabs to Document Workspace chat
-status: In Progress
+status: Done
 labels:
 - document-workspace
 - chat
@@ -25,7 +25,7 @@ Let a user start and switch among multiple independent conversations for the ope
 <!-- AC:BEGIN -->
 - [x] #1 Start a new chat and switch between named conversations for the same document from the sidebar.
 - [x] #2 Restore each conversation’s own messages after reloading or reopening the document, including conversations saved before this change.
-- [ ] #3 Bind the conversation list, active history, and pending replies to the verified account, document, and conversation. Verify keyboard switching and a narrow layout.
+- [x] #3 Bind the conversation list, active history, and pending replies to the verified account, document, and conversation. Verify keyboard switching and a narrow layout.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -38,6 +38,7 @@ Local Next preview rendered the workspace. The synthetic API fixture has not ope
 The frontend gate on Dev PR #3534 reproduced two fixture failures. The document chat scene test now uses the existing durable Plasmo storage fixture, and the EPUB alert test models a failed open call. On current Dev the two package-owned suites passed 22 tests, WebUI passed 30 focused tests, and the Translate and expected-account backend suites passed 16 tests.
 Re-ran shared UI coverage shard 2 of 32, which previously failed in PR #3534. All 988 tests in 93 files passed.
 The Dev merge queue twice failed to rebase PR #3534. Combined the existing branch with current Dev using a normal merge. Added empty source lists to two test message fixtures for the restored shared UI typecheck. All 277 targeted shared UI tests passed, along with the OpenAPI drift check.
+Reconciled status to Done: merged to dev via PR #3534 (42e8a3fcf9b); narrow-layout and keyboard-switching browser verification completed during PR #4409 (TASK-16068) live UAT.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -48,7 +49,7 @@ Added browser-scoped conversation tabs, per-conversation drafts, exact history r
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip

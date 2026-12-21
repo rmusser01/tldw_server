@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useCallback } from "react"
+import { useEffect, useLayoutEffect, useRef, useCallback, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { tldwClient } from "@/services/tldw"
 import type { QuickIngestOperation } from "@/services/tldw/quick-ingest-authority"
@@ -10,9 +10,17 @@ import { useDocumentOperation } from "./useDocumentOperation"
 import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { getErrorStatus } from "./request-retry"
 
-import { resolveBrowserRequestTransport, resolveTldwRequestHeaders } from "@/services/tldw/request-core"
+import {
+  readBrowserCookie,
+  resolveBrowserRequestTransport,
+  resolveTldwUnloadPlan,
+} from "@/services/tldw/request-core"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
+import {
+  clearPersistedPendingAnnotations,
+  pendingAnnotationsStorageKey,
+} from "@/services/tldw/pending-document-annotations"
 import { buildMediaNavigationScopeKey } from "@/utils/media-navigation-scope"
 
 const MAX_RETRY_ATTEMPTS = 3
@@ -21,8 +29,7 @@ const MAX_UNLOAD_PAYLOAD_BYTES = 60_000
 
 const syncPath = (mediaId: number): AllowedPath => `/api/v1/media/${mediaId}/annotations/sync`
 
-const pendingStorageKey = (scopeKey: string, mediaId: number) =>
-  `tldw:document-workspace:pending-annotations:${scopeKey}:${mediaId}`
+const pendingStorageKey = pendingAnnotationsStorageKey
 
 const toSyncPayload = (annotations: Annotation[]) => ({
   annotations: annotations.map((ann) => ({
@@ -241,9 +248,15 @@ export function useAnnotationSyncOnClose(
 ) {
   const operation = useDocumentOperation()
   const queryClient = useQueryClient()
+  const lastConfigUpdatedAt = useConnectionStore((s) => s.state.lastConfigUpdatedAt)
+  const isConnected = useConnectionStore((s) => s.state.isConnected)
+  const [authRevision, setAuthRevision] = useState(0)
   const prepared = useRef<{
     operation: QuickIngestOperation
-    headers: Record<string, string> | null
+    mediaId: number
+    url: string
+    headers: Record<string, string>
+    authSource?: string
   } | null>(null)
   const current = useRef({ mediaId, forceSync, operation })
   useEffect(() => {
@@ -253,6 +266,30 @@ export function useAnnotationSyncOnClose(
       void Promise.resolve().then(previous.forceSync).catch(() => {})
   }, [mediaId, forceSync, operation])
   useEffect(() => {
+    if (typeof window === "undefined") return
+    const handleAuthPrincipalChanged = (event: Event) => {
+      prepared.current = null
+      const kind = (event as CustomEvent<{ kind?: string }>).detail?.kind
+      if (kind === "logout") {
+        clearPersistedPendingAnnotations()
+      }
+      setAuthRevision((rev) => rev + 1)
+    }
+    const handleCredentialsOrConfigChanged = () => {
+      prepared.current = null
+      setAuthRevision((rev) => rev + 1)
+    }
+    window.addEventListener("tldw:auth-principal-changed", handleAuthPrincipalChanged)
+    window.addEventListener("tldw:auth-credentials-changed", handleCredentialsOrConfigChanged)
+    window.addEventListener("tldw:config-updated", handleCredentialsOrConfigChanged)
+    return () => {
+      window.removeEventListener("tldw:auth-principal-changed", handleAuthPrincipalChanged)
+      window.removeEventListener("tldw:auth-credentials-changed", handleCredentialsOrConfigChanged)
+      window.removeEventListener("tldw:config-updated", handleCredentialsOrConfigChanged)
+    }
+  }, [])
+  useEffect(() => {
+    prepared.current = null
     if (mediaId === null || !operation?.isCurrent()) return
     let cancelled = false
     const isCurrent = () => !cancelled && operation.isCurrent()
@@ -260,8 +297,10 @@ export function useAnnotationSyncOnClose(
       ...operation.requestScope.config, userId: operation.requestScope.userId
     })
     const key = pendingStorageKey(scopeKey, mediaId)
+    let storedSnapshot: string | null = null
+    let persistedSnapshot: Annotation[] = []
     void (async () => {
-      const headers = await resolveTldwRequestHeaders(
+      const plan = await resolveTldwUnloadPlan(
         {
           path: syncPath(mediaId), method: "POST", body: {},
           headers: requestScopeFields(operation.requestScope).headers
@@ -269,24 +308,51 @@ export function useAnnotationSyncOnClose(
         { getConfig: async () => operation.requestScope.config, useRuntimeAuthOverride: false }
       )
       if (!isCurrent()) return
-      prepared.current = { operation, headers }
-      const stored = localStorage.getItem(key)
-      const persisted = readPersistedAnnotations(key, mediaId)
-      if (!persisted.length) return
-      const { annotations, client_ids } = toSyncPayload(persisted)
+      if (plan) {
+        prepared.current = {
+          operation,
+          mediaId,
+          url: plan.url,
+          headers: plan.headers,
+          authSource: plan.authSource,
+        }
+      }
+      storedSnapshot = localStorage.getItem(key)
+      persistedSnapshot = readPersistedAnnotations(key, mediaId)
+      if (!persistedSnapshot.length) return
+      const { annotations, client_ids } = toSyncPayload(persistedSnapshot)
       const response = await tldwClient.syncAnnotations(mediaId, annotations, client_ids, operation)
       if (!isCurrent()) return
-      acknowledgeSavedAnnotations(response, persisted, mediaId)
+      acknowledgeSavedAnnotations(response, persistedSnapshot, mediaId)
       void queryClient.invalidateQueries({ queryKey: annotationQueryKey(operation, mediaId) })
-      if (localStorage.getItem(key) === stored) localStorage.removeItem(key)
-    })().catch(() => {
-      if (isCurrent()) console.warn("Annotation unload preparation or replay failed; pending writes retained")
+      if (localStorage.getItem(key) === storedSnapshot) localStorage.removeItem(key)
+    })().catch((error) => {
+      if (!isCurrent()) return
+      const status = getErrorStatus(error)
+      if (status === 404 || status === 422) {
+        if (storedSnapshot !== null && localStorage.getItem(key) === storedSnapshot) {
+          localStorage.removeItem(key)
+        }
+        const notice =
+          status === 404
+            ? "Offline annotations could not be synced because this document was removed (404) and were discarded."
+            : "Offline annotations were rejected by the server (422) and were discarded."
+        useDocumentWorkspaceStore
+          .getState()
+          .dropPendingAnnotations(
+            persistedSnapshot.map((ann) => ann.id),
+            notice
+          )
+        console.warn(`Annotation replay permanently rejected (${status}); discarded persisted batch`)
+        return
+      }
+      console.warn("Annotation unload preparation or replay failed; pending writes retained")
     })
     return () => {
       cancelled = true
-      if (prepared.current?.operation === operation) prepared.current = null
+      prepared.current = null
     }
-  }, [mediaId, operation, queryClient])
+  }, [mediaId, operation, queryClient, lastConfigUpdatedAt, isConnected, authRevision])
   useLayoutEffect(() => {
     const dispatched = new Map<string, string>()
     const checkpoint = (sendKeepalive: boolean, event?: BeforeUnloadEvent) => {
@@ -299,7 +365,8 @@ export function useAnnotationSyncOnClose(
         event.preventDefault()
         event.returnValue = ""
       }
-      const headers = context?.operation === owner ? context.headers : null
+      const preparedMatch = context?.operation === owner ? context : null
+      const headers = preparedMatch ? preparedMatch.headers : null
       const scopeKey = buildMediaNavigationScopeKey({
         ...owner.requestScope.config, userId: owner.requestScope.userId
       })
@@ -319,12 +386,31 @@ export function useAnnotationSyncOnClose(
             continue
           }
           if (dispatched.get(key) === body) continue
-          const url = resolveBrowserRequestTransport({
-            config: owner.requestScope.config, path: syncPath(documentId)
-          }).url
+          const url =
+            preparedMatch && preparedMatch.mediaId === documentId
+              ? preparedMatch.url
+              : resolveBrowserRequestTransport({
+                  config: owner.requestScope.config, path: syncPath(documentId)
+                }).url
+          const sendHeaders: Record<string, string> = {
+            "Content-Type": "application/json",
+            ...headers,
+          }
+          const hasCsrfHeader = Object.keys(sendHeaders).some(
+            (headerKey) => headerKey.toLowerCase() === "x-csrf-token"
+          )
+          if (preparedMatch?.authSource === "cookie-session" || hasCsrfHeader) {
+            for (const headerKey of Object.keys(sendHeaders)) {
+              if (headerKey.toLowerCase() === "x-csrf-token") delete sendHeaders[headerKey]
+            }
+            const freshCsrf = readBrowserCookie("csrf_token")
+            if (freshCsrf) {
+              sendHeaders["X-CSRF-Token"] = freshCsrf
+            }
+          }
           dispatched.set(key, body)
           void fetch(url, {
-            method: "POST", keepalive: true, headers, body
+            method: "POST", keepalive: true, headers: sendHeaders, body
           }).then(response => {
             if (!response.ok && dispatched.get(key) === body) dispatched.delete(key)
           }).catch(() => {
