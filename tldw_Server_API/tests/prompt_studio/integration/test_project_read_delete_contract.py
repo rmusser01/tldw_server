@@ -13,13 +13,34 @@ PROJECTS = "/api/v1/prompt-studio/projects"
 
 
 @pytest.fixture
-def project_client(app, isolated_db, monkeypatch):
-    monkeypatch.setitem(app.dependency_overrides, get_prompt_studio_db, lambda: isolated_db)
+def project_client(app, isolated_db_dependency, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_prompt_studio_db, isolated_db_dependency)
     monkeypatch.setitem(
         app.dependency_overrides, get_prompt_studio_user, lambda: {"user_id": "owner", "is_admin": False}
     )
     with TestClient(app) as client:
         yield client
+
+
+def test_project_route_closes_request_thread_connection(project_client, isolated_db, monkeypatch):
+    import sqlite3
+
+    # Teardown on the test thread cannot release the TestClient thread's connection.
+    opened = []
+    get_project = isolated_db.get_project
+
+    def observe(*args, **kwargs):
+        opened.append(isolated_db.get_connection())
+        return get_project(*args, **kwargs)
+
+    project = isolated_db.create_project("Thread ownership", user_id="owner")
+    monkeypatch.setattr(isolated_db, "get_project", observe)
+    response = project_client.get(f"{PROJECTS}/{project['id']}")
+    assert response.status_code == 200  # nosec B101 -- pytest project read.
+    assert opened  # nosec B101 -- pytest request actually accessed storage.
+    for conn in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
 
 
 def test_project_read_aliases(project_client, isolated_db):

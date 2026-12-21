@@ -116,6 +116,18 @@ def isolated_db(test_db_path):
         os.unlink(unique_path)
 
 @pytest.fixture
+def isolated_db_dependency(isolated_db):
+    """Close the thread-local SQLite handle on the thread that serves the request."""
+    async def provide() -> AsyncIterator[PromptStudioDatabase]:
+        try:
+            yield isolated_db
+        finally:
+            isolated_db.close_connection()
+
+    return provide
+
+
+@pytest.fixture
 def auth_headers():
     """Authentication headers for API tests."""
     return {

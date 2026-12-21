@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture
-def override_db_dependency(app, monkeypatch, isolated_db):
+def override_db_dependency(app, monkeypatch, isolated_db, isolated_db_dependency):
     from tldw_Server_API.app.api.v1.API_Deps import prompt_studio_deps as deps
 
     db = isolated_db
@@ -12,11 +12,7 @@ def override_db_dependency(app, monkeypatch, isolated_db):
     cases = [db.create_test_case(project["id"], name=str(i), inputs={"q": str(i)},
                                  expected_outputs={"response": "reviewed"}) for i in range(4)]
 
-
-    async def _override_db():
-        return db
-
-    app.dependency_overrides[deps.get_prompt_studio_db] = _override_db
+    app.dependency_overrides[deps.get_prompt_studio_db] = isolated_db_dependency
 
     # Permit write access without real checks for this unit test
     async def _ok(*args, **kwargs):
