@@ -19,7 +19,7 @@ VoiceAssistant/
 ├── schemas.py          # Core data models (commands, intents, sessions, results)
 ├── registry.py         # Command loading + matching (YAML + DB + runtime)
 ├── intent_parser.py    # Multi-stage intent parsing cascade
-├── session.py          # In-memory session lifecycle + cleanup loop
+├── session.py          # Owned session restoration, cache and cleanup loop
 ├── router.py           # Pipeline orchestration + action execution
 ├── workflow_handler.py # Voice → workflows bridge + templates
 └── db_helpers.py       # Persistence + analytics helpers
@@ -100,14 +100,22 @@ The parser always returns a `ParsedIntent`. Callers should read
 
 ### Session Manager (`session.py`)
 
-`VoiceSessionManager` is intentionally simple and in-memory:
+`VoiceSessionManager` caches up to five sessions per user on each worker,
+evicting the oldest entry when adding another. Cleanup runs every 60 seconds.
+When a database is available, both transports check the stored owner and
+30-minute inactivity window before resuming, even for a cache hit. A socket
+reserves an ID at authentication and takes a cache slot only at configuration
+or first command. Cache eviction leaves stored snapshots available for resume.
 
-- Session timeout: 30 minutes of inactivity
-- Max sessions per user: 5 (oldest is evicted)
-- Background cleanup: runs every 60 seconds
-
-The session manager does not automatically restore state from `voice_sessions`
-on restart. Persistence is primarily for analytics, monitoring, and debugging.
+A conditional update claims the observed state and activity timestamp before
+parsing. It marks the row as processing and clears the stored confirmation.
+Completion updates only that claimed row, so concurrent commands cannot
+replay a confirmation and a late result cannot recreate a deleted session.
+Cancellation waits for a queued claim or save, then releases only the same
+unfinished processing row. It discards partial cached history and never restores
+a consumed confirmation. A worker crash can leave a claim busy until the
+inactivity timeout. Each database step releases its checkout before external
+calls (ADR-080).
 
 ### Router + Action Execution (`router.py`)
 
@@ -219,4 +227,3 @@ Fast, targeted commands:
 Important: voice routes are not mounted when `MINIMAL_TEST_APP=1`. For voice
 endpoint tests, set `MINIMAL_TEST_APP=0` (and reload `tldw_Server_API.app.main`
 if the module is already imported).
-

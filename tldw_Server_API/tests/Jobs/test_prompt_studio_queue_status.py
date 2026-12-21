@@ -1,6 +1,7 @@
 """Owner status polling and the independent Prompt Studio metrics collector."""
 
 from contextlib import closing
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from threading import get_ident
 
@@ -66,23 +67,31 @@ async def _poll(owner, *, warn=300):
 
 async def test_single_off_loop_grouped_read_for_many_jobs(service, monkeypatch):
     _seed(service.jm)
+    # The shared app also runs unrelated pollers. asyncio.to_thread copies this request context.
+    measuring = ContextVar("measuring_studio_poll", default=False)
     connections = []
     queries = []
     connect = JobManager._connect
     fetch = JobsQueueStatsRepository._fetch_all
 
     def track_connect(manager, **kwargs):
-        connections.append(get_ident())
+        if measuring.get():
+            connections.append(get_ident())
         return connect(manager, **kwargs)
 
     def track_read(repository, sql, params):
         rows = fetch(repository, sql, params)
-        queries.append(len(rows))
+        if measuring.get():
+            queries.append(len(rows))
         return rows
 
     monkeypatch.setattr(JobManager, "_connect", track_connect)
     monkeypatch.setattr(JobsQueueStatsRepository, "_fetch_all", track_read)
-    data = await _poll("1")
+    token = measuring.set(True)
+    try:
+        data = await _poll("1")
+    finally:
+        measuring.reset(token)
     assert len(connections) == 1
     assert connections[0] != get_ident()
     assert queries == [6]

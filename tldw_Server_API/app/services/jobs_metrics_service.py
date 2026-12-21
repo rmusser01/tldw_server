@@ -54,6 +54,11 @@ _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_PG_ERRORS,
 )
 
+_PROMPT_STUDIO_METRICS_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    ImportError,
+    *_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS,
+)
+
 
 def _is_truthy(v: str | None) -> bool:
     return is_truthy(v)
@@ -191,7 +196,7 @@ class JobsMetricsService:
                 )
         try:
             self._refresh_prompt_studio_gauges()
-        except (ImportError, *_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS) as exc:
+        except _PROMPT_STUDIO_METRICS_EXCEPTIONS as exc:
             logger.bind(error_type=type(exc).__name__).debug("Prompt Studio queue collection failed")
         return len(repairs)
 
