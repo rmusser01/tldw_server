@@ -1,5 +1,9 @@
 import * as React from 'react'
-import { speakBrowserUtterance } from '@/services/browser-speech'
+import {
+  beginBrowserSpeechRequest,
+  interruptBrowserSpeech,
+  registerInterruptibleBrowserSpeech
+} from '@/services/browser-speech'
 
 import {
   applyBrowserSpeechSynthesisVoice,
@@ -62,6 +66,7 @@ type ReadAlongSession = {
   objectUrl: string | null
   browserUtterance: SpeechSynthesisUtterance | null
   browserVoiceCleanup: (() => void) | null
+  releaseSpeech: (() => void) | null
   prefetched: Map<string, AudioSource[]>
   inFlight: Map<string, InFlightSegmentAudio>
   cacheDisabled: boolean
@@ -183,7 +188,10 @@ const linkAbortSignal = (
   return () => signal.removeEventListener('abort', abort)
 }
 
-const cleanupBrowserVoiceListener = (session: ReadAlongSession): void => {
+const releaseBrowserSegment = (session: ReadAlongSession): void => {
+  session.browserUtterance = null
+  session.releaseSpeech?.()
+  session.releaseSpeech = null
   session.browserVoiceCleanup?.()
   session.browserVoiceCleanup = null
 }
@@ -245,10 +253,11 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
       session.audio = null
       revokeObjectUrl(session.objectUrl)
       session.objectUrl = null
-      cleanupBrowserVoiceListener(session)
-      session.browserUtterance = null
+      const hadUtterance = session.browserUtterance !== null
+      releaseBrowserSegment(session)
       session.playAttemptToken = null
       if (
+        hadUtterance &&
         cancelBrowserSpeech &&
         session.providerContext.provider === 'browser' &&
         typeof window !== 'undefined' &&
@@ -513,7 +522,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         ) {
           return
         }
-        cleanupBrowserVoiceListener(session)
+        releaseBrowserSegment(session)
         void playSegmentRef.current(session, index + 1)
       }
       utterance.onerror = () => {
@@ -523,7 +532,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         ) {
           return
         }
-        cleanupBrowserVoiceListener(session)
+        releaseBrowserSegment(session)
         mutateState(session.token, {
           status: 'segment-error',
           scope: session.scope,
@@ -545,9 +554,11 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         error: null,
         cacheDisabled: session.cacheDisabled
       })
-      speakBrowserUtterance(window.speechSynthesis, utterance)
+      interruptBrowserSpeech(window.speechSynthesis)
+      session.releaseSpeech = registerInterruptibleBrowserSpeech(stop)
+      window.speechSynthesis.speak(utterance)
     },
-    [isCurrentPlayAttempt, mutateState]
+    [isCurrentPlayAttempt, mutateState, stop]
   )
 
   const playGeneratedSegment = React.useCallback(
@@ -667,8 +678,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
       session.currentController.abort()
       session.currentController = new AbortController()
       session.audio?.pause()
-      cleanupBrowserVoiceListener(session)
-      session.browserUtterance = null
+      releaseBrowserSegment(session)
       session.pendingIndex = index
       const playToken = Symbol('read-along-play-attempt')
       session.playAttemptToken = playToken
@@ -747,6 +757,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         return
       }
 
+      const isLatestRequest = beginBrowserSpeechRequest()
       const currentController = new AbortController()
       const lookaheadController = new AbortController()
       let providerContext: TtsProviderContext
@@ -771,6 +782,12 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         return
       }
       if (!isCurrentSession(token)) return
+      if (providerContext.provider === 'browser' && !isLatestRequest()) {
+        activeTokenRef.current = null
+        sessionRef.current = null
+        setState({ ...idleState, status: 'stopped' })
+        return
+      }
       const settingsSignature = buildTtsSettingsSignature({
         provider: providerContext.provider,
         ...providerContext.cacheSettings,
@@ -789,6 +806,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         objectUrl: null,
         browserUtterance: null,
         browserVoiceCleanup: null,
+        releaseSpeech: null,
         prefetched: new Map(),
         inFlight: new Map(),
         playAttemptToken: null,
@@ -820,6 +838,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
       displayContent,
       embeddedMediaRef,
       hideTranscriptTimings,
+      isCurrentSession,
       mediaId,
       mediaKind,
       playSegment,
@@ -891,9 +910,8 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         Math.max(0, baseIndex + offset)
       )
       session.audio?.pause()
-      if (session.providerContext.provider === 'browser' && typeof window !== 'undefined') {
-        cleanupBrowserVoiceListener(session)
-        session.browserUtterance = null
+      if (session.browserUtterance && typeof window !== 'undefined') {
+        releaseBrowserSegment(session)
         session.playAttemptToken = null
         window.speechSynthesis?.cancel()
       }

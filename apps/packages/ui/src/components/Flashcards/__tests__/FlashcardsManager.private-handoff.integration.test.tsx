@@ -25,7 +25,7 @@ vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () =
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {
   initialize: async () => {},
   listMedia: mocks.listMedia,
-  ensureConfigForRequest: async () => JSON.parse(window.localStorage.getItem("tldwConfig") || "null")
+  ensureConfigForRequest: async () => configFor(mocks.user)
 } }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: (...args: unknown[]) => mocks.resolveUser(...args) } }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) => mocks.request(...args), bgUpload: vi.fn() }))
@@ -77,11 +77,16 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({
 }) }))
 
 const tokenFor = (user: number) => `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({ sub: String(user) }))}.signature`
+const configFor = (user: number) => ({
+  serverUrl: "https://server.test", authMode: "multi-user", accessToken: tokenFor(user), refreshToken: `refresh-${user}`
+})
+const changeUser = (user: number) => {
+  const oldValue = JSON.stringify(configFor(mocks.user))
+  mocks.user = user
+  return { oldValue, newValue: JSON.stringify(configFor(user)) }
+}
 const setUser = (user: number) => {
   mocks.user = user
-  window.localStorage.setItem("tldwConfig", JSON.stringify({
-    serverUrl: "https://server.test", authMode: "multi-user", accessToken: tokenFor(user), refreshToken: `refresh-${user}`
-  }))
   window.dispatchEvent(new Event("tldw:auth-credentials-changed"))
 }
 const deferred = <T,>() => {
@@ -183,13 +188,10 @@ describe("actual Flashcards generation private handoff", () => {
     if (picker.getAttribute("aria-expanded") === "false") fireEvent.mouseDown(picker)
     expect(await screen.findByText("Alice private option")).toBeInTheDocument()
 
-    const previous = window.localStorage.getItem("tldwConfig")!
-    const next = JSON.stringify({ ...JSON.parse(previous), accessToken: tokenFor(2), refreshToken: "refresh-2" })
-    mocks.user = 2
-    window.localStorage.setItem("tldwConfig", next)
     act(() => {
+      const tldwConfig = changeUser(2)
       for (const listener of storageListeners) {
-        listener({ tldwConfig: { oldValue: previous, newValue: next } }, "local")
+        listener({ tldwConfig }, "local")
       }
     })
     await waitFor(() => {
@@ -220,11 +222,7 @@ describe("actual Flashcards generation private handoff", () => {
     expect(await screen.findByDisplayValue(studyIntent.title)).toBeVisible()
     act(() => {
       if (boundary === "cross-tab") {
-        const previous = window.localStorage.getItem("tldwConfig")!
-        const next = JSON.stringify({ ...JSON.parse(previous), accessToken: tokenFor(2), refreshToken: "refresh-2" })
-        mocks.user = 2
-        window.localStorage.setItem("tldwConfig", next)
-        window.dispatchEvent(new StorageEvent("storage", { key: "tldwConfig", oldValue: previous, newValue: next }))
+        window.dispatchEvent(new StorageEvent("storage", { key: "tldwConfig", ...changeUser(2) }))
       } else {
         setUser(2)
         if (boundary === "A-B-A") setUser(1)
@@ -289,6 +287,12 @@ describe("actual Flashcards generation private handoff", () => {
     expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
     expect(screen.getByTestId("flashcards-generate-text")).toBeVisible()
     expect(screen.getByTestId("location")).not.toHaveTextContent("Alice")
+    expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("flashcards-generate-source-context")).toHaveTextContent(privateIntent.sourceTitle)
+    const count = screen.getByTestId("flashcards-generate-count")
+    expect(count).toBeVisible()
+    fireEvent.change(count, { target: { value: "5" } })
+    expect(count).toHaveValue(5)
   })
 
   it("consumes once under StrictMode, removes the token, and preserves later editor changes", async () => {
@@ -296,7 +300,7 @@ describe("actual Flashcards generation private handoff", () => {
     mount(route, true)
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     const input = screen.getByTestId("flashcards-generate-text")
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create"))
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create&tool=generate"))
     expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
     fireEvent.change(input, { target: { value: "My later edit" } })
     await act(async () => {})

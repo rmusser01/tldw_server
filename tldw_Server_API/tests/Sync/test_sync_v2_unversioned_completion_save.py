@@ -127,14 +127,13 @@ def sync_profile(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """
     profile = SimpleNamespace(service=_profile_service(), error=None, lookups=[])
 
-    def storage_exists(user_id: str) -> bool:
+    def existing_service(user_id: str) -> Any:
         profile.lookups.append(user_id)
         if profile.error is not None:
             raise profile.error
-        return profile.service is not None
+        return profile.service
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user", storage_exists)
-    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user", lambda _user: profile.service)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user", existing_service)
     return profile
 
 
@@ -594,7 +593,7 @@ def test_a_drain_the_test_left_running_ends_before_its_database_closes(
         closing_order.append("the database closed")
         close()
 
-    chat_db.close_all_connections = closing  # type: ignore[method-assign]
+    chat_db.close_all_connections = closing  # type: ignore[method-assign]  # Record when the test database closes relative to the background drain.
     assert try_claim_owner_drain(OWNER)
 
     def late_drain() -> None:

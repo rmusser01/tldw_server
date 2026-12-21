@@ -175,9 +175,44 @@ class TestConvertWebResultsToDocuments:
         )
 
         assert len(docs) == 1
-        assert "Content:" in docs[0].content
+        assert docs[0].content.startswith("Title:")
         assert len(docs[0].content) < 400
         assert "...[truncated]" in docs[0].content
+
+    @pytest.mark.parametrize("field", ["title", "snippet", "body", "description", "content"])
+    @pytest.mark.parametrize("budget", [1, 10, 31, 500])
+    def test_budget_includes_labels_and_marker(self, field, budget):
+        """Even single-field results containing split UTF-8 tokens fit."""
+        encoding = pytest.importorskip("tiktoken").get_encoding("cl100k_base")
+        raw = {field: "🌱漢字 café " * 500, "link": "https://example.com"}
+        (doc,) = _convert_web_results_to_documents([raw], "query", 2000, budget)
+        assert 0 < len(encoding.encode(doc.content)) <= budget
+        assert "�" not in doc.content
+        if budget >= 10:
+            assert doc.content.endswith("...[truncated]")
+        assert doc.metadata["url"] == raw["link"]
+        assert doc.source == DataSource.WEB_CONTENT
+
+    @pytest.mark.parametrize("repeats", [100, 10000])
+    def test_mixed_fields_keep_summary_with_bounded_encoding(self, repeats):
+        """Count the assembled evidence using the selected model."""
+        tiktoken = pytest.importorskip("tiktoken")
+        encoding = tiktoken.encoding_for_model("gpt-4o-mini")
+        raw = {"title": "Title", "snippet": "短い summary", "body": "🌱abc " * repeats}
+        with patch.object(encoding, "encode", wraps=encoding.encode) as encode:
+            (doc,) = _convert_web_results_to_documents([raw], "q", 2000, 39, "gpt-4o-mini")
+        assert 1 <= encode.call_count <= 3
+        assert len(encoding.encode(doc.content)) <= 39
+        assert "Summary: 短い summary" in doc.content
+        assert doc.content.endswith("...[truncated]")
+
+    def test_missing_tokenizer_uses_conservative_unicode_bound(self):
+        """UTF-8 byte length upper-bounds byte-pair token counts."""
+        with patch.dict("sys.modules", {"tiktoken": None}):
+            (doc,) = _convert_web_results_to_documents([{"snippet": "🍎" * 100}], "q", 2000, 42)
+        assert len(doc.content.encode("utf-8")) <= 42
+        assert "🍎" in doc.content
+        assert "�" not in doc.content
 
     def test_convert_empty_results(self):
         """Test converting empty results."""

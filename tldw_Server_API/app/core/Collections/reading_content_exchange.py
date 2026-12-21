@@ -7,8 +7,14 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from tldw_Server_API.app.core.Collections import reading_bookmark_exchange as bookmarks
-from tldw_Server_API.app.core.DB_Management import reading_content_native as native
+from tldw_Server_API.app.core.Collections import reading_content_native as native
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, UniqueConstraintError
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    capture_kept_edit as capture_kept_edit,
+)
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import (
+    retire_parent as retire_parent,
+)
 from tldw_Server_API.app.core.feature_flags import (
     is_collections_reading_archive_controls_enabled,
     is_collections_reading_note_links_enabled,
@@ -354,32 +360,3 @@ def copy_descriptor(db, conn, dataset, device, epoch, uid, head):
     if held or not current or current["record"] is None or current["head"] != head:
         raise bookmarks.BookmarkConflict
     return current["record"], mapping["parent_id"]
-
-
-def retire_parent(db, conn, parent):
-    """Retire child identities when a native Reading bookmark leaves or is removed."""
-    _sql(
-        db,
-        conn,
-        """UPDATE reading_content_items SET native_key=NULL,record_json=NULL,native_hash=NULL,
-         pending=0,revision=revision+1 WHERE user_id=? AND parent_id=?""",
-        (db.user_id, parent),
-    )
-
-
-def capture_kept_edit(db, conn, previous, current):
-    """Advance the kept-copy head on native reselection, including a return to the same bytes."""
-    if previous is None or current.origin != "reading" or previous.metadata_json == current.metadata_json:
-        return
-    from .reading_copy_custody import _metadata, explicit_archive_id
-
-    old_id = explicit_archive_id(_metadata(previous.metadata_json))
-    new_id = explicit_archive_id(_metadata(current.metadata_json))
-    if old_id != new_id:
-        _sql(
-            db,
-            conn,
-            """UPDATE reading_content_items SET revision=revision+1
-             WHERE user_id=? AND kind='kept_copy' AND native_key=?""",
-            (db.user_id, str(current.id)),
-        )
