@@ -1,6 +1,7 @@
 import json
 import os
 from typing import Tuple
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException, Response
@@ -219,7 +220,7 @@ async def test_run_embeddings_abtest_sanitizes_enqueue_failure_log(monkeypatch):
     monkeypatch.setattr(ab, "logger", logger)
     monkeypatch.setattr(ab, "enforce_heavy_evaluations_admin", lambda _principal: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub())
-    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started_async", AsyncMock())
 
     def _raise_queue_error():
         raise RuntimeError("queue backend leaked /private/evals-abtest-jobs.db")
@@ -303,7 +304,7 @@ async def test_run_embeddings_abtest_sanitizes_synchronous_failure_warning(monke
     monkeypatch.setattr(ab, "logger", logger)
     monkeypatch.setattr(ab, "enforce_heavy_evaluations_admin", lambda _principal: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", lambda _user_id: _SvcStub(db))
-    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started", lambda *args, **kwargs: None)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_run_started_async", AsyncMock())
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.run_abtest_full", _raise_run_error)
 
     result = await ab.run_embeddings_abtest(

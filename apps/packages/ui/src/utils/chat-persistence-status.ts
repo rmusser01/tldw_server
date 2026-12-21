@@ -35,7 +35,7 @@ export type ChatPersistenceCopy = {
 
 // i18next's overloaded TFunction is only assignable to a loosely typed
 // signature, so the default-value parameter stays `any`.
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- i18next overloaded TFunction compatibility
 type Translate = (key: string, defaultValue?: any) => unknown
 
 export const resolveChatPersistenceKind = ({

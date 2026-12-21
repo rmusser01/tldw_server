@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator
 from functools import partial
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, TypedDict, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
@@ -251,6 +251,12 @@ def _build_selection_fingerprint_variants(
             seen.add(fingerprint)
             legacy_fingerprints.append(fingerprint)
     return selection_fingerprint, tuple(legacy_fingerprints)
+
+
+class _GenerationLinkKey(TypedDict):
+    snapshot_id: int
+    target_service: str
+    target_type: str
 
 
 def _list_generation_link_candidates(
@@ -553,7 +559,8 @@ def refresh_suggestion_snapshot(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return SuggestionJobAcceptedResponse.model_validate({"job": _serialize_job(job)})
+    accepted: SuggestionJobAcceptedResponse = SuggestionJobAcceptedResponse.model_validate({"job": _serialize_job(job)})
+    return accepted
 
 
 _ActionPreparation = tuple[dict[str, Any], dict[str, str], list[str], GenerationReservation] | SuggestionActionResponse
@@ -620,7 +627,7 @@ def _prepare_locked_action(
         generator_version=payload.generator_version,
         normalization_version=normalization_version,
     )
-    key = {
+    key: _GenerationLinkKey = {
         "snapshot_id": snapshot_id,
         "target_service": action_contract["target_service"],
         "target_type": action_contract["target_type"],
@@ -634,6 +641,7 @@ def _prepare_locked_action(
     previous_target = None
     direct_target = None
     retired = []
+    link: dict[str, Any] | None
     for link, fingerprint in candidates:
         target_id = str(link["target_id"])
         if is_pending_generation_target_id(target_id):
@@ -667,12 +675,12 @@ def _prepare_locked_action(
         if ancestor_link:
             previous_target = str(ancestor_link["target_id"])
     if previous_target and not payload.force_regenerate:
-        return SuggestionActionResponse(
-            disposition="opened_existing",
+        return SuggestionActionResponse.model_validate({
             **key,
-            selection_fingerprint=selection_fingerprint,
-            target_id=previous_target,
-        )
+            "disposition": "opened_existing",
+            "selection_fingerprint": selection_fingerprint,
+            "target_id": previous_target,
+        })
 
     reservation = reserve_generation_link(
         db,

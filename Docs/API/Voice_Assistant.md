@@ -184,9 +184,21 @@ Text (bypass STT):
 
 Other controls:
 
-- `{"type":"cancel"}` clears buffered audio and pending confirmations
-- `{"type":"workflow_subscribe","run_id":"..."}`
-- `{"type":"workflow_cancel","run_id":"..."}`
+- `{"type":"cancel"}` stops the current voice turn, clears buffered audio and
+  pending confirmations, then returns `state_change` with `state: "idle"`. No
+  further results or speech from that turn follow. Already executed actions
+  cannot be undone. Use `workflow_cancel` separately for a running workflow.
+- `{"type":"workflow_subscribe","run_id":"..."}` streams progress while the
+  socket continues to accept voice input and workflow controls.
+- `{"type":"workflow_cancel","run_id":"..."}` requests cancellation. On success,
+  the matching subscription ends with one `workflow_complete` frame. A failed
+  request reports a recoverable error and leaves the subscription active.
+
+Each connection supports one voice turn and one workflow subscription at a
+time. Wait for idle before sending more audio or text. Overlapping turns and
+subscriptions return a recoverable error. A single `config` received during a
+turn takes effect after the turn ends. Disconnecting stops the local turn and
+subscription. The workflow itself can continue running.
 
 ### Server → Client Messages (Typical Turn)
 

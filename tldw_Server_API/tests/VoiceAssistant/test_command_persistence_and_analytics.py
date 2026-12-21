@@ -177,7 +177,7 @@ async def test_registry_failure_preserves_new_session_before_action(voice, monke
     monkeypatch.setattr(router.registry, "load_user_commands", Mock(side_effect=RuntimeError("registry unavailable")))
     persisted_at_action = []
 
-    async def act(intent, session):
+    async def act(intent, session, *, persona_id=None):
         persisted_at_action.append(db_helpers.get_voice_session(db, session.session_id))
         return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
 

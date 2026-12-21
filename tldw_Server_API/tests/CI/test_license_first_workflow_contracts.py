@@ -27,6 +27,12 @@ EXPECTED_PERMISSIONS = {
 }
 
 
+def test_ci_workflow_fits_github_file_limit() -> None:
+    workflow = REPO_ROOT / ".github/workflows/ci.yml"
+    size = workflow.stat().st_size
+    assert size <= 500_000, f"{workflow.name} is {size:,} bytes; GitHub rejects workflows over 500 KB"
+
+
 @pytest.mark.parametrize(
     ("workflow_name", "profile", "flag"),
     [
@@ -1356,8 +1362,12 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                         "${{ github.sha }}" if job_name == "changes"
                         else "${{ github.event.pull_request.head.sha || github.sha }}"
                     )
-                elif detect_checkout:
+                elif detect_checkout or (name, job_name) == ("ci.yml", "changes"):
                     expected_ref = "${{ github.sha }}"
+                elif (name, job_name) == ("ui-design-system-drift-report.yml", "drift-report"):
+                    expected_ref = (
+                        "${{ (github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}"
+                    )
                 elif (name, job_name) in CHANGE_CLASSIFIER_JOBS:
                     expected_ref = classifier_ref
                 else:
@@ -1461,7 +1471,8 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
     # pull_request workflows themselves, so they leave these counts; the orchestrator joins them.
     assert combined_text.count("github.event.workflow_run.pull_requests[0].number") == 21  # nosec B101
     assert combined_text.count("github.event.pull_request.number") == 21  # nosec B101
-    assert combined_text.count("github.event.workflow_run.pull_requests[0].head.sha") == 40  # nosec B101
+    # CI classification and UI drift have no workflow_run trigger and use direct event commits.
+    assert combined_text.count("github.event.workflow_run.pull_requests[0].head.sha") == 38  # nosec B101
     assert combined_text.count("github.event.pull_request.head.sha") == 40  # nosec B101
     assert combined_text.count("github.event.pull_request.base.sha") == 0
     assert combined_text.count("needs.admission.outputs.base_sha") == 1
@@ -1523,16 +1534,33 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
         'HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"'
     ) in backend_text
     assert "< <(git diff" not in backend_text
+    backend_steps = yaml.safe_load((REPO_ROOT / ".github/workflows/backend-required.yml").read_text(encoding="utf-8"))["jobs"]["backend-required"]["steps"]
+    backend_ruff_script = next(
+        step["run"]
+        for step in backend_steps
+        if step.get("name") == "Lint changed backend modules (ruff ratchet)"
+    )
+    assert 'git cat-file -e "${BASE_SHA}^{commit}"' in backend_ruff_script
+    assert 'git cat-file -e "${HEAD_SHA}^{commit}"' in backend_ruff_script
+    assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in backend_ruff_script
+    assert 'git fetch --no-tags --depth=1 origin "$HEAD_SHA"' in backend_ruff_script
+    assert (
+        'python Helper_Scripts/ci/check_python_static_ratchet.py --tool ruff --base "$BASE_SHA" --head "$HEAD_SHA"'
+        in backend_ruff_script
+    )
     backend_mypy_script = next(
         step["run"]
-        for step in yaml.safe_load((REPO_ROOT / ".github/workflows/backend-required.yml").read_text(encoding="utf-8"))["jobs"]["backend-required"]["steps"]
+        for step in backend_steps
         if step.get("name") == "Type check changed backend modules"
     )
     assert 'git cat-file -e "${BASE_SHA}^{commit}"' in backend_mypy_script
     assert 'git cat-file -e "${HEAD_SHA}^{commit}"' in backend_mypy_script
     assert 'git fetch --no-tags --depth=1 origin "$BASE_SHA"' in backend_mypy_script
     assert 'git fetch --no-tags --depth=1 origin "$HEAD_SHA"' in backend_mypy_script
-    assert 'git diff --name-only --diff-filter=d "$BASE_SHA" "$HEAD_SHA"' in backend_mypy_script
+    assert (
+        'python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy --base "$BASE_SHA" --head "$HEAD_SHA"'
+        in backend_mypy_script
+    )
 
     frontend_unit_job = yaml.safe_load((REPO_ROOT / ".github/workflows/frontend-required.yml").read_text(encoding="utf-8"))["jobs"]["frontend-unit-tests"]
     frontend_checkout = next(
@@ -3404,7 +3432,9 @@ def test_the_python_deps_action_restores_on_every_event_and_saves_only_on_push()
     assert restore["uses"] == "actions/cache/restore@v5" and save["uses"] == "actions/cache/save@v5"
     assert restore["with"]["key"] == save["with"]["key"] == "${{ steps.pip-cache-key.outputs.key }}"
     assert _normalized(save["if"]) == _normalized(
-        "inputs.enable-pip-cache == 'true' && github.event_name == 'push' && steps.pip-cache.outputs.cache-hit != 'true'"
+        "inputs.enable-pip-cache == 'true' && github.event_name == 'push' && "
+        "(github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && "
+        "steps.pip-cache.outputs.cache-hit != 'true'"
     )
     names = list(steps)
     assert names.index("Restore the pip cache") < names.index("Install project (uv)") < names.index("Save the pip cache")
