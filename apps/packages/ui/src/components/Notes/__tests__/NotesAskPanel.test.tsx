@@ -76,6 +76,67 @@ describe("NotesAskPanel", () => {
     expect(await screen.findByTestId("md")).toBeInTheDocument()
   })
 
+  // #59: a radio group moves with the arrow keys, like any other.
+  it("moves the scope with the arrow keys", async () => {
+    setup()
+    const thisNote = screen.getByRole("radio", { name: "This note" })
+    expect(thisNote).toBeChecked()
+    fireEvent.keyDown(thisNote, { key: "ArrowRight" })
+    expect(screen.getByRole("radio", { name: "All notes" })).toBeChecked()
+    ask("Light?")
+    await waitFor(() => expect(askNotes).toHaveBeenCalledWith("Light?", { kind: "all" }, expect.anything()))
+  })
+
+  it("announces the answer in a polite live region", async () => {
+    setup()
+    const live = screen.getByTestId("notes-ask-live")
+    expect(live).toHaveAttribute("aria-live", "polite")
+    ask("Light?")
+    expect(live).toContainElement(await screen.findByTestId("notes-ask-answer"))
+  })
+
+  it("keeps its controls at 44 px below sm", () => {
+    setup()
+    expect(screen.getByRole("button", { name: "Ask" }).className).toContain("min-h-[44px]")
+    expect(screen.getByRole("button", { name: "Open in Chat" }).className).toContain("min-h-[44px]")
+    expect(screen.getByRole("radio", { name: "This note" }).closest("label")?.className).toContain("min-h-[44px]")
+  })
+
+  // #64: a failed account check is an error the user can retry, never a silent reset.
+  it("shows a retryable error when the account check fails", async () => {
+    askNotes.mockRejectedValueOnce(Object.assign(new Error("raw"), { code: "owner_check_failed" }))
+    setup()
+    ask("Light?")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't get an answer: Your account could not be confirmed."
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByTestId("md")).toBeInTheDocument()
+  })
+
+  it("shows translated copy when no answer comes back", async () => {
+    askNotes.mockRejectedValueOnce(Object.assign(new Error("raw"), { code: "no_answer" }))
+    setup()
+    ask("Light?")
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Couldn't get an answer: No answer came back.")
+    expect(alert).not.toHaveTextContent("raw")
+  })
+
+  // Ruling 26 (M5): Ask reads the saved note, so say when the screen is ahead of it.
+  it("says unsaved edits are not included while asking about this note", () => {
+    const hint = "Your latest edits aren't saved yet, so Ask won't see them."
+    const view = render(
+      <NotesAskPanel noteId="n1" isOnline isDirty onInsert={vi.fn()} onOpenInChat={vi.fn()} />
+    )
+    expect(screen.getByText(hint)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("radio", { name: "All notes" }))
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("radio", { name: "This note" }))
+    view.rerender(<NotesAskPanel noteId="n1" isOnline isDirty={false} onInsert={vi.fn()} onOpenInChat={vi.fn()} />)
+    expect(screen.queryByText(hint)).not.toBeInTheDocument()
+  })
+
   it("disables Ask offline", () => {
     setup({ isOnline: false })
     expect(screen.getByText("Asking needs a connection.")).toBeInTheDocument()

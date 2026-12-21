@@ -1,21 +1,48 @@
-import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { connectionAuthoritiesMatch, deriveSingleUserApiKeyCredentialScope } from "@/services/chat-surface-scope"
 import { buildRagSearchRequest, DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag"
 import { extractRagResponse, parseCitations } from "@/services/rag/rag-response"
 
 export type NotesAskScope = { kind: "note"; noteId: string } | { kind: "all" }
 export type NotesAskSource = { index: number; noteId: string | null; title: string; excerpt: string }
+/** Codes on `askNotes` errors, for the panel to show translated copy. */
+export type NotesAskErrorCode = "no_answer" | "owner_check_failed"
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "")
 
-const currentUserKey = async (): Promise<string> => {
+const askError = (code: NotesAskErrorCode, message: string) => Object.assign(new Error(message), { code })
+
+type Owner = { config: TldwConfig; userId: string | number }
+
+// The server and account a question is asked as. A failed lookup is an error
+// the user can retry, never a silent drop.
+const readOwner = async (): Promise<Owner> => {
+  let owner: Owner | null = null
   try {
-    const user = await tldwAuth.getCurrentUser()
-    return user?.id == null ? "" : String(user.id)
+    const [user, config] = await Promise.all([tldwAuth.getCurrentUser(), tldwClient.getConfig()])
+    if (user?.is_active === true && user.id != null && config) owner = { config, userId: user.id }
   } catch {
-    return ""
+    // Reported below.
   }
+  if (!owner) throw askError("owner_check_failed", "The signed-in account could not be confirmed")
+  return owner
 }
+
+// Pins the search to the captured server and credentials, like the wikilink lookups.
+const requestScopeFor = ({ config, userId }: Owner): ServicePromptRequestScope => ({
+  config: {
+    serverUrl: config.serverUrl,
+    authMode: config.authMode,
+    authSource: config.authSource,
+    orgId: config.orgId,
+    expectedSingleUserApiKeyScope: config.authMode === "single-user"
+      ? deriveSingleUserApiKeyCredentialScope("single-user", config.apiKey) ?? undefined
+      : undefined
+  },
+  userId
+})
 
 /** Ask the notes a question; the answer cites notes as [1], [2]. */
 export const askNotes = async (
@@ -31,18 +58,21 @@ export const askNotes = async (
     enable_generation: true,
     enable_citations: true
   } as typeof DEFAULT_RAG_SETTINGS)
-  const owner = await currentUserKey()
+  const owner = await readOwner()
   const response = await tldwClient.ragSearch(question, {
     ...request.options,
     timeoutMs: request.timeoutMs,
-    signal: options?.signal
+    signal: options?.signal,
+    requestScope: requestScopeFor(owner)
   })
-  // The account changed while the request was out: its answer is not for this one.
-  if (options?.signal?.aborted || (await currentUserKey()) !== owner) {
+  if (options?.signal?.aborted) throw new DOMException("The request was aborted", "AbortError")
+  // The account or server changed while the request was out: its answer is not for this one.
+  const current = await readOwner()
+  if (String(current.userId) !== String(owner.userId) || !connectionAuthoritiesMatch(current.config, owner.config)) {
     throw new DOMException("The account changed", "AbortError")
   }
   const { results, answer } = extractRagResponse(response)
-  if (!answer) throw new Error("No answer came back")
+  if (!answer) throw askError("no_answer", "No answer came back")
   // Only the sources the answer cites, in citation order; a citation with no result is dropped.
   const sources = parseCitations(answer, results).map(({ index }): NotesAskSource => {
     const result = results[index - 1]

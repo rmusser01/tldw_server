@@ -1,18 +1,30 @@
 import React from 'react'
-import { Button } from 'antd'
+import { Button, Segmented } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { MarkdownPreview } from '@/components/Common/MarkdownPreview'
 import { buildNotePath } from '@/routes/hooks/useNotesRouteAddress'
 import {
   askNotes,
   formatAskInsert,
+  type NotesAskErrorCode,
   type NotesAskScope,
   type NotesAskSource
 } from '@/services/notes-ask'
 
+// Lazy like NotesEditorPane's preview, so /notes does not load the Markdown renderer up front.
+const LazyMarkdownPreview = React.lazy(() =>
+  import('@/components/Common/MarkdownPreview').then((module) => ({
+    default: module.MarkdownPreview,
+  }))
+)
+
+// 44 px below sm, like NotesResumeBlock's targets.
+const ASK_TOUCH_TARGET_CLASS = 'min-h-[44px] sm:min-h-0'
+
 export interface NotesAskPanelProps {
   noteId: string
   isOnline: boolean
+  /** The note has edits Ask cannot see yet: it reads the saved copy. */
+  isDirty?: boolean
   onInsert: (markdown: string) => void
   onOpenInChat: () => void
   /** Opens a cited note in /notes (through the page's unsaved-changes guard). */
@@ -24,6 +36,7 @@ type Answer = { question: string; answer: string; sources: NotesAskSource[] }
 export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
   noteId,
   isOnline,
+  isDirty = false,
   onInsert,
   onOpenInChat,
   onOpenNote
@@ -33,7 +46,7 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
   const [question, setQuestion] = React.useState('')
   const [loading, setLoading] = React.useState(false)
   const [result, setResult] = React.useState<Answer | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<unknown>(null)
   const controllerRef = React.useRef<AbortController | null>(null)
 
   // Switching notes or closing the tab drops the request and anything it brings back.
@@ -64,7 +77,7 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
     } catch (caught) {
       if (controller.signal.aborted || (caught as { name?: string })?.name === 'AbortError') return
       setResult(null)
-      setError(caught instanceof Error ? caught.message : String(caught))
+      setError(caught ?? new Error('Unknown error'))
     } finally {
       if (controllerRef.current === controller) {
         controllerRef.current = null
@@ -73,30 +86,31 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
     }
   }
 
-  const scopeButton = (kind: NotesAskScope['kind'], label: string) => (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={scopeKind === kind}
-      onClick={() => setScopeKind(kind)}
-      className={`rounded-md px-2 py-1 text-xs font-medium ${
-        scopeKind === kind ? 'bg-primary text-primary-foreground' : 'bg-surface2 text-text-muted hover:text-text'
-      }`}
-    >
-      {label}
-    </button>
-  )
+  const errorCopy: Record<NotesAskErrorCode, string> = {
+    no_answer: t('option:notesSearch.askNoAnswer', { defaultValue: 'No answer came back.' }),
+    owner_check_failed: t('option:notesSearch.askOwnerCheckFailed', {
+      defaultValue: 'Your account could not be confirmed.'
+    })
+  }
+  const errorCode = (error as { code?: NotesAskErrorCode } | null)?.code
+  const errorMessage = errorCode && errorCopy[errorCode]
+    ? errorCopy[errorCode]
+    : error instanceof Error ? error.message : String(error)
 
   return (
     <section className="space-y-2" data-testid="notes-ask-panel">
-      <div
-        role="radiogroup"
+      {/* Radios: the arrow keys move the choice (#59). */}
+      <Segmented
+        size="small"
         aria-label={t('option:notesSearch.askScopeAria', { defaultValue: 'Ask about' })}
-        className="flex gap-1"
-      >
-        {scopeButton('note', t('option:notesSearch.askScopeNote', { defaultValue: 'This note' }))}
-        {scopeButton('all', t('option:notesSearch.askScopeAll', { defaultValue: 'All notes' }))}
-      </div>
+        value={scopeKind}
+        onChange={(value) => setScopeKind(value as NotesAskScope['kind'])}
+        classNames={{ item: `flex items-center justify-center ${ASK_TOUCH_TARGET_CLASS}` }}
+        options={[
+          { value: 'note', label: t('option:notesSearch.askScopeNote', { defaultValue: 'This note' }) },
+          { value: 'all', label: t('option:notesSearch.askScopeAll', { defaultValue: 'All notes' }) }
+        ]}
+      />
       <label className="block text-xs font-medium text-text-muted" htmlFor="notes-ask-question">
         {t('option:notesSearch.askQuestionLabel', { defaultValue: 'Ask about your notes' })}
       </label>
@@ -107,6 +121,13 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
         rows={3}
         className="w-full rounded-md border border-border bg-surface p-2 text-sm"
       />
+      {isDirty && scopeKind === 'note' && (
+        <p className="text-xs text-text-muted">
+          {t('option:notesSearch.askUnsavedHint', {
+            defaultValue: "Your latest edits aren't saved yet, so Ask won't see them."
+          })}
+        </p>
+      )}
       {!isOnline && (
         <p className="text-xs text-text-muted">
           {t('option:notesSearch.askOffline', { defaultValue: 'Asking needs a connection.' })}
@@ -115,6 +136,7 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
       <Button
         size="small"
         type="primary"
+        className={ASK_TOUCH_TARGET_CLASS}
         disabled={!isOnline || question.trim().length === 0}
         onClick={() => void ask()}
       >
@@ -122,58 +144,65 @@ export const NotesAskPanel: React.FC<NotesAskPanelProps> = ({
           ? t('option:notesSearch.askAsking', { defaultValue: 'Asking…' })
           : t('option:notesSearch.askButton', { defaultValue: 'Ask' })}
       </Button>
-      {error && (
+      {error != null && (
         <div role="alert" className="text-xs text-danger">
           {t('option:notesSearch.askFailed', {
             defaultValue: "Couldn't get an answer: {{message}}",
-            message: error
+            message: errorMessage
           })}{' '}
-          <Button size="small" type="link" onClick={() => void ask()}>
+          <Button size="small" type="link" className={ASK_TOUCH_TARGET_CLASS} onClick={() => void ask()}>
             {t('option:notesSearch.askRetry', { defaultValue: 'Retry' })}
           </Button>
         </div>
       )}
-      {result && (
-        <div className="space-y-2" data-testid="notes-ask-answer">
-          <MarkdownPreview content={result.answer} size="sm" />
-          {result.sources.length > 0 && (
-            <ul className="space-y-1 text-xs">
-              {result.sources.map((source) => (
-                <li key={source.index}>
-                  [{source.index}]{' '}
-                  {source.noteId ? (
-                    <a
-                      href={buildNotePath(source.noteId)}
-                      onClick={(event) => {
-                        const plain =
-                          event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-                        if (!plain || !onOpenNote) return
-                        event.preventDefault()
-                        onOpenNote(source.noteId as string)
-                      }}
-                    >
-                      {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
-                    </a>
-                  ) : (
-                    <span>
-                      {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="small"
-              onClick={() => onInsert(formatAskInsert(result.question, result.answer, result.sources, noteId))}
-            >
-              {t('option:notesSearch.askInsert', { defaultValue: 'Insert answer' })}
-            </Button>
+      {/* Mounted before the answer arrives, so screen readers announce it. */}
+      <div aria-live="polite" data-testid="notes-ask-live">
+        {result && (
+          <div className="space-y-2" data-testid="notes-ask-answer">
+            <React.Suspense fallback={<div className="whitespace-pre-wrap text-sm">{result.answer}</div>}>
+              <LazyMarkdownPreview content={result.answer} size="sm" />
+            </React.Suspense>
+            {result.sources.length > 0 && (
+              <ul className="space-y-1 text-xs">
+                {result.sources.map((source) => (
+                  <li key={source.index}>
+                    [{source.index}]{' '}
+                    {source.noteId ? (
+                      <a
+                        href={buildNotePath(source.noteId)}
+                        className={`inline-flex items-center ${ASK_TOUCH_TARGET_CLASS}`}
+                        onClick={(event) => {
+                          const plain =
+                            event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
+                          if (!plain || !onOpenNote) return
+                          event.preventDefault()
+                          onOpenNote(source.noteId as string)
+                        }}
+                      >
+                        {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
+                      </a>
+                    ) : (
+                      <span>
+                        {source.title || t('option:notesSearch.askUntitledSource', { defaultValue: 'Untitled' })}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="small"
+                className={ASK_TOUCH_TARGET_CLASS}
+                onClick={() => onInsert(formatAskInsert(result.question, result.answer, result.sources, noteId))}
+              >
+                {t('option:notesSearch.askInsert', { defaultValue: 'Insert answer' })}
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
-      <Button size="small" type="text" onClick={onOpenInChat}>
+        )}
+      </div>
+      <Button size="small" type="text" className={ASK_TOUCH_TARGET_CLASS} onClick={onOpenInChat}>
         {t('option:notesSearch.askOpenInChat', { defaultValue: 'Open in Chat' })}
       </Button>
     </section>

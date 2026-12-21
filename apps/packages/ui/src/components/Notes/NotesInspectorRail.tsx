@@ -66,7 +66,9 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
   return (
     <aside
       aria-label={t('option:notesSearch.inspectorAria', { defaultValue: 'Note inspector' })}
-      className="flex min-h-0 max-h-[min(14rem,35%)] shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0"
+      // Below xl the rail is capped under the editor; Ask needs the question, the
+      // button and the answer in reach, so its tab lifts the cap.
+      className={`flex min-h-0 ${effectiveTab === 'ask' ? '' : 'max-h-[min(14rem,35%)]'} shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0`}
       data-testid="notes-inspector-rail"
     >
       <div className="flex items-center justify-between gap-2">
@@ -116,8 +118,9 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
         {hasTasks && showSection('tasks') && tasksContent}
         {hasFiles && showSection('files') && filesContent}
         {hasSources && showSection('sources') && sourcesContent}
-        {/* Ask is a conversation, not a summary: only its own tab shows it. */}
-        {hasAsk && effectiveTab === 'ask' && askContent}
+        {/* Ask is a conversation, not a summary: only its own tab shows it. It stays
+            mounted under the other tabs, so their use keeps the question and answer. */}
+        {hasAsk && <div hidden={effectiveTab !== 'ask'}>{askContent}</div>}
       </div>
     </aside>
   )

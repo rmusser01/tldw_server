@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { ragSearch, getCurrentUser } = vi.hoisted(() => ({
+const { ragSearch, getCurrentUser, getConfig } = vi.hoisted(() => ({
   ragSearch: vi.fn(),
-  getCurrentUser: vi.fn()
+  getCurrentUser: vi.fn(),
+  getConfig: vi.fn()
 }))
-vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { ragSearch } }))
+vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { ragSearch, getConfig } }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser } }))
 
 import { askNotes, formatAskInsert } from "../notes-ask"
@@ -14,10 +15,17 @@ const reply = {
   documents: [{ id: "c1", content: "…", metadata: { note_id: "n2", title: "Ferns" } }]
 }
 
+const serverConfig = {
+  serverUrl: "https://notes.example.test",
+  authMode: "multi-user" as const,
+  accessToken: "token-a"
+}
+
 describe("askNotes", () => {
   beforeEach(() => {
     ragSearch.mockReset().mockResolvedValue(reply)
-    getCurrentUser.mockReset().mockResolvedValue({ id: 1 })
+    getCurrentUser.mockReset().mockResolvedValue({ id: 1, is_active: true })
+    getConfig.mockReset().mockResolvedValue(serverConfig)
   })
 
   it("scopes a note question to that note and asks for a generated, cited answer", async () => {
@@ -62,12 +70,40 @@ describe("askNotes", () => {
     ragSearch.mockRejectedValueOnce(new Error("boom"))
     await expect(askNotes("Light?", { kind: "all" })).rejects.toThrow("boom")
     ragSearch.mockResolvedValueOnce({ documents: [] })
-    await expect(askNotes("Light?", { kind: "all" })).rejects.toThrow("No answer came back")
+    await expect(askNotes("Light?", { kind: "all" })).rejects.toMatchObject({ code: "no_answer" })
   })
 
   it("drops the answer when the account changed meanwhile", async () => {
-    getCurrentUser.mockResolvedValueOnce({ id: 1 }).mockResolvedValueOnce({ id: 2 })
+    getCurrentUser
+      .mockResolvedValueOnce({ id: 1, is_active: true })
+      .mockResolvedValueOnce({ id: 2, is_active: true })
     await expect(askNotes("Light?", { kind: "all" })).rejects.toMatchObject({ name: "AbortError" })
+  })
+
+  it("drops the answer when the server changed meanwhile", async () => {
+    getConfig
+      .mockResolvedValueOnce(serverConfig)
+      .mockResolvedValueOnce({ ...serverConfig, serverUrl: "https://other.example.test" })
+    await expect(askNotes("Light?", { kind: "all" })).rejects.toMatchObject({ name: "AbortError" })
+  })
+
+  // M7: pinned like the wikilink lookups, so the answer comes from the account that asked.
+  it("pins the search to the server and account it started with", async () => {
+    await askNotes("Light?", { kind: "all" })
+    expect(ragSearch.mock.calls[0][1].requestScope).toEqual({
+      config: expect.objectContaining({ serverUrl: "https://notes.example.test", authMode: "multi-user" }),
+      userId: 1
+    })
+  })
+
+  // #64: a failed account check must surface, not drop a good answer as if aborted.
+  it.each([
+    ["before the search", () => getCurrentUser.mockRejectedValueOnce(new Error("offline"))],
+    ["after the search", () =>
+      getCurrentUser.mockResolvedValueOnce({ id: 1, is_active: true }).mockRejectedValueOnce(new Error("offline"))]
+  ])("reports a failed account check %s", async (_when, arrange) => {
+    arrange()
+    await expect(askNotes("Light?", { kind: "all" })).rejects.toMatchObject({ code: "owner_check_failed" })
   })
 })
 

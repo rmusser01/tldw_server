@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesEditorHeader from "../NotesEditorHeader"
 
 const listFlashcards = vi.hoisted(() => vi.fn())
+const viewport = vi.hoisted(() => ({ mobile: false }))
 
 vi.mock("@/services/flashcards", () => ({ listFlashcards }))
 
@@ -17,11 +18,14 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("@/hooks/useMediaQuery", () => ({ useMobile: () => false }))
+vi.mock("@/hooks/useMediaQuery", () => ({ useMobile: () => viewport.mobile }))
+
+const COUNT_KEY = ["notes-note-flashcard-count", "n1"]
+let client: QueryClient
 
 const renderHeader = () =>
   render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <NotesEditorHeader
         title="Counted note"
         selectedId="n1"
@@ -53,6 +57,8 @@ const renderHeader = () =>
 describe("NotesEditorHeader flashcard count", () => {
   beforeEach(() => {
     listFlashcards.mockReset()
+    viewport.mobile = false
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   })
 
   it("requests nothing until Study opens, then shows the count", async () => {
@@ -66,12 +72,34 @@ describe("NotesEditorHeader flashcard count", () => {
     expect(listFlashcards).toHaveBeenCalledWith({ source_ref_type: "note", source_ref_id: "n1", limit: 1 })
   })
 
+  // M3: the label and the count read as two phrases, not "flashcards12".
+  it("separates the count from the label in the item's name", async () => {
+    listFlashcards.mockResolvedValue({ items: [], count: 0, total: 12 })
+    renderHeader()
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
+    expect(
+      await screen.findByRole("menuitem", { name: "Generate flashcards, 12 made from this note" })
+    ).toBeInTheDocument()
+  })
+
+  // M2: phones have the Study items in the ⋯ menu, so opening it asks for the count.
+  it("shows the count in the ⋯ menu below 768 px", async () => {
+    viewport.mobile = true
+    listFlashcards.mockResolvedValue({ items: [], count: 0, total: 3 })
+    renderHeader()
+    expect(listFlashcards).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    const item = await screen.findByRole("menuitem", { name: /Generate flashcards/ })
+    await waitFor(() => expect(item).toHaveTextContent("3 made from this note"))
+  })
+
   it("shows no suffix at zero", async () => {
     listFlashcards.mockResolvedValue({ items: [], count: 0, total: 0 })
     renderHeader()
     fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     const item = await screen.findByRole("menuitem", { name: /Generate flashcards/ })
-    await waitFor(() => expect(listFlashcards).toHaveBeenCalled())
+    // #65: assert only once the query has settled, or the check passes before data arrives.
+    await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("success"))
     expect(item).not.toHaveTextContent("made from this note")
   })
 
@@ -80,7 +108,7 @@ describe("NotesEditorHeader flashcard count", () => {
     renderHeader()
     fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     const item = await screen.findByRole("menuitem", { name: /Generate flashcards/ })
-    await waitFor(() => expect(listFlashcards).toHaveBeenCalled())
+    await waitFor(() => expect(client.getQueryState(COUNT_KEY)?.status).toBe("error"))
     expect(item).not.toHaveTextContent("made from this note")
   })
 })

@@ -69,6 +69,9 @@ interface NotesEditorHeaderProps {
   onCopy: (mode: 'content' | 'markdown') => void
   onGenerateFlashcards: () => void
   onGenerateQuiz?: () => void
+  /** Opens the Inspector's Ask tab: saved notes only. */
+  onAskAboutNote?: () => void
+  /** Hands the note to Chat: offered for drafts, which have no Ask tab yet. */
   onChatAboutNote?: () => void
   onCreateStudyPack?: () => void
   onOpenNotesStudio?: () => void
@@ -123,6 +126,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   onCopy,
   onGenerateFlashcards,
   onGenerateQuiz,
+  onAskAboutNote,
   onChatAboutNote,
   onCreateStudyPack,
   onOpenNotesStudio,
@@ -160,7 +164,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   // The editor's save state machine already folds in unsaved edits (NS-06).
   const displayedSaveState = saveIndicator
 
-  // Lazy and decorative: nothing is requested until Study opens, and a failure shows no suffix.
+  // Lazy and decorative: nothing is requested until the menu holding the item
+  // opens (Study, or ⋯ on phones), and a failure shows no suffix.
   const [studyMenuOpen, setStudyMenuOpen] = useState(false)
   const { data: flashcardCount } = useQuery({
     queryKey: ['notes-note-flashcard-count', selectedId],
@@ -179,21 +184,19 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     },
     {
       key: 'flashcards',
-      label: (
-        <>
-          {t('option:notesSearch.generateFlashcardsAction', { defaultValue: 'Generate flashcards' })}
-          {flashcardCount ? (
-            <span className="ml-2 text-caption text-text-muted">
-              {t('option:notesSearch.flashcardsFromNoteCount', {
-                defaultValue: '{{count}} made from this note',
-                count: flashcardCount
-              })}
-            </span>
-          ) : null}
-        </>
-      ),
+      label: t('option:notesSearch.generateFlashcardsAction', { defaultValue: 'Generate flashcards' }),
       icon: (<SparklesIcon className="w-4 h-4" />),
-      disabled: !canGenerateFlashcards
+      disabled: !canGenerateFlashcards,
+      // The hidden comma keeps the name from reading "flashcards12".
+      extra: flashcardCount ? (
+        <>
+          <span className="sr-only">,</span>{' '}
+          {t('option:notesSearch.flashcardsFromNoteCount', {
+            defaultValue: '{{count}} made from this note',
+            count: flashcardCount
+          })}
+        </>
+      ) : undefined
     },
     ...(onGenerateQuiz
       ? [{
@@ -340,11 +343,22 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
       // Desktop has the study actions in the header's Study menu (R2-TSK-06).
       const aiChildren: MenuProps['items'] = isMobileViewport ? [...studyMenuItems] : []
 
+      if (onAskAboutNote) {
+        aiChildren.push({
+          key: 'ask-about-note',
+          label: t('option:notesSearch.askAboutNoteAction', {
+            defaultValue: 'Ask about this note'
+          }),
+          icon: (<MessageSquareIcon className="w-4 h-4" />),
+          disabled: !hasContent
+        })
+      }
+
       if (onChatAboutNote) {
         aiChildren.push({
           key: 'chat-about-note',
-          label: t('option:notesSearch.askAboutNoteAction', {
-            defaultValue: 'Ask about this note'
+          label: t('option:notesSearch.chatAboutNoteAction', {
+            defaultValue: 'Chat about this note'
           }),
           icon: (<MessageSquareIcon className="w-4 h-4" />),
           disabled: !hasContent
@@ -451,6 +465,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     onTogglePin,
     onInsertUploadedAttachment,
     selectedId,
+    onAskAboutNote,
     onChatAboutNote,
     onGenerateQuiz,
     studyMenuItems,
@@ -482,6 +497,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         break
       case 'flashcards':
         onGenerateFlashcards()
+        break
+      case 'ask-about-note':
+        onAskAboutNote?.()
         break
       case 'chat-about-note':
         onChatAboutNote?.()
@@ -748,6 +766,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             onClick: handleOverflowMenuClick,
             triggerSubMenuAction: 'click'
           }}
+          onOpenChange={isMobileViewport ? setStudyMenuOpen : undefined}
         >
           {(triggerProps) => (
             <Tooltip

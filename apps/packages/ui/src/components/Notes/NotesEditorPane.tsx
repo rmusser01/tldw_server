@@ -1146,10 +1146,15 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canCreateStudyPack={!editorDisabled && selectedId != null && !isDirty && Boolean(title.trim())}
         onGenerateFlashcards={handleGenerateFlashcardsFromNote}
         onGenerateQuiz={onGenerateQuiz}
-        onChatAboutNote={selectedId != null ? () => {
+        onAskAboutNote={selectedId != null ? () => {
           setInspectorTab('ask')
-          setInspectorOpen(true)
+          // This visit only: just the Inspector toggle stores a layout choice (I4).
+          setInspectorChoice(true)
+          // Once the menu has handed focus back to its button and the rail has mounted (I3).
+          window.setTimeout(() => document.getElementById('notes-ask-question')?.focus(), 0)
         } : undefined}
+        // A draft has no Ask tab yet, so it keeps the hand-off to Chat (#63).
+        onChatAboutNote={selectedId == null ? onChatAboutNote : undefined}
         onCreateStudyPack={handleCreateStudyPackFromNote}
         onOpenNotesStudio={handleOpenNotesStudio}
         onInsertUploadedAttachment={openUploadedAttachments}
@@ -2136,6 +2141,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
               <NotesAskPanel
                 noteId={String(selectedId)}
                 isOnline={isOnline}
+                isDirty={isDirty}
                 onInsert={(markdown) => onInsertAskAnswer?.(markdown)}
                 onOpenInChat={() => onChatAboutNote?.()}
                 onOpenNote={onOpenNote}

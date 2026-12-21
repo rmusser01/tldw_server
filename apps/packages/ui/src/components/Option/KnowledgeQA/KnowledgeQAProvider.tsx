@@ -57,7 +57,7 @@ import {
   type RagPresetName,
 } from "@/services/rag/unified-rag"
 import { createKnowledgeQaClient } from "./knowledgeQaClient"
-import { extractRagResponse, normalizeAnswerText, parseCitations } from "./rag-response"
+import { extractRagResponse, normalizeAnswerText, parseCitations } from "@/services/rag/rag-response"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { KNOWLEDGE_QA_KEYWORD } from "./constants"
 import { trackKnowledgeQaSearchMetric } from "@/utils/knowledge-qa-search-metrics"

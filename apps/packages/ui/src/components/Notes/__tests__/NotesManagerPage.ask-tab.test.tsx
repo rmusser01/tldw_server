@@ -146,6 +146,42 @@ describe("NotesManagerPage Ask tab", { timeout: 60_000 }, () => {
     expect(screen.getByLabelText("Ask about your notes")).toBeVisible()
   })
 
+  // I3 and I4: the menu moves focus to the question, lifts the small-screen
+  // height cap, and opens the Inspector without storing a layout choice.
+  it("focuses the question without remembering the Inspector as open", async () => {
+    await openNote()
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ask about this note" }))
+    const question = await screen.findByLabelText("Ask about your notes")
+    await waitFor(() => expect(document.activeElement).toBe(question))
+    expect(screen.getByTestId("notes-inspector-rail").className).not.toContain("max-h-[min(14rem,35%)]")
+    expect(localStorage.getItem("notes-inspector-open")).toBeNull()
+  })
+
+  // M4: another Inspector tab hides Ask without throwing away its answer.
+  it("keeps the answer when the user switches Inspector tabs and back", async () => {
+    localStorage.setItem("notes-inspector-open", "true")
+    await openNote()
+    fireEvent.click(screen.getByTestId("notes-inspector-tab-ask"))
+    fireEvent.change(await screen.findByLabelText("Ask about your notes"), { target: { value: "Light?" } })
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }))
+    expect(await screen.findByText("Ferns need shade.")).toBeVisible()
+    fireEvent.click(screen.getByTestId("notes-inspector-tab-links"))
+    expect(screen.getByText("Ferns need shade.")).not.toBeVisible()
+    fireEvent.click(screen.getByTestId("notes-inspector-tab-ask"))
+    expect(screen.getByText("Ferns need shade.")).toBeVisible()
+    expect(screen.getByLabelText("Ask about your notes")).toHaveValue("Light?")
+  })
+
+  // #63: a draft cannot use Ask yet, but it can still be handed to Chat.
+  it("still offers Chat about this note for an unsaved draft with content", async () => {
+    renderPage()
+    fireEvent.change(editor(), { target: { value: "Draft thoughts" } })
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    expect(await screen.findByRole("menuitem", { name: "Chat about this note" })).toBeInTheDocument()
+    expect(screen.queryByRole("menuitem", { name: "Ask about this note" })).not.toBeInTheDocument()
+  })
+
   it("inserts the answer at the Markdown caret and keeps the rest", async () => {
     localStorage.setItem("notes-inspector-open", "true")
     await openNote()
