@@ -24,6 +24,8 @@ Verify pinned frontend regressions and repair confirmed issues and warnings with
 No ADR needed. Continue the Phase 17 suite plan under TASK-16954.
 Use the locked Bun installation in the isolated copy. Confirm loopback tests and cross-project fixtures separately.
 Locked full web unit run with repository fixtures and extended Testing Library wait in the temporary harness passed 2860, 14 skipped. 59 WebLayout tests passed without layout warnings after DOM assertions replaced static renders. Fixes include media redirect title, updated React/Dexie mocks, collection environment assertions and Ant Design API updates. Shared UI suite in progress.
+Settings navigation diagnostics: initial suite missed controls or held a detached editor. Live queries fixed stale nodes. A controlled animation frame reproduced a separate selection-focus race. The targeted regression passes with a containment check. A temporary trace showed the intermediate route could consume focus that belonged to the returning definition. Scoped the focus handoff and waited for actual navigation confirmation. Last subset 14 passed, one declined Forward traversal still intermittent (focus on body). Reassess separately without weakening focus assertions.
+Migrated Ant Design modal mask and Dropdown lifecycle options. Related 10-file run passed 947 cases, with six failures in Playground and Settings. Playground passed with a local 60s test ceiling. Restored the Quiz and Prompt Sync fixtures in the isolated install. Remaining Ant Design Drawer warnings include two files with large pre-existing user edits, left intact.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

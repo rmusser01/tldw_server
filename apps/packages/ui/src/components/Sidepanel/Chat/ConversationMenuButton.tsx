@@ -27,7 +27,7 @@ export const ConversationMenuButton = () => {
       trigger={["click"]}
       open={open}
       onOpenChange={setOpen}
-      destroyPopupOnHide
+      destroyOnHidden
     >
       <button
         type="button"

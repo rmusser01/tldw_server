@@ -264,7 +264,7 @@ export const ConversationContextMenu: React.FC<
       <Dropdown
         menu={{ items: menuItems }}
         trigger={["contextMenu"]}
-        destroyPopupOnHide
+        destroyOnHidden
       >
         {children}
       </Dropdown>

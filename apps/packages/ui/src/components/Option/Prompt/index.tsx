@@ -2981,7 +2981,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
             editor.isEmptyingTrash,
           loading: editor.isEmptyingTrash
         }}
-        maskClosable={false}
+        mask={{ closable: false }}
         data-testid="prompts-empty-trash-confirm-modal"
       >
         <div className="space-y-3" data-testid="prompts-empty-trash-confirm">

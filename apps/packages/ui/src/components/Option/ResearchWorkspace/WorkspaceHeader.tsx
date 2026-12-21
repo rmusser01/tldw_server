@@ -1252,7 +1252,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         setBannerModalError(null)
       },
       centered: true,
-      maskClosable: false
+      mask: { closable: false }
     })
   }
 
@@ -1716,7 +1716,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         }
       },
       centered: true,
-      maskClosable: true
+      mask: { closable: true }
     })
   }
 
@@ -3604,7 +3604,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           setDeleteConfirmInput("")
         }}
         centered
-        maskClosable={false}
+        mask={{ closable: false }}
         destroyOnHidden
       >
         {deleteTargetWorkspace && (
