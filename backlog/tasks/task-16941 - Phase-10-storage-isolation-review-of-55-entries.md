@@ -16,7 +16,7 @@ Continue TASK-16940. Review invitation redemption, password history, sync author
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Reconcile all 55 Phase 9 follow-ups
-- [ ] #2 Repair confirmed gaps with regression tests
+- [x] #2 Repair confirmed gaps with regression tests
 - [ ] #3 Record verification and remaining checks
 <!-- AC:END -->
 
@@ -26,6 +26,7 @@ Continue TASK-16940. Review invitation redemption, password history, sync author
 ADR required: no. ADR-017, ADR-048 and ADR-085 govern existing scoped access, upload expiry and membership transactions. No new authority model. Plan IMPLEMENTATION_PLAN_phase10_storage.md.
 Invitation capacity and redemption are atomic with membership, password reset claims and history share a transaction, and sync keys recheck ownership and active devices. SQLite and PostgreSQL invitation and sync regressions passed. Verifying worker and cross-store changes.
 Register reconciled to 55 names with 12 changed, 27 scoped, 2 internal and 14 follow-ups. Additional repair for export jobs without authoritative owners. Verified the legacy companion string owner path and updated highlight fixtures to use owned items. Final focused test runs pending.
+Final tracing and tests resolved 13 of the 14 provisional follow-ups. Tests cover foreign plan references on both databases and interrupted pack import, wrong-owner restart and retry cleanup. Register now records 12 changed, 40 scoped, 2 internal and one deployment check on watchlist notification delivery. Coverage excludes physical power loss and automatic recovery of orphan files.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
