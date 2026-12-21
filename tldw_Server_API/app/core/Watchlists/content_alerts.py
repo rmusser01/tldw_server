@@ -232,10 +232,6 @@ def _notification_payload(alert: WatchlistContentAlertRow, rule: WatchlistConten
         "source_id": int(alert.source_id),
         "severity": alert.severity,
         "rule_kind": rule.rule_kind,
-        "pattern": rule.pattern,
-        "title": alert.title,
-        "snippet": alert.snippet,
-        "matched_text": alert.matched_text,
         "route_tags": {"watchlist_id": int(alert.watchlist_id), "item_id": int(alert.item_id)},
     }
 
@@ -249,7 +245,15 @@ def evaluate_content_alert_rules_for_item(
 ) -> list[WatchlistContentAlertRow]:
     """Evaluate enabled content alert rules for a recorded Watchlist item."""
     try:
+        # Item IDs are local to a store. Never match text supplied by a different store.
+        item = db.get_item(int(item.id))
+        job = db.get_job(int(item.job_id))
+        if db.get_run(int(item.run_id)).job_id != job.id:
+            return []
         source = db.get_source(int(item.source_id))
+        # A manual refresh fans out to the source's current memberships.
+        if job.watchlist_id != watchlist_id and watchlist_id not in db.list_source_watchlist_ids(source.id):
+            return []
         rules, _ = db.list_content_alert_rules(int(watchlist_id), enabled=True, limit=1000, offset=0)
     except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("watchlist content alert setup skipped: {}", type(exc).__name__)

@@ -544,3 +544,114 @@ def test_expired_rule_skips_matches_until_expiry_is_removed(tmp_path) -> None:
     assert len(evaluate_content_alert_rules_for_item(
         db, watchlist_id=watchlist.id, item=item, notifier=_FailingNotifier()
     )) == 1
+
+
+def test_notification_reloads_the_item_from_the_owning_store(tmp_path):
+    """Different account databases can allocate the same item and source IDs."""
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, local = _seed_item(db, content="local story")
+    other = _make_db(tmp_path, user_id=456)
+    *_, foreign = _seed_item(other, content="foreign phrase")
+    assert local.id == foreign.id
+    db.create_content_alert_rule(
+        watchlist_id=watchlist.id,
+        name="Scoped",
+        rule_kind="descriptor",
+        match_mode="contains",
+        pattern="foreign phrase",
+        severity="critical",
+    )
+    assert not evaluate_content_alert_rules_for_item(
+        db, watchlist_id=watchlist.id, item=foreign, notifier=_FailingNotifier()
+    )
+    assert db.list_content_alerts(watchlist.id, limit=10, offset=0)[1] == 0
+
+
+@pytest.mark.parametrize("mode", ["immediate", "hourly", "daily"])
+def test_watchlist_notification_keeps_evidence_in_owner_inbox(tmp_path, monkeypatch, mode):
+    """Run the matching pipeline through the real notification store with a local queue."""
+    from tldw_Server_API.app.core.Monitoring.notification_service import NotificationService
+
+    service = NotificationService()
+    service.file_path = str(tmp_path / "events.jsonl")
+    service.enabled = True
+    service.webhook_url = "https://example.invalid/notify"
+    service.digest_mode = mode
+    monkeypatch.setattr(service, "_start_delivery_worker", lambda: None)
+    for owner in (123, 456):
+        db = _make_db(tmp_path, user_id=owner)
+        watchlist, _, _, _, item = _seed_item(db)
+        db.create_content_alert_rule(
+            watchlist_id=watchlist.id,
+            name="Match",
+            rule_kind="descriptor",
+            match_mode="contains",
+            pattern="active exploitation",
+            severity="critical",
+        )
+        alerts = evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=service)
+        assert alerts[0].matched_text and alerts[0].snippet
+        assert alerts[0].title == item.title
+
+    if mode != "immediate":
+        assert service.flush_digest() == 2
+    events = [json.loads(line) for line in (tmp_path / "events.jsonl").read_text().splitlines()]
+    assert len(events) == 2
+    for owner, event in zip(("123", "456"), events):
+        assert service._delivery_queue.get_nowait()[1] == event
+        if mode != "immediate":
+            assert event["recipient"] == owner
+            assert len(event["items"]) == 1
+            event = event["items"][0]
+        assert str(event["user_id"]) == owner
+        assert event["watchlist_id"] and event["rule_id"] and event["item_id"]
+        assert {"title", "snippet", "pattern", "matched_text", "evidence", "url"}.isdisjoint(event)
+
+
+def test_alert_target_requires_job_scope_or_source_membership(tmp_path):
+    """Allow a manual refresh in another member list, but never an unrelated target."""
+    db = _make_db(tmp_path)
+    _, source, _, _, item = _seed_item(db)
+    other = db.create_watchlist(name="Second")
+    db.create_content_alert_rule(
+        watchlist_id=other.id,
+        name="Match",
+        rule_kind="descriptor",
+        match_mode="contains",
+        pattern="active exploitation",
+        severity="critical",
+    )
+    assert not evaluate_content_alert_rules_for_item(db, watchlist_id=other.id, item=item, notifier=_FailingNotifier())
+    db.add_source_to_watchlist(other.id, source.id)
+    assert evaluate_content_alert_rules_for_item(db, watchlist_id=other.id, item=item, notifier=_FailingNotifier())
+
+
+@pytest.mark.integration
+def test_shared_postgres_retains_owner_only_alerts(pg_database_config):
+    """Only the owning account can produce and read the recorded alert."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        first = WatchlistsDatabase(user_id=123, backend=backend)
+        second = WatchlistsDatabase(user_id=456, backend=backend)
+        watchlist, _, _, _, item = _seed_item(first)
+        other, _, _, _, foreign = _seed_item(second, watchlist_name="Other")
+        first.create_content_alert_rule(
+            watchlist_id=watchlist.id,
+            name="Match",
+            rule_kind="descriptor",
+            match_mode="contains",
+            pattern="active exploitation",
+            severity="critical",
+        )
+        assert not evaluate_content_alert_rules_for_item(
+            first, watchlist_id=watchlist.id, item=foreign, notifier=_FailingNotifier()
+        )
+        alerts = evaluate_content_alert_rules_for_item(
+            first, watchlist_id=watchlist.id, item=item, notifier=_FailingNotifier()
+        )
+        assert len(alerts) == 1
+        with pytest.raises(KeyError):
+            second.get_content_alert(alerts[0].id)
+        assert second.list_content_alerts(other.id, limit=10, offset=0)[1] == 0
+    finally:
+        backend.get_pool().close_all()

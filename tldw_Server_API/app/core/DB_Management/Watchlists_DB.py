@@ -5326,7 +5326,13 @@ class WatchlistsDatabase:
             return existing
         self.get_watchlist(int(watchlist_id))
         self.get_content_alert_rule(int(rule_id), watchlist_id=int(watchlist_id))
-        self.get_item(int(item_id))
+        item = self.get_item(int(item_id))
+        if (item.run_id, item.job_id, item.source_id) != (int(run_id), int(job_id), int(source_id)):
+            raise KeyError("item_not_found")
+        # get_item scopes the job. Check the other two parents independently.
+        self.get_source(item.source_id)
+        if self.get_run(item.run_id).job_id != item.job_id:
+            raise KeyError("run_not_found")
         clean_severity = self._validate_content_alert_severity(severity)
         clean_status = self._validate_content_alert_status(status)
         evidence_json = self._json_dict_or_none(evidence or {}, field_name="evidence")
