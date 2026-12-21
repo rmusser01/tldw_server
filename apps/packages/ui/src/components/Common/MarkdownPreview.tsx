@@ -1,6 +1,7 @@
 import React from "react"
 import { MarkdownErrorBoundary } from "@/components/Common/MarkdownErrorBoundary"
 import type { MarkdownVariant } from "@/components/Common/Markdown"
+import type { TaskLabel } from "@/components/Common/rehype-task-source-lines"
 
 const Markdown = React.lazy(() => import("@/components/Common/Markdown"))
 
@@ -13,6 +14,8 @@ export interface MarkdownPreviewProps {
   onTaskToggle?: (sourceLine: number, checked: boolean) => void
   /** Whether a click can change the task at this line; absent, every task can. */
   isTaskToggleEnabled?: (sourceLine: number) => boolean
+  /** Names each task box; absent, the English "Task: <text>". */
+  taskLabel?: TaskLabel
 }
 
 export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
@@ -21,7 +24,8 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
   size = "sm",
   variant,
   onTaskToggle,
-  isTaskToggleEnabled
+  isTaskToggleEnabled,
+  taskLabel
 }) => {
   const sizeClass = size === "xs" ? "prose-xs" : size === "sm" ? "prose-sm" : ""
 
@@ -34,6 +38,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
           variant={variant}
           onTaskToggle={onTaskToggle}
           isTaskToggleEnabled={isTaskToggleEnabled}
+          taskLabel={taskLabel}
           enableCodeArtifactActions={false}
           className={`prose ${sizeClass} break-words dark:prose-invert max-w-none prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark [&_.task-list-item]:list-none [&_.task-list-item]:pl-0 ${className}`}
         />

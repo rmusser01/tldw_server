@@ -315,6 +315,22 @@ describe("NotesManagerPage stage 10 AI title generation", () => {
     expect(suggestCall?.[0]?.body?.content).toContain("model evaluation")
   })
 
+  // The Generate title button goes away once the title is set; focus moves to
+  // the title rather than falling to the page.
+  it("moves focus to the title after applying a suggestion", async () => {
+    renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "This note discusses model evaluation reliability." }
+    })
+    const generate = screen.getByTestId("notes-generate-title-button")
+    generate.focus()
+    fireEvent.click(generate)
+
+    const title = screen.getByPlaceholderText("Title")
+    await waitFor(() => expect(title).toHaveValue("AI Suggested Title"))
+    await waitFor(() => expect(title).toHaveFocus())
+  })
+
   it("offers Generate title only while the note is untitled", async () => {
     renderPage()
     fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {

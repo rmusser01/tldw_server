@@ -241,7 +241,7 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("disables desktop Save & new in the menu while a save is in progress", async () => {
+  it("disables the Save & new menu item while a save is in progress at desktop width", async () => {
     responsiveState.isMobile = false
     renderHeader({
       isSaving: true,
@@ -273,7 +273,7 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(onSave).toHaveBeenCalled()
   })
 
-  it("disables mobile Save & new overflow item while a save is in progress", async () => {
+  it("disables the Save & new menu item while a save is in progress at mobile width", async () => {
     responsiveState.isMobile = true
     renderHeader({
       isSaving: true,

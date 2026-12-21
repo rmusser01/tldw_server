@@ -176,6 +176,18 @@ describe("MarkdownPreview task toggles (RN-TSK-01)", () => {
     expect(screen.getByRole("checkbox", { name: "Task on line 3" })).toBeEnabled()
   })
 
+  it("names task boxes with the caller's translated label", async () => {
+    render(
+      <MarkdownPreview
+        content={"- [ ] a\n- [ ] ![](https://example.com/x.png)"}
+        onTaskToggle={vi.fn()}
+        taskLabel={(text, line) => (text ? `Tâche : ${text}` : `Tâche ligne ${line}`)}
+      />
+    )
+    expect(await screen.findByRole("checkbox", { name: "Tâche : a" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Tâche ligne 2" })).toBeEnabled()
+  })
+
   it("disables a box the caller says a click cannot change", async () => {
     render(
       <MarkdownPreview

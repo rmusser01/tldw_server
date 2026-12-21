@@ -962,6 +962,16 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     () => formatTaskTokensForPreview(previewContent),
     [previewContent]
   )
+  // A rewrite that adds or drops a line would make a tick edit another task.
+  const previewKeepsLines =
+    taskPreviewContent.split('\n').length === content.split('\n').length
+  const previewTaskLabel = React.useCallback(
+    (text: string, line: number) =>
+      text
+        ? t('option:notesSearch.previewTaskLabel', { defaultValue: 'Task: {{text}}', text })
+        : t('option:notesSearch.previewTaskLineLabel', { defaultValue: 'Task on line {{line}}', line }),
+    [t]
+  )
 
   const renderMarkdownPreviewSurface = (
     testId: string,
@@ -976,8 +986,9 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           content={taskPreviewContent}
           size="sm"
           variant="document"
-          onTaskToggle={editorDisabled ? undefined : togglePreviewTask}
+          onTaskToggle={editorDisabled || !previewKeepsLines ? undefined : togglePreviewTask}
           isTaskToggleEnabled={isPreviewTaskEnabled}
+          taskLabel={previewTaskLabel}
         />
       </React.Suspense>
     </div>

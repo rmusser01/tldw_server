@@ -172,6 +172,18 @@ const realPreview = vi.hoisted(() => ({
   Component: null as React.ComponentType<MarkdownPreviewProps> | null
 }))
 
+// Lets a test add a line to the rendered preview, as a future rewrite might.
+const previewRewrite = vi.hoisted(() => ({ prefix: "" }))
+vi.mock("@/components/Notes/wikilinks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/Notes/wikilinks")>()
+  return {
+    ...actual,
+    renderContentWithResolvedWikilinks: (
+      ...args: Parameters<typeof actual.renderContentWithResolvedWikilinks>
+    ) => previewRewrite.prefix + actual.renderContentWithResolvedWikilinks(...args)
+  }
+})
+
 // A stand-in preview that renders the wikilink anchors the page emitted. The
 // real Markdown rendering is covered by wikilinks.ux-contract.test.tsx and
 // wikilinks.markdown-render.test.tsx.
@@ -230,6 +242,7 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
     localStorage.setItem("notes-inspector-open", "true")
     realPreview.Component = null
+    previewRewrite.prefix = ""
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -549,6 +562,27 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     const expected = note.split("\n")
     expected[8] = "- [x] second"
     await waitFor(() => expect(getEditor()).toHaveValue(expected.join("\n")))
+  })
+
+  // A Preview line that no longer matches its editor line would tick another
+  // task, so the pane turns Preview ticks off when the line counts differ.
+  it("keeps Preview tasks read-only when the preview shifts the note's lines", async () => {
+    realPreview.Component = (
+      await vi.importActual<typeof import("@/components/Common/MarkdownPreview")>(
+        "@/components/Common/MarkdownPreview"
+      )
+    ).MarkdownPreview
+    await import("@/components/Common/Markdown")
+    previewRewrite.prefix = "Shifted\n"
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "- [ ] first\n- [ ] second" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+
+    const surface = await screen.findByTestId("notes-preview-surface")
+    const boxes = await within(surface).findAllByRole("checkbox", {}, { timeout: 15_000 })
+    expect(boxes).toHaveLength(2)
+    for (const box of boxes) expect(box).toBeDisabled()
   })
 
   // RN-SRC-01: an excerpt's source link opens the Document Workspace in-app;

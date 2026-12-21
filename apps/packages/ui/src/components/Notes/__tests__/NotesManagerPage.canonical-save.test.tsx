@@ -11,11 +11,6 @@ import { getFlashcardSourceMeta } from "@/components/Flashcards/utils/source-ref
 import { Modal } from "antd"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 
-const clickSaveAndNew = async () => {
-  fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Save & new" }))
-}
-
 const expectSaveAndNewDisabled = async () => {
   fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
   expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveAttribute("aria-disabled", "true")

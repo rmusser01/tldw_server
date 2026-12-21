@@ -18,14 +18,22 @@ const ownText = (node: HastContent): string => {
   return node.children.map(ownText).join("")
 }
 
+/** Names a task box from its item's text ("" when it has none) and line. */
+export type TaskLabel = (text: string, line: number) => string
+
+const englishTaskLabel: TaskLabel = (text, line) =>
+  text ? `Task: ${text}` : `Task on line ${line}`
+
 /**
  * Tags each task-list checkbox with `data-source-line`: the line its list item
  * starts on, counted from 1 in the Markdown string that was parsed. A tight
  * item holds the checkbox directly; a loose item holds it in its first <p>.
- * The checkbox is named like the notes checklist: "Task: <text>", or
- * "Task on line <N>" when the item has no text.
+ * The checkbox is named by `label`, which callers translate; the default
+ * matches the notes checklist: "Task: <text>", or "Task on line <N>".
  */
-export const rehypeTaskSourceLines = () => (tree: HastParent) => {
+export const rehypeTaskSourceLines = (
+  { label = englishTaskLabel }: { label?: TaskLabel } = {}
+) => (tree: HastParent) => {
   const visit = (parent: HastParent) => {
     for (const child of parent.children) {
       if (child.type !== "element") continue
@@ -42,9 +50,7 @@ export const rehypeTaskSourceLines = () => (tree: HastParent) => {
         if (checkbox?.tagName === "input") {
           const text = ownText(child).replace(/\s+/g, " ").trim()
           checkbox.properties.dataSourceLine = line
-          checkbox.properties.ariaLabel = text
-            ? `Task: ${text}`
-            : `Task on line ${line}`
+          checkbox.properties.ariaLabel = label(text, line)
         }
       }
       visit(child)

@@ -21,7 +21,7 @@ import {
   releaseNoteAttachmentObjectUrl
 } from "@/services/note-attachment-images"
 import { MermaidDiagramBlock } from "./MermaidDiagramBlock"
-import { rehypeTaskSourceLines } from "./rehype-task-source-lines"
+import { rehypeTaskSourceLines, type TaskLabel } from "./rehype-task-source-lines"
 import { preprocessLaTeX } from "@/utils/latex"
 import { useStorage } from "@plasmohq/storage/hook"
 import { highlightText } from "@/utils/text-highlight"
@@ -228,6 +228,7 @@ function MarkdownContent({
   artifactContextId,
   onTaskToggle,
   isTaskToggleEnabled,
+  taskLabel,
 }: {
   variant?: MarkdownVariant
   message: string
@@ -247,6 +248,8 @@ function MarkdownContent({
   onTaskToggle?: (sourceLine: number, checked: boolean) => void
   /** Whether a click can change the task at this line; absent, every task can. */
   isTaskToggleEnabled?: (sourceLine: number) => boolean
+  /** Names each task box; absent, the English "Task: <text>". */
+  taskLabel?: TaskLabel
 }) {
   const inheritedHeadingOffset = React.useContext(MarkdownHeadingOffsetContext)
   const resolvedHeadingOffset = Math.max(
@@ -483,7 +486,7 @@ function MarkdownContent({
           // Without onTaskToggle the tree, and so chat output, stays as it was.
           rehypePlugins={
             taskToggle
-              ? [rehypeTaskSourceLines, ...rehypePlugins]
+              ? [[rehypeTaskSourceLines, { label: taskLabel }], ...rehypePlugins]
               : rehypePlugins
           }
           urlTransform={transformMarkdownUrl}
