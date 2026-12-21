@@ -2209,7 +2209,7 @@ async def test_run_speech_chat_turn_sanitizes_adapter_http_exception(
             )
 
     if dispatch == "adapter":
-        _route_through_gateway(monkeypatch, lambda: _RecordingAdapterRegistry(_FailingAdapter()))  # type: ignore[arg-type]
+        _route_through_gateway(monkeypatch, lambda: _RecordingAdapterRegistry(_FailingAdapter()))
     else:
         async def _failing_fallback(**_kwargs: Any) -> dict[str, Any]:
             raise HTTPException(

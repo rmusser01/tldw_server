@@ -179,21 +179,21 @@ DIRECT_TRIGGER_DIGESTS = {
     "frontend-ux-gates.yml": "e5a8fc8e75cc1b0367a87136b9d591a529d164483105027c4835196841d82242",
     "jobs-suite.yml": "72f0c6e7f6bf537da46b98ccb6221921b444427aaff44d5f4edce4c52d6805d7",
     "mcp-unified-rc.yml": "e0c90813d5bd8f1fad3958a5cab5ea2c2e3fc5096c2aba8687bdfadafb5c3ac9",
-    "notes-remediation-targeted.yml": "baa4f56cfa9bfba2e8397428b8cb1610c23e8a6ce1b51692e2ade92b7036f45e",
+    "notes-remediation-targeted.yml": "c9c24d3186cf517f1c90a7cfa32eb165454b83dbe33195bed49ab2d5f5fec0ce",
     "onboarding-docs-gate.yml": "6d43bd6f71ece0d3d05b8c8fd6547363556f33eb93aad4685290d73d4a65c7eb",
     "pypi-package.yml": "62533f52539ef3361d4d7bb6a8eda768f8946ce4c814827ba64408bad740b603",
     "required-checks.yml": "7db6eb5a7220dfce9407101455ac843cb6dcc129d4c1f6d71ef2cef603f113b6",
     "sbom.yml": "584ef309e12bd9290fa3bb9ecd7322181beb50cfcc3d2d871c203e25cf4214e9",
-    "ui-characters-harness-tests.yml": "8bf8fec5e9c62d2bf12c0e38894783cedb0b5e08102169f843097e1f8eff433d",
+    "ui-characters-harness-tests.yml": "6feb2f0acded8b6e676c96de3c5321aa0631df0a9cfc34c4ecd224bbe93250bb",
     "ui-design-system-drift-report.yml": "7ffa2977e18ff585fc2c493f7ceef375545c85969c07ccb3d7879935c4c612ec",
-    "ui-dictionaries-tests.yml": "ff092c5764169d15ba17d03a9b00cb6c0077d27b655f980fd23d5b82030be06c",
+    "ui-dictionaries-tests.yml": "3d0f22f8f5bfc8ee09edd6f6811ed35f43392ef51a6af64b434e79e2ceb997b5",
     "ui-playground-quality-gates.yml": "ae1b350e0cf0de932ec84d6082c1e7403644a9592e57815955c4f68170616705",
-    "ui-research-workspace-parity.yml": "3dc3e76627c7f264ea785fab2a4c7b18e2330ec877d355b5c0fdb9b641891f34",
+    "ui-research-workspace-parity.yml": "80762fd44ef1ed9cd096275e797b0972a4a93c5074428a7a8c402e3d1fba1fec",
     "ui-watchlists-a11y-gates.yml": "78eb7901731093005cec1a47277054888b619b2b8bfb32ca43cf78a8e26a260a",
     "ui-watchlists-extension-e2e.yml": "690889ee6fddfc3861bdab3b27d99f2910a538e0ea7c8f35780a742f81b11ab1",
-    "ui-watchlists-help-tests.yml": "de4e73c85841c73d03b3d427ef056e6c65e6f0a71e84603edbb71051782a5e9c",
+    "ui-watchlists-help-tests.yml": "07aa0cc939ddeb46e4fc977b73558e6257ed6cc4d7fe58d35beff88965316641",
     "ui-watchlists-scale-gates.yml": "9d6966d8e04a7020eb94921749afd600ebbbfbe281282a242c7e67b581fbd821",
-    "ui-worldbooks-tests.yml": "5f24910d2a7d80067cdb0c5a9e377b3ed276e0dddfc8fd359f45f1fec7656eb7",
+    "ui-worldbooks-tests.yml": "fc68958f437bd70d17e6d7056efb2c290ce708a2b4a500fc6cf416da1791fd26",
 }
 ORIGINAL_JOB_NAMES = {
     "actionlint.yml": ("actionlint",),
@@ -1362,8 +1362,12 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                         "${{ github.sha }}" if job_name == "changes"
                         else "${{ github.event.pull_request.head.sha || github.sha }}"
                     )
-                elif detect_checkout:
+                elif detect_checkout or (name, job_name) == ("ci.yml", "changes"):
                     expected_ref = "${{ github.sha }}"
+                elif (name, job_name) == ("ui-design-system-drift-report.yml", "drift-report"):
+                    expected_ref = (
+                        "${{ (github.event_name == 'pull_request' && github.event.pull_request.head.sha) || github.sha }}"
+                    )
                 elif (name, job_name) in CHANGE_CLASSIFIER_JOBS:
                     expected_ref = classifier_ref
                 else:
@@ -1467,7 +1471,8 @@ def test_pr_context_and_base_diff_logic_are_workflow_run_safe() -> None:
     # pull_request workflows themselves, so they leave these counts; the orchestrator joins them.
     assert combined_text.count("github.event.workflow_run.pull_requests[0].number") == 21  # nosec B101
     assert combined_text.count("github.event.pull_request.number") == 21  # nosec B101
-    assert combined_text.count("github.event.workflow_run.pull_requests[0].head.sha") == 40  # nosec B101
+    # CI classification and UI drift have no workflow_run trigger and use direct event commits.
+    assert combined_text.count("github.event.workflow_run.pull_requests[0].head.sha") == 38  # nosec B101
     assert combined_text.count("github.event.pull_request.head.sha") == 40  # nosec B101
     assert combined_text.count("github.event.pull_request.base.sha") == 0
     assert combined_text.count("needs.admission.outputs.base_sha") == 1
@@ -3427,7 +3432,9 @@ def test_the_python_deps_action_restores_on_every_event_and_saves_only_on_push()
     assert restore["uses"] == "actions/cache/restore@v5" and save["uses"] == "actions/cache/save@v5"
     assert restore["with"]["key"] == save["with"]["key"] == "${{ steps.pip-cache-key.outputs.key }}"
     assert _normalized(save["if"]) == _normalized(
-        "inputs.enable-pip-cache == 'true' && github.event_name == 'push' && steps.pip-cache.outputs.cache-hit != 'true'"
+        "inputs.enable-pip-cache == 'true' && github.event_name == 'push' && "
+        "(github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') && "
+        "steps.pip-cache.outputs.cache-hit != 'true'"
     )
     names = list(steps)
     assert names.index("Restore the pip cache") < names.index("Install project (uv)") < names.index("Save the pip cache")

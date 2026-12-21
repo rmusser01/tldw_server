@@ -79,7 +79,7 @@ def derive_companion_knowledge_cards(
     limit: int = 500,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    events, _ = db.list_companion_activity_events(user_id, limit=limit, offset=0)
+    events = db.list_explicit_companion_activity(user_id, limit=limit)
     all_goals = db.list_companion_goals(user_id)
     active_goals = [goal for goal in all_goals if str(goal.get("status") or "").lower() == "active"]
     if not events and not active_goals:
