@@ -123,6 +123,8 @@ Before expanding, run A1–A7 on the candidate in both authentication modes, inc
 
 ## First release decision record
 
+The [21 December local deployment rehearsal](research_radar_rehearsal_2026-12-21.md) records the authenticated API results, crash recovery, rollback and remaining limits for the tested revision.
+
 **Hold shared rollout.** The daily Watchlists, cards and Workspace handoff release depends on A1–A7. Later experiments have independent switches and decisions. Keep them off during the first rehearsal. Leave extraction disabled until its model, recipient, budget and permitted input are confirmed. Exercise A4 with deterministic fixtures.
 
 Use one local record per immutable candidate. Copy the table into the deployment notes. For each row record the date, operator, result, evidence location and unresolved exceptions. Use aggregate counts and opaque labels. Exclude credentials, account identifiers, queries, quotes and paper titles. An unobserved check stays open.
@@ -139,7 +141,17 @@ Any failed release fixture, cross-owner disclosure, lost work, missing evidence 
 
 ## Measure pilot usefulness
 
-Run the [PRD pilot](../Product/Research_Radar_PRD.md#how-we-will-assess-usefulness) separately from deployment acceptance. Agree on eligibility, indexing delay, dated searches, disciplines, period and budget in advance. Keep the original audit and per-day counts local. Copy the [synthetic example](../../tldw_Server_API/tests/Research/fixtures/radar_pilot_simulated.json.example) outside the checkout. Replace every field with observed counts and use `kind: measured` only for a real capture. Zero means checked and none observed. Leave incomplete evidence pending instead of filling in zeros.
+Run the [PRD pilot](../Product/Research_Radar_PRD.md#how-we-will-assess-usefulness) separately from deployment acceptance. With the project environment active, prepare an empty local worksheet once from the worktree root.
+
+```sh
+python -m Helper_Scripts.prepare_research_radar_pilot
+```
+
+The default directory `.research-radar-pilot/` is excluded from Git. An optional directory argument selects another new, private location. The command refuses an existing path. It creates a paused enrollment record, 30 undated rows in `daily.csv`, a blank `counts.json` and local instructions. It cannot create a Watchlist, enroll a reader or start a schedule. Keep the folder private and preserve it before retiring a worktree.
+
+**Before the first search**, complete the candidate decision record. Obtain informed consent, agree on a withdrawal procedure, choose at least two disciplines, define dated reference searches and the indexing window, and approve the recipients, budget and local schedule. Keep real identifiers, queries and source content outside the worksheet. Obtain explicit launch approval, then preview and confirm each monitor in the isolated pilot. Keep provider add-ons and model calls disabled unless separately approved. On withdrawal, pause collection and outstanding delivery and follow the agreed retention procedure.
+
+Count 30 consecutive local dates after the silent baseline. Use one row per day across the enrolled lists. Preserve the independent audit and per-discipline counts locally. Complete `counts.json` after reconciliation, using the [synthetic example](../../tldw_Server_API/tests/Research/fixtures/radar_pilot_simulated.json.example) only as a format reference. Use `kind: measured` only for a real capture. Zero means checked and none observed. Leave incomplete evidence pending instead of filling in zeros.
 
 | Counts | Collection rules |
 | --- | --- |

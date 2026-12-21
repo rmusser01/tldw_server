@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
@@ -109,3 +110,43 @@ def test_cli_rejects_duplicate_counts_without_echoing_the_bundle(tmp_path, capsy
         main([str(bundle)])
     assert error.value.code == 2
     assert "private example" not in capsys.readouterr().err
+
+
+def test_prepared_pilot_cannot_start_or_claim_observations(tmp_path):
+    """Keep live scope unset and reserve all 30 days without counting missing data as zero."""
+    from Helper_Scripts.prepare_research_radar_pilot import prepare
+
+    folder = tmp_path / "private"
+    prepare(folder)
+    plan = json.loads((folder / "enrollment.json").read_text())
+    assert plan["status"] == "paused"
+    assert plan["consent"] is False
+    assert plan["first_local_date"] is None
+    assert plan["approved_providers"] == []
+    assert plan["approved_budget"] is None
+    assert not any(plan["search_references"])
+    with (folder / "daily.csv").open(newline="") as ledger:
+        days = list(csv.DictReader(ledger))
+    assert [day["day"] for day in days] == [str(i) for i in range(1, 31)]
+    assert all(not value for row in days for key, value in row.items() if key != "day")
+    counts = json.loads((folder / "counts.json").read_text())
+    assert set(counts) == set(pilot())
+    assert all(value is None for value in counts.values())
+    with pytest.raises(ValueError):
+        assess(counts)
+    assert assess(counts | pilot())["metrics"]["recall"]["met"] is True
+
+
+def test_pilot_command_never_overwrites_local_decisions(tmp_path, capsys):
+    """Refuse an existing directory before writing anything to it."""
+    from Helper_Scripts.prepare_research_radar_pilot import main as prepare_command
+
+    folder = tmp_path / "private"
+    prepare_command([str(folder)])
+    record = folder / "enrollment.json"
+    record.write_text("owner decision", encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        prepare_command([str(folder)])
+    assert error.value.code == 2
+    assert record.read_text() == "owner decision"
+    assert "owner decision" not in capsys.readouterr().err

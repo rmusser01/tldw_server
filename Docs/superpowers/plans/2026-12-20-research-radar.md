@@ -374,6 +374,16 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 **Integration check.** Before landing, rerun the ID check against current dev and open PRs. At review, other open branches also used TASK-16928–16930, 16933 and 16935–16937 and proposed ADR numbers 345–348. Resolve actual collisions in merge order using backlog-py for task edits. Reconcile proposed ADR filenames, index and links with their owners. Review proposed ADRs 343–348 before adoption. The branch was tested independently of newer dev changes.
 
+### Local deployment and paused pilot · TASK-16944
+
+**ADR check.** ADR required: no. Apply proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) and the existing AuthNZ, Watchlists and pilot measurement contracts. No new production route, permission, persistence or scheduler.
+
+1. [x] Launch an isolated local candidate with temporary catalogs and credentials. Test denial without authentication, owner isolation, evidence and retry through HTTP. Exclude live providers and model calls.
+2. [x] Exercise process restart, access changes and disabled behavior. Record actual results, simulated inputs and remaining release gates.
+3. [x] Prepare a private, paused 30-day pilot with no start date or schedules. Test missing inputs, measurement continuity and safe reruns. Record the handoff for consent and scope approval.
+
+**Local result.** The [deployment record](../../Runbooks/research_radar_rehearsal_2026-12-21.md) covers real JWT and API key login paths, a committed handoff followed by a process crash and restart, role removal, source readiness and rollback. SQLite and synthetic evidence were used. Full indexing, real scheduled slots, accessibility acceptance and operational rollout remain open. The [pilot worksheet](../../Runbooks/research_radar.md#measure-pilot-usefulness) is paused pending consent, scope and launch approval.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.
