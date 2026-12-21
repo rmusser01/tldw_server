@@ -1,4 +1,6 @@
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { servicePromptAuthorityKey, type ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
+import { isStillPng } from "@/utils/is-still-png"
 import type { PersonaVisualAsset } from "@/types/persona-visuals"
 
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024
@@ -14,10 +16,12 @@ type AssetInput = Pick<
 }
 
 type AssetEntry = {
+  requestScope?: ServicePromptRequestScope
   asset: AssetInput
   controller: AbortController
   promise: Promise<void>
   url?: string
+  stillPng?: boolean
   references: number
   waiters: number
   cleared: boolean
@@ -39,22 +43,25 @@ export class PersonaVisualAssetError extends Error {
 
 const assetCache = new Map<string, AssetEntry>()
 
-const cacheKey = (asset: AssetInput): string =>
-  `${asset.id}:${asset.checksum_sha256}`
+const cacheKey = (asset: AssetInput, scope?: ServicePromptRequestScope): string =>
+  JSON.stringify([scope && servicePromptAuthorityKey(scope), asset.id, asset.checksum_sha256])
 
 const fail = (code: string): never => {
   throw new PersonaVisualAssetError(code)
 }
 
-const assertDeclaredAsset = (asset: AssetInput, maxBytes: number): void => {
-  if (!Number.isSafeInteger(asset.byte_size) || asset.byte_size < 0) {
-    fail("asset_size_mismatch")
+export const personaVisualAssetDeclarationError = (
+  asset: AssetInput,
+  maxBytes = asset.mime_type === "video/webm" ? PERSONA_VIDEO_MAX_BYTES : DEFAULT_MAX_BYTES
+): string | null => {
+  if (!Number.isSafeInteger(asset.byte_size) || asset.byte_size <= 0) {
+    return "asset_size_mismatch"
   }
-  if (asset.byte_size > maxBytes) fail("asset_too_large")
-  if (!SHA256_HEX_PATTERN.test(asset.checksum_sha256)) {
-    fail("asset_checksum_mismatch")
+  if (asset.byte_size > maxBytes) return "asset_too_large"
+  if (typeof asset.checksum_sha256 !== "string" || !SHA256_HEX_PATTERN.test(asset.checksum_sha256)) {
+    return "asset_checksum_mismatch"
   }
-  if (!Object.hasOwn(SIGNATURES, asset.mime_type)) fail("asset_mime_mismatch")
+  return Object.hasOwn(SIGNATURES, asset.mime_type) ? null : "asset_mime_mismatch"
 }
 
 const SIGNATURES: Record<string, number[]> = {
@@ -97,7 +104,7 @@ const revoke = (entry: AssetEntry): void => {
 }
 
 const remove = (entry: AssetEntry): void => {
-  const key = cacheKey(entry.asset)
+  const key = cacheKey(entry.asset, entry.requestScope)
   if (assetCache.get(key) === entry) assetCache.delete(key)
 }
 
@@ -116,6 +123,7 @@ const load = async (entry: AssetEntry, maxBytes: number): Promise<void> => {
   try {
     const response = await tldwClient.fetchWithAuth(entry.asset.url as any, {
       responseType: "arrayBuffer",
+      ...(entry.requestScope ? { requestScope: entry.requestScope } : {}),
       maxResponseBytes: Math.max(1, Math.min(maxBytes, entry.asset.byte_size)),
       signal: entry.controller.signal
     })
@@ -133,6 +141,7 @@ const load = async (entry: AssetEntry, maxBytes: number): Promise<void> => {
     }
     if (entry.controller.signal.aborted || entry.cleared) fail("asset_aborted")
 
+    entry.stillPng = entry.asset.mime_type === "image/png" && isStillPng(new Uint8Array(bytes))
     entry.url = URL.createObjectURL(new Blob([bytes], { type: entry.asset.mime_type }))
     if (entry.cleared) {
       revoke(entry)
@@ -169,19 +178,26 @@ const waitFor = async (
 
 export async function acquirePersonaVisualAsset(
   asset: AssetInput,
-  options: { signal?: AbortSignal; maxBytes?: number } = {}
+  options: {
+    signal?: AbortSignal
+    maxBytes?: number
+    stillPngOnly?: boolean
+    requestScope?: ServicePromptRequestScope
+  } = {}
 ): Promise<PersonaVisualAssetHandle> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) fail("asset_too_large")
-  assertDeclaredAsset(asset, maxBytes)
+  const declarationError = personaVisualAssetDeclarationError(asset, maxBytes)
+  if (declarationError) fail(declarationError)
   if (options.signal?.aborted) fail("asset_aborted")
 
-  const key = cacheKey(asset)
+  const key = cacheKey(asset, options.requestScope)
   let entry = assetCache.get(key)
   if (!entry) {
     const controller = new AbortController()
     entry = {
       asset,
+      requestScope: options.requestScope,
       controller,
       promise: Promise.resolve(),
       references: 0,
@@ -208,7 +224,8 @@ export async function acquirePersonaVisualAsset(
   }
   try {
     await waitFor(entry, options.signal, releaseWaiter)
-    if (!entry.url || entry.cleared || entry.revoked) fail("asset_aborted")
+    if (!entry.url || entry.cleared || entry.revoked) return fail("asset_aborted")
+    if (options.stillPngOnly && !entry.stillPng) fail("static_asset_unsupported")
     entry.references += 1
     let released = false
     return {

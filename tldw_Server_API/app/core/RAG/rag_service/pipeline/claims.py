@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Build the claims engine and its closures."""
+    if state.claims_engine_type is None:
+        raise RuntimeError("Claims engine is unavailable")
     state.engine = state.claims_engine_type(state._analyze)
 
     async def _mark_claims_used() -> None:
@@ -165,7 +167,6 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
         if not rcfg.verification.answer_override and state.media_db_path and state.result.documents:
             from tldw_Server_API.app.core.config import settings as _settings
             from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
-            from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 
             with up.managed_media_database(
                 client_id=str(_settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
@@ -191,7 +192,7 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 media_ids = list(dict.fromkeys(media_ids))[:5]
                 if media_ids:
                     # Fetch a small number of claims per media
-                    visible, filters = claim_visibility(get_scope())
+                    visible, filters = claim_visibility(up.get_scope())
                     for mid in media_ids:
                         rows = db.execute_query(
                             "SELECT claim_text FROM Claims c JOIN Media m ON m.id = c.media_id "  # nosec B608

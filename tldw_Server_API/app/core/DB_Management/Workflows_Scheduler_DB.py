@@ -13,6 +13,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,8 +25,9 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, QueryResult
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, QueryResult
 from .backends.factory import DatabaseBackendFactory
+from .backends.sqlite_backend import SQLiteBackend
 
 
 def _utcnow_iso() -> str:
@@ -37,6 +40,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     tenant_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     workflow_id INTEGER,
+    managed_watchlist_job_id BIGINT,
     name TEXT,
     cron TEXT NOT NULL,
     timezone TEXT,
@@ -71,6 +75,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     tenant_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     workflow_id INTEGER,
+    managed_watchlist_job_id INTEGER,
     name TEXT,
     cron TEXT NOT NULL,
     timezone TEXT,
@@ -99,6 +104,8 @@ CREATE INDEX IF NOT EXISTS idx_wf_sched_tenant ON workflow_schedules(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_wf_sched_user ON workflow_schedules(user_id);
 """
 
+MANAGED_WATCHLIST_FIELDS = frozenset({"cron", "timezone", "enabled", "inputs", "inputs_json"})
+
 
 @dataclass
 class WorkflowSchedule:
@@ -125,10 +132,14 @@ class WorkflowSchedule:
     last_status: str | None
     created_at: str
     updated_at: str
+    managed_watchlist_job_id: int | None = None
 
 
 class WorkflowsSchedulerDB:
-    def __init__(self, backend: DatabaseBackend | None = None, *, user_id: int | None = None) -> None:
+    def __init__(
+        self, backend: DatabaseBackend | None = None, *, user_id: int | None = None,
+        initialize_schema: bool = True,
+    ) -> None:
         if backend is None:
             cfg = self.resolve_config(user_id)
             if cfg.backend_type == BackendType.SQLITE and cfg.sqlite_path is not None:
@@ -140,10 +151,22 @@ class WorkflowsSchedulerDB:
                     raise
             backend = DatabaseBackendFactory.create_backend(cfg)
         self.backend = backend
-        self._ensure_schema()
+        if initialize_schema:
+            self._ensure_schema()
         sqlite_target = self._sqlite_target_for_logging()
         if sqlite_target is not None:
             logger.info("WorkflowsSchedulerDB using SQLite path: {}", sqlite_target)
+
+    @classmethod
+    def lookup_for_worker(cls, user_id: int, schedule_id: str) -> WorkflowSchedule | None:
+        """Look up the owner's live schedule without running schema setup per fire."""
+        db = cls(user_id=user_id, initialize_schema=False)
+        try:
+            return db.get_schedule(schedule_id)
+        finally:
+            # The backend factory owns shared SQLite pools. PostgreSQL is per handle.
+            if db.backend.config.backend_type == BackendType.POSTGRESQL:
+                db.backend.get_pool().close_all()
 
     @staticmethod
     def resolve_config(user_id: int | None = None) -> DatabaseConfig:
@@ -165,18 +188,14 @@ class WorkflowsSchedulerDB:
                 if raw_path.startswith("/") and raw_path != "/:memory:":
                     candidate = Path(raw_path)
                 else:
-                    candidate = Path(raw_path or default_path.name)
-                    candidate = default_path.parent / candidate
+                    candidate = default_path.parent / Path(raw_path or default_path.name)
                 cfg.sqlite_path = str(candidate)
             elif scheme in {"postgres", "postgresql"}:
-                cfg = DatabaseConfig(
-                    backend_type=BackendType.POSTGRESQL,
-                    connection_string=custom_url,
-                )
+                cfg = DatabaseConfig(backend_type=BackendType.POSTGRESQL, connection_string=custom_url)
                 cfg.pg_host = parsed.hostname or "localhost"
                 try:
                     cfg.pg_port = int(parsed.port or 5432)
-                except Exception:
+                except ValueError:
                     cfg.pg_port = 5432
                 cfg.pg_database = (parsed.path or "/").lstrip("/") or None
                 cfg.pg_user = parsed.username or None
@@ -188,36 +207,49 @@ class WorkflowsSchedulerDB:
         if custom_path:
             cfg.backend_type = BackendType.SQLITE
             cfg.sqlite_path = custom_path
-
-        # Do not inherit arbitrary global SQLite DB paths (e.g. DATABASE_URL
-        # for AuthNZ/content). When scheduler-specific overrides are absent,
-        # default scheduler storage should use the dedicated per-user path.
-        if (
-            not custom_url
-            and not custom_path
-            and cfg.backend_type == BackendType.SQLITE
-        ):
-            cfg.sqlite_path = str(default_path)
-
         if cfg.backend_type == BackendType.SQLITE:
-            sqlite_path_str = (cfg.sqlite_path or "").strip()
-            default_candidates = {
-                "",
-                "./Databases/workflows_scheduler.db",
-                "Databases/workflows_scheduler.db",
-                "workflows_scheduler.db",
-                "./Databases/workflows.db",
-                "Databases/workflows.db",
-                "workflows.db",
+            defaults = {
+                "", "./Databases/workflows_scheduler.db", "Databases/workflows_scheduler.db",
+                "workflows_scheduler.db", "./Databases/workflows.db", "Databases/workflows.db", "workflows.db",
             }
-            if sqlite_path_str in default_candidates:
-                sqlite_path = default_path
-            else:
-                sqlite_path = Path(sqlite_path_str)
-                if not sqlite_path.is_absolute():
-                    sqlite_path = default_path.parent / sqlite_path
-            cfg.sqlite_path = str(sqlite_path.resolve())
+            path = (cfg.sqlite_path or "").strip() if custom_url or custom_path else ""
+            sqlite_path = default_path if path in defaults else Path(path)
+            if not sqlite_path.is_absolute():
+                sqlite_path = (default_path.parent / sqlite_path).resolve()
+            cfg.sqlite_path = str(sqlite_path)
         return cfg
+
+    @classmethod
+    @contextmanager
+    def open_existing_sqlite(cls, user_id: int) -> Iterator[WorkflowsSchedulerDB | None]:
+        cfg = cls.resolve_config(user_id)
+        if cfg.backend_type != BackendType.SQLITE:
+            yield None
+            return
+        with ExitStack() as stack:
+            open_error = None
+            try:
+                backend = stack.enter_context(SQLiteBackend.open_existing(cfg))
+            except DatabaseError as exc:
+                if not cfg.sqlite_path:
+                    raise
+                backend, open_error = None, exc
+            if backend is None and cfg.sqlite_path:
+                # Only a missing directory entry confirms absence after a failed open.
+                try:
+                    Path(cfg.sqlite_path).lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    if open_error is not None:
+                        raise open_error
+                    raise DatabaseError("Could not open existing workflow scheduler SQLite database")
+            if backend is None or not backend.table_exists("workflow_schedules"):
+                yield None
+                return
+            store = cls.__new__(cls)
+            store.backend = backend
+            yield store
 
     def _sqlite_target_for_logging(self) -> str | None:
         cfg = getattr(self.backend, "config", None)
@@ -258,6 +290,7 @@ class WorkflowsSchedulerDB:
                     "last_status": "ALTER TABLE workflow_schedules ADD COLUMN last_status TEXT",
                     "jitter_sec": "ALTER TABLE workflow_schedules ADD COLUMN jitter_sec INTEGER NOT NULL DEFAULT 0",
                     "acp_config_json": "ALTER TABLE workflow_schedules ADD COLUMN acp_config_json TEXT",
+                    "managed_watchlist_job_id": "ALTER TABLE workflow_schedules ADD COLUMN IF NOT EXISTS managed_watchlist_job_id BIGINT",
                 }
             else:
                 column_sql = {
@@ -270,6 +303,7 @@ class WorkflowsSchedulerDB:
                     "last_status": "ALTER TABLE workflow_schedules ADD COLUMN last_status TEXT",
                     "jitter_sec": "ALTER TABLE workflow_schedules ADD COLUMN jitter_sec INTEGER NOT NULL DEFAULT 0",
                     "acp_config_json": "ALTER TABLE workflow_schedules ADD COLUMN acp_config_json TEXT",
+                    "managed_watchlist_job_id": "ALTER TABLE workflow_schedules ADD COLUMN managed_watchlist_job_id INTEGER",
                 }
 
             column_sql["dispatch_cursor"] = (
@@ -325,6 +359,7 @@ class WorkflowsSchedulerDB:
         misfire_grace_sec: int = 300,
         coalesce: bool = True,
         acp_config_json: str | None = None,
+        managed_watchlist_job_id: int | None = None,
     ) -> None:
         now = _utcnow_iso()
         params = (
@@ -332,6 +367,7 @@ class WorkflowsSchedulerDB:
             tenant_id,
             user_id,
             workflow_id,
+            managed_watchlist_job_id,
             name,
             cron,
             timezone,
@@ -353,9 +389,9 @@ class WorkflowsSchedulerDB:
         )
         sql = (
             "INSERT INTO workflow_schedules("
-            "id,tenant_id,user_id,workflow_id,name,cron,timezone,inputs_json,run_mode,validation_mode,enabled,require_online,"
+            "id,tenant_id,user_id,workflow_id,managed_watchlist_job_id,name,cron,timezone,inputs_json,run_mode,validation_mode,enabled,require_online,"
             "concurrency_mode,misfire_grace_sec,coalesce,jitter_sec,acp_config_json,last_run_at,next_run_at,last_status,created_at,updated_at"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
         )
         with self.backend.transaction() as conn:
             self.backend.execute(sql, params, connection=conn)
@@ -388,20 +424,57 @@ class WorkflowsSchedulerDB:
         set_clause = ", ".join(fields)
         update_schedule_sql_template = "UPDATE workflow_schedules SET {set_clause} WHERE id = ?"
         sql = update_schedule_sql_template.format_map(locals())  # nosec B608
+        if MANAGED_WATCHLIST_FIELDS.intersection(update):
+            sql += " AND managed_watchlist_job_id IS NULL"
         with self.backend.transaction() as conn:
             res = self.backend.execute(sql, tuple(params), connection=conn)
+            if res.rowcount != 1:
+                return False
             if ("dispatch_cursor" in update and update["dispatch_cursor"] is None) or update.get("enabled") is False:
                 self.backend.execute("DELETE FROM workflow_schedule_confirmed_batches WHERE schedule_id = ?", (id,), connection=conn)
+        return True
+
+    def bind_managed_watchlist(self, schedule_id: str, *, user_id: str, job_id: int) -> bool:
+        """Mark an existing owner-linked cron before detaching it."""
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(
+                """UPDATE workflow_schedules SET managed_watchlist_job_id = ?
+                   WHERE id = ? AND user_id = ? AND workflow_id IS NULL AND acp_config_json IS NULL
+                     AND (managed_watchlist_job_id IS NULL OR managed_watchlist_job_id = ?)""",
+                (job_id, schedule_id, user_id, job_id), connection=conn,
+            )
+        return bool(result.rowcount)
+
+    def delete_schedule(
+        self, id: str, *, user_id: str | None = None, managed_watchlist_job_id: int | None = None,
+    ) -> bool:
+        with self.backend.transaction() as conn:
+            if managed_watchlist_job_id is not None:
+                if user_id is None:
+                    raise ValueError("Managed schedule deletion requires an owner")
+                res = self.backend.execute(
+                    """DELETE FROM workflow_schedules WHERE id = ? AND user_id = ? AND managed_watchlist_job_id = ?
+                       AND workflow_id IS NULL AND acp_config_json IS NULL""",
+                    (id, user_id, managed_watchlist_job_id), connection=conn,
+                )
+            elif user_id is None:
+                res = self.backend.execute("DELETE FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
+            else:
+                res = self.backend.execute(
+                    "DELETE FROM workflow_schedules WHERE id = ? AND user_id = ?", (id, user_id), connection=conn,
+                )
         return (getattr(res, "rowcount", 0) or 0) > 0
 
-    def delete_schedule(self, id: str) -> bool:
+    def _read_schedules(self, sql: str, params: tuple[Any, ...]) -> QueryResult:
+        """Read a single SQLite snapshot without reserving the WAL writer slot."""
+        if self.backend.config.backend_type == BackendType.SQLITE:
+            return self.backend.execute(sql, params)
+        # Preserve PostgreSQL's transaction-scoped checkout and cleanup.
         with self.backend.transaction() as conn:
-            res = self.backend.execute("DELETE FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
-        return (getattr(res, "rowcount", 0) or 0) > 0
+            return self.backend.execute(sql, params, connection=conn)
 
     def get_schedule(self, id: str) -> WorkflowSchedule | None:
-        with self.backend.transaction() as conn:
-            res = self.backend.execute("SELECT * FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
+        res = self._read_schedules("SELECT * FROM workflow_schedules WHERE id = ?", (id,))
         rows = self._rows(res)
         if not rows:
             return None
@@ -415,7 +488,8 @@ class WorkflowsSchedulerDB:
             coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0),
             acp_config_json=r.get("acp_config_json"),
             last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
-            last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at")
+            last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at"),
+            managed_watchlist_job_id=r.get("managed_watchlist_job_id"),
         )
 
     def list_schedules(
@@ -440,8 +514,7 @@ class WorkflowsSchedulerDB:
         sql += " LIMIT ? OFFSET ?"
         # Both drivers bind OFFSET as a signed 64-bit integer.
         params.extend([limit, min(offset, 2**63 - 1)])
-        with self.backend.transaction() as conn:
-            res = self.backend.execute(sql, tuple(params), connection=conn)
+        res = self._read_schedules(sql, tuple(params))
         out: list[WorkflowSchedule] = []
         for r in self._rows(res):
             out.append(
@@ -454,7 +527,8 @@ class WorkflowsSchedulerDB:
                     coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0),
                     acp_config_json=r.get("acp_config_json"),
                     last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
-                    last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at")
+                    last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at"),
+                    managed_watchlist_job_id=r.get("managed_watchlist_job_id"),
                 )
             )
         return out
@@ -473,8 +547,7 @@ class WorkflowsSchedulerDB:
             params.append(user_id)
         sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
-        with self.backend.transaction() as conn:
-            res = self.backend.execute(sql, tuple(params), connection=conn)
+        res = self._read_schedules(sql, tuple(params))
         out: list[WorkflowSchedule] = []
         for r in self._rows(res):
             out.append(
@@ -486,7 +559,8 @@ class WorkflowsSchedulerDB:
                     concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
                     coalesce=bool(r.get("coalesce") in (1, True, "1")), jitter_sec=int(r.get("jitter_sec") or 0), acp_config_json=r.get("acp_config_json"),
                     last_run_at=r.get("last_run_at"), next_run_at=r.get("next_run_at"),
-                    last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at")
+                    last_status=r.get("last_status"), created_at=r.get("created_at"), updated_at=r.get("updated_at"),
+                    managed_watchlist_job_id=r.get("managed_watchlist_job_id"),
                 )
             )
         return out

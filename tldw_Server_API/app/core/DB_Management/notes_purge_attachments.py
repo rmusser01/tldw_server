@@ -8,7 +8,7 @@ import os
 from contextlib import ExitStack
 from dataclasses import dataclass
 
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
     LegacyAttachmentSource,
     LegacyAttachmentSourceError,
     legacy_attachment_note_directory,
@@ -17,7 +17,7 @@ from tldw_Server_API.app.core.Sync_Contracts.attachment_refs_v2 import (
     AttachmentRefV2ValidationError,
     parse_attachment_ref_v2_payload,
 )
-from tldw_Server_API.app.core.Sync_Contracts.errors import SyncNotePurgedError, SyncStoreError
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncNotePurgedError, SyncStoreError
 
 from . import notes_purge_blob_custody as custody
 

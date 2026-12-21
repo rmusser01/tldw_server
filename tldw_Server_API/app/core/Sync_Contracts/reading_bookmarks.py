@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime
+from typing import TypeGuard
 from urllib.parse import urlsplit
 
 from tldw_Server_API.app.core.Utils.keyword_identity import casefold_keyword_spelling
@@ -31,7 +32,7 @@ def fingerprint(value: object) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def _text(value: object, maximum: int) -> bool:
+def _text(value: object, maximum: int) -> TypeGuard[str]:
     return isinstance(value, str) and "\x00" not in value and len(value.encode()) <= maximum
 
 

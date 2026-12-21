@@ -225,6 +225,8 @@ class RecipeRunsService:
                     errors.append(f"Dataset sample {index} input must not be empty.")
 
         if recipe_id == "rag_retrieval_tuning" and dataset_mode == "unlabeled" and not errors:
+            if not hasattr(recipe, "resolve_review_sample"):
+                raise ValueError("Retrieval tuning requires a review sample resolver")
             review_payload["review_sample"] = recipe.resolve_review_sample(
                 resolved["samples"], review_payload, normalized_run_config or {},
                 lambda action_id, sample_id: self.db.get_approved_retrieval_review(

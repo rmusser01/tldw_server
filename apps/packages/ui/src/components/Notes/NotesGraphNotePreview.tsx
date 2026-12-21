@@ -53,7 +53,7 @@ const NotesGraphNotePreview: React.FC<NotesGraphNotePreviewProps> = ({
             defaultValue: "Untitled note"
           })}
       </p>
-      <p className="mt-1 line-clamp-4 break-words text-sm text-text-muted">
+      <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words text-sm text-text-muted">
         {preview.loading
           ? t("common:loading.title", { defaultValue: "Loading..." })
           : excerpt ||

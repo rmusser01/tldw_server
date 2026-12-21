@@ -135,20 +135,21 @@ def test_scratch_workspace_isolation_promotion_and_cleanup(tmp_path: Path) -> No
     chacha_db.close_connection()
 
 
-def test_turn_diff_feedback_and_sha256_guarded_undo(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ending", ["\n", ""])
+def test_turn_diff_feedback_and_sha256_guarded_undo(tmp_path: Path, ending: str) -> None:
     orch_dir = tmp_path / "orch"
     orch_dir.mkdir()
     orch_db = OrchestrationDB(user_id=7, db_dir=str(orch_dir))
     root_dir = tmp_path / "project"
     root_dir.mkdir()
     target = root_dir / "app.py"
-    target.write_text("x = 1\n", encoding="utf-8")
+    target.write_text("x = 1" + ending, encoding="utf-8")
 
     svc = TurnDiffService(user_id=7, orchestration_db=orch_db)
-    before = {"app.py": "x = 1\n"}
+    before = {"app.py": "x = 1" + ending}
 
     # Simulate agent edit
-    target.write_text("x = 2\ny = 3\n", encoding="utf-8")
+    target.write_text("x = 2\ny = 3" + ending, encoding="utf-8")
     snap = svc.record_turn_diff(
         workspace_id="ws-1",
         attempt_id="att-1",
@@ -158,6 +159,9 @@ def test_turn_diff_feedback_and_sha256_guarded_undo(tmp_path: Path) -> None:
     assert len(snap["files"]) == 1
     assert snap["files"][0]["path"] == "app.py"
     assert "+x = 2" in snap["files"][0]["patch"]
+    assert snap["files"][0]["hunks"] == [
+        {"index": 0, "old_start": 1, "old_count": 1, "new_start": 1, "new_count": 2}
+    ]
 
     # Add anchored feedback
     fb = svc.add_feedback(
@@ -181,14 +185,14 @@ def test_turn_diff_feedback_and_sha256_guarded_undo(tmp_path: Path) -> None:
     assert target.read_text(encoding="utf-8") == "x = 2\ny = 999\n"
 
     # Restore agent postimage -> guarded undo now succeeds and restores preimage!
-    target.write_text("x = 2\ny = 3\n", encoding="utf-8")
+    target.write_text("x = 2\ny = 3" + ending, encoding="utf-8")
     undone = svc.guarded_undo(
         workspace_id="ws-1",
         attempt_id="att-1",
         expected_new_sha256_by_path={"app.py": snap["files"][0]["new_sha256"]},
     )
     assert undone["reverted_paths"] == ["app.py"]
-    assert target.read_text(encoding="utf-8") == "x = 1\n"
+    assert target.read_text(encoding="utf-8") == "x = 1" + ending
     orch_db.close()
 
 
@@ -582,7 +586,12 @@ def test_cross_workspace_idor_rejected_for_worktrees_and_terminals(
 
     isolated_pty_mgr = PTYSessionManager()
     monkeypatch.setattr(ws_endpoints, "_PTY_MANAGER", isolated_pty_mgr)
-    monkeypatch.setattr(ws_endpoints, "SubagentWorktreeService", lambda user_id: SubagentWorktreeService(user_id=user_id, orchestration_db=orch_db))
+
+    def database_for_user(user_id: int) -> OrchestrationDB:
+        assert user_id == 7
+        return orch_db
+
+    monkeypatch.setattr(OrchestrationDB, "for_user", staticmethod(database_for_user))
 
     app = FastAPI()
     app.include_router(workspaces_router, prefix="/api/v1/workspaces")
