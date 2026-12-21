@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     AnchorOwnership,
     MembershipAuthority,
     MembershipAuthorizationError,
+    MembershipPreflightChanged,
     MembershipScopeNotFound,
     TrustedMembershipReason,
     TrustedMembershipWriteContext,
@@ -689,6 +690,144 @@ async def test_org_delete_covers_empty_teams_and_touches_each_user_once(
     ) == 0
     for user_id in (ids["owner"], ids["first"], ids["second"]):
         assert await ProfileVersionGateway(pool).read(user_id) > _FUTURE_FLOOR
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_concurrent_transfers_commit_only_one_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool, repo, ids = await _create_sqlite_fixture(tmp_path, monkeypatch)
+    touched = await _record_touches(monkeypatch)
+
+    async def transfer(candidate: int):
+        return await repo.transfer_organization_ownership(
+            org_id=ids["org"],
+            current_owner_user_id=ids["owner"],
+            new_owner_user_id=candidate,
+            context=_owner_context(ids["owner"]),
+        )
+
+    outcomes = await asyncio.wait_for(
+        asyncio.gather(transfer(ids["first"]), transfer(ids["second"]), return_exceptions=True),
+        timeout=10,
+    )
+
+    assert sum(isinstance(result, MembershipPreflightChanged) for result in outcomes) == 1
+    winner = await repo.get_organization_owner_user_id(ids["org"])
+    assert winner in (ids["first"], ids["second"])
+    assert [result["owner_user_id"] for result in outcomes if isinstance(result, dict)] == [winner]
+    assert await pool.fetchval(
+        "SELECT COUNT(*) FROM org_members WHERE org_id = ? AND role = 'owner'", (ids["org"],)
+    ) == 1
+    assert (await repo.get_org_member(ids["org"], winner))["role"] == "owner"
+    assert (await repo.get_org_member(ids["org"], ids["owner"]))["role"] == "admin"
+    assert touched == sorted((ids["owner"], winner))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "expected_status"),
+    [
+        ("missing_org", 404), ("nonmember", 400), ("inactive", 409),
+        ("legacy", 200), ("legacy_tabs", 200), ("legacy_unicode", 200),
+    ],
+)
+async def test_transfer_checks_locked_organization_and_successor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    expected_status: int,
+) -> None:
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from tldw_Server_API.app.api.v1.API_Deps import org_deps
+    from tldw_Server_API.app.api.v1.endpoints import orgs
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _execute_membership_scope_sql
+
+    pool, repo, ids = await _create_sqlite_fixture(tmp_path, monkeypatch)
+    statuses = {
+        "inactive": "inactive",
+        "legacy": " AcTiVe ",
+        "legacy_tabs": "\tAcTiVe\t",
+        "legacy_unicode": "\u2003AcTiVe\u00a0",
+    }
+    if case in statuses:
+        async with pool.transaction() as conn:
+            await _execute_membership_scope_sql(
+                conn,
+                "UPDATE main.org_members SET status = ? WHERE org_id = ? AND user_id = ?",
+                (statuses[case], ids["org"], ids["first"]),
+                backend="sqlite",
+            )
+    touched = await _record_touches(monkeypatch)
+    app = FastAPI()
+    app.include_router(orgs.router)
+    app.dependency_overrides[orgs.get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=ids["owner"])
+    org_id = ids["org"]
+    if case == "missing_org":
+        # The organization disappeared after the owner dependency finished.
+        org_id += 10_000
+
+        async def prior_membership(user_id: int, org_id: int):
+            return {"org_id": org_id, "user_id": user_id, "role": "owner", "status": "active"}
+
+        monkeypatch.setattr(org_deps, "_get_user_org_membership", prior_membership)
+    candidate = ids["first"] + 10_000 if case == "nonmember" else ids["first"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(f"/orgs/{org_id}/transfer", json={"new_owner_user_id": candidate})
+
+    assert response.status_code == expected_status, response.text
+    succeeded = expected_status == 200
+    owner = ids["first"] if succeeded else ids["owner"]
+    assert await repo.get_organization_owner_user_id(ids["org"]) == owner
+    assert (await repo.get_org_member(ids["org"], ids["owner"]))["role"] == ("admin" if succeeded else "owner")
+    assert (await repo.get_org_member(ids["org"], ids["first"]))["role"] == ("owner" if succeeded else "member")
+    assert touched == (sorted((ids["owner"], ids["first"])) if succeeded else [])
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["demotion", "pointer"])
+async def test_transfer_rolls_back_promotion_on_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.membership_writer import MembershipWriter
+
+    pool, repo, ids = await _create_sqlite_fixture(tmp_path, monkeypatch)
+    touched = await _record_touches(monkeypatch)
+    if failure == "demotion":
+        async def only_one_owner(*_args):
+            return 1
+
+        monkeypatch.setattr(MembershipWriter, "_read_owner_count", only_one_owner)
+    else:
+        update_pointer = MembershipWriter._update_organization_owner_pointer
+
+        async def stale_owner(self, conn, **kwargs):
+            kwargs["current_owner_user_id"] = ids["second"]
+            await update_pointer(self, conn, **kwargs)
+
+        monkeypatch.setattr(MembershipWriter, "_update_organization_owner_pointer", stale_owner)
+
+    with pytest.raises(MembershipPreflightChanged):
+        await repo.transfer_organization_ownership(
+            org_id=ids["org"],
+            current_owner_user_id=ids["owner"],
+            new_owner_user_id=ids["first"],
+            context=_owner_context(ids["owner"]),
+        )
+
+    assert await repo.get_organization_owner_user_id(ids["org"]) == ids["owner"]
+    assert (await repo.get_org_member(ids["org"], ids["owner"]))["role"] == "owner"
+    assert (await repo.get_org_member(ids["org"], ids["first"]))["role"] == "member"
+    assert touched == []
 
 
 @pytest.mark.integration

@@ -891,7 +891,12 @@ _PLATFORM_ADMIN_AUTHORITY_LOCK_SQL = (
     _ROLE_PERMISSION_AUTHORITY_LOCK_SQL,
     _USER_PERMISSION_AUTHORITY_LOCK_SQL,
 )
-_ACTIVE_MEMBERSHIP_SQL = "LOWER(COALESCE(status, '')) = 'active'"
+# SQL TRIM defaults to ASCII spaces. Match str.strip() in the locked membership checks.
+_MEMBERSHIP_WHITESPACE = (
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def _membership_statement(
@@ -1284,7 +1289,6 @@ class MembershipWriter:
         await self._recheck_preflight(conn, plan)
         scopes = await self._read_locked_scopes(conn, plan)
         await self._authorize_context(conn, plan, scopes)
-        await self._require_targets_exist(conn, mutations)
 
         locked_organization = scopes["organizations"][organization_id]
         if (
@@ -1311,9 +1315,11 @@ class MembershipWriter:
                 organization_id,
                 user_id,
             )
+            if user_id == new_owner_user_id and (user is None or membership is None):
+                raise MembershipTargetNotFound()
             if user is None or not _is_active(user.get("is_active")):
                 raise MembershipPreflightChanged()
-            if not _is_active_membership(membership):
+            if membership is None or not _is_active_membership(membership):
                 raise MembershipPreflightChanged()
             if (
                 user_id == current_owner_user_id
@@ -1342,11 +1348,12 @@ class MembershipWriter:
             await self._apply_mutation(conn, mutations[0], scopes),
             await self._apply_mutation(conn, mutations[1], scopes),
         )
-        if not all(result.found for result in results):
+        if any(not result.found or result.error is not None for result in results):
             raise MembershipPreflightChanged()
         await self._update_organization_owner_pointer(
             conn,
             organization_id=organization_id,
+            current_owner_user_id=current_owner_user_id,
             new_owner_user_id=new_owner_user_id,
         )
         for user_id in user_ids:
@@ -2447,17 +2454,18 @@ class MembershipWriter:
     ) -> tuple[int, ...]:
         if self._backend is MembershipLockBackend.POSTGRESQL:
             rows = await conn.fetch(
-                "SELECT user_id FROM public.org_members WHERE org_id = $1 "  # nosec B608
-                "AND LOWER(role) = 'owner' "
-                f"AND {_ACTIVE_MEMBERSHIP_SQL} ORDER BY user_id",
+                "SELECT user_id FROM public.org_members WHERE org_id = $1 "
+                "AND LOWER(BTRIM(role, $2)) = 'owner' "
+                "AND LOWER(BTRIM(COALESCE(status, ''), $2)) = 'active' ORDER BY user_id",
                 org_id,
+                _MEMBERSHIP_WHITESPACE,
             )
         else:
             cursor = await conn.execute(
-                "SELECT user_id FROM main.org_members WHERE org_id = ? "  # nosec B608
-                "AND LOWER(role) = 'owner' "
-                f"AND {_ACTIVE_MEMBERSHIP_SQL} ORDER BY user_id",
-                (org_id,),
+                "SELECT user_id FROM main.org_members WHERE org_id = ? "
+                "AND LOWER(TRIM(role, ?)) = 'owner' "
+                "AND LOWER(TRIM(COALESCE(status, ''), ?)) = 'active' ORDER BY user_id",
+                (org_id, _MEMBERSHIP_WHITESPACE, _MEMBERSHIP_WHITESPACE),
             )
             rows = await cursor.fetchall()
         return tuple(int(_row_value(row, "user_id", 0)) for row in rows)
@@ -2560,21 +2568,27 @@ class MembershipWriter:
         conn: Any,
         *,
         organization_id: int,
+        current_owner_user_id: int,
         new_owner_user_id: int,
     ) -> None:
         if self._backend is MembershipLockBackend.POSTGRESQL:
-            await conn.execute(
+            row = await conn.fetchrow(
                 "UPDATE public.organizations SET owner_user_id = $1, "
-                "updated_at = CURRENT_TIMESTAMP WHERE id = $2",
+                "updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND owner_user_id = $3 RETURNING id",
                 new_owner_user_id,
                 organization_id,
+                current_owner_user_id,
             )
+            if row is None:
+                raise MembershipPreflightChanged()
             return
-        await conn.execute(
+        cursor = await conn.execute(
             "UPDATE main.organizations SET owner_user_id = ?, "
-            "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (new_owner_user_id, organization_id),
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND owner_user_id = ?",
+            (new_owner_user_id, organization_id, current_owner_user_id),
         )
+        if cursor.rowcount != 1:
+            raise MembershipPreflightChanged()
 
     async def _delete_membership(
         self,

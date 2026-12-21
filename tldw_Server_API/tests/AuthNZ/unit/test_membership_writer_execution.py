@@ -1020,7 +1020,9 @@ async def test_owner_queries_treat_only_explicit_active_status_as_active(postgre
 
     assert await MembershipWriter(pool)._read_owner_user_ids(conn, 3) == (7,)
     assert "COALESCE(status, 'active')" not in conn.statement
-    assert "LOWER(COALESCE(status, '')) = 'active'" in conn.statement
+    trim, chars = ("BTRIM", "$2") if postgres else ("TRIM", "?")
+    assert f"LOWER({trim}(role, {chars})) = 'owner'" in conn.statement
+    assert f"LOWER({trim}(COALESCE(status, ''), {chars})) = 'active'" in conn.statement
 
 
 @pytest.mark.asyncio
