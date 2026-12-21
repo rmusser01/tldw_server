@@ -1044,6 +1044,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     content.trim().length === 0 &&
     editorKeywords.length === 0
   const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
+  const showResumeCues = isBlankUnsavedDraft && Boolean(onOpenTasksWorkspace)
+  const editorPlaceholder = t('option:notesSearch.editorPlaceholder', {
+    defaultValue: 'Write your note here... (Markdown supported)'
+  })
   const notesUnavailableTitle = t('option:notesSearch.serverUnavailableTitle', {
     defaultValue: 'Notes server unavailable'
   })
@@ -1892,9 +1896,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       onKeyUp={handleEditorSelectionUpdate}
                       onFocus={handleEditorSelectionUpdate}
                       onBlur={() => setEditorCursorIndex(null)}
-                      placeholder={t('option:notesSearch.editorPlaceholder', {
-                        defaultValue: 'Write your note here... (Markdown supported)'
-                      })}
+                      placeholder={editorPlaceholder}
                       readOnly={editorDisabled}
                       aria-label={t('option:notesSearch.editorAriaLabel', {
                         defaultValue: 'Note content'
@@ -2039,7 +2041,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                 <div className="relative flex min-h-0 flex-1 flex-col">
                   <textarea
                     ref={contentTextareaRef}
-                    className="w-full min-h-[280px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text resize-none focus:outline-none"
+                    // The resume cues draw the placeholder text while they show (F4).
+                    className={`w-full min-h-[280px] flex-1 border-0 bg-transparent px-0 text-base leading-7 text-text resize-none focus:outline-none ${showResumeCues ? 'placeholder:text-transparent' : ''}`}
                     value={content}
                     onChange={handleEditorChange}
                     onPaste={handleMarkdownPaste}
@@ -2049,9 +2052,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     onKeyUp={handleEditorSelectionUpdate}
                     onFocus={handleEditorSelectionUpdate}
                     onBlur={() => setEditorCursorIndex(null)}
-                    placeholder={t('option:notesSearch.editorPlaceholder', {
-                      defaultValue: 'Write your note here... (Markdown supported)'
-                    })}
+                    placeholder={editorPlaceholder}
                     readOnly={editorDisabled}
                     aria-label={t('option:notesSearch.editorAriaLabel', {
                       defaultValue: 'Note content'
@@ -2070,9 +2071,10 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     activeQuery={activeWikilinkQuery?.query}
                     onCreateNote={createNoteFromMarkdownWikilink}
                   />
-                  {isBlankUnsavedDraft && onOpenTasksWorkspace ? (
+                  {showResumeCues && onOpenTasksWorkspace ? (
                     <NotesResumeCues
                       isOnline={isOnline}
+                      placeholder={editorPlaceholder}
                       recentNotes={recentNotes ?? []}
                       onOpenNote={(id) => void handleSelectNote(id)}
                       onOpenTasks={onOpenTasksWorkspace}

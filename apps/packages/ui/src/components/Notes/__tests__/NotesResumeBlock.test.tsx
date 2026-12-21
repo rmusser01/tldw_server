@@ -1,8 +1,17 @@
 import React from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { RESUME_TOUCH_TARGET_CLASS, localDateString, NotesResumeBlock, summarizeDueTasks } from "../NotesResumeBlock"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import {
+  RESUME_TOUCH_TARGET_CLASS,
+  localDateString,
+  NotesResumeBlock,
+  NotesResumeCues,
+  summarizeDueTasks
+} from "../NotesResumeBlock"
 import type { NoteTask } from "@/services/notes-tasks"
+
+vi.mock("@/services/notes-tasks", () => ({ listTasks: vi.fn(async () => ({ tasks: [] })) }))
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -95,5 +104,36 @@ describe("NotesResumeBlock", () => {
       <NotesResumeBlock lastNote={{ id: "", title: "X" }} dueCounts={none} onOpenNote={vi.fn()} onOpenTasks={vi.fn()} />
     )
     expect(container).toBeEmptyDOMElement()
+  })
+})
+
+// F4: an absolute offset guessed one placeholder line; a wrapped placeholder ran
+// into the cues. The cues now draw the placeholder text and sit below it in flow.
+describe("NotesResumeCues", () => {
+  afterEach(() => cleanup())
+
+  it("stacks the cues below the placeholder text in normal flow", () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <NotesResumeCues
+          isOnline={false}
+          placeholder="Write your note here... (Markdown supported)"
+          recentNotes={[{ id: "n1", title: "Pumps" }]}
+          onOpenNote={vi.fn()}
+          onOpenTasks={vi.fn()}
+        />
+      </QueryClientProvider>
+    )
+    const cues = screen.getByTestId("notes-resume-cues")
+    expect(cues).toHaveClass("absolute", "top-0")
+    expect(cues).not.toHaveClass("top-9")
+    const text = screen.getByText("Write your note here... (Markdown supported)")
+    // The textarea keeps the real placeholder for assistive tech; this copy is visual.
+    expect(text).toHaveAttribute("aria-hidden", "true")
+    expect(text).toHaveClass("text-base", "leading-7")
+    const resume = screen.getByRole("button", { name: "Continue “Pumps”" })
+    expect(text.compareDocumentPosition(resume) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const el of cues.querySelectorAll("*")) expect(el).not.toHaveClass("absolute")
+    expect(resume).toHaveClass("min-h-[44px]")
   })
 })

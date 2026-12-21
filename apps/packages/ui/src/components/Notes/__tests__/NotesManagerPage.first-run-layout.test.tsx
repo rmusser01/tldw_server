@@ -282,11 +282,19 @@ describe("NotesManagerPage first-run layout", { timeout: 60_000 }, () => {
     expect(editor.compareDocumentPosition(cue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     editor.focus()
     expect(document.activeElement).toBe(editor)
+    // F4: the cues draw the placeholder above themselves, so the textarea's own copy
+    // is hidden while they show and they never overlap a wrapped placeholder.
+    expect(editor).toHaveClass("placeholder:text-transparent")
+    expect(within(screen.getByTestId("notes-resume-cues")).getByText(
+      "Write your note here... (Markdown supported)"
+    )).toBeInTheDocument()
 
     fireEvent.change(editor, { target: { value: "a" } })
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /^Continue/ })).not.toBeInTheDocument()
     })
+    expect(screen.queryByTestId("notes-resume-cues")).not.toBeInTheDocument()
+    expect(editor).not.toHaveClass("placeholder:text-transparent")
   })
 
   it("guides users through creating, editing, and saving a note", () => {

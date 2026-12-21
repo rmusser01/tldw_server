@@ -81,18 +81,23 @@ export const NotesResumeBlock: React.FC<NotesResumeBlockProps> = ({
 
 export interface NotesResumeCuesProps {
   isOnline: boolean
+  /** The editor's placeholder, drawn here so the cues can sit below it however it wraps. */
+  placeholder: string
   recentNotes: NotesRecentOpenedEntry[]
   onOpenNote: (id: string) => void
   onOpenTasks: () => void
 }
 
 /**
- * Resume cues for the blank draft: positioned under the placeholder, never
- * focusable before the textarea and never in the way of typing (ADR-142).
+ * Resume cues for the blank draft: laid over the empty textarea, never
+ * focusable before it and never in the way of typing (ADR-142). The overlay
+ * draws the placeholder text itself (the textarea hides its own while the cues
+ * show), so the cues follow it in flow at any wrap width.
  * Mounted only while the draft is blank, so the tasks query runs only then.
  */
 export const NotesResumeCues: React.FC<NotesResumeCuesProps> = ({
   isOnline,
+  placeholder,
   recentNotes,
   onOpenNote,
   onOpenTasks
@@ -111,13 +116,19 @@ export const NotesResumeCues: React.FC<NotesResumeCuesProps> = ({
     [tasksQuery.data]
   )
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-9" data-testid="notes-resume-cues">
-      <NotesResumeBlock
-        lastNote={recentNotes[0] ?? null}
-        dueCounts={dueCounts}
-        onOpenNote={onOpenNote}
-        onOpenTasks={onOpenTasks}
-      />
+    <div className="pointer-events-none absolute inset-x-0 top-0" data-testid="notes-resume-cues">
+      {/* Matches the textarea's text metrics, so it sits where the placeholder was. */}
+      <p aria-hidden="true" className="text-base leading-7 text-text-muted">
+        {placeholder}
+      </p>
+      <div className="mt-2">
+        <NotesResumeBlock
+          lastNote={recentNotes[0] ?? null}
+          dueCounts={dueCounts}
+          onOpenNote={onOpenNote}
+          onOpenTasks={onOpenTasks}
+        />
+      </div>
     </div>
   )
 }
