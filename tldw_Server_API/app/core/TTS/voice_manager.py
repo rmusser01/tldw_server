@@ -365,7 +365,7 @@ def _matches_voice_target(path: Path, target_format: str, rate: int) -> bool:
     import av
 
     try:
-        with path.open("rb") as source, av.open(source, options={"format_whitelist": "wav,mp3"}) as audio:
+        with path.open("rb") as source, av.open(source, mode="r", options={"format_whitelist": "wav,mp3"}) as audio:
             if audio.format.name != target_format or len(audio.streams.audio) != 1:
                 return False
             stream = audio.streams.audio[0]
@@ -1354,7 +1354,10 @@ class VoiceManager:
             cfg = model_dump_compat(provider_cfg) if provider_cfg is not None else {}
             adapter = NeuTTSAdapter(config=cfg)
             await adapter.ensure_initialized()
-            codes = adapter._engine.encode_reference(str(audio_path))  # type: ignore[attr-defined]
+            engine = adapter._engine
+            if engine is None:
+                raise VoiceProcessingError("NeuTTS encoder is not initialized")
+            codes = engine.encode_reference(str(audio_path))
             if hasattr(codes, "tolist"):
                 codes = codes.tolist()
             if not isinstance(codes, (list, tuple)):

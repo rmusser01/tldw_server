@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -330,3 +332,59 @@ def test_failed_scorer_persists_a_missed_label_and_reuses_corrected_run(tmp_path
     assert trace["decision"]["decision_label"] == "fallback"  # nosec B101
     repeated = service.create_run(recipe_id, dataset=rows, run_config=_run_config())
     assert repeated.run_id == run.run_id  # nosec B101
+
+
+def test_disabled_traces_skip_serialization_and_preserve_persisted_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run both modes through the worker and compare every persisted target and case."""
+    from tldw_Server_API.app.core.Persona import robustness_eval
+
+    db, service, owner = _service(tmp_path)
+    monkeypatch.setenv("EVALUATIONS_PERSONA_DIALOGUE_MAX_WORK", "100")
+    serialize = Mock(wraps=robustness_eval.serialize_dialogue_tree_trace)
+    monkeypatch.setattr(robustness_eval, "serialize_dialogue_tree_trace", serialize)
+    rows = [dict(_scenario_dataset()[0], case_id=f"sample-{i}") for i in range(10)]
+    targets = [{"target_id": name, "persona": {"id": name}} for name in ("one", "two")]
+
+    def run(enabled: bool) -> dict[str, Any]:
+        config = {"targets": targets, "include_trace_artifacts": enabled}
+        record = service.create_run("persona_dialogue_tree_robustness", dataset=rows, run_config=config)
+        _run_worker(db, record, owner)
+        return db.get_recipe_run(record.run_id).metadata
+
+    disabled = run(False)
+    assert serialize.call_count == 0  # nosec B101
+    assert disabled["trace_artifacts"] == []  # nosec B101
+    assert disabled["recipe_report"]["trace_artifact_refs"] == []  # nosec B101
+    assert disabled["recipe_report"]["summary"]["trace_artifact_count"] == 0  # nosec B101
+
+    enabled = run(True)
+    assert serialize.call_count == 20  # nosec B101
+    assert len(enabled["trace_artifacts"]) == 20  # nosec B101
+    assert enabled["recipe_report"]["summary"]["trace_artifact_count"] == 20  # nosec B101
+    assert len(disabled["robustness_results"]) == 2  # nosec B101
+    for off, on in zip(disabled["robustness_results"], enabled["robustness_results"], strict=True):
+        assert off["trace_artifact_refs"] == []  # nosec B101
+        assert on["summary"]["trace_artifact_count"] == 10  # nosec B101
+        assert off["summary"] == {**on["summary"], "trace_artifact_count": 0}  # nosec B101
+        assert off["cases"] == on["cases"]  # nosec B101
+        assert [ref["artifact_id"] for ref in on["trace_artifact_refs"]] == [  # nosec B101
+            f"{on['target_id']}:sample-{i}:trace" for i in range(10)
+        ]
+
+
+def test_saved_case_and_trace_share_candidate_metadata_filter(tmp_path: Path) -> None:
+    """Both persisted views retain labels and omit nested raw fields."""
+    db, service, owner = _service(tmp_path)
+    metadata = {"labels": [{"Signature": "hidden", "raw_output": "hidden", "score": 0.75}], "grounded": True}
+    rows = [{"case_id": "nested", "prompt": "Greet me", "candidates": [{"text": "Hello.", "metadata": metadata}]}]
+    record = service.create_run("persona_dialogue_tree_robustness", dataset=rows, run_config=_run_config())
+    _run_worker(db, record, owner)
+    saved = db.get_recipe_run(record.run_id).metadata
+    case = saved["robustness_results"][0]["cases"][0]
+    trace = saved["trace_artifacts"][0]["trace"]
+    selected = next(node for node in trace["nodes"] if node["node_id"] == case["selected_node_id"])
+    expected = {"labels": [{"Signature": "[REDACTED]", "raw_output": "[REDACTED]", "score": 0.75}], "grounded": True}
+    assert selected["candidate"]["metadata"] == expected  # nosec B101
+    assert case["selected_candidate"]["metadata"] == expected  # nosec B101

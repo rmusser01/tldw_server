@@ -32,7 +32,8 @@ def search_web_kagi(query: str, limit: int = 10) -> dict:
     _enforce_provider_outbound_policy(endpoint, source="websearch_kagi")
 
     from tldw_Server_API.app.core.http_client import fetch_json
-    return fetch_json(method="GET", url=endpoint, headers=headers, params=params, timeout=15.0)
+    result: dict = fetch_json(method="GET", url=endpoint, headers=headers, params=params, timeout=15.0)
+    return result
 
 
 def parse_kagi_results(raw_results: dict, output_dict: dict) -> None:
