@@ -18,7 +18,7 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. Stages 1-2 **Complete**; Stage 3 **In Progress**; later stages **Not Started**.
+- TASK-12020.45. Stages 1-3 **Complete**; later stages **Not Started**.
   Tasks 1 through 5 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
@@ -240,12 +240,12 @@ A/core/AuthNZ/{permissions,settings}.py, new A/core/Workspaces/{vector_policy,ve
 A/services/media_ingest_jobs_worker.py and A/core/Embeddings/provider_runtime.py
 only where strict route enforcement needs extension.
 
-- [ ] Add T/Workspaces/test_workspace_vector_policy.py and extend
+- [x] Add T/Workspaces/test_workspace_vector_policy.py and extend
   T/MediaIngestion_NEW/unit/test_media_ingest_jobs_worker.py. Run red
   for denied grants, override-store failure, revoked membership, changed
   route with identical label, incompatible dimensions, ambiguous dispatch,
   cancellation and proof-only recovery. Count provider calls.
-- [ ] Seed `workspaces.sources.index` for admin and default single-user
+- [x] Seed `workspaces.sources.index` for admin and default single-user
   only. Test catalog bootstrap and explicit grants on existing installations;
   never replace customized lists. Implement
   `resolve_vector_offer(principal, workspace_id, source_id) -> VectorOffer`
@@ -253,13 +253,13 @@ only where strict route enforcement needs extension.
   current ownership and provider policy. Bind revision to actual destination,
   credential scope, model, content and predecessor per design. Do not
   forward a user-supplied route, use silent fallback or share scoped cache.
-- [ ] Add the reserved consumer to the existing normal ingest lifecycle
+- [x] Add the reserved consumer to the existing normal ingest lifecycle
   behind the disabled-by-default WORKSPACE_VECTOR_INDEX_ENABLED setting
   shared by the API and worker. Start after policy
   and persistent storage checks. Heartbeat every 15 s, expire at 60 s,
   withdraw on drain. Handle startup failure without breaking ingestion.
   Extend both dispatch guards; use the owner's non-admin call context.
-- [ ] Implement `execute_vector_attempt(attempt: ResourceAttempt) -> PublicationOutcome`.
+- [x] Implement `execute_vector_attempt(attempt: ResourceAttempt) -> PublicationOutcome`.
   Preflight lower deployment/model limits, renew leases, record dispatch,
   use strict bounded batches, revalidate before each call and the cutoff,
   and invoke Task 2 with the winning Media generation. Test the status
@@ -268,11 +268,11 @@ only where strict route enforcement needs extension.
   Do not let projecting a successful generation invalidate its own proof.
   No provider I/O inside DB locks. Reconcile expired publishing via the
   journal and abandoned-generation fence, not by repeating embeddings.
-- [ ] Run green with T/PrivilegeCatalog/test_privilege_catalog_loader.py,
+- [x] Run green with T/PrivilegeCatalog/test_privilege_catalog_loader.py,
   T/Jobs/test_worker_sdk.py and T/Services/test_shutdown_media_ingest_jobs_workers.py.
   Test each ceiling and ceiling + 1, UTF-8 bytes, slow calls, stale
   heartbeat, concurrent quota pressure and redelivery after commit.
-- [ ] Commit: `Run authorized bounded indexing in the media ingest worker`.
+- [x] Commit: `Run authorized bounded indexing in the media ingest worker`.
 
 ## Stage 4: Recipient workflow
 
