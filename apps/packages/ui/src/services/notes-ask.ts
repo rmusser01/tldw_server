@@ -61,6 +61,10 @@ export const askNotes = async (
   const owner = await readOwner()
   const response = await tldwClient.ragSearch(question, {
     ...request.options,
+    // With generation on the backend gates "this/that/it" questions behind a canned
+    // "Could you clarify…" reply. Ask is bound to the notes it searches, like Chat's
+    // source-bound RAG mode, so the gate stays off.
+    enable_pre_retrieval_clarification: false,
     timeoutMs: request.timeoutMs,
     signal: options?.signal,
     requestScope: requestScopeFor(owner)

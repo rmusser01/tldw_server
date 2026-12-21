@@ -35,6 +35,16 @@ describe("askNotes", () => {
     expect(options).toMatchObject({ sources: ["notes"], include_note_ids: ["n1"], enable_generation: true })
   })
 
+  // F2: with generation on, the backend's clarification gate answers "this note"
+  // questions with a canned "Could you clarify…", which Insert would put in the note.
+  it.each([
+    ["this note", { kind: "note", noteId: "n1" } as const],
+    ["all notes", { kind: "all" } as const]
+  ])("turns off the pre-retrieval clarification gate for %s", async (_name, scope) => {
+    await askNotes("What does this note say about pumps?", scope)
+    expect(ragSearch.mock.calls[0][1]).toMatchObject({ enable_pre_retrieval_clarification: false })
+  })
+
   it("sends no note filter for all notes", async () => {
     await askNotes("Light?", { kind: "all" })
     expect(ragSearch.mock.calls[0][1]).not.toHaveProperty("include_note_ids")
