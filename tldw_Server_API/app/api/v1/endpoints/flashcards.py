@@ -8,7 +8,7 @@ import os
 import tempfile
 from datetime import datetime, timezone
 from itertools import chain
-from typing import Any, BinaryIO, Callable, Optional
+from typing import Any, BinaryIO, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
@@ -1320,6 +1320,8 @@ def list_flashcards(
     suspended_reason: Optional[str] = Query(None, pattern="^(manual|leech)$"),
     include_deleted: bool = False,
     only_deleted: bool = False,
+    source_ref_type: Optional[Literal["media", "message", "note", "manual"]] = Query(None),
+    source_ref_id: Optional[str] = Query(None, min_length=1, max_length=200),
     q: Optional[str] = None,
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -1340,6 +1342,8 @@ def list_flashcards(
             order_by=order_by or 'due_at',
             only_deleted=only_deleted,
             suspended_reason=suspended_reason,
+            source_ref_type=source_ref_type,
+            source_ref_id=source_ref_id,
         )
         total = db.flashcard_store.count_flashcards(
             deck_id=deck_id,
@@ -1351,6 +1355,8 @@ def list_flashcards(
             include_deleted=include_deleted,
             only_deleted=only_deleted,
             suspended_reason=suspended_reason,
+            source_ref_type=source_ref_type,
+            source_ref_id=source_ref_id,
         )
         if include_scheduler_preview:
             decks: dict[int, dict[str, Any] | None] = {}

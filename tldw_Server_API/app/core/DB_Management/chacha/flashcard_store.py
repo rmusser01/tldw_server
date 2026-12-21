@@ -1600,6 +1600,8 @@ class FlashcardStore:
         *,
         only_deleted: bool = False,
         suspended_reason: str | None = None,
+        source_ref_type: str | None = None,
+        source_ref_id: str | None = None,
     ) -> tuple[str, tuple[Any, ...]] | None:
         """Build the same ordered, owner-scoped selection for listing and exporting."""
         where_clauses = ["1=1"]
@@ -1644,6 +1646,12 @@ class FlashcardStore:
         if suspended_reason:
             where_clauses.append("f.suspended_reason = ?")
             params.append(suspended_reason)
+        if source_ref_type:
+            where_clauses.append("f.source_ref_type = ?")
+            params.append(source_ref_type)
+        if source_ref_id:
+            where_clauses.append("f.source_ref_id = ?")
+            params.append(source_ref_id)
 
         # tag filter (single tag)
         join_tag = ""
@@ -1704,12 +1712,16 @@ class FlashcardStore:
                         order_by: str = 'due_at',
                         *,
                         only_deleted: bool = False,
-                        suspended_reason: str | None = None) -> list[dict[str, Any]]:
+                        suspended_reason: str | None = None,
+                        source_ref_type: str | None = None,
+                        source_ref_id: str | None = None) -> list[dict[str, Any]]:
         """List flashcards with filters. due_status in {'new','learning','due','suspended','all'}."""
         selection = self._flashcard_select(
             deck_id, workspace_id, include_workspace_items, tag, due_status, q, include_deleted, order_by,
             only_deleted=only_deleted,
             suspended_reason=suspended_reason,
+            source_ref_type=source_ref_type,
+            source_ref_id=source_ref_id,
         )
         if selection is None:
             return []
@@ -1763,7 +1775,9 @@ class FlashcardStore:
                          include_deleted: bool = False,
                          *,
                          only_deleted: bool = False,
-                         suspended_reason: str | None = None) -> int:
+                         suspended_reason: str | None = None,
+                         source_ref_type: str | None = None,
+                         source_ref_id: str | None = None) -> int:
         """Count flashcards matching filters. Mirrors list_flashcards filters."""
         where_clauses = ["1=1"]
         params: list[Any] = []
@@ -1808,6 +1822,12 @@ class FlashcardStore:
         if suspended_reason:
             where_clauses.append("f.suspended_reason = ?")
             params.append(suspended_reason)
+        if source_ref_type:
+            where_clauses.append("f.source_ref_type = ?")
+            params.append(source_ref_type)
+        if source_ref_id:
+            where_clauses.append("f.source_ref_id = ?")
+            params.append(source_ref_id)
 
         join_tag = ""
         if tag:

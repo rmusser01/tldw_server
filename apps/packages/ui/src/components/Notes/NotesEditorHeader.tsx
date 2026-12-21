@@ -1,10 +1,12 @@
-import React, { useMemo } from 'react'
+import React, { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Button, Tooltip, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { MenuButton } from '@/components/a11y/MenuButton'
 import { useMobile } from '@/hooks/useMediaQuery'
 import { useTutorialStore } from '@/store/tutorials'
+import { listFlashcards } from '@/services/flashcards'
 import type { SaveIndicatorState } from './notes-manager-types'
 import NotesSaveStatus from './NotesSaveStatus'
 import { formatBacklinkIdsTooltip } from './notes-backlink-labels'
@@ -158,6 +160,16 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   // The editor's save state machine already folds in unsaved edits (NS-06).
   const displayedSaveState = saveIndicator
 
+  // Lazy and decorative: nothing is requested until Study opens, and a failure shows no suffix.
+  const [studyMenuOpen, setStudyMenuOpen] = useState(false)
+  const { data: flashcardCount } = useQuery({
+    queryKey: ['notes-note-flashcard-count', selectedId],
+    queryFn: async () =>
+      (await listFlashcards({ source_ref_type: 'note', source_ref_id: String(selectedId), limit: 1 })).total ?? 0,
+    enabled: studyMenuOpen && selectedId != null,
+    retry: false
+  })
+
   const studyMenuItems: MenuProps['items'] = useMemo(() => [
     {
       key: 'notes-studio',
@@ -167,7 +179,19 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     },
     {
       key: 'flashcards',
-      label: t('option:notesSearch.generateFlashcardsAction', { defaultValue: 'Generate flashcards' }),
+      label: (
+        <>
+          {t('option:notesSearch.generateFlashcardsAction', { defaultValue: 'Generate flashcards' })}
+          {flashcardCount ? (
+            <span className="ml-2 text-caption text-text-muted">
+              {t('option:notesSearch.flashcardsFromNoteCount', {
+                defaultValue: '{{count}} made from this note',
+                count: flashcardCount
+              })}
+            </span>
+          ) : null}
+        </>
+      ),
       icon: (<SparklesIcon className="w-4 h-4" />),
       disabled: !canGenerateFlashcards
     },
@@ -190,7 +214,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             : t('option:notesSearch.createStudyPackNeedsSave', { defaultValue: 'Save and title first' })
         }]
       : [])
-  ], [canCreateStudyPack, canGenerateFlashcards, canOpenNotesStudio, onCreateStudyPack, onGenerateQuiz, t])
+  ], [canCreateStudyPack, canGenerateFlashcards, canOpenNotesStudio, flashcardCount, onCreateStudyPack, onGenerateQuiz, t])
 
   const overflowMenuItems: MenuProps['items'] = useMemo(() => {
     const items: MenuProps['items'] = []
@@ -678,7 +702,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         )}
 
         {!isMobileViewport && !hideSecondaryActions ? (
-          <MenuButton menu={{ items: studyMenuItems, onClick: handleOverflowMenuClick }}>
+          <MenuButton menu={{ items: studyMenuItems, onClick: handleOverflowMenuClick }} onOpenChange={setStudyMenuOpen}>
             {(triggerProps) => (
               <Button
                 {...triggerProps}
