@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
-from cachetools import LRUCache  # type: ignore[import-untyped]  # Static CI lacks the cachetools stubs.
+from cachetools import LRUCache
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse

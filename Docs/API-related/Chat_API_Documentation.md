@@ -123,6 +123,7 @@ Provider-specific extensions:
 
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
+- In library mode, omitting `grammar_id` returns HTTP 422. If the grammar is missing, archived, deleted or belongs to another user, the server returns HTTP 400 with `Invalid request.` before calling the provider. When retrying, the server reloads the saved grammar and returns the same error if it is no longer available.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
 - PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
 - To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
@@ -253,6 +254,19 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/chat/completions \
 - Optional failover: when enabled via server config, the Chat module may fallback to a healthy provider on upstream errors (disabled by default for stability).
   - Config key: `[Chat-Module] enable_provider_fallback = True` (default: `False`)
 
+### Sticky automatic routing
+
+With `"model": "auto"`, routing normally runs on every turn. To reuse a choice, set
+`"routing": {"mode": "sticky_session"}` and supply a `conversation_id` for chat
+completions. Character chat uses the chat ID from the `complete-v2` path.
+
+Each turn still checks the current provider boundary, available models and required
+capabilities. When the saved provider and model remain eligible and the routing
+constraints match, the server skips the separate router call and its usage record.
+The requested completion still runs and is accounted for normally. A new scope,
+an expired or evicted decision, or an ineligible choice triggers fresh selection.
+The cache is local to the server process. Reading a decision does not extend its lifetime.
+
 ## Streaming Behavior
 - Media type: `text/event-stream`.
 - Heartbeats: Sent periodically (default 30s) to keep connections alive.
@@ -312,6 +326,13 @@ A stream's usage (the provider's token counts for the whole request) arrives on 
   - Fallback legacy default: `[Auto-Save] save_character_chats`
 - Stored content includes text and validated/decoded images. Invalid images are saved as placeholders to preserve turn continuity.
 - Persistence guard: When `save_to_db=true` but no valid character/chat context is present (e.g., missing `character_id`/`conversation_id`), the server safely disables persistence for that request and returns a normal response. A warning is logged; no partial/invalid writes occur.
+
+### Saving RAG context
+
+For `POST /api/v1/chat/messages/{message_id}/rag-context`, send the same `message_id` in the path and JSON body.
+If the IDs differ, the server returns HTTP 400 and leaves both messages unchanged. For a workspace conversation,
+include `scope_type=workspace` and its `workspace_id`. The server preserves a supplied `rag_context.timestamp`
+and adds the current UTC time when it is omitted.
 
 ### Persistence Behavior
 

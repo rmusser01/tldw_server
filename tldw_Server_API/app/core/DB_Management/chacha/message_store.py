@@ -2743,8 +2743,21 @@ class MessageStore:
         self._ctx.db.ensure_message_metadata_table()
         if owner_client_id is None and self._ctx.backend_type == BackendType.POSTGRESQL:
             owner_client_id = str(self._ctx.client_id)
-        deleted_clause = "" if include_deleted else "AND m.deleted = FALSE AND c.deleted = FALSE"
-        owner_clause = "" if owner_client_id is None else "AND c.client_id = ?"
+        # Use a half-open prefix range, so %, _ and case in a stable ID are
+        # literal. The suffix always ends in ASCII "_" on both backends.
+        prefix = f"{stable_message_id}__sync_conflict__"
+        upper = prefix[:-1] + chr(ord("_") + 1)
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            candidates = (
+                'SELECT id FROM messages WHERE id COLLATE "C" >= ? AND id COLLATE "C" < ? '
+                "UNION ALL SELECT message_id FROM message_metadata WHERE chacha_sync_stable_id(extra_json) = ?"
+            )
+        else:
+            candidates = (
+                "SELECT id FROM messages WHERE id >= ? AND id < ? "
+                "UNION ALL SELECT message_id FROM message_metadata WHERE "
+                "CASE WHEN json_valid(extra_json) THEN json_extract(extra_json, '$.sync_v2.stable_message_id') END = ?"
+            )
         query = (
             "SELECT m.id, m.conversation_id, m.parent_message_id, m.sender, m.content, "
             "m.image_data, m.image_mime_type, m.timestamp, m.ranking, m.last_modified, "
@@ -2752,14 +2765,17 @@ class MessageStore:
             "FROM messages m "
             "LEFT JOIN message_metadata mm ON mm.message_id = m.id "
             "JOIN conversations c ON c.id = m.conversation_id "
-            f"WHERE 1 = 1 {deleted_clause} {owner_clause} "  # nosec B608
-            "ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC"
+            "WHERE m.id IN (SELECT id FROM messages WHERE id = ? UNION ALL "
         )
-        cursor = (
-            self._ctx.execute_query(query)
-            if owner_client_id is None
-            else self._ctx.execute_query(query, (str(owner_client_id),))
-        )
+        query += candidates + ")"
+        params = [stable_message_id, prefix, upper, stable_message_id]
+        if not include_deleted:
+            query += " AND m.deleted = FALSE AND c.deleted = FALSE"
+        if owner_client_id is not None:
+            query += " AND c.client_id = ?"
+            params.append(str(owner_client_id))
+        query += " ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC"
+        cursor = self._ctx.execute_query(query, tuple(params))
         rows = cursor.fetchall()
         columns = [col[0] for col in cursor.description] if cursor.description else []
         results: list[dict[str, Any]] = []
@@ -2771,9 +2787,7 @@ class MessageStore:
             tool_calls = json.loads(record.pop("tool_calls_json") or "null")
             metadata = {"tool_calls": tool_calls, "extra": extra}
             sync_meta = extra.get("sync_v2") if isinstance(extra, dict) else None
-            fallback_match = record["id"] == stable_message_id or str(record["id"]).startswith(
-                f"{stable_message_id}__sync_conflict__"
-            )
+            fallback_match = record["id"] == stable_message_id or str(record["id"]).startswith(prefix)
             metadata_match = isinstance(sync_meta, dict) and sync_meta.get("stable_message_id") == stable_message_id
             if not metadata_match and not fallback_match:
                 continue

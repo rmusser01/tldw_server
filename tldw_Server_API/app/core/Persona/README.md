@@ -177,6 +177,9 @@ Important invariants:
 - Generated candidates are review artifacts until accepted.
 - Imported packs are previewed and committed through Jobs-backed portability
   flows.
+- Codex Pet preview requires a 1,536 × 1,872 pixel atlas whose image format
+  matches its PNG or WebP extension. Import validates the manifest again
+  after assigning destination asset IDs.
 - Draft, review, and archived packs do not affect the live Buddy until explicit
   activation.
 - Activation validates the manifest before marking a pack active.
@@ -186,6 +189,17 @@ Important invariants:
 
 See `Docs/Code_Documentation/Persona_Visual_Packs.md` for the full visual-pack
 contract and Codex Pet import notes.
+
+### Native visual pack imports
+
+Non-strict exports can describe missing files. Preview lists those files for
+review. If a sprite frame requires missing bytes, the preview blocks commit
+before a target pack is created. Unreferenced files with missing bytes are
+skipped during import and remain visible in the preview only.
+
+Preview and commit each check the complete target persona inventory for matching
+titles and verify the archive independently. Within one verification pass, the
+checksum ledger and asset metadata share a digest for each normalized member.
 
 ## Security and Privacy Boundaries
 
@@ -199,7 +213,11 @@ contract and Codex Pet import notes.
   policy flow before tool execution.
 - Runtime explorer inputs pass through redaction and truncation boundaries.
 - Dialogue-tree traces and reports must not contain raw secrets, raw memory
-  rows, raw tool output, local paths, or provider secrets.
+  rows, raw tool output, local paths, or provider secrets. Selected candidates
+  and trace nodes share the same filters, including nested signature fields.
+- Offline robustness runs include traces by default. Setting
+  `include_trace_artifacts=false` skips trace serialization and yields zero
+  artifacts with empty references. Case selection and scoring are unchanged.
 - Connection secrets are stored as redacted memory content and responses expose
   only bounded metadata.
 - Red-team and offline robustness fixtures must not write into Persona memory,
