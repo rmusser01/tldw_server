@@ -1179,7 +1179,8 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list."
     },
     "actions": {
       "markRead": "읽음으로 표시",
@@ -1589,7 +1590,9 @@
       "topN": "상위 링크 수 한도",
       "topNHelp": "수집 규칙이 없는 웹사이트에서 확인할 발견 링크 수를 선택하세요.",
       "topNPlaceholder": "예: 10",
-      "validationDiagnostics": "검증 진단"
+      "validationDiagnostics": "검증 진단",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL."
     },
     "unchangedChecks": "{{count}}회 확인에서 새 항목 없음",
     "nextCheck": "다음 확인 {{time}}",
@@ -1720,7 +1723,15 @@
     "addFeed": "Add Feed",
     "feedTools": "Feed tools",
     "importFailedTableAria": "Failed OPML imports table",
-    "importPreviewTableAria": "OPML preflight feeds table"
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere"
   },
   "groups": {
     "title": "그룹",
@@ -1975,7 +1986,11 @@
       "updateOutputPreset": "선택 항목 업데이트",
       "templateResolution": "예약 보고서는 이름으로 템플릿을 불러옵니다. 이전에 버전을 저장했더라도 템플릿을 변경하면 향후 보고서에 반영됩니다.",
       "retentionDefaultUnit": "Default retention unit",
-      "retentionTemporaryUnit": "Temporary retention unit"
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters"
     },
     "noFeeds": "선택한 피드 없음",
     "scope": {
@@ -1996,7 +2011,12 @@
         "tagCount_one": "태그 {{count}}개",
         "tagCount_other": "태그 {{count}}개"
       },
-      "incomplete": "일부 피드를 불러올 수 없습니다. 목록이 불완전할 수 있습니다."
+      "incomplete": "일부 피드를 불러올 수 없습니다. 목록이 불완전할 수 있습니다.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed."
     },
     "preview": {
       "button": "미리 보기",
@@ -2011,7 +2031,8 @@
         "reason": "사유"
       },
       "loadError": "모니터 미리 보기를 불러올 수 없습니다.",
-      "tableAria": "Monitor preview items table"
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "출력",
@@ -2048,7 +2069,9 @@
       }
     },
     "tableAria": "모니터 표",
-    "cloneReview": "범위, 필터, 일정, 출력이 같은 복사본을 일시 중지 상태로 만들었습니다. 이메일 수신자를 지우고 이메일 및 Chatbook 전송을 껐습니다. 활성화 전에 검토하세요."
+    "cloneReview": "범위, 필터, 일정, 출력이 같은 복사본을 일시 중지 상태로 만들었습니다. 이메일 수신자를 지우고 이메일 및 Chatbook 전송을 껐습니다. 활성화 전에 검토하세요.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels."
   },
   "filters": {
     "noFilters": "구성된 필터가 없습니다. 모든 항목이 포함됩니다.",
@@ -2115,7 +2138,22 @@
     "require": "포함 규칙 일치 필수",
     "optional": "일치하지 않는 항목 허용",
     "policyHelp": "우선순위에 따라 처음 일치한 규칙이 적용됩니다. 플래그는 포함으로 간주되지 않습니다. 비활성화된 포함 규칙도 정책을 적용합니다. 이 로컬 추정치는 표본의 필드만 사용합니다. 서버의 정규식 및 날짜 검사 결과는 다를 수 있습니다.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "일정 사전 설정",
@@ -2193,7 +2231,8 @@
     "intervalUnitOption": {
       "hours": "hours",
       "minutes": "minutes"
-    }
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "활동",
@@ -2224,7 +2263,9 @@
       "viewFailedRun": "최근 실패한 실행 보기",
       "filterFailed": "실패한 실행 표시",
       "failed": "{{count}}개 실패.",
-      "stalled": "{{count}}개 멈춤."
+      "stalled": "{{count}}개 멈춤.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs"
     },
     "autoRefreshing": "자동 새로 고침 중",
     "lastRefreshed": "마지막 새로 고침 {{time}}",
@@ -2714,7 +2755,8 @@
     "savedToNotes": "Saved to Notes.",
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
-    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image"
   },
   "reports": {
     "builder": {
@@ -2758,7 +2800,8 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "대기열의 업데이트 {{count}}개",
       "sourceCount": "출처 {{count}}개",
-      "excludedCount": "대기열에 없는 업데이트 {{count}}개"
+      "excludedCount": "대기열에 없는 업데이트 {{count}}개",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs."
     },
     "presets": {
       "cti": "CTI / OSINT(위협 정보)",
@@ -2862,7 +2905,8 @@
       "regenerated": "{{title}}을(를) 다시 생성했습니다.",
       "regenerateError": "{{title}}을(를) 다시 생성하지 못했습니다.",
       "deliveryChangedSingle": "{{title}}의 전송 상태가 업데이트되었습니다.",
-      "deliveryChangedMultiple": "보고서 {{count}}개의 전송 상태가 업데이트되었습니다."
+      "deliveryChangedMultiple": "보고서 {{count}}개의 전송 상태가 업데이트되었습니다.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "추가 전송 상태",
     "deliveryOverflowAria": "추가 전송 상태 표시",
@@ -2993,7 +3037,14 @@
       "audio": "Audio",
       "written": "Written"
     },
-    "typeFilterAria": "Filter by report type"
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}"
   },
   "templates": {
     "title": "템플릿",
@@ -3258,7 +3309,7 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
     "assignMonitorPlaceholder": "Select a monitor",
     "context": "template",
     "readOnlyCannotDelete": "Published default templates are read-only",
@@ -3272,7 +3323,10 @@
     "validationUnavailable": "Template syntax check could not reach the server.",
     "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
     "validationWarningTitle": "Syntax verification unavailable",
-    "viewOrCopy": "View / Save as copy"
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}."
   },
   "settings": {
     "title": "설정",
@@ -3316,7 +3370,8 @@
       },
       "trackedTopicsTitle": "Tracked topics",
       "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
-      "openInAlerts": "Open Tracked topics in Alerts"
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3365,7 +3420,9 @@
     "statusLabel": "상태",
     "tagsLabel": "태그",
     "tagsPlaceholder": "랜섬웨어, 병원",
-    "updated": "관심 목록을 업데이트했습니다"
+    "updated": "관심 목록을 업데이트했습니다",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more."
   },
   "audioProvider": {
     "title": "준비된 음성 제공자가 없습니다",
@@ -3533,5 +3590,8 @@
     "saved": "{{date}}에 초안을 저장했습니다.",
     "reportFields": "제목과 보고서 설정을 저장합니다. 이어서 작성하려면 이 실행을 다시 열거나 같은 기사를 체크하세요. 생성 전에 현재 입력을 검토하세요.",
     "briefingFields": "기존 피드 선택, 일정, 작성 설정을 저장합니다. 복원 후 피드를 확인하세요. URL, 전송 설정, 음성, 제공업체, 테스트 결과는 저장되지 않습니다. 새로 만들기 전에 모니터에서 이전에 테스트한 초안을 확인하세요."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
   }
 }

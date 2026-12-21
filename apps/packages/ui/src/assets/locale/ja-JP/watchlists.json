@@ -1179,7 +1179,8 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list."
     },
     "actions": {
       "markRead": "既読にする",
@@ -1589,7 +1590,9 @@
       "topN": "上位リンクの上限",
       "topNHelp": "収集ルールのないウェブサイトで、検出したリンクをいくつ調べるかを指定します。",
       "topNPlaceholder": "例: 10",
-      "validationDiagnostics": "検証の診断情報"
+      "validationDiagnostics": "検証の診断情報",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL."
     },
     "unchangedChecks": "{{count}} 回の確認で新着なし",
     "nextCheck": "次回確認 {{time}}",
@@ -1720,7 +1723,15 @@
     "addFeed": "Add Feed",
     "feedTools": "Feed tools",
     "importFailedTableAria": "Failed OPML imports table",
-    "importPreviewTableAria": "OPML preflight feeds table"
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere"
   },
   "groups": {
     "title": "グループ",
@@ -1975,7 +1986,11 @@
       "updateOutputPreset": "選択したものを更新",
       "templateResolution": "定期レポートは名前でテンプレートを読み込みます。以前にバージョンを保存していても、テンプレートの変更は今後のレポートに反映されます。",
       "retentionDefaultUnit": "Default retention unit",
-      "retentionTemporaryUnit": "Temporary retention unit"
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters"
     },
     "noFeeds": "フィードが選択されていません",
     "scope": {
@@ -1996,7 +2011,12 @@
         "tagCount_one": "タグ {{count}} 件",
         "tagCount_other": "タグ {{count}} 件"
       },
-      "incomplete": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。"
+      "incomplete": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed."
     },
     "preview": {
       "button": "プレビュー",
@@ -2011,7 +2031,8 @@
         "reason": "理由"
       },
       "loadError": "モニターのプレビューを読み込めませんでした。",
-      "tableAria": "Monitor preview items table"
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "出力",
@@ -2048,7 +2069,9 @@
       }
     },
     "tableAria": "モニターの表",
-    "cloneReview": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。"
+    "cloneReview": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels."
   },
   "filters": {
     "noFilters": "フィルターは設定されていません。すべての項目が含まれます。",
@@ -2115,7 +2138,22 @@
     "require": "取り込みルールへの一致を必須にする",
     "optional": "一致しない項目も許可",
     "policyHelp": "優先順に最初に一致したルールを適用します。フラグは取り込みに含まれません。無効な取り込みルールがあっても方針は適用されます。この端末での推定にはサンプルの項目のみを使用します。サーバーでは正規表現や日付の照合結果が異なる場合があります。",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "スケジュールのプリセット",
@@ -2193,7 +2231,8 @@
     "intervalUnitOption": {
       "hours": "hours",
       "minutes": "minutes"
-    }
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "アクティビティ",
@@ -2224,7 +2263,9 @@
       "viewFailedRun": "最新の失敗した実行を表示",
       "filterFailed": "失敗した実行を表示",
       "failed": "{{count}} 件が失敗。",
-      "stalled": "{{count}} 件が停滞。"
+      "stalled": "{{count}} 件が停滞。",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs"
     },
     "autoRefreshing": "自動更新中",
     "lastRefreshed": "最終更新 {{time}}",
@@ -2714,7 +2755,8 @@
     "savedToNotes": "Saved to Notes.",
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
-    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image"
   },
   "reports": {
     "builder": {
@@ -2758,7 +2800,8 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "キュー内の更新 {{count}} 件",
       "sourceCount": "ソース {{count}} 件",
-      "excludedCount": "キューに未追加の更新 {{count}} 件"
+      "excludedCount": "キューに未追加の更新 {{count}} 件",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs."
     },
     "presets": {
       "cti": "CTI / OSINT（脅威情報）",
@@ -2862,7 +2905,8 @@
       "regenerated": "{{title}}を再生成しました。",
       "regenerateError": "{{title}}を再生成できませんでした。",
       "deliveryChangedSingle": "{{title}}の配信状態が更新されました。",
-      "deliveryChangedMultiple": "{{count}} 件のレポートの配信状態が更新されました。"
+      "deliveryChangedMultiple": "{{count}} 件のレポートの配信状態が更新されました。",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "その他の配信状態",
     "deliveryOverflowAria": "その他の配信状態を表示",
@@ -2993,7 +3037,14 @@
       "audio": "Audio",
       "written": "Written"
     },
-    "typeFilterAria": "Filter by report type"
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}"
   },
   "templates": {
     "title": "テンプレート",
@@ -3258,7 +3309,7 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
     "assignMonitorPlaceholder": "Select a monitor",
     "context": "template",
     "readOnlyCannotDelete": "Published default templates are read-only",
@@ -3272,7 +3323,10 @@
     "validationUnavailable": "Template syntax check could not reach the server.",
     "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
     "validationWarningTitle": "Syntax verification unavailable",
-    "viewOrCopy": "View / Save as copy"
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}."
   },
   "settings": {
     "title": "設定",
@@ -3316,7 +3370,8 @@
       },
       "trackedTopicsTitle": "Tracked topics",
       "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
-      "openInAlerts": "Open Tracked topics in Alerts"
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3365,7 +3420,9 @@
     "statusLabel": "状態",
     "tagsLabel": "タグ",
     "tagsPlaceholder": "ランサムウェア, 病院",
-    "updated": "ウォッチリストを更新しました"
+    "updated": "ウォッチリストを更新しました",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more."
   },
   "audioProvider": {
     "title": "利用できる音声プロバイダーがありません",
@@ -3533,5 +3590,8 @@
     "saved": "下書きの保存日時は {{date}} です。",
     "reportFields": "タイトルとレポート設定を保存します。再開するにはこの実行を開き直すか、同じ記事にチェックを入れてください。生成前に現在の入力内容を確認してください。",
     "briefingFields": "選択済みの既存フィード、スケジュール、執筆設定を保存します。復元後にフィードを確認してください。URL、配信、音声、提供元、テスト結果は保存されません。新規作成前に、テスト済みの下書きが「モニター」にないか確認してください。"
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
   }
 }

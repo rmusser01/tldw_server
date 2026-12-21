@@ -66,7 +66,9 @@ const mockMessageHandle = (): ReturnType<typeof message.error> =>
   undefined as unknown as ReturnType<typeof message.error>
 
 vi.mock("../../shared/AudioProviderNotice", () => ({
-  AudioProviderNotice: () => <div data-testid="audio-provider-notice" />
+  AudioProviderNotice: ({ preserveContext }: { preserveContext?: boolean }) => (
+    <div data-testid="audio-provider-notice" data-preserve-context={String(Boolean(preserveContext))} />
+  )
 }))
 
 vi.mock("react-i18next", async () => {
@@ -352,7 +354,7 @@ describe("JobFormModal live summary", () => {
     )
   })
 
-  it("uses full-width constrained modal chrome with visible create and cancel actions", async () => {
+  it("uses full-width constrained drawer chrome with visible create and cancel actions", async () => {
     setViewport(420)
 
     render(<JobFormModal open onClose={vi.fn()} onSuccess={vi.fn()} />)
@@ -362,10 +364,9 @@ describe("JobFormModal live summary", () => {
       expect(servicesMock.fetchWatchlistGroups).toHaveBeenCalled()
     })
 
-    const modal = document.querySelector(".ant-modal") as HTMLElement | null
-    expect(modal).not.toBeNull()
-    expect(modal?.style.width).toBe("100vw")
-    expect(modal?.style.maxWidth).toBe("100vw")
+    const drawerWrapper = document.querySelector(".ant-drawer-content-wrapper") as HTMLElement | null
+    expect(drawerWrapper).not.toBeNull()
+    expect(drawerWrapper?.style.width).toBe("100%")
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument()
   })
@@ -1236,7 +1237,7 @@ describe("JobFormModal live summary", () => {
     messageErrorSpy.mockRestore()
   }, 15_000)
 
-  it("guides basic mode through scope and schedule before review step", async () => {
+  it("guides basic mode through scope, inline optional filters, and optional manual schedule before review step", async () => {
     const messageErrorSpy = vi
       .spyOn(message, "error")
       .mockImplementation(() => mockMessageHandle())
@@ -1255,21 +1256,23 @@ describe("JobFormModal live summary", () => {
       "Please select at least one feed, group, or tag"
     )
 
+    // Inline optional filters disclosure is available directly inside Basic mode
+    expect(screen.queryByTestId("job-form-basic-filters-panel")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("job-form-basic-filters-toggle"))
+    expect(screen.getByTestId("job-form-basic-filters-panel")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("filters-setter"))
+
     fireEvent.click(screen.getByTestId("scope-setter"))
     fireEvent.click(screen.getByTestId("job-form-basic-next"))
     expect(screen.getByTestId("job-form-basic-step-schedule")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByTestId("job-form-basic-next"))
-    expect(messageErrorSpy).toHaveBeenCalledWith(
-      "Set a schedule before continuing to review."
-    )
-
-    fireEvent.click(screen.getByTestId("schedule-setter"))
+    // Manual-only (unscheduled) monitors can advance past Schedule without being blocked
     fireEvent.click(screen.getByTestId("job-form-basic-next"))
     fireEvent.click(screen.getByTestId("job-form-basic-next"))
 
     expect(screen.getByTestId("job-form-basic-review")).toBeInTheDocument()
     expect(screen.getByTestId("job-form-basic-review")).toHaveTextContent("1 feed, 1 tag")
+    expect(screen.getByTestId("job-form-basic-review")).toHaveTextContent("Not scheduled")
 
     messageErrorSpy.mockRestore()
   })
@@ -1411,7 +1414,10 @@ describe("JobFormModal live summary", () => {
 
     const audioSwitch = screen.getByTestId("job-form-audio-enabled-switch")
     expect(audioSwitch).toHaveAttribute("aria-checked", "true")
-    expect(screen.getByTestId("audio-provider-notice")).toBeInTheDocument()
+    expect(screen.getByTestId("audio-provider-notice")).toHaveAttribute(
+      "data-preserve-context",
+      "true"
+    )
     expect(screen.getByDisplayValue("1.25")).toBeInTheDocument()
     expect(screen.getByDisplayValue("12")).toBeInTheDocument()
     fireEvent.click(audioSwitch)

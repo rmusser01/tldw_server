@@ -1193,7 +1193,8 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list."
     },
     "actions": {
       "markRead": "Отметить прочитанным",
@@ -1621,7 +1622,9 @@
       "topN": "Лимит ссылок",
       "topNHelp": "Для сайтов без правил сбора укажите, сколько найденных ссылок проверять.",
       "topNPlaceholder": "например, 10",
-      "validationDiagnostics": "Диагностика проверки"
+      "validationDiagnostics": "Диагностика проверки",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL."
     },
     "unchangedChecks": "Проверок без новых материалов: {{count}}",
     "nextCheck": "Следующая проверка {{time}}",
@@ -1796,7 +1799,15 @@
     "addFeed": "Add Feed",
     "feedTools": "Feed tools",
     "importFailedTableAria": "Failed OPML imports table",
-    "importPreviewTableAria": "OPML preflight feeds table"
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere"
   },
   "groups": {
     "title": "Группы",
@@ -2055,7 +2066,11 @@
       "updateOutputPreset": "Обновить выбранный",
       "templateResolution": "Отчёты по расписанию загружают шаблон по имени. Его изменения повлияют на будущие отчёты, даже если ранее была сохранена версия.",
       "retentionDefaultUnit": "Default retention unit",
-      "retentionTemporaryUnit": "Temporary retention unit"
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters"
     },
     "noFeeds": "Ленты не выбраны",
     "scope": {
@@ -2082,7 +2097,12 @@
         "tagCount_many": "{{count}} тегов",
         "tagCount_other": "{{count}} тега"
       },
-      "incomplete": "Некоторые ленты не загрузились. Список может быть неполным."
+      "incomplete": "Некоторые ленты не загрузились. Список может быть неполным.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed."
     },
     "preview": {
       "button": "Предпросмотр",
@@ -2097,7 +2117,8 @@
         "reason": "Причина"
       },
       "loadError": "Не удалось загрузить предпросмотр монитора.",
-      "tableAria": "Monitor preview items table"
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "Результат",
@@ -2138,7 +2159,9 @@
       }
     },
     "tableAria": "Таблица мониторов",
-    "cloneReview": "Создана приостановленная копия с прежней областью действия, фильтрами, расписанием и параметрами вывода. Адресаты удалены, доставка по почте и в Chatbook отключена. Проверьте настройки перед включением."
+    "cloneReview": "Создана приостановленная копия с прежней областью действия, фильтрами, расписанием и параметрами вывода. Адресаты удалены, доставка по почте и в Chatbook отключена. Проверьте настройки перед включением.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels."
   },
   "filters": {
     "noFilters": "Фильтры не настроены. Будут включены все материалы.",
@@ -2205,7 +2228,22 @@
     "require": "Требовать совпадения с правилом включения",
     "optional": "Разрешить материалы без совпадений",
     "policyHelp": "Действует первое совпадение в порядке приоритета. Флаг не считается включением. Даже отключённые правила включения активируют политику. Локальная оценка использует только поля образцов. На сервере результаты проверки дат и регулярных выражений могут отличаться.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "Готовые расписания",
@@ -2283,7 +2321,8 @@
     "intervalUnitOption": {
       "hours": "hours",
       "minutes": "minutes"
-    }
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "Активность",
@@ -2314,7 +2353,9 @@
       "viewFailedRun": "Открыть последний неудачный запуск",
       "filterFailed": "Показать неудачные запуски",
       "failed": "С ошибкой: {{count}}.",
-      "stalled": "Зависло: {{count}}."
+      "stalled": "Зависло: {{count}}.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs"
     },
     "autoRefreshing": "Автообновление",
     "lastRefreshed": "Обновлено {{time}}",
@@ -2826,7 +2867,8 @@
     "savedToNotes": "Saved to Notes.",
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
-    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image"
   },
   "reports": {
     "builder": {
@@ -2876,7 +2918,8 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "Обновлений в очереди — {{count}}",
       "sourceCount": "Источников — {{count}}",
-      "excludedCount": "Обновлений вне очереди — {{count}}"
+      "excludedCount": "Обновлений вне очереди — {{count}}",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs."
     },
     "presets": {
       "cti": "Киберразведка (CTI / OSINT)",
@@ -2984,7 +3027,8 @@
       "regenerated": "Создано заново: {{title}}.",
       "regenerateError": "Не удалось создать заново: {{title}}.",
       "deliveryChangedSingle": "Статус доставки обновлён: {{title}}.",
-      "deliveryChangedMultiple": "Статус доставки обновлён. Отчётов: {{count}}."
+      "deliveryChangedMultiple": "Статус доставки обновлён. Отчётов: {{count}}.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "Другие статусы доставки",
     "deliveryOverflowAria": "Показать другие статусы доставки",
@@ -3119,7 +3163,14 @@
       "audio": "Audio",
       "written": "Written"
     },
-    "typeFilterAria": "Filter by report type"
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}"
   },
   "templates": {
     "title": "Шаблоны",
@@ -3390,7 +3441,7 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
     "assignMonitorPlaceholder": "Select a monitor",
     "context": "template",
     "readOnlyCannotDelete": "Published default templates are read-only",
@@ -3404,7 +3455,10 @@
     "validationUnavailable": "Template syntax check could not reach the server.",
     "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
     "validationWarningTitle": "Syntax verification unavailable",
-    "viewOrCopy": "View / Save as copy"
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}."
   },
   "settings": {
     "title": "Настройки",
@@ -3448,7 +3502,8 @@
       },
       "trackedTopicsTitle": "Tracked topics",
       "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
-      "openInAlerts": "Open Tracked topics in Alerts"
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3499,7 +3554,9 @@
     "statusLabel": "Статус",
     "tagsLabel": "Теги",
     "tagsPlaceholder": "программы-вымогатели, больницы",
-    "updated": "Список наблюдения обновлён"
+    "updated": "Список наблюдения обновлён",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more."
   },
   "audioProvider": {
     "title": "Нет готового поставщика синтеза речи",
@@ -3675,5 +3732,8 @@
     "saved": "Черновик сохранён {{date}}.",
     "reportFields": "Сохраняются название и настройки отчёта. Чтобы продолжить, снова откройте этот запуск или отметьте те же статьи. Перед созданием отчёта проверьте текущие данные.",
     "briefingFields": "Сохраните выбор существующих лент, расписание и настройки текста. После восстановления проверьте ленты. Адреса, параметры доставки, голоса, поставщики и результаты тестов не сохраняются. Перед созданием нового черновика проверьте уже протестированные в разделе «Мониторы»."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
   }
 }

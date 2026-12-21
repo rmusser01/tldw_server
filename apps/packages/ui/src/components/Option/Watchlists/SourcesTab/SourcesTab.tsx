@@ -3,7 +3,6 @@ import {
   Button,
   Empty,
   Input,
-  Modal,
   Pagination,
   Select,
   Space,
@@ -13,6 +12,7 @@ import {
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import type { ColumnsType } from "antd/es/table"
 import {
   AlertTriangle,
@@ -43,6 +43,7 @@ import {
   checkWatchlistSourcesNow,
   createWatchlistSource,
   deleteWatchlistSource,
+  detachWatchlistSource,
   exportOpml,
   fetchWatchlistJobs,
   fetchWatchlistSources,
@@ -157,6 +158,7 @@ const toNormalizedGroupIds = (source: WatchlistSource): number[] => {
 export const SourcesTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
+  const modal = useAntdModal()
   const { showUndoNotification } = useUndoNotification()
   const { isConstrained } = useWatchlistsViewport()
 
@@ -439,6 +441,35 @@ export const SourcesTab: React.FC = () => {
     }
   }
 
+  const handleDetachFromWatchlist = useCallback(async (source: WatchlistSource) => {
+    if (!isCurrentAccount() || selectedWatchlistId == null) return
+    const previousWatchlistIds = Array.isArray(source.watchlist_ids) ? [...source.watchlist_ids] : []
+    try {
+      await detachWatchlistSource(selectedWatchlistId, source.id)
+      void refreshSourceCatalog()
+      showUndoNotification({
+        title: t("watchlists:sources.detachedTitle", "Removed {{name}} from this watchlist", {
+          name: source.name
+        }),
+        description: t(
+          "watchlists:sources.detachedDescription",
+          "The feed remains active in its other watchlists. Undo re-attaches it here."
+        ),
+        duration: SOURCE_DELETE_UNDO_WINDOW_SECONDS,
+        onUndo: async () => {
+          if (!isCurrentAccount()) throw createWatchlistsUndoScopeChangedError()
+          await updateWatchlistSource(source.id, {
+            watchlist_ids: Array.from(new Set([...previousWatchlistIds, selectedWatchlistId]))
+          })
+          await refreshSourceCatalog()
+        }
+      })
+    } catch (err) {
+      console.error("Failed to detach source from watchlist:", err)
+      message.error(t("watchlists:sources.detachError", "Failed to remove feed from this watchlist"))
+    }
+  }, [isCurrentAccount, message, refreshSourceCatalog, selectedWatchlistId, showUndoNotification, t])
+
   const requestDeleteConfirmation = useCallback(async (source: WatchlistSource) => {
     let lookupFailed = false
     let activeUsage: Array<{ id: number; name: string }> = []
@@ -453,62 +484,106 @@ export const SourcesTab: React.FC = () => {
 
     if (!isCurrentAccount()) return
     const usageCount = activeUsage.length
-    Modal.confirm({
-      title: usageCount > 0
-        ? t("watchlists:sources.deleteConfirmInUseTitle", "Feed is used by active monitors")
-        : t("watchlists:sources.deleteConfirm", "Delete this feed?"),
-      content: lookupFailed
-        ? t("watchlists:sources.deleteUsageLookupError", "Could not verify active monitor usage before deletion.")
-        : usageCount > 0 ? (
-        <div className="space-y-2">
-          <p>
-            {t(
-              "watchlists:sources.deleteConfirmInUseDescription",
-              "This feed is referenced by {{count}} active monitors. Deleting it may break scheduled runs.",
-              {
-                count: usageCount
-              }
-            )}
-          </p>
-          <p className="text-sm text-text-muted">
-            {t(
+    const sharedAcrossWatchlists =
+      selectedWatchlistId != null &&
+      Array.isArray(source.watchlist_ids) &&
+      source.watchlist_ids.length > 1
+    let confirmModalRef: { destroy: () => void } | null = null
+    confirmModalRef = modal.confirm({
+      title: sharedAcrossWatchlists
+        ? t("watchlists:sources.deleteOrDetachTitle", "Remove or delete shared feed?")
+        : usageCount > 0
+          ? t("watchlists:sources.deleteConfirmInUseTitle", "Feed is used by active monitors")
+          : t("watchlists:sources.deleteConfirm", "Delete this feed?"),
+      content:
+        !sharedAcrossWatchlists && !lookupFailed && usageCount === 0
+          ? t(
               "watchlists:sources.deleteConfirmDescription",
               "You can undo this deletion for {{seconds}} seconds.",
               { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
-            )}
-          </p>
-          <ul className="list-disc pl-5">
-            {activeUsage.slice(0, 5).map((job) => (
-              <li key={job.id}>{job.name}</li>
-            ))}
-          </ul>
-          {usageCount > 5 && (
-            <p className="text-xs text-text-muted">
+            )
+          : (
+        <div className="space-y-2">
+          {sharedAcrossWatchlists && (
+            <div className="rounded-md border border-border bg-surface2/60 p-2.5 text-sm">
+              <p className="mb-2 text-text">
+                {t(
+                  "watchlists:sources.sharedAcrossWatchlistsNotice",
+                  "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+                  { count: source.watchlist_ids?.length ?? 2 }
+                )}
+              </p>
+              <Button
+                size="small"
+                type="primary"
+                data-testid="watchlists-source-detach-only"
+                onClick={() => {
+                  confirmModalRef?.destroy()
+                  void handleDetachFromWatchlist(source)
+                }}
+              >
+                {t("watchlists:sources.detachFromWatchlist", "Detach from this watchlist")}
+              </Button>
+            </div>
+          )}
+          {lookupFailed ? (
+            <p>{t("watchlists:sources.deleteUsageLookupError", "Could not verify active monitor usage before deletion.")}</p>
+          ) : usageCount > 0 ? (
+            <>
+              <p>
+                {t(
+                  "watchlists:sources.deleteConfirmInUseDescription",
+                  "This feed is referenced by {{count}} active monitors. Deleting it may break scheduled runs.",
+                  {
+                    count: usageCount
+                  }
+                )}
+              </p>
+              <p className="text-sm text-text-muted">
+                {t(
+                  "watchlists:sources.deleteConfirmDescription",
+                  "You can undo this deletion for {{seconds}} seconds.",
+                  { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
+                )}
+              </p>
+              <ul className="list-disc pl-5">
+                {activeUsage.slice(0, 5).map((job) => (
+                  <li key={job.id}>{job.name}</li>
+                ))}
+              </ul>
+              {usageCount > 5 && (
+                <p className="text-xs text-text-muted">
+                  {t(
+                    "watchlists:sources.deleteConfirmInUseMore",
+                    "+{{count}} more active monitors",
+                    {
+                      count: usageCount - 5
+                    }
+                  )}
+                </p>
+              )}
+            </>
+          ) : (
+            <p>
               {t(
-                "watchlists:sources.deleteConfirmInUseMore",
-                "+{{count}} more active monitors",
-                {
-                  count: usageCount - 5
-                }
+                "watchlists:sources.deleteConfirmDescription",
+                "You can undo this deletion for {{seconds}} seconds.",
+                { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
               )}
             </p>
           )}
         </div>
-      ) : (
-        t(
-          "watchlists:sources.deleteConfirmDescription",
-          "You can undo this deletion for {{seconds}} seconds.",
-          { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
-        )
       ),
-      okText: lookupFailed || usageCount > 0
-        ? t("watchlists:sources.deleteConfirmForce", "Delete anyway")
-        : t("watchlists:sources.delete", "Delete"),
+      okText: sharedAcrossWatchlists
+        ? t("watchlists:sources.deleteEverywhere", "Delete everywhere")
+        : lookupFailed || usageCount > 0
+          ? t("watchlists:sources.deleteConfirmForce", "Delete anyway")
+          : t("watchlists:sources.delete", "Delete"),
       cancelText: t("common:cancel", "Cancel"),
       okButtonProps: { danger: true },
       onOk: () => handleDelete(source.id)
     })
-  }, [handleDelete, isCurrentAccount, loadJobsForSourceUsageCheck, t])
+  }, [handleDelete, handleDetachFromWatchlist, isCurrentAccount, loadJobsForSourceUsageCheck, selectedWatchlistId, t])
 
   const handleBulkToggle = async (active: boolean) => {
     if (!isCurrentAccount() || selectedSources.length === 0) return
@@ -700,7 +775,7 @@ export const SourcesTab: React.FC = () => {
   const requestBulkToggle = useCallback((active: boolean) => {
     if (selectedSources.length === 0) return
     const impacted = countToggleImpact(selectedSources, active)
-    Modal.confirm({
+    modal.confirm({
       title: active
         ? t("watchlists:sources.bulkEnableConfirmTitle", "Enable selected feeds?")
         : t("watchlists:sources.bulkDisableConfirmTitle", "Disable selected feeds?"),
@@ -746,7 +821,7 @@ export const SourcesTab: React.FC = () => {
       ).values()
     )
 
-    Modal.confirm({
+    modal.confirm({
       title: t(
         "watchlists:sources.bulkDeleteConfirmTitle",
         "Delete {{count}} selected feeds?",
@@ -923,7 +998,7 @@ export const SourcesTab: React.FC = () => {
       : groups.find((group) => group.id === parsedTargetGroupId)?.name ||
         t("watchlists:sources.moveUnknownGroup", "Selected group")
 
-    Modal.confirm({
+    modal.confirm({
       title: t(
         "watchlists:sources.bulkMoveConfirmTitle",
         "Move {{count}} selected feeds?",
@@ -1023,7 +1098,7 @@ export const SourcesTab: React.FC = () => {
     if (normalizedIds.length === 0) return
 
     if (shouldConfirmMultiSourceCheck(normalizedIds)) {
-      Modal.confirm({
+      modal.confirm({
         title: t(
           "watchlists:sources.checkNowMultiConfirmTitle",
           "Check {{count}} sources now?",
@@ -1159,7 +1234,8 @@ export const SourcesTab: React.FC = () => {
       const opml = await exportOpml({
         tag: selectedTagName ? [selectedTagName] : undefined,
         group: selectedGroupId ? [selectedGroupId] : undefined,
-        type: selectedTypeFilter || undefined
+        type: selectedTypeFilter || undefined,
+        watchlist_id: selectedWatchlistId ?? undefined
       })
       const blob = new Blob([opml], { type: "application/xml" })
       const url = URL.createObjectURL(blob)

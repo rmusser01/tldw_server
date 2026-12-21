@@ -68,7 +68,7 @@ export const SettingsTab: React.FC = () => {
             data-testid="settings-notifications-link"
           >
             <Bell className="h-4 w-4" aria-hidden="true" />
-            {t("watchlists:settings.notificationsLink", "Delivery & notification preferences")}
+            {t("watchlists:settings.notificationsLink", "Global notification inbox & run alerts")}
           </a>
           <Button
             icon={<RefreshCw className="h-4 w-4" />}

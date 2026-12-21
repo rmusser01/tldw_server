@@ -104,6 +104,7 @@ export interface WatchlistSourceUpdate {
   tags?: string[]
   settings?: Record<string, unknown> | null
   group_ids?: number[]
+  watchlist_ids?: number[]
 }
 
 export interface WatchlistSourceWriteResult {
@@ -416,6 +417,7 @@ export interface WatchlistRun {
   id: number
   job_id: number
   status: RunStatus
+  created_at?: string | null
   started_at?: string | null
   finished_at?: string | null
   stats?: RunStats | null
@@ -994,6 +996,13 @@ export interface WatchlistOutput {
   created_at: string
 }
 
+export interface WatchlistOutputDeleteResponse {
+  success: boolean
+  output_id: number
+  restore_window_seconds: number
+  restore_expires_at: string
+}
+
 export interface WatchlistOutputCreate {
   selection_watchlist_id?: number
   run_id: number
@@ -1126,6 +1135,7 @@ export interface WatchlistSettings {
   forum_default_top_n?: number
   sharing_mode?: string
   watchlists_backend?: "sqlite" | "postgres" | string
+  require_include_default?: boolean
 }
 
 export interface WatchlistsOnboardingTelemetryPayload {
@@ -1308,6 +1318,7 @@ export interface PreviewItem {
   url?: string | null
   title?: string | null
   summary?: string | null
+  author?: string | null
   published_at?: string | null
   decision: "ingest" | "filtered"
   matched_action?: "include" | "exclude" | "flag" | null

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Button, Input, InputNumber, Select, Switch } from "antd"
 import { Clock } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -159,6 +159,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
   const [upcomingRuns, setUpcomingRuns] = useState<string[]>([])
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
+  const keepAdvancedOpenRef = useRef(false)
 
   const timezoneOptions = useMemo(() => {
     const known = new Set(TIMEZONES.map((tz) => tz.value))
@@ -245,17 +246,23 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
 
   useEffect(() => {
     setCustomCron(value || "")
+    const keepAdvancedOpen = keepAdvancedOpenRef.current
+    keepAdvancedOpenRef.current = false
     const parsed = parsePresetFromCron(value)
     if (parsed) {
       setPresetState(parsed)
       setSelectorMode(parsed.preset)
-      setAdvancedMode(false)
+      if (!keepAdvancedOpen) {
+        setAdvancedMode(false)
+      }
       return
     }
     if (!value) {
       setPresetState(createDefaultPresetState())
       setSelectorMode("manual")
-      setAdvancedMode(false)
+      if (!keepAdvancedOpen) {
+        setAdvancedMode(false)
+      }
       return
     }
     setAdvancedMode(true)
@@ -383,8 +390,8 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
     }
   }
 
-  const handleCustomApply = () => {
-    const normalized = customCron.trim()
+  const applyCustomCronValue = (rawExpression: string) => {
+    const normalized = rawExpression.trim()
     if (!normalized) return
     const formatError = getCronFormatError(normalized)
     if (formatError) {
@@ -410,8 +417,20 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
       return
     }
     setCustomValidationError(null)
+    keepAdvancedOpenRef.current = true
     onChange(normalized)
   }
+
+  const handleCustomApply = () => {
+    applyCustomCronValue(customCron)
+  }
+
+  const hasUnappliedCustomCron =
+    advancedMode &&
+    customCron.trim().length > 0 &&
+    customCron.trim() !== String(value || "").trim() &&
+    !customCronFormatError &&
+    !customValidationError
 
   const handleClear = () => {
     setCustomCron("")
@@ -649,7 +668,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
                   data-testid={`schedule-example-${example.id}`}
                   onClick={() => {
                     setCustomCron(example.expression)
-                    setCustomValidationError(null)
+                    applyCustomCronValue(example.expression)
                   }}
                 >
                   {t(example.labelKey, example.fallbackLabel)}
@@ -668,6 +687,18 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
           ) : null}
           {!customValidationError && customCronFormatError ? (
             <div className="mt-2 text-xs text-danger">{customCronFormatError}</div>
+          ) : null}
+          {hasUnappliedCustomCron ? (
+            <div
+              className="mt-2 text-xs text-warn"
+              role="status"
+              data-testid="schedule-custom-unapplied-warning"
+            >
+              {t(
+                "watchlists:schedule.unappliedWarning",
+                "Unapplied cron changes — click Apply to update the schedule."
+              )}
+            </div>
           ) : null}
           {customCron.trim().length > 0 && (
             <div className="mt-2 text-sm text-text-muted">

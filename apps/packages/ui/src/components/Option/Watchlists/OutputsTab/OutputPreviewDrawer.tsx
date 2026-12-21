@@ -1456,7 +1456,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
                 )}
           </p>
         ) : (
-          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">
+          <pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words text-sm">
             {scriptText}
           </pre>
         )}

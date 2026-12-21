@@ -12,6 +12,7 @@ import {
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import type { ColumnsType } from "antd/es/table"
 import {
   AlertTriangle,
@@ -25,16 +26,24 @@ import {
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  Trash2,
   XCircle
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import { tagColorToBadgeVariant } from "../shared/StatusTag"
-import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import {
+  useInvalidateWatchlists,
+  useIsCurrentWatchlistsAccount,
+  useWatchlistsAccountGeneration,
+  useWatchlistsQuery
+} from "@/hooks/useWatchlistsQuery"
 import { ReplacementReportNotice } from "../shared/ReplacementReportNotice"
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   createWatchlistOutput,
+  deleteWatchlistOutput,
   getWatchlistOutputEvidence,
   fetchWatchlistJobs,
   fetchWatchlistOutputs,
@@ -43,7 +52,8 @@ import {
   getWatchlistOutput,
   getWatchlistOutputDownloadPath,
   downloadWatchlistOutput,
-  downloadWatchlistOutputBinary
+  downloadWatchlistOutputBinary,
+  restoreWatchlistOutput
 } from "@/services/watchlists"
 import {
   createWatchlistArtifactObjectUrl,
@@ -152,6 +162,7 @@ const hasOutputDeliveryIssue = (output: WatchlistOutput): boolean =>
 export const OutputsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
+  const modal = useAntdModal()
   const { isConstrained } = useWatchlistsViewport()
   const outputMetadataLabels = useMemo(() => createOutputMetadataLabels(t), [t])
 
@@ -214,6 +225,8 @@ export const OutputsTab: React.FC = () => {
 
   const accountGeneration = useWatchlistsAccountGeneration()
   const invalidateWatchlists = useInvalidateWatchlists()
+  const isCurrentAccount = useIsCurrentWatchlistsAccount()
+  const { showUndoNotification } = useUndoNotification()
   const outputParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
     job_id: outputsJobFilter || undefined,
@@ -416,6 +429,60 @@ export const OutputsTab: React.FC = () => {
       )
     })
   }, [getJobName, outputs, searchQuery, typeFilter])
+
+  const handleDeleteOutput = useCallback(
+    async (output: WatchlistOutput) => {
+      if (!isCurrentAccount()) return
+      const title = getOutputAccessibleTitle(output)
+      try {
+        const result = await deleteWatchlistOutput(output.id)
+        void invalidateWatchlists("outputs", "overview")
+        setOutputsLiveAnnouncement(
+          t("watchlists:outputs.live.deleted", "Deleted {{title}}.", { title })
+        )
+        const undoDuration = Math.min(
+          Math.max(Number(result?.restore_window_seconds || 15), 5),
+          30
+        )
+        showUndoNotification({
+          title: t("watchlists:outputs.deletedTitle", "Deleted {{title}}", { title }),
+          description: t(
+            "watchlists:outputs.deletedUndoDescription",
+            "Undo restores this report to Reports."
+          ),
+          duration: undoDuration,
+          onUndo: async () => {
+            if (!isCurrentAccount()) return
+            await restoreWatchlistOutput(output.id)
+            await invalidateWatchlists("outputs", "overview")
+          }
+        })
+      } catch (err) {
+        console.error("Failed to delete output:", getSafeLogErrorMessage(err))
+        message.error(t("watchlists:outputs.deleteError", "Failed to delete report"))
+      }
+    },
+    [getOutputAccessibleTitle, invalidateWatchlists, isCurrentAccount, message, showUndoNotification, t]
+  )
+
+  const requestDeleteOutput = useCallback(
+    (output: WatchlistOutput) => {
+      const title = getOutputAccessibleTitle(output)
+      modal.confirm({
+        title: t("watchlists:outputs.deleteConfirmTitle", "Delete report?"),
+        content: t(
+          "watchlists:outputs.deleteConfirmDescription",
+          "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+          { title }
+        ),
+        okText: t("watchlists:outputs.delete", "Delete"),
+        cancelText: t("common:cancel", "Cancel"),
+        okButtonProps: { danger: true },
+        onOk: () => handleDeleteOutput(output)
+      })
+    },
+    [getOutputAccessibleTitle, handleDeleteOutput, modal, t]
+  )
 
   const handleToggleInlineAudio = useCallback(
     async (output: WatchlistOutput) => {
@@ -893,6 +960,17 @@ export const OutputsTab: React.FC = () => {
               onClick={() => openRegenerate(record)}
             />
           </Tooltip>
+          <Tooltip title={t("watchlists:outputs.delete", "Delete")}>
+            <Button
+              type="text"
+              size="small"
+              danger
+              data-testid={`watchlists-output-delete-${record.id}`}
+              aria-label={t("watchlists:outputs.deleteAria", "Delete {{title}}", { title })}
+              icon={<Trash2 className="h-4 w-4" />}
+              onClick={() => requestDeleteOutput(record)}
+            />
+          </Tooltip>
         </Space>
         )
       }
@@ -1115,6 +1193,18 @@ export const OutputsTab: React.FC = () => {
                 aria-label={t("watchlists:outputs.regenerate", "Regenerate")}
                 icon={<RotateCcw className="h-4 w-4" />}
                 onClick={() => openRegenerate(output)}
+              />
+              <Button
+                type="text"
+                size="small"
+                danger
+                className="min-h-11 min-w-11"
+                data-testid={`watchlists-output-delete-${output.id}`}
+                aria-label={t("watchlists:outputs.deleteAria", "Delete {{title}}", {
+                  title: getOutputAccessibleTitle(output)
+                })}
+                icon={<Trash2 className="h-4 w-4" />}
+                onClick={() => requestDeleteOutput(output)}
               />
             </div>
           </article>

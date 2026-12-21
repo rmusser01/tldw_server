@@ -273,6 +273,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistContainer,
     WatchlistCreateRequest,
     WatchlistDeleteResponse,
+    WatchlistOutputDeleteResponse,
     WatchlistFilter,
     WatchlistFiltersPayload,
     WatchlistItemSavedView,
@@ -2409,6 +2410,7 @@ async def export_sources_opml(
     tag: list[str] | None = Query(None, description="Filter by tag(s)"),
     group: list[int] | None = Query(None, description="Filter by group id(s) (OR semantics)"),
     type: str | None = Query(None, description="Filter by source_type (rss/site/forum)"),
+    watchlist_id: int | None = Query(None, ge=1, description="Filter exported feeds to a specific watchlist"),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -2426,7 +2428,7 @@ async def export_sources_opml(
         # Finish the database read before sending headers or waiting on a slow client.
         document = tempfile.SpooledTemporaryFile(max_size=256 * 1024, mode="w+b")
         try:
-            with contextlib.closing(target_db.iter_opml_sources(tag, group)) as feeds:
+            with contextlib.closing(target_db.iter_opml_sources(tag, group, watchlist_id=watchlist_id)) as feeds:
                 selected = feeds if not type or type.lower() == "rss" else ()
                 for part in iter_opml(selected):
                     document.write(part.encode("utf-8"))
@@ -3340,6 +3342,11 @@ async def get_watchlist_settings(
     backend_name = str(getattr(backend_type, "name", "") or "").lower()
     if "postgres" in backend_name:
         backend_label = "postgres"
+    require_include_default = False
+    try:
+        require_include_default = bool(await org_requires_include_default())
+    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
+        require_include_default = False
     return {
         "default_output_ttl_seconds": DEFAULT_OUTPUT_TTL_SECONDS,
         "temporary_output_ttl_seconds": TEMP_OUTPUT_TTL_SECONDS,
@@ -3347,6 +3354,7 @@ async def get_watchlist_settings(
         "forum_default_top_n": _forum_default_top_n(),
         "sharing_mode": _watchlists_sharing_mode(),
         "watchlists_backend": backend_label,
+        "require_include_default": require_include_default,
     }
 
 
@@ -3931,7 +3939,7 @@ async def preview_job(
                     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
                         cfg = {}
                     per_items = await _fetchers.fetch_site_items_with_rules(str(src.url), rules=cfg.get("scrape_rules") or {})
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
+        except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, NetworkError) as exc:
             logger.debug(f"preview_job: fetch failed for source {src.id}: {exc}")
             per_items = []
 
@@ -4587,6 +4595,10 @@ async def trigger_run(
 @router.get("/jobs/{job_id}/runs", response_model=RunsListResponse, summary="List runs for a job")
 async def list_runs_for_job(
     job_id: int = Path(..., ge=1),
+    status: str | None = Query(
+        None,
+        description="Exact run status or comma-separated statuses, e.g. failed,partial",
+    ),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -4605,7 +4617,7 @@ async def list_runs_for_job(
     )
     limit = size
     offset = (page - 1) * limit
-    rows, total = target_db.list_runs_for_job(job_id, limit=limit, offset=offset)
+    rows, total = target_db.list_runs_for_job(job_id, limit=limit, offset=offset, status=status)
     items = [
         Run(
             id=r.id,
@@ -8022,6 +8034,68 @@ async def get_output(
         _output_policy.purge_expired_outputs(collections_db)
         raise HTTPException(status_code=404, detail="output_not_found")
     return output
+
+
+@router.delete(
+    "/outputs/{output_id}",
+    response_model=WatchlistOutputDeleteResponse,
+    summary="Soft-delete a watchlist output",
+)
+async def delete_output(
+    output_id: int = Path(..., ge=1),
+    current_user: User = Depends(get_request_user),
+    collections_db=Depends(get_collections_db_for_user),
+):
+    _ = current_user
+    try:
+        row = collections_db.get_output_artifact(output_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="output_not_found") from exc
+    metadata = _parse_output_metadata(row)
+    if metadata.get("origin") != "watchlists":
+        raise HTTPException(status_code=404, detail="output_not_found")
+    ok = collections_db.delete_output_artifact(output_id, hard=False)
+    if not ok:
+        raise HTTPException(status_code=404, detail="output_not_found")
+    restore_expires_at = (
+        datetime.now(timezone.utc) + timedelta(seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS)
+    ).isoformat()
+    return WatchlistOutputDeleteResponse(
+        success=True,
+        output_id=int(output_id),
+        restore_window_seconds=WATCHLISTS_DELETE_RESTORE_WINDOW_SECONDS,
+        restore_expires_at=restore_expires_at,
+    )
+
+
+@router.post(
+    "/outputs/{output_id}/restore",
+    response_model=WatchlistOutput,
+    summary="Restore a soft-deleted watchlist output",
+)
+async def restore_output(
+    output_id: int = Path(..., ge=1),
+    current_user: User = Depends(get_request_user),
+    collections_db=Depends(get_collections_db_for_user),
+):
+    try:
+        row = collections_db.get_output_artifact(output_id, include_deleted=True)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="output_not_found") from exc
+    metadata = _parse_output_metadata(row)
+    if metadata.get("origin") != "watchlists":
+        raise HTTPException(status_code=404, detail="output_not_found")
+    ok = collections_db.restore_output_artifact(output_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="output_not_found")
+    restored = collections_db.get_output_artifact(output_id)
+    user_id = resolve_user_id_for_request(
+        current_user,
+        as_int=True,
+        error_status=500,
+        invalid_detail="invalid user_id",
+    )
+    return await _row_to_output(restored, user_id=user_id)
 
 
 @router.get(

@@ -1179,7 +1179,8 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list."
     },
     "actions": {
       "markRead": "വായിച്ചതായി അടയാളപ്പെടുത്തുക",
@@ -1589,7 +1590,9 @@
       "topN": "മുൻനിര ലിങ്കുകളുടെ പരിധി",
       "topNHelp": "ശേഖരണ നിയമങ്ങളില്ലാത്ത വെബ്‌സൈറ്റുകൾക്ക്, കണ്ടെത്തിയ എത്ര ലിങ്കുകൾ പരിശോധിക്കണമെന്ന് തിരഞ്ഞെടുക്കുക.",
       "topNPlaceholder": "ഉദാ., 10",
-      "validationDiagnostics": "സാധൂകരണ ഡയഗ്നോസ്റ്റിക്സ്"
+      "validationDiagnostics": "സാധൂകരണ ഡയഗ്നോസ്റ്റിക്സ്",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL."
     },
     "unchangedChecks": "{{count}} പരിശോധനകളിൽ പുതിയ ഇനങ്ങളില്ല",
     "nextCheck": "അടുത്ത പരിശോധന {{time}}",
@@ -1720,7 +1723,15 @@
     "addFeed": "Add Feed",
     "feedTools": "Feed tools",
     "importFailedTableAria": "Failed OPML imports table",
-    "importPreviewTableAria": "OPML preflight feeds table"
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere"
   },
   "groups": {
     "title": "ഗ്രൂപ്പുകൾ",
@@ -1975,7 +1986,11 @@
       "updateOutputPreset": "തിരഞ്ഞെടുത്തത് പുതുക്കുക",
       "templateResolution": "സമയക്രമമുള്ള റിപ്പോർട്ടുകൾ പേര് ഉപയോഗിച്ചാണ് ടെംപ്ലേറ്റ് എടുക്കുന്നത്. പതിപ്പ് സൂക്ഷിച്ചിട്ടുണ്ടെങ്കിലും ടെംപ്ലേറ്റിലെ മാറ്റം തുടർന്നുള്ള റിപ്പോർട്ടുകളെ ബാധിക്കും.",
       "retentionDefaultUnit": "Default retention unit",
-      "retentionTemporaryUnit": "Temporary retention unit"
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters"
     },
     "noFeeds": "ഫീഡുകളൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല",
     "scope": {
@@ -1996,7 +2011,12 @@
         "tagCount_one": "{{count}} ടാഗ്",
         "tagCount_other": "{{count}} ടാഗുകൾ"
       },
-      "incomplete": "ചില ഫീഡുകൾ ലഭിച്ചില്ല. പട്ടിക അപൂർണമാകാം."
+      "incomplete": "ചില ഫീഡുകൾ ലഭിച്ചില്ല. പട്ടിക അപൂർണമാകാം.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed."
     },
     "preview": {
       "button": "പ്രിവ്യൂ",
@@ -2011,7 +2031,8 @@
         "reason": "കാരണം"
       },
       "loadError": "മോണിറ്റർ പ്രിവ്യൂ ലോഡ് ചെയ്യാനായില്ല.",
-      "tableAria": "Monitor preview items table"
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "ഔട്ട്പുട്ട്",
@@ -2048,7 +2069,9 @@
       }
     },
     "tableAria": "മോണിറ്ററുകളുടെ പട്ടിക",
-    "cloneReview": "അതേ പരിധി, ഫിൽട്ടറുകൾ, സമയക്രമം, ഔട്ട്പുട്ട് എന്നിവയോടെ നിർത്തിവച്ച പകർപ്പ് സൃഷ്ടിച്ചു. ഇമെയിൽ വിലാസങ്ങൾ നീക്കി. ഇമെയിൽ, ചാറ്റ്ബുക്ക് വിതരണം ഓഫാണ്. സജീവമാക്കും മുമ്പ് പരിശോധിക്കുക."
+    "cloneReview": "അതേ പരിധി, ഫിൽട്ടറുകൾ, സമയക്രമം, ഔട്ട്പുട്ട് എന്നിവയോടെ നിർത്തിവച്ച പകർപ്പ് സൃഷ്ടിച്ചു. ഇമെയിൽ വിലാസങ്ങൾ നീക്കി. ഇമെയിൽ, ചാറ്റ്ബുക്ക് വിതരണം ഓഫാണ്. സജീവമാക്കും മുമ്പ് പരിശോധിക്കുക.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels."
   },
   "filters": {
     "noFilters": "ഫിൽട്ടറുകളൊന്നും ക്രമീകരിച്ചിട്ടില്ല. എല്ലാ ഇനങ്ങളും ഉൾപ്പെടുത്തും.",
@@ -2115,7 +2138,22 @@
     "require": "ഉൾപ്പെടുത്തൽ നിയമവുമായി പൊരുത്തം വേണം",
     "optional": "പൊരുത്തമില്ലാത്ത ഇനങ്ങൾ അനുവദിക്കുക",
     "policyHelp": "മുൻഗണനാക്രമത്തിലെ ആദ്യ പൊരുത്തം പരിഗണിക്കും. ഫ്ലാഗ് ഉൾപ്പെടുത്തലായി കണക്കാക്കില്ല. പ്രവർത്തനരഹിതമായ ഉൾപ്പെടുത്തൽ നിയമങ്ങളും നയം പ്രാബല്യത്തിലാക്കും. പ്രാദേശിക കണക്കിൽ സാമ്പിൾ ഫീൽഡുകൾ മാത്രമേ ഉപയോഗിക്കൂ. സെർവറിൽ റെഗെക്സും തീയതിയും പരിശോധിക്കുന്നത് വ്യത്യാസപ്പെടാം.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "സമയക്രമ മുൻക്രമീകരണങ്ങൾ",
@@ -2193,7 +2231,8 @@
     "intervalUnitOption": {
       "hours": "hours",
       "minutes": "minutes"
-    }
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "പ്രവർത്തനങ്ങൾ",
@@ -2224,7 +2263,9 @@
       "viewFailedRun": "ഏറ്റവും പുതിയ പരാജയപ്പെട്ട റൺ കാണുക",
       "filterFailed": "പരാജയപ്പെട്ട റണ്ണുകൾ കാണിക്കുക",
       "failed": "{{count}} പരാജയപ്പെട്ടു.",
-      "stalled": "{{count}} നിലച്ചു."
+      "stalled": "{{count}} നിലച്ചു.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs"
     },
     "autoRefreshing": "സ്വയം പുതുക്കുന്നു",
     "lastRefreshed": "അവസാനം പുതുക്കിയത് {{time}}",
@@ -2714,7 +2755,8 @@
     "savedToNotes": "Saved to Notes.",
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
-    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image"
   },
   "reports": {
     "builder": {
@@ -2758,7 +2800,8 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "നിരയിൽ {{count}} അപ്‌ഡേറ്റുകൾ",
       "sourceCount": "{{count}} ഉറവിടങ്ങൾ",
-      "excludedCount": "നിരയിൽ ഇല്ലാത്ത അപ്‌ഡേറ്റുകൾ {{count}}"
+      "excludedCount": "നിരയിൽ ഇല്ലാത്ത അപ്‌ഡേറ്റുകൾ {{count}}",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs."
     },
     "presets": {
       "cti": "CTI / OSINT (ഭീഷണി ഇന്റലിജൻസ്)",
@@ -2862,7 +2905,8 @@
       "regenerated": "{{title}} വീണ്ടും സൃഷ്ടിച്ചു.",
       "regenerateError": "{{title}} വീണ്ടും സൃഷ്ടിക്കാനായില്ല.",
       "deliveryChangedSingle": "{{title}} എന്നതിന്റെ ഡെലിവറി നില പുതുക്കി.",
-      "deliveryChangedMultiple": "{{count}} റിപ്പോർട്ടുകളുടെ ഡെലിവറി നില പുതുക്കി."
+      "deliveryChangedMultiple": "{{count}} റിപ്പോർട്ടുകളുടെ ഡെലിവറി നില പുതുക്കി.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "കൂടുതൽ ഡെലിവറി നിലകൾ",
     "deliveryOverflowAria": "കൂടുതൽ ഡെലിവറി നിലകൾ കാണിക്കുക",
@@ -2993,7 +3037,14 @@
       "audio": "Audio",
       "written": "Written"
     },
-    "typeFilterAria": "Filter by report type"
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}"
   },
   "templates": {
     "title": "ടെംപ്ലേറ്റുകൾ",
@@ -3258,7 +3309,7 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
     "assignMonitorPlaceholder": "Select a monitor",
     "context": "template",
     "readOnlyCannotDelete": "Published default templates are read-only",
@@ -3272,7 +3323,10 @@
     "validationUnavailable": "Template syntax check could not reach the server.",
     "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
     "validationWarningTitle": "Syntax verification unavailable",
-    "viewOrCopy": "View / Save as copy"
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}."
   },
   "settings": {
     "title": "ക്രമീകരണങ്ങൾ",
@@ -3316,7 +3370,8 @@
       },
       "trackedTopicsTitle": "Tracked topics",
       "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
-      "openInAlerts": "Open Tracked topics in Alerts"
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3365,7 +3420,9 @@
     "statusLabel": "നില",
     "tagsLabel": "ടാഗുകൾ",
     "tagsPlaceholder": "റാൻസംവെയർ, ആശുപത്രികൾ",
-    "updated": "നിരീക്ഷണപ്പട്ടിക പുതുക്കി"
+    "updated": "നിരീക്ഷണപ്പട്ടിക പുതുക്കി",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more."
   },
   "audioProvider": {
     "title": "തയ്യാറായ സംഭാഷണ ദാതാവ് ഇല്ല",
@@ -3533,5 +3590,8 @@
     "saved": "കരട് സൂക്ഷിച്ചു {{date}}.",
     "reportFields": "തലക്കെട്ടും റിപ്പോർട്ട് ക്രമീകരണങ്ങളും സൂക്ഷിക്കും. തുടരാൻ ഈ റൺ തുറക്കുക അല്ലെങ്കിൽ അതേ ലേഖനങ്ങൾ തിരഞ്ഞെടുക്കുക. റിപ്പോർട്ട് തയ്യാറാക്കും മുമ്പ് വിവരങ്ങൾ പരിശോധിക്കുക.",
     "briefingFields": "നിലവിലെ ഫീഡ് തിരഞ്ഞെടുപ്പുകളും സമയക്രമവും എഴുത്തു ക്രമീകരണങ്ങളും സൂക്ഷിക്കുക. വീണ്ടെടുത്തശേഷം ഫീഡുകൾ പരിശോധിക്കുക. URL, വിതരണം, ശബ്ദങ്ങൾ, സേവനദാതാക്കൾ, പരീക്ഷണഫലങ്ങൾ എന്നിവ ഒഴിവാക്കും. പുതിയത് സൃഷ്ടിക്കും മുമ്പ് പരീക്ഷിച്ച കരടുകൾ മോണിറ്ററുകളിൽ പരിശോധിക്കുക."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
   }
 }

@@ -1209,7 +1209,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             : t("watchlists:overview.latest.scriptAccessError", "Script access failed. Check your sign-in and server connection.")}
         </p>
       ) : (
-        <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">{scriptText}</pre>
+        <pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words text-sm">{scriptText}</pre>
       )}
     </Modal>
     </>

@@ -40,17 +40,13 @@ import {
   getRunFailureHint,
   resolveStalledRunNotification
 } from "./run-notifications"
-import {
-  fetchFilteredJobRuns,
-  matchesRunStatusFilter,
-  RUNS_CLIENT_FILTER_PAGE_SIZE
-} from "./runs-filter-fetch"
+import { matchesRunStatusFilter } from "./runs-filter-fetch"
 import { hasActiveWatchlistRuns } from "./polling-utils"
 import { usePatchRunLists } from "./usePatchRunLists"
 
 const POLL_INTERVAL_MS = 5000
 const DEFAULT_RUNS_CSV_SERVER_THRESHOLD = 2000
-const RUNS_API_PAGE_SIZE = RUNS_CLIENT_FILTER_PAGE_SIZE
+const RUNS_API_PAGE_SIZE = 200
 const RUNS_CSV_SERVER_PAGE_SIZE = 1000
 const RUNS_ADVANCED_FILTERS_STORAGE_KEY = "watchlists:runs:advanced-filters:v1"
 const RUN_STALLED_THRESHOLD_MS = 45 * 60_000
@@ -100,6 +96,23 @@ const toBackendRunStatusParam = (status: string | undefined): string | undefined
     .map((part) => toBackendRunStatus(part.trim()) || part.trim())
     .filter(Boolean)
     .join(",")
+}
+
+const hasExplicitBriefingOutput = (run: WatchlistRun): boolean => {
+  const stats = run.stats
+  if (!stats || typeof stats !== "object") return false
+  if (stats.auto_output_id != null && String(stats.auto_output_id).trim().length > 0) {
+    return true
+  }
+  const occ =
+    stats.briefing_occurrence && typeof stats.briefing_occurrence === "object"
+      ? (stats.briefing_occurrence as Record<string, unknown>)
+      : null
+  if (!occ) return false
+  if (occ.output_id != null && String(occ.output_id).trim().length > 0) {
+    return true
+  }
+  return occ.artifact_status === "ready"
 }
 
 const computeRunProgressPercent = (stats: WatchlistRun["stats"]): number => {
@@ -184,31 +197,16 @@ export const RunsTab: React.FC = () => {
   const backendStatus = toBackendRunStatusParam(status)
   const watchlistId = selectedWatchlistId ?? undefined
   const globalParams = { ...pagination, watchlist_id: watchlistId, status: backendStatus }
-  const runsParams = runsJobFilter ? { ...pagination, job_id: runsJobFilter, status } : globalParams
+  const runsParams = runsJobFilter
+    ? { ...pagination, job_id: runsJobFilter, status: backendStatus }
+    : globalParams
   const runsQuery = useWatchlistsQuery<RunsPage>("runs", runsParams, async ({ signal }) => {
     if (!runsJobFilter) return fetchWatchlistRuns(globalParams, signal)
-    if (!status) return fetchJobRuns(runsJobFilter, pagination, signal)
-
-    const { filteredItems, exactTotal, hasMoreInSource } = await fetchFilteredJobRuns({
-      jobId: runsJobFilter,
-      statusFilter: status,
-      currentPage: runsPage,
-      pageSize: runsPageSize,
-      fetchPage: (id, params) => {
-        signal.throwIfAborted()
-        return fetchJobRuns(id, params, signal)
-      }
-    })
-    const start = (runsPage - 1) * runsPageSize
-    const end = runsPage * runsPageSize
-    return {
-      items: filteredItems.slice(start, end),
-      total: exactTotal
-        ? filteredItems.length
-        : Math.max(filteredItems.length, end + (hasMoreInSource ? 1 : 0)),
-      activeOutsidePage: hasActiveWatchlistRuns(filteredItems.slice(0, start)) ||
-        hasActiveWatchlistRuns(filteredItems.slice(end))
-    }
+    return fetchJobRuns(
+      runsJobFilter,
+      { ...pagination, status: backendStatus },
+      signal
+    )
   }, {
     refetchInterval: (query) =>
       activeTab === "runs" && documentVisible &&
@@ -600,11 +598,9 @@ export const RunsTab: React.FC = () => {
       width: 120,
       render: (status: string, record) => {
         const statusNormalized = normalizeWatchlistRunStatus(status)
-        const ingestedCount = Number(record.stats?.items_ingested || 0)
         const hasBriefingOutputSignal =
           (isWatchlistRunSuccessful(status) || statusNormalized === "partial") &&
-          Number.isFinite(ingestedCount) &&
-          ingestedCount > 0
+          hasExplicitBriefingOutput(record)
         const progressPercent = computeRunProgressPercent(record.stats)
         return (
           <div className="flex items-center gap-2">
@@ -1135,13 +1131,21 @@ export const RunsTab: React.FC = () => {
               }
             : undefined}
           secondaryAction={
-            (runsAttention.failedCount > 0 || runsAttention.partialCount > 0 || runsAttention.stalledCount > 0) &&
+            (runsAttention.failedCount > 0 || runsAttention.partialCount > 0) &&
             runsStatusFilter !== "failed,partial"
               ? {
-                  label: "Show failed & partial",
+                  label: t("watchlists:runs.attention.showFailedPartial", "Show failed & partial"),
                   onClick: () => setRunsStatusFilter("failed,partial")
                 }
-              : undefined
+              : runsAttention.failedCount === 0 &&
+                  runsAttention.partialCount === 0 &&
+                  runsAttention.stalledCount > 0 &&
+                  runsStatusFilter !== "running"
+                ? {
+                    label: t("watchlists:runs.attention.showActive", "Show active runs"),
+                    onClick: () => setRunsStatusFilter("running")
+                  }
+                : undefined
           }
         >
           {`${runsAttention.description}${runsAttention.hint ? ` ${runsAttention.hint}` : ""}`.trim()}

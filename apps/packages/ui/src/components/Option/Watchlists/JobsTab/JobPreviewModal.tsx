@@ -63,6 +63,17 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
     return allItems.filter((item) => item.decision === decisionFilter)
   }, [decisionFilter, preview?.items])
 
+  const previewPillCounts = useMemo(() => {
+    const allItems = preview?.items || []
+    const ingest = allItems.filter((item) => item.decision === "ingest").length
+    const filtered = allItems.length - ingest
+    return {
+      all: allItems.length,
+      ingest,
+      filtered
+    }
+  }, [preview?.items])
+
   const formatSourceLabel = (sourceId: number): string =>
     sourceNamesById?.[sourceId] || `#${sourceId}`
 
@@ -245,15 +256,32 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
       ) : preview ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm text-text-muted">
-              {t(
-                "watchlists:jobs.preview.summary",
-                "{{total}} candidates: {{ingestable}} ingestable, {{filtered}} filtered",
-                {
-                  total: preview.total,
-                  ingestable: preview.ingestable,
-                  filtered: preview.filtered
-                }
+            <div className="space-y-0.5">
+              <div className="text-sm text-text-muted">
+                {t(
+                  "watchlists:jobs.preview.summary",
+                  "{{total}} candidates: {{ingestable}} ingestable, {{filtered}} filtered",
+                  {
+                    total: preview.total,
+                    ingestable: preview.ingestable,
+                    filtered: preview.filtered
+                  }
+                )}
+              </div>
+              {preview.total > previewPillCounts.all && previewPillCounts.all > 0 && (
+                <div
+                  className="text-xs text-text-subtle"
+                  data-testid="job-preview-sample-cap-note"
+                >
+                  {t(
+                    "watchlists:jobs.preview.showingSample",
+                    "Showing {{shown}} of {{total}} candidates in preview.",
+                    {
+                      shown: previewPillCounts.all,
+                      total: preview.total
+                    }
+                  )}
+                </div>
               )}
             </div>
             <div
@@ -264,9 +292,9 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
             >
               {(
                 [
-                  { key: "all", label: `All (${preview.items.length})` },
-                  { key: "ingest", label: `Ingest (${preview.ingestable})` },
-                  { key: "filtered", label: `Filtered (${preview.filtered})` }
+                  { key: "all", label: `All (${previewPillCounts.all})` },
+                  { key: "ingest", label: `Ingest (${previewPillCounts.ingest})` },
+                  { key: "filtered", label: `Filtered (${previewPillCounts.filtered})` }
                 ] as const
               ).map((option) => (
                 <button

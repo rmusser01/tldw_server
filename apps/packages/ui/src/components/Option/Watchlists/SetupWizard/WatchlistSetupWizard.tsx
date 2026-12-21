@@ -3,6 +3,7 @@ import { Button, Input, Modal, Select } from "antd"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui/primitives"
+import { buildWatchlistsModalChrome, useWatchlistsViewport } from "../shared"
 import { useRestoreFocusOnClose } from "../shared/focus-management"
 import {
   getWatchlistRunBriefing,
@@ -114,6 +115,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
 }) => {
   const { t } = useTranslation("watchlists")
   useRestoreFocusOnClose(open)
+  const { isConstrained } = useWatchlistsViewport()
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
   const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues(initialPreset, initialIncludeAudio))
   const [wizardStartView, setWizardStartView] = useState<"custom" | "starter_pack">("custom")
@@ -324,13 +326,20 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   }
 
   const preset = applyWatchlistSetupPreset(values.preset)
+  const modalChrome = buildWatchlistsModalChrome(
+    isConstrained,
+    wizardStartView === "starter_pack" ? 760 : 640
+  )
   return (
     <Modal
       open={open}
       title={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
       onCancel={onCancel}
       destroyOnHidden
-      width={wizardStartView === "starter_pack" ? 760 : 640}
+      data-testid="watchlist-setup-wizard-modal"
+      width={modalChrome.width}
+      style={modalChrome.style}
+      styles={modalChrome.styles}
       footer={
         wizardStartView === "starter_pack"
           ? null

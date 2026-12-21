@@ -9,6 +9,8 @@ const sourcePath = path.resolve(watchlistsDir, "WatchlistsPlaygroundPage.tsx")
 
 const watchlistsDrawerFiles = [
   "WatchlistsPlaygroundPage.tsx",
+  "JobsTab/JobFormModal.tsx",
+  "AlertsTab/AlertRuleDrawer.tsx",
   "SourcesTab/SourceSeenDrawer.tsx",
   "OutputsTab/ReportBuilderDrawer.tsx",
   "OutputsTab/OutputPreviewDrawer.tsx",

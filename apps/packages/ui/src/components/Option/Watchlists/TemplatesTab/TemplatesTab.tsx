@@ -39,7 +39,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const withAssignedTemplateOutputPrefs = (
   existingPrefs: unknown,
-  templateName: string
+  templateName: string,
+  templateFormat?: string | null
 ): Record<string, unknown> => {
   const root = isRecord(existingPrefs) ? { ...existingPrefs } : {}
   const existingPipeline = isRecord(root.briefing_pipeline)
@@ -48,18 +49,37 @@ const withAssignedTemplateOutputPrefs = (
   const existingText = isRecord(existingPipeline.text)
     ? { ...existingPipeline.text }
     : {}
+  const normalizedFormat =
+    String(templateFormat || "").toLowerCase() === "html" ? "html" : "md"
+
+  delete root.template_version
+  delete existingText.template_version
 
   return {
     ...root,
     template_name: templateName,
+    format: normalizedFormat,
     briefing_pipeline: {
       ...existingPipeline,
       text: {
         ...existingText,
-        template_name: templateName
+        template_name: templateName,
+        format: normalizedFormat
       }
     }
   }
+}
+
+const getJobCurrentTemplateName = (job: WatchlistJob | undefined): string | null => {
+  if (!job || !isRecord(job.output_prefs)) return null
+  const pipeline = isRecord(job.output_prefs.briefing_pipeline)
+    ? job.output_prefs.briefing_pipeline
+    : null
+  const text = pipeline && isRecord(pipeline.text) ? pipeline.text : null
+  const candidate = text?.template_name ?? job.output_prefs.template_name
+  return typeof candidate === "string" && candidate.trim().length > 0
+    ? candidate.trim()
+    : null
 }
 
 export const TemplatesTab: React.FC = () => {
@@ -146,7 +166,8 @@ export const TemplatesTab: React.FC = () => {
     try {
       const nextOutputPrefs = withAssignedTemplateOutputPrefs(
         targetJob.output_prefs,
-        assignTemplate.name
+        assignTemplate.name,
+        assignTemplate.format
       )
       await updateWatchlistJob(targetJob.id, { output_prefs: nextOutputPrefs })
       message.success(
@@ -546,8 +567,14 @@ export const TemplatesTab: React.FC = () => {
       </div>
 
       {/* Description */}
-      <div className="text-sm text-text-muted">
-        {t("watchlists:templates.description", "Templates for generating briefing outputs.")}
+      <div className="space-y-1 text-sm text-text-muted">
+        <div>{t("watchlists:templates.description", "Templates for generating briefing outputs.")}</div>
+        <div className="text-xs text-text-subtle" data-testid="watchlists-templates-shared-notice">
+          {t(
+            "watchlists:templates.sharedWithCollectionsNotice",
+            "Templates are shared across your Watchlists and Collections outputs."
+          )}
+        </div>
       </div>
 
       {/* Table */}
@@ -622,11 +649,36 @@ export const TemplatesTab: React.FC = () => {
               placeholder={t("watchlists:templates.assignMonitorPlaceholder", "Select a monitor")}
               value={assignJobId}
               onChange={(value) => setAssignJobId(value != null ? Number(value) : undefined)}
-              options={globalJobs.map((job) => ({
-                value: job.id,
-                label: job.name
-              }))}
+              options={globalJobs.map((job) => {
+                const currentTpl = getJobCurrentTemplateName(job)
+                return {
+                  value: job.id,
+                  label: currentTpl ? `${job.name} (${currentTpl})` : job.name
+                }
+              })}
             />
+            {assignJobId != null && (() => {
+              const selectedJob = globalJobs.find((job) => job.id === assignJobId)
+              const currentTpl = getJobCurrentTemplateName(selectedJob)
+              return (
+                <p className="text-xs text-text-muted" data-testid="template-assign-current-summary">
+                  {currentTpl
+                    ? t(
+                        "watchlists:templates.assignCurrentTemplate",
+                        "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+                        {
+                          current: currentTpl,
+                          format: String(assignTemplate?.format || "md").toUpperCase()
+                        }
+                      )
+                    : t(
+                        "watchlists:templates.assignNoCurrentTemplate",
+                        "Currently using default briefing template. Assigning sets format to {{format}}.",
+                        { format: String(assignTemplate?.format || "md").toUpperCase() }
+                      )}
+                </p>
+              )
+            })()}
           </div>
         </Modal>
       ) : null}

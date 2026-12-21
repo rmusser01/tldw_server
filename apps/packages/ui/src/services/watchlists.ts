@@ -36,12 +36,9 @@ import type {
   WatchlistGroupCreate,
   WatchlistsOnboardingTelemetryPayload,
   WatchlistsOnboardingTelemetryResponse,
-  WatchlistsOnboardingTelemetrySummaryResponse,
   WatchlistsOverviewApiSummary,
   WatchlistsIaExperimentTelemetryPayload,
   WatchlistsIaExperimentTelemetryResponse,
-  WatchlistsIaExperimentTelemetrySummaryResponse,
-  WatchlistsRcTelemetrySummaryResponse,
   WatchlistContainer,
   WatchlistContentAlert,
   WatchlistContentAlertMarkAllReadRequest,
@@ -64,6 +61,7 @@ import type {
   WatchlistJobUpdate,
   WatchlistOutput,
   WatchlistOutputCreate,
+  WatchlistOutputDeleteResponse,
   WatchlistOutputEvidenceResponse,
   WatchlistOutputPreset,
   WatchlistOutputPresetApplyRequest,
@@ -508,6 +506,7 @@ export const exportOpml = async (params?: {
   tag?: string[]
   group?: number[]
   type?: string
+  watchlist_id?: number
 }): Promise<string> => {
   const qs = buildQuery(params || {})
   return bgRequest<string>({
@@ -847,7 +846,7 @@ export const fetchWatchlistRuns = async (
 
 export const fetchJobRuns = async (
   jobId: number,
-  params?: { page?: number; size?: number },
+  params?: { page?: number; size?: number; status?: string },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistRun>> => {
   const qs = buildQuery(params || {})
@@ -1084,13 +1083,6 @@ export const fetchScrapedItemSmartCounts = async (
   })
 }
 
-export const getScrapedItem = async (itemId: number): Promise<ScrapedItem> => {
-  return bgRequest<ScrapedItem>({
-    path: `/api/v1/watchlists/items/${itemId}` as any,
-    method: "GET"
-  })
-}
-
 export const updateScrapedItem = async (
   itemId: number,
   updates: ScrapedItemUpdate
@@ -1254,6 +1246,24 @@ export const createWatchlistOutput = async (
   })
 }
 
+export const deleteWatchlistOutput = async (
+  outputId: number
+): Promise<WatchlistOutputDeleteResponse> => {
+  return bgRequest<WatchlistOutputDeleteResponse>({
+    path: `/api/v1/watchlists/outputs/${outputId}` as ClientPathRuntimeWithQuery,
+    method: "DELETE"
+  })
+}
+
+export const restoreWatchlistOutput = async (
+  outputId: number
+): Promise<WatchlistOutput> => {
+  return bgRequest<WatchlistOutput>({
+    path: `/api/v1/watchlists/outputs/${outputId}/restore` as ClientPathRuntimeWithQuery,
+    method: "POST"
+  })
+}
+
 export const getWatchlistOutputDownloadPath = (outputId: number): ClientPathRuntimeWithQuery =>
   `/api/v1/watchlists/outputs/${outputId}/download` as ClientPathRuntimeWithQuery
 
@@ -1401,28 +1411,6 @@ export const recordWatchlistsOnboardingTelemetry = async (
   })
 }
 
-export const fetchWatchlistsOnboardingTelemetrySummary = async (params?: {
-  since?: string
-  until?: string
-}): Promise<WatchlistsOnboardingTelemetrySummaryResponse> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<WatchlistsOnboardingTelemetrySummaryResponse>({
-    path: `/api/v1/watchlists/telemetry/onboarding/summary${qs}` as any,
-    method: "GET"
-  })
-}
-
-export const fetchWatchlistsRcTelemetrySummary = async (params?: {
-  since?: string
-  until?: string
-}): Promise<WatchlistsRcTelemetrySummaryResponse> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<WatchlistsRcTelemetrySummaryResponse>({
-    path: `/api/v1/watchlists/telemetry/rc-summary${qs}` as any,
-    method: "GET"
-  })
-}
-
 export const recordWatchlistsIaExperimentTelemetry = async (
   payload: WatchlistsIaExperimentTelemetryPayload
 ): Promise<WatchlistsIaExperimentTelemetryResponse> => {
@@ -1430,17 +1418,6 @@ export const recordWatchlistsIaExperimentTelemetry = async (
     path: "/api/v1/watchlists/telemetry/ia-experiment" as any,
     method: "POST",
     body: payload
-  })
-}
-
-export const fetchWatchlistsIaExperimentTelemetrySummary = async (params?: {
-  since?: string
-  until?: string
-}): Promise<WatchlistsIaExperimentTelemetrySummaryResponse> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<WatchlistsIaExperimentTelemetrySummaryResponse>({
-    path: `/api/v1/watchlists/telemetry/ia-experiment/summary${qs}` as any,
-    method: "GET"
   })
 }
 

@@ -175,7 +175,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   const wasOpenRef = useRef(false)
   const { isConstrained } = useWatchlistsViewport()
   const modalChrome = buildWatchlistsModalChrome(isConstrained, 1200, {
-    maxHeight: "72vh",
+    maxHeight: "72dvh",
     overflowY: "auto"
   })
 

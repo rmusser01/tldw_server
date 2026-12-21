@@ -1182,7 +1182,8 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list."
     },
     "actions": {
       "markRead": "Marcar como leída",
@@ -1592,7 +1593,9 @@
       "topN": "Límite de enlaces principales",
       "topNHelp": "Para sitios web sin reglas de extracción, elige cuántos enlaces descubiertos inspeccionar.",
       "topNPlaceholder": "p. ej., 10",
-      "validationDiagnostics": "Diagnóstico de validación"
+      "validationDiagnostics": "Diagnóstico de validación",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL."
     },
     "unchangedChecks": "Sin elementos nuevos en {{count}} comprobaciones",
     "nextCheck": "Próxima comprobación: {{time}}",
@@ -1723,7 +1726,15 @@
     "addFeed": "Add Feed",
     "feedTools": "Feed tools",
     "importFailedTableAria": "Failed OPML imports table",
-    "importPreviewTableAria": "OPML preflight feeds table"
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere"
   },
   "groups": {
     "title": "Grupos",
@@ -1978,7 +1989,11 @@
       "updateOutputPreset": "Actualizar selección",
       "templateResolution": "Los informes programados cargan la plantilla por nombre. Los cambios en la plantilla afectan a los informes futuros aunque se haya guardado una versión anterior.",
       "retentionDefaultUnit": "Default retention unit",
-      "retentionTemporaryUnit": "Temporary retention unit"
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters"
     },
     "noFeeds": "No hay fuentes seleccionadas",
     "scope": {
@@ -1999,7 +2014,12 @@
         "tagCount_one": "{{count}} etiqueta",
         "tagCount_other": "{{count}} etiquetas"
       },
-      "incomplete": "No se pudieron cargar algunos canales. La lista podría estar incompleta."
+      "incomplete": "No se pudieron cargar algunos canales. La lista podría estar incompleta.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed."
     },
     "preview": {
       "button": "Vista previa",
@@ -2014,7 +2034,8 @@
         "reason": "Motivo"
       },
       "loadError": "No se pudo cargar la vista previa del monitor.",
-      "tableAria": "Monitor preview items table"
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "Salida",
@@ -2051,7 +2072,9 @@
       }
     },
     "tableAria": "Tabla de monitores",
-    "cloneReview": "Copia pausada creada con el mismo alcance, filtros, programación y salida. Se eliminaron los destinatarios de correo y se desactivó la entrega por correo y Chatbook. Revísala antes de activarla."
+    "cloneReview": "Copia pausada creada con el mismo alcance, filtros, programación y salida. Se eliminaron los destinatarios de correo y se desactivó la entrega por correo y Chatbook. Revísala antes de activarla.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels."
   },
   "filters": {
     "noFilters": "No hay filtros configurados. Se incluirán todos los elementos.",
@@ -2118,7 +2141,22 @@
     "require": "Exigir coincidencia con una regla de inclusión",
     "optional": "Permitir elementos sin coincidencia",
     "policyHelp": "Prevalece la primera coincidencia por orden de prioridad. Una marca no cuenta como inclusión. Las reglas de inclusión desactivadas también activan la política. Esta estimación local solo usa campos de muestra. El servidor puede evaluar las fechas y expresiones regulares de otro modo.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "Preajustes de programación",
@@ -2196,7 +2234,8 @@
     "intervalUnitOption": {
       "hours": "hours",
       "minutes": "minutes"
-    }
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "Actividad",
@@ -2227,7 +2266,9 @@
       "viewFailedRun": "Ver la ejecución fallida más reciente",
       "filterFailed": "Mostrar ejecuciones fallidas",
       "failed": "Fallidas: {{count}}.",
-      "stalled": "Bloqueadas: {{count}}."
+      "stalled": "Bloqueadas: {{count}}.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs"
     },
     "autoRefreshing": "Actualización automática",
     "lastRefreshed": "Actualizado {{time}}",
@@ -2717,7 +2758,8 @@
     "savedToNotes": "Saved to Notes.",
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
-    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image"
   },
   "reports": {
     "builder": {
@@ -2761,7 +2803,8 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "{{count}} novedades en cola",
       "sourceCount": "{{count}} fuentes",
-      "excludedCount": "{{count}} novedades fuera de la cola"
+      "excludedCount": "{{count}} novedades fuera de la cola",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs."
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2865,7 +2908,8 @@
       "regenerated": "{{title}} regenerado.",
       "regenerateError": "No se pudo regenerar {{title}}.",
       "deliveryChangedSingle": "Estado de entrega actualizado para {{title}}.",
-      "deliveryChangedMultiple": "Estado de entrega actualizado para {{count}} informes."
+      "deliveryChangedMultiple": "Estado de entrega actualizado para {{count}} informes.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "Otros estados de entrega",
     "deliveryOverflowAria": "Mostrar otros estados de entrega",
@@ -2996,7 +3040,14 @@
       "audio": "Audio",
       "written": "Written"
     },
-    "typeFilterAria": "Filter by report type"
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}"
   },
   "templates": {
     "title": "Plantillas",
@@ -3261,7 +3312,7 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
     "assignMonitorPlaceholder": "Select a monitor",
     "context": "template",
     "readOnlyCannotDelete": "Published default templates are read-only",
@@ -3275,7 +3326,10 @@
     "validationUnavailable": "Template syntax check could not reach the server.",
     "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
     "validationWarningTitle": "Syntax verification unavailable",
-    "viewOrCopy": "View / Save as copy"
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}."
   },
   "settings": {
     "title": "Configuración",
@@ -3319,7 +3373,8 @@
       },
       "trackedTopicsTitle": "Tracked topics",
       "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
-      "openInAlerts": "Open Tracked topics in Alerts"
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3368,7 +3423,9 @@
     "statusLabel": "Estado",
     "tagsLabel": "Etiquetas",
     "tagsPlaceholder": "ransomware, hospitales",
-    "updated": "Lista de seguimiento actualizada"
+    "updated": "Lista de seguimiento actualizada",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more."
   },
   "audioProvider": {
     "title": "No hay ningún proveedor de voz listo",
@@ -3536,5 +3593,8 @@
     "saved": "Borrador guardado el {{date}}.",
     "reportFields": "Guarda el título y la configuración del informe. Para continuar, vuelve a abrir esta ejecución o marca los mismos artículos. Revisa los datos actuales antes de generar el informe.",
     "briefingFields": "Guarda la selección de canales existentes, la programación y los ajustes de redacción. Revisa los canales al restaurar. Se omiten URL, entregas, voces, proveedores y resultados de pruebas. Busca borradores ya probados en Monitores antes de crear otro."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
   }
 }

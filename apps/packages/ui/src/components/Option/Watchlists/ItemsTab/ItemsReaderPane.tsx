@@ -1,0 +1,356 @@
+import React from "react"
+import { Button, Empty, Tooltip } from "antd"
+import {
+  AlertTriangle,
+  BookMarked,
+  ExternalLink,
+  MessageSquare,
+  NotebookPen,
+  Star
+} from "lucide-react"
+import type { TFunction } from "i18next"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives"
+import type { ScrapedItem, WatchlistContentAlertSeverity } from "@/types/watchlists"
+
+export interface ItemsReaderPaneProps {
+  articleItem: ScrapedItem
+  inDrawer: boolean
+  rowId: string
+  sourceName: string
+  domain: string | null
+  formattedDate: string
+  statusBadge: { label: string; variant: BadgeVariant } | null
+  isStarred: boolean
+  isSavedToReadingList: boolean
+  isSavedToNotes: boolean
+  summaryOnly: boolean
+  retryingSource: boolean
+  updatingItemId: number | null
+  savingToReadingListId: number | null
+  savingToNotesId: number | null
+  hasAlert: boolean
+  alertSeverity: WatchlistContentAlertSeverity | null
+  alertSummaryLabel: string
+  severityBadgeVariant: (severity: WatchlistContentAlertSeverity | null) => BadgeVariant
+  previewImage: string | null
+  rawBody: string
+  bodyIsHtml: boolean
+  sanitizedBodyHtml: string
+  onToggleBriefingQueue: (item: ScrapedItem) => void
+  onSaveToReadingList: (item: ScrapedItem) => void
+  onSaveToNotes: (item: ScrapedItem) => void
+  onSeedAlert: (item: ScrapedItem) => void
+  onOpenOriginal: () => void
+  onChatAboutItem: (item: ScrapedItem) => void
+  onToggleReviewed: (item: ScrapedItem) => void
+  onRetrySource: (sourceId: number) => void
+  onOpenAlertsTab: () => void
+  onJumpMonitor: () => void
+  onJumpRun: () => void
+  onJumpOutputs: () => void
+  t: TFunction<["watchlists", "common"]>
+}
+
+export const ItemsReaderPane: React.FC<ItemsReaderPaneProps> = ({
+  articleItem,
+  inDrawer,
+  rowId,
+  sourceName,
+  domain,
+  formattedDate,
+  statusBadge,
+  isStarred,
+  isSavedToReadingList,
+  isSavedToNotes,
+  summaryOnly,
+  retryingSource,
+  updatingItemId,
+  savingToReadingListId,
+  savingToNotesId,
+  hasAlert,
+  alertSeverity,
+  alertSummaryLabel,
+  severityBadgeVariant,
+  previewImage,
+  rawBody,
+  bodyIsHtml,
+  sanitizedBodyHtml,
+  onToggleBriefingQueue,
+  onSaveToReadingList,
+  onSaveToNotes,
+  onSeedAlert,
+  onOpenOriginal,
+  onChatAboutItem,
+  onToggleReviewed,
+  onRetrySource,
+  onOpenAlertsTab,
+  onJumpMonitor,
+  onJumpRun,
+  onJumpOutputs,
+  t
+}) => (
+  <article
+    className="mx-auto max-w-[68ch] space-y-5"
+    data-testid="watchlists-item-reader"
+  >
+    <header className="space-y-3 border-b border-border pb-4">
+      {!inDrawer && (
+        <div className="lg:hidden">
+          <Button
+            size="small"
+            onClick={() =>
+              document.getElementById(rowId)?.scrollIntoView?.({
+                block: "nearest"
+              })
+            }
+          >
+            {t("watchlists:items.backToList", "Back to list")}
+          </Button>
+        </div>
+      )}
+      <h2 className="text-2xl font-semibold leading-tight text-text">
+        {articleItem.title || t("watchlists:items.untitled", "Untitled item")}
+      </h2>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
+        <span className="font-medium text-text">{sourceName}</span>
+        {domain && <span>{domain}</span>}
+        <span>{formattedDate}</span>
+        <Badge variant={articleItem.reviewed ? "secondary" : "primary"} size="sm">
+          {articleItem.reviewed
+            ? t("watchlists:items.reviewed", "Reviewed")
+            : t("watchlists:items.rowStatusUnread", "Unread")}
+        </Badge>
+        {statusBadge && (
+          <Badge
+            variant={statusBadge.variant}
+            size="sm"
+            data-testid="watchlists-item-status-badge"
+          >
+            {statusBadge.label}
+          </Badge>
+        )}
+        {isStarred && (
+          <Badge variant="info" size="sm">
+            {t("watchlists:items.queuedTag", "Queued")}
+          </Badge>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Tooltip
+          title={
+            isStarred
+              ? t("watchlists:items.removeFromReportQueueHint", "Remove from report queue (s)")
+              : t("watchlists:items.queueForReportHint", "Queue for report (s)")
+          }
+        >
+          <Button
+            size="small"
+            icon={
+              <Star
+                className={`h-3.5 w-3.5 ${isStarred ? "fill-current text-warn" : ""}`}
+                aria-hidden="true"
+              />
+            }
+            loading={updatingItemId === articleItem.id}
+            onClick={() => onToggleBriefingQueue(articleItem)}
+            aria-pressed={isStarred}
+            data-testid="watchlists-item-include-briefing"
+          >
+            {isStarred
+              ? t("watchlists:items.removeFromReportQueue", "Remove from report queue")
+              : t("watchlists:items.queueForReport", "Queue for report")}
+          </Button>
+        </Tooltip>
+        <Tooltip title={t("watchlists:items.saveToReadingListHint", "Save to Reading List")}>
+          <Button
+            size="small"
+            icon={<BookMarked className="h-3.5 w-3.5" aria-hidden="true" />}
+            loading={savingToReadingListId === articleItem.id}
+            disabled={!articleItem.url}
+            onClick={() => onSaveToReadingList(articleItem)}
+            data-testid="watchlists-item-save-reading-list"
+          >
+            {isSavedToReadingList
+              ? t("watchlists:items.savedToReadingListButton", "Saved")
+              : t("watchlists:items.saveToReadingList", "Save to Reading List")}
+          </Button>
+        </Tooltip>
+        <Tooltip title={t("watchlists:items.saveToNotesHint", "Save article to Notes")}>
+          <Button
+            size="small"
+            icon={<NotebookPen className="h-3.5 w-3.5" aria-hidden="true" />}
+            loading={savingToNotesId === articleItem.id}
+            disabled={!articleItem.content && !articleItem.summary && !articleItem.title}
+            onClick={() => onSaveToNotes(articleItem)}
+            data-testid="watchlists-item-save-note"
+          >
+            {isSavedToNotes
+              ? t("watchlists:items.savedToNotesButton", "Saved to Notes")
+              : t("watchlists:items.saveToNotes", "Save to Notes")}
+          </Button>
+        </Tooltip>
+        <Button size="small" onClick={() => onSeedAlert(articleItem)}>
+          {t("watchlists:items.seedAlert", "Create alert from article")}
+        </Button>
+        {articleItem.url && (
+          <Tooltip title={articleItem.url}>
+            <Button
+              size="small"
+              icon={<ExternalLink className="h-3.5 w-3.5" />}
+              onClick={onOpenOriginal}
+            >
+              {t("watchlists:items.openOriginal", "Open Original")}
+            </Button>
+          </Tooltip>
+        )}
+        <Tooltip title={t("watchlists:items.chatAbout", "Chat about this article (c)")}>
+          <Button
+            size="small"
+            icon={<MessageSquare className="h-3.5 w-3.5" />}
+            onClick={() => onChatAboutItem(articleItem)}
+            disabled={!articleItem.content && !articleItem.summary && !articleItem.title}
+            data-testid="watchlists-item-chat-about"
+          >
+            {t("watchlists:items.chatAboutButton", "Chat")}
+          </Button>
+        </Tooltip>
+        <Button
+          size="small"
+          loading={updatingItemId === articleItem.id}
+          onClick={() => onToggleReviewed(articleItem)}
+        >
+          {articleItem.reviewed
+            ? t("watchlists:items.markUnreviewed", "Mark as unreviewed")
+            : t("watchlists:items.markReviewed", "Mark as reviewed")}
+        </Button>
+      </div>
+    </header>
+
+    {summaryOnly && (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface2 px-3 py-2 text-sm text-text">
+        <span>
+          {t(
+            "watchlists:items.summaryOnly.explain",
+            "The full article could not be read, so this is the feed's summary. The site may block automated reading."
+          )}
+        </span>
+        <Button
+          size="small"
+          loading={retryingSource}
+          onClick={() => onRetrySource(articleItem.source_id)}
+        >
+          {t("watchlists:items.summaryOnly.retry", "Check {{feed}} again", {
+            feed: sourceName
+          })}
+        </Button>
+      </div>
+    )}
+
+    {hasAlert && (
+      <div
+        className="rounded-lg border border-warn/30 bg-warn/10 px-3 py-3 text-sm text-text"
+        data-testid="watchlists-item-alert-summary-panel"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-warn" />
+            <span className="font-semibold">
+              {alertSummaryLabel}
+            </span>
+            <Badge variant={severityBadgeVariant(alertSeverity)} size="sm">
+              {t("watchlists:items.alertSummary.total", "{{count}} matches", {
+                count: articleItem.alert_summary?.total || 0
+              })}
+            </Badge>
+          </div>
+          <Button
+            size="small"
+            onClick={onOpenAlertsTab}
+            data-testid="watchlists-item-open-alerts"
+          >
+            {t("watchlists:items.alertSummary.openAlerts", "Open Alerts")}
+          </Button>
+        </div>
+        {articleItem.alert_summary?.latest_matched_text && (
+          <p className="mt-2 text-text-muted">
+            {articleItem.alert_summary.latest_matched_text}
+          </p>
+        )}
+      </div>
+    )}
+
+    {previewImage && !sanitizedBodyHtml.includes("<img") && (
+      <img
+        src={previewImage}
+        alt={articleItem.title || t("watchlists:items.articleImageAlt", "Article image")}
+        loading="lazy"
+        decoding="async"
+        className="max-h-[420px] w-full rounded-xl object-cover"
+      />
+    )}
+
+    {rawBody ? (
+      bodyIsHtml ? (
+        <div
+          className="space-y-4 text-[15px] leading-7 text-text [&_a]:text-primary [&_a]:underline [&_h1]:text-3xl [&_h1]:font-semibold [&_h2]:text-2xl [&_h2]:font-semibold [&_img]:my-4 [&_img]:max-h-[460px] [&_img]:w-full [&_img]:rounded-lg [&_img]:object-cover [&_p]:my-3"
+          dangerouslySetInnerHTML={{ __html: sanitizedBodyHtml }}
+        />
+      ) : (
+        <div className="whitespace-pre-wrap text-[15px] leading-7 text-text">
+          {rawBody}
+        </div>
+      )
+    ) : (
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={t("watchlists:items.noSummary", "No summary available")}
+      />
+    )}
+
+    {!articleItem.url && (
+      <Badge variant="secondary">
+        {t(
+          "watchlists:items.noUrlHint",
+          "This item does not include an original URL."
+        )}
+      </Badge>
+    )}
+
+    <footer className="border-t border-border pt-3">
+      <details
+        className="rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-text-muted"
+        data-testid="watchlists-item-operator-meta"
+      >
+        <summary className="cursor-pointer select-none font-medium text-text-muted hover:text-text">
+          {t("watchlists:items.operatorLinks", "Monitor, run & report links")}
+        </summary>
+        <div className="mt-2 flex flex-wrap items-center gap-1">
+          <Button
+            size="small"
+            type="text"
+            onClick={onJumpMonitor}
+            data-testid="watchlists-item-jump-monitor"
+          >
+            {t("watchlists:items.openMonitor", "Open Monitor")}
+          </Button>
+          <Button
+            size="small"
+            type="text"
+            onClick={onJumpRun}
+            data-testid="watchlists-item-jump-run"
+          >
+            {t("watchlists:items.openRunActivity", "Open Run")}
+          </Button>
+          <Button
+            size="small"
+            type="text"
+            onClick={onJumpOutputs}
+            data-testid="watchlists-item-jump-outputs"
+          >
+            {t("watchlists:items.openRunOutputs", "View Reports")}
+          </Button>
+        </div>
+      </details>
+    </footer>
+  </article>
+)

@@ -79,8 +79,17 @@ const isAudioBriefingEnabled = (outputPrefs: unknown): boolean => {
   if (!outputPrefs || typeof outputPrefs !== "object" || Array.isArray(outputPrefs)) {
     return false
   }
-  const value = (outputPrefs as Record<string, unknown>).generate_audio
-  return value === true
+  const prefs = outputPrefs as Record<string, unknown>
+  const pipeline = prefs.briefing_pipeline
+  if (pipeline && typeof pipeline === "object" && !Array.isArray(pipeline)) {
+    const audio = (pipeline as Record<string, unknown>).audio
+    if (audio && typeof audio === "object" && !Array.isArray(audio)) {
+      if (typeof (audio as Record<string, unknown>).enabled === "boolean") {
+        return (audio as Record<string, unknown>).enabled === true
+      }
+    }
+  }
+  return prefs.generate_audio === true
 }
 
 const useSafeNavigate = () => {
@@ -905,6 +914,34 @@ export const JobsTab: React.FC = () => {
           <option value="active">Active</option>
           <option value="inactive">Inactive</option>
         </select>
+        {((typeof sourceCatalog?.total === "number" &&
+          sourceCatalog.total > (sourceCatalog.items?.length ?? 0)) ||
+          (typeof groupCatalog?.total === "number" &&
+            groupCatalog.total > (groupCatalog.items?.length ?? 0))) && (
+          <span
+            className="text-xs text-text-muted"
+            data-testid="jobs-catalog-truncation-notice"
+          >
+            {typeof sourceCatalog?.total === "number" &&
+            sourceCatalog.total > (sourceCatalog.items?.length ?? 0)
+              ? t(
+                  "watchlists:jobs.scopeCatalogTruncated",
+                  "Showing {{shown}} of {{total}} feed labels.",
+                  {
+                    shown: sourceCatalog.items.length,
+                    total: sourceCatalog.total
+                  }
+                )
+              : t(
+                  "watchlists:jobs.groupCatalogTruncated",
+                  "Showing {{shown}} of {{total}} group labels.",
+                  {
+                    shown: groupCatalog?.items?.length ?? 0,
+                    total: groupCatalog?.total ?? 0
+                  }
+                )}
+          </span>
+        )}
       </div>
 
       {jobsLoadError && (
