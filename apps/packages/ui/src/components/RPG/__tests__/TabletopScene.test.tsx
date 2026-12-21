@@ -3,7 +3,7 @@ import React from "react"
 import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { PartyView } from "@/services/tldw/rpg"
 import { TabletopScene } from "../TabletopScene"
 
@@ -240,5 +240,88 @@ describe("Tabletop", () => {
       x: 1,
       y: 2
     })
+  })
+})
+
+describe("optional tabletop depth", () => {
+  function support(available = true) {
+    vi.stubGlobal("CSS", { ...globalThis.CSS, supports: () => available })
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("keeps one visible grid and the same guest move when changing views", async () => {
+    support()
+    mount({ view, refresh: vi.fn() })
+    const start = cell(/^A1/)
+    expect(button("3D view")).toHaveAttribute("aria-pressed", "false")
+    click("Move Bao")
+    click("3D view")
+    expect(button("3D view")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getAllByRole("grid")).toHaveLength(1)
+    expect(cell(/^A1/)).toBe(start)
+    expect(start).toHaveAttribute("aria-selected", "true")
+    expect(cell(/^C3/)).not.toHaveAccessibleName(/Spy/)
+    change("Viewing angle", "45")
+    expect(screen.getByRole("grid").style.transform).toContain("rotateX(45deg)")
+    click("3D view")
+    expect(screen.getByRole("grid").style.transform).toBe("")
+    click("3D view")
+    expect(request).not.toHaveBeenCalled()
+    start.focus()
+    await userEvent.setup().keyboard("{ArrowRight}{ArrowDown}{Enter}")
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: "/api/v1/rpg/shared/10/sessions/2/moves",
+          body: {
+            board_id: "river",
+            actor_id: "b",
+            x: 1,
+            y: 1,
+            expected_last_event_sequence: 17
+          }
+        })
+      )
+    )
+  })
+
+  it("retains the owner projection and server movement rules in depth", async () => {
+    support()
+    mount(gm)
+    click("3D view")
+    expect(cell(/^C3/)).toHaveAccessibleName(/Spy.*hidden/)
+    click("Move Alba")
+    fireEvent.click(cell(/^B1/))
+    await saved("board.moved", { board_id: "river", actor_id: "a", x: 1, y: 0 })
+  })
+
+  it("keeps spectators read-only with either view", () => {
+    support()
+    mount({ view: { ...view, role: "spectator" }, refresh: vi.fn() })
+    click("3D view")
+    expect(screen.getByRole("grid")).toHaveAttribute("aria-readonly", "true")
+    fireEvent.click(cell(/^A1/))
+    fireEvent.click(cell(/^B1/))
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it("uses the flat map on unsupported devices or beyond the size cap", () => {
+    support(false)
+    const first = mount(gm)
+    expect(screen.queryByText("3D view")).toBeNull()
+    expect(cell(/^B1/)).toBeVisible()
+    first.unmount()
+    support()
+    const { rerender } = mount(gm)
+    click("3D view")
+    rerender(
+      <TabletopScene
+        {...gm}
+        board={{ ...board, width: 13, terrain: Array(3).fill(".".repeat(13)) }}
+      />
+    )
+    expect(screen.queryByText("3D view")).toBeNull()
+    expect(screen.getByRole("grid").style.transform).toBe("")
+    expect(cell(/^M2/)).toBeVisible()
   })
 })

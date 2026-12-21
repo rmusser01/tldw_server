@@ -1,7 +1,7 @@
 ---
 id: TASK-16928
 title: RPG - Solo adventures and campaign tools roadmap
-status: In Progress
+status: Done
 labels:
 - rpg
 - roadmap
@@ -17,7 +17,7 @@ Track the 24 ordered enhancements from the LoneQuest product review. Implement 1
 <!-- AC:BEGIN -->
 - [x] #1 Record each of the 24 enhancements separately with testable criteria before implementation.
 - [x] #2 Verify Quick Play through the solo oracle on the dedicated branch.
-- [ ] #3 Track the remaining 17 enhancements through their own follow-ups.
+- [x] #3 Track the remaining 17 enhancements through their own follow-ups.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -36,19 +36,21 @@ Completed TASK-16928.17–.22 in order on codex/rpg-voice-and-campaign-tools, fr
 Review and verification follow-ups .50–.65 are closed. All 354 WebUI tests passed. The full backend run passed 409 of 410 before the replay-aware test helper correction. The corrected test passed alone and the complete five-test PostgreSQL file passed on rerun. Audio retention tests passed and local synthetic Kokoro to Whisper round trips and browser WAV assembly were verified. Checked ordinary chat tools and isolated NPC requests at the gateway with mocked providers. No live player microphone or paid model request was required.
 
 OpenAPI files reproduced byte-for-byte. The Python diff checks and RPG TypeScript checks passed, with no new ESLint or Bandit findings. The wider UI check previously matched 69 existing diagnostics on the base. This work remains local. The remaining roadmap items are .23 procedural world generation and .24 optional 3D tabletop.
+All 24 feature tasks now implemented in order. #5925 covers .1–.7, #5931 .8–.11, #5935 .12–.16, #5941 .17–.22, and codex/rpg-world-and-tabletop .23–.24. See Docs/Design/RPG_World_and_Tabletop.md, Docs/superpowers/evidence/TASK-16928.74/README.md and TASK-16928.68 for release work. The human summary is waived for this workstream.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+All 24 individual roadmap items are implemented and tracked. GitHub release and queue progress remain separate in TASK-16928.68.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

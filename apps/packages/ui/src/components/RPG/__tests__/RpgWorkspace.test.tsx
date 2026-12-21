@@ -1036,7 +1036,9 @@ describe("RPG session workspace", () => {
     failNext("POST /sessions/2/rolls", new Error("disconnected"))
     await user.click(roll)
     await user.click(await button("Retry save"))
-    await screen.findByText("3")
+    const dice = within(roll.closest("form")!)
+    expect(await dice.findByText("3")).toBeVisible()
+    expect(dice.getByRole("status")).toHaveTextContent("4dF")
     const attempted = request.mock.calls.filter(([input]) =>
       input.path.endsWith("/rolls")
     )
