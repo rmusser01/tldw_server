@@ -121,6 +121,27 @@ async def test_probe_error_is_unhealthy_and_private(monkeypatch: pytest.MonkeyPa
         assert "private connection info" not in str(result)
 
 
+@pytest.mark.parametrize("read_only", [False, True])
+def test_store_closes_bootstrap_handle_before_return_or_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, read_only: bool
+) -> None:
+    # Retain a strong reference so refcounting or a GC cycle cannot mask a leak.
+    path = tmp_path / "bootstrap.db"
+    connection = sqlite3.connect(path)
+    monkeypatch.setattr(store.SQLiteStore, "_conn", lambda self: connection)
+    try:
+        if read_only:
+            connection.execute("PRAGMA query_only = ON")
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                store.SQLiteStore(str(path))
+        else:
+            store.SQLiteStore(str(path))
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+    finally:
+        connection.close()
+
+
 @pytest.mark.asyncio
 async def test_warm_sqlite_checks_schema_without_ddl_or_run_scan(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

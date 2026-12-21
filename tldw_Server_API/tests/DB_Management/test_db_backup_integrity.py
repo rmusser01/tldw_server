@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -223,15 +224,17 @@ def test_historical_source_path_is_not_reinterpreted_through_a_new_symlink(backu
     original = backup_env / "original.db"
     target = backup_env / "another.db"
     for path, label in ((original, "old"), (target, "live")):
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn, conn:
             conn.execute("CREATE TABLE entries (value TEXT)")
             conn.execute("INSERT INTO entries VALUES (?)", (label,))
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
     snapshot = DatabaseMigrator(str(original)).create_backup()
     original.unlink()
     original.symlink_to(target)
     with pytest.raises(MigrationError):
         DatabaseMigrator(str(target)).rollback_to_backup(snapshot)
-    with sqlite3.connect(target) as conn:
+    with closing(sqlite3.connect(target)) as conn:
         assert conn.execute("SELECT value FROM entries").fetchone() == ("live",)
 
 

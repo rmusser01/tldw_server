@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import zipfile
@@ -358,7 +359,7 @@ def _build_unconstrained_notes_apkg(tmp_path, note_rows: list[tuple[int | None, 
     import sqlite3
 
     db_path = tmp_path / "collection.anki2"
-    with sqlite3.connect(db_path) as conn:
+    with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
         conn.executescript(
             """
             CREATE TABLE col (crt INTEGER, models TEXT, decks TEXT);
@@ -402,6 +403,35 @@ def test_apkg_rejects_duplicate_note_ids(tmp_path, max_notes: int) -> None:
     apkg = _build_unconstrained_notes_apkg(tmp_path, [(10, "First"), (10, "Duplicate")])
     with pytest.raises(APKGImportError, match="Invalid APKG collection schema"):
         import_rows_from_apkg_bytes(apkg, max_notes=max_notes, max_field_length=8192)
+
+
+@pytest.mark.unit
+def test_apkg_invalid_batch_releases_read_lock_before_temp_cleanup(tmp_path, monkeypatch):
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+
+    apkg = _build_unconstrained_notes_apkg(tmp_path, [(10, "First"), (10, "Duplicate")])
+    temporary_directory = tempfile.TemporaryDirectory
+    note_count = None
+
+    @contextlib.contextmanager
+    def check_cleanup():
+        nonlocal note_count
+        with temporary_directory() as folder:
+            try:
+                yield folder
+            finally:
+                # A failed batch can keep a partially read cursor alive in the traceback.
+                with contextlib.closing(sqlite3.connect(Path(folder) / "collection.anki2", timeout=0)) as probe:
+                    probe.execute("BEGIN EXCLUSIVE")
+                    note_count = probe.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+                    probe.rollback()
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", check_cleanup)
+    with pytest.raises(APKGImportError, match="Invalid APKG collection schema"):
+        import_rows_from_apkg_bytes(apkg, max_notes=1, max_field_length=8192)
+    assert note_count == 2  # nosec B101 -- pytest exclusive read of both duplicate rows.
 
 
 @pytest.mark.unit

@@ -391,7 +391,9 @@ def import_rows_from_apkg_file(
         try:
             with contextlib.closing(sqlite3.connect(collection_path)) as conn:
                 conn.row_factory = sqlite3.Row
-                rows, errors = _read_collection_rows(conn, max_notes, max_field_length)
+                # A traceback may retain an unfinished ID scan even after conn.close().
+                with contextlib.closing(conn.cursor()) as note_ids:
+                    rows, errors = _read_collection_rows(conn, note_ids, max_notes, max_field_length)
         except sqlite3.Error as exc:
             raise APKGImportError("Invalid APKG collection schema") from exc
 
@@ -442,7 +444,7 @@ def _import_referenced_media(
 
 
 def _read_collection_rows(
-    conn: sqlite3.Connection, max_notes: int, max_field_length: int,
+    conn: sqlite3.Connection, note_ids: sqlite3.Cursor, max_notes: int, max_field_length: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Apply model and schedule metadata to the candidate notes in archive order."""
     col_row = conn.execute("SELECT crt, models, decks FROM col LIMIT 1").fetchone()
@@ -474,7 +476,7 @@ def _read_collection_rows(
     # Preserve the historical candidate allowance for skips. The extra ID
     # reports truncation without ever selecting its note fields or cards.
     candidate_limit = safe_max_notes + 1
-    note_ids = conn.execute("SELECT id FROM notes ORDER BY id LIMIT ?", (candidate_limit + 1,))
+    note_ids.execute("SELECT id FROM notes ORDER BY id LIMIT ?", (candidate_limit + 1,))
     parsed_rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     note_index = 0

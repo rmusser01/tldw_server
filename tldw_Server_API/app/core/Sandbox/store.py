@@ -1373,7 +1373,8 @@ class SQLiteStore(SandboxStore):
 
         Creates the tables used by the store: `sandbox_runs` (run metadata, including `resource_usage`), `sandbox_idempotency` (idempotency records keyed by endpoint, user_key, and key), and `sandbox_usage` (per-user artifact byte usage). After creating tables, attempts to add the `resource_usage` column to `sandbox_runs` for backfill compatibility; ignores only the specific "column already exists" error and re-raises any other migration failure.
         """
-        with self._conn() as con:
+        # A sqlite3 connection context ends the transaction but leaves the handle open.
+        with contextlib.closing(self._conn()) as con, con:
             con.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sandbox_runs (
