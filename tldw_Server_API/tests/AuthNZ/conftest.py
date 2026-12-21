@@ -6,8 +6,6 @@ Provides PostgreSQL test database isolation with transaction rollback.
 import os
 import json
 import contextlib
-import shutil
-import subprocess
 import pytest
 import pytest_asyncio
 import asyncio
@@ -146,32 +144,12 @@ async def _ensure_postgres_available(host: str, port: int, user: str, password: 
         logger.info("Docker not found in PATH; cannot auto-start Postgres for tests")
         return False
 
-    image = os.getenv("TLDW_TEST_PG_IMAGE", "postgres:18")
-    container = os.getenv("TLDW_TEST_PG_CONTAINER_NAME", "tldw_postgres_test")
+    from tldw_Server_API.tests._plugins.postgres import start_postgres_container
 
-    # Stop and remove an existing container with same name (best-effort)
     try:
-        await asyncio.to_thread(subprocess.run, [docker_bin, "rm", "-f", container], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        _ = None
-
-    envs = [
-        "-e", f"POSTGRES_USER={user}",
-        "-e", f"POSTGRES_PASSWORD={password}",
-        # Create a default DB; per-test DBs will be created later as needed
-        "-e", f"POSTGRES_DB={default_db}",
-    ]
-    ports = ["-p", f"{port}:5432"]
-
-    run_cmd = [docker_bin, "run", "-d", "--name", container, *envs, *ports, image]
-    logger.info(f"Attempting to start Postgres test container: {' '.join(run_cmd)}")
-    try:
-        res = await asyncio.to_thread(subprocess.run, run_cmd, check=False, capture_output=True, text=True)
-        if res.returncode != 0:
-            logger.warning(f"Docker run failed (code {res.returncode}): {res.stderr.strip()}")
-            # If container already running under same name, try to reuse without starting
-    except Exception as e:
-        logger.warning(f"Failed to start Docker Postgres: {e}")
+        await asyncio.to_thread(start_postgres_container, docker_bin, port, user, password, default_db)
+    except OSError as exc:
+        logger.warning("Could not start test PostgreSQL container ({})", type(exc).__name__)
         return False
 
     # Wait up to ~30 seconds for readiness, trying to connect
