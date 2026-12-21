@@ -3,6 +3,7 @@
 import json
 import shutil
 import wave
+from fractions import Fraction
 
 import pytest
 
@@ -32,6 +33,25 @@ async def _probe(path):
     return json.loads(stdout)
 
 
+def _chapter_milliseconds(chapter):
+    # FFprobe can report the audio sample clock instead of a millisecond clock.
+    # Compare exact rational positions so even a single extra tick is visible.
+    tick_ms = 1000 * Fraction(chapter["time_base"])
+    return chapter["tags"]["title"], chapter["start"] * tick_ms, chapter["end"] * tick_ms
+
+
+@pytest.mark.parametrize(("rate", "ticks"), [(1000, 250), (16000, 4000)])
+def test_chapter_timing_preserves_exact_tick_boundaries(rate, ticks):
+    chapter = {"tags": {"title": "A"}, "time_base": f"1/{rate}", "start": ticks, "end": 2 * ticks}
+    tick_ms = 1 if rate == 1000 else Fraction(1, 16)
+    for extra_tick in (0, 1):
+        chapter["end"] = 2 * ticks + extra_tick
+        observed = _chapter_milliseconds(chapter)
+        expected = ("A", 250, 500 + extra_tick * tick_ms)
+        if observed != expected:
+            pytest.fail(f"Chapter at {rate} Hz changed timing: {observed!r} != {expected!r}")
+
+
 async def test_m4b_round_trips_metadata_and_chapter_ranges(tmp_path, pcm_source):
     metadata = {"title": "  Voyage #2; été=☀\\édition\r\nDeux  ", "artist": "語り手\nA\\B;#=\\"}
     titles = ["  Début\\ =;#\n続き\rSuite  ", "Fin\\"]
@@ -40,10 +60,10 @@ async def test_m4b_round_trips_metadata_and_chapter_ranges(tmp_path, pcm_source)
 
     probe = await _probe(output)
     assert {key: probe["format"]["tags"][key] for key in metadata} == metadata
-    assert [(c["tags"]["title"], c["time_base"], c["start"], c["end"]) for c in probe["chapters"]] == [
-        (titles[0], "1/1000", 0, 250),
-        (titles[1], "1/1000", 250, 500),
-        ("Chapter 3", "1/1000", 500, 750),
+    assert [_chapter_milliseconds(c) for c in probe["chapters"]] == [
+        (titles[0], 0, 250),
+        (titles[1], 250, 500),
+        ("Chapter 3", 500, 750),
     ]
 
 

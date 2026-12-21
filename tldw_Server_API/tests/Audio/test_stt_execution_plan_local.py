@@ -12,31 +12,6 @@ import numpy as np
 import pytest
 
 # Keep optional native runtimes out of ordinary unit tests.
-if "torch" not in sys.modules:
-    fake_torch = types.ModuleType("torch")
-    fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    fake_torch.Tensor = object
-    fake_torch.float16 = "float16"
-    fake_torch.float32 = "float32"
-    fake_torch.bfloat16 = "bfloat16"
-    fake_torch.nn = types.SimpleNamespace(Module=object)
-    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
-    fake_torch.no_grad = lambda: types.SimpleNamespace(
-        __enter__=lambda self: None,
-        __exit__=lambda self, *_args: None,
-    )
-    sys.modules["torch"] = fake_torch
-
-test_torch = sys.modules["torch"]
-for dtype_name in ("float16", "float32", "bfloat16"):
-    if not hasattr(test_torch, dtype_name):
-        setattr(test_torch, dtype_name, dtype_name)
-if not hasattr(test_torch, "no_grad"):
-    test_torch.no_grad = lambda: types.SimpleNamespace(
-        __enter__=lambda self: None,
-        __exit__=lambda self, *_args: None,
-    )
-
 if "faster_whisper" not in sys.modules:
     fake_fw = types.ModuleType("faster_whisper")
     fake_fw.__spec__ = importlib.machinery.ModuleSpec(
@@ -748,6 +723,9 @@ def test_planned_canary_uses_restore_from_and_loaded_device_dtype(
     fake_asr = types.ModuleType("nemo.collections.asr")
     fake_asr.models = types.SimpleNamespace(EncDecMultiTaskModel=FakeCanary)
     _install_nemo_modules(monkeypatch, fake_asr)
+    # A real NeMo import loads Torch. Model that dependency only for this fake.
+    dtype = object()
+    monkeypatch.setattr(nemo, "_get_torch", lambda *, allow_import: types.SimpleNamespace(float32=dtype))
     monkeypatch.setattr(
         nemo,
         "get_stt_config",
@@ -770,7 +748,11 @@ def test_planned_canary_uses_restore_from_and_loaded_device_dtype(
     )
 
     assert isinstance(loaded, spa.SttLoadedRuntime)
-    assert calls[0] == ("restore_from", (str(model_path), "cpu"))
+    assert calls == [
+        ("restore_from", (str(model_path), "cpu")),
+        ("to", {"device": "cpu", "dtype": dtype}),
+        ("eval", None),
+    ]
     assert loaded.actual_execution.device == "cpu"
     assert loaded.actual_execution.dtype == "float32"
 
