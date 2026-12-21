@@ -1,3 +1,4 @@
+import mimetypes
 import tarfile
 import zipfile
 from io import BytesIO
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import (
     FileValidator,
     process_and_validate_file,
@@ -63,7 +65,35 @@ def test_direct_archive_rejects_invalid_outer_file_before_opening(tmp_path: Path
     opened.assert_not_called()
 
 
+@pytest.fixture
+def archive_mime_table(monkeypatch):
+    """Keep filename-policy cases independent of host MIME registry aliases."""
+    table = mimetypes.MimeTypes()
+    table.add_type("application/zip", ".zip")
+    table.add_type("application/x-tar", ".tar")
+    monkeypatch.setattr(Upload_Sink, "mimetypes", table)
+    return table
+
+
 @pytest.mark.unit
+def test_unapproved_registry_alias_rejects_claimed_name(tmp_path, archive_mime_table):
+    archive_mime_table.add_type("application/x-zip-compressed", ".zip")
+    path = tmp_path / "staged.tar"
+    _make_archive(path, "story.txt", b"Short story")
+    validator = FileValidator(custom_media_configs={"archive": {"allowed_mimetypes": {"application/zip"}}})
+    validator.magic_available = False
+    validator.python_magic_available = False
+
+    result = process_and_validate_file(path, validator, original_filename="claimed.zip")
+
+    assert not result.is_valid  # nosec B101 - pytest assertion
+    assert any(  # nosec B101 - pytest assertion
+        "claimed.zip" in issue and "application/x-zip-compressed" in issue for issue in result.issues
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("archive_mime_table")
 @pytest.mark.parametrize(
     "rules",
     [
@@ -85,6 +115,7 @@ def test_upload_keeps_staged_name_checks_without_another_scan(tmp_path: Path, ru
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("archive_mime_table")
 @pytest.mark.parametrize(
     "staged_name, extensions, mimes, accepted",
     [

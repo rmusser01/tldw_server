@@ -7,17 +7,19 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
-def test_runtime_state_stores_only_lifecycle_session() -> None:
+def test_runtime_state_stores_only_lifecycle_session_and_consolidation_lifespan() -> None:
     from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
         LifespanWorkerRuntimeState,
     )
 
     assert {field.name for field in fields(LifespanWorkerRuntimeState)} == {
         "worker_lifecycle_session",
+        "consolidation_lifespan",
     }
 
 
-def test_apply_startup_worker_bootstrap_handles_stores_lifecycle_session() -> None:
+@pytest.mark.asyncio
+async def test_apply_startup_worker_bootstrap_handles_stores_lifecycle_session() -> None:
     from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
         LifespanWorkerRuntimeState,
     )
@@ -25,8 +27,11 @@ def test_apply_startup_worker_bootstrap_handles_stores_lifecycle_session() -> No
         StartupWorkerBootstrapHandles,
     )
 
+    from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
+
     session = object()
-    runtime = LifespanWorkerRuntimeState()
+    owner = ConsolidationLifespan()
+    runtime = LifespanWorkerRuntimeState(consolidation_lifespan=owner)
     startup_handles = StartupWorkerBootstrapHandles(
         worker_lifecycle_session=session,
     )
@@ -34,6 +39,9 @@ def test_apply_startup_worker_bootstrap_handles_stores_lifecycle_session() -> No
     runtime.apply_startup_worker_bootstrap_handles(startup_handles)
 
     assert runtime.worker_lifecycle_session is session
+    assert runtime.consolidation_lifespan is owner  # nosec B101 - pytest assertion
+    owner.close()
+    assert await owner.wait_for_startup() is False  # nosec B101 - pytest assertion
 
 
 def test_runtime_state_no_longer_exposes_worker_inventory_sync_bridge() -> None:
